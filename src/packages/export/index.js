@@ -1,0 +1,545 @@
+/**
+ * Export package (plan A5): save a page as a picture, or read the whole comic
+ * in a big, calm reader.
+ *
+ * Nothing here edits the comic except "Make another episode", which starts a
+ * brand new comic (so it goes through editor.loadComic(), not the undo stack:
+ * a new episode is a new document, not an edit of the old one).
+ *
+ * Both tools are one-shot, so they open a panel and never stay pressed.
+ */
+import { registry } from '../../core/registry.js';
+import { renderPageImage } from '../../canvas/view.js';
+import { DEFAULT_SCALE, exportAllPngs, renderPagePng } from './pages.js';
+import { pngFileName, zipFileName } from './names.js';
+import { nextEpisodeComic, nextEpisodeNumber } from './episode.js';
+
+/** A4 at 150 dpi: the page's own 1240 x 1754 units, for printing. */
+const PRINT_WIDTH = 1240;
+
+const STYLE_ID = 'export-style';
+
+/** Page CSS for printing: one page per sheet, nothing else on the paper. */
+const PRINT_CSS = `
+@page { size: A4 portrait; margin: 8mm; }
+@media print {
+  body > *:not(.export-print-sheet) { display: none !important; }
+  .export-print-sheet { display: block !important; }
+  .export-print-sheet img {
+    display: block;
+    width: 100%;
+    height: auto;
+    max-height: 281mm;
+    margin: 0 auto;
+    object-fit: contain;
+    break-after: page;
+    page-break-after: always;
+  }
+  .export-print-sheet img:last-of-type { break-after: auto; page-break-after: auto; }
+}
+`;
+
+const CSS = `
+.export-popover {
+  position: fixed; top: 84px; left: 50%; transform: translateX(-50%);
+  z-index: 9100; width: min(340px, 92vw);
+  padding: 18px; border: 3px solid #2f2a3f; border-radius: 18px;
+  background: #fffdf4; color: #2f2a3f;
+  font: 18px/1.35 system-ui, -apple-system, "Segoe UI", sans-serif;
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.35);
+}
+.export-popover-title { margin: 0 0 10px; font-size: 22px; }
+.export-big, .export-pill {
+  font: inherit; cursor: pointer;
+  border: 3px solid #2f2a3f; border-radius: 14px;
+}
+.export-big { display: block; width: 100%; margin: 10px 0; padding: 14px 16px; font-size: 22px; background: #ffe066; color: #2f2a3f; }
+.export-pill { padding: 10px 18px; font-size: 18px; background: #fff3b0; color: #2f2a3f; }
+.export-big:hover, .export-pill:hover { background: #ffd43b; }
+.export-big:disabled, .export-pill:disabled { opacity: 0.5; cursor: progress; }
+.export-small {
+  display: block; width: 100%; margin-top: 8px; padding: 8px;
+  font: inherit; background: none; border: none; color: #5a5470; cursor: pointer;
+  text-decoration: underline;
+}
+.export-popover-status { min-height: 1.4em; margin: 6px 0 0; font-size: 16px; }
+.export-popover-status[data-kind="error"] { color: #b3261e; font-weight: 700; }
+
+.export-reader {
+  position: fixed; inset: 0; z-index: 9000; display: flex; flex-direction: column;
+  background: #17151f; color: #f6f2ff; outline: none;
+  font: 18px/1.35 system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+.export-reader-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 16px; }
+.export-reader-count { font-size: 22px; font-weight: 700; letter-spacing: 0.04em; }
+.export-reader-stage {
+  position: relative; flex: 1 1 auto; min-height: 0;
+  display: flex; align-items: center; justify-content: center; padding: 0 12px;
+}
+.export-reader-page {
+  max-width: 100%; max-height: 100%; border-radius: 8px; background: #ffffff;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
+}
+.export-reader-page.export-loading { opacity: 0.25; }
+.export-reader-note {
+  position: absolute; left: 50%; bottom: 4px; transform: translateX(-50%);
+  margin: 0; font-size: 16px; color: #ffd43b; text-align: center;
+}
+.export-reader-bar {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: center;
+  gap: 10px; padding: 12px 16px 16px;
+}
+.export-reader-bar .export-big { width: auto; min-width: 150px; margin: 0; font-size: 24px; }
+.export-reader .export-pill { background: #2c2740; color: #f6f2ff; border-color: #f6f2ff; }
+.export-reader .export-pill:hover { background: #3d3658; }
+.export-reader .export-pill:disabled { opacity: 0.4; }
+
+.export-print-sheet { display: none; }
+.export-dialog {
+  border: 3px solid #2f2a3f; border-radius: 18px; padding: 22px;
+  background: #fffdf4; color: #2f2a3f; max-width: min(420px, 92vw);
+  font: 18px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+.export-dialog::backdrop { background: rgba(10, 8, 18, 0.7); }
+.export-dialog-text { margin: 0 0 16px; font-size: 22px; }
+.export-dialog-buttons { display: flex; flex-wrap: wrap; gap: 10px; justify-content: flex-end; }
+.export-dialog .export-big { width: auto; margin: 0; }
+.export-dialog .export-pill { background: #fff3b0; }
+`;
+
+/** Inject the package's stylesheet once. */
+function ensureStyle() {
+  if (document.getElementById(STYLE_ID)) return;
+  const style = document.createElement('style');
+  style.id = STYLE_ID;
+  style.textContent = CSS;
+  document.head.append(style);
+}
+
+/**
+ * @param {string} tag
+ * @param {string} [className]
+ * @param {string} [text]
+ * @returns {HTMLElement}
+ */
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+/**
+ * @param {string} label
+ * @param {string} className
+ * @returns {HTMLButtonElement}
+ */
+function makeButton(label, className) {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = className;
+  b.textContent = label;
+  return b;
+}
+
+/** Hand a Blob to the browser as a download, then free its object URL. */
+function download(blob, name) {
+  const a = document.createElement('a');
+  const url = URL.createObjectURL(blob);
+  a.href = url;
+  a.download = name;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 30000);
+}
+
+/** Let the browser paint before a long draw, so text and buttons update. */
+function breathe() {
+  return new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+// ---------------------------------------------------------------------------
+// "Picture" tool: a small panel with one page, or every page.
+// ---------------------------------------------------------------------------
+
+/** @type {null | (() => void)} */
+let closePicturePanel = null;
+
+/**
+ * @param {import('../../core/editor.js').Editor} editor
+ */
+function openPicturePanel(editor) {
+  ensureStyle();
+  if (closePicturePanel) {
+    closePicturePanel();
+    return;
+  }
+  const pop = el('div', 'export-popover');
+  pop.setAttribute('role', 'dialog');
+  pop.setAttribute('aria-label', 'Save a picture');
+  const heading = el('h2', 'export-popover-title', '🖼️ Save a picture');
+  const oneBtn = makeButton('🖼️ This page', 'export-big');
+  const allBtn = makeButton('📦 All pages (zip)', 'export-big');
+  const status = el('p', 'export-popover-status', '');
+  status.setAttribute('aria-live', 'polite');
+  const closeBtn = makeButton('✖ Close the box', 'export-small');
+  pop.append(heading, oneBtn, allBtn, status, closeBtn);
+  document.body.append(pop);
+
+  const setBusy = (busy) => {
+    oneBtn.disabled = busy;
+    allBtn.disabled = busy;
+    closeBtn.disabled = busy;
+  };
+  /** @param {string} text @param {string} [kind] */
+  const say = (text, kind = '') => {
+    status.textContent = text;
+    status.dataset.kind = kind;
+  };
+
+  const onOutside = (e) => {
+    const target = e.target;
+    if (!(target instanceof Node) || pop.contains(target)) return;
+    // The tool's own button toggles the panel; everything else closes it.
+    if (target instanceof Element && target.closest('[data-tool="export-png"]')) return;
+    close();
+  };
+  const onKey = (e) => {
+    if (e.key === 'Escape') close();
+  };
+  function close() {
+    document.removeEventListener('pointerdown', onOutside, true);
+    document.removeEventListener('keydown', onKey, true);
+    pop.remove();
+    closePicturePanel = null;
+  }
+  closePicturePanel = close;
+  document.addEventListener('pointerdown', onOutside, true);
+  document.addEventListener('keydown', onKey, true);
+
+  closeBtn.addEventListener('click', close);
+
+  oneBtn.addEventListener('click', async () => {
+    setBusy(true);
+    say('Making your picture…');
+    try {
+      const comic = editor.comic;
+      const page = editor.currentPage;
+      const index = Math.max(0, comic.pages.indexOf(page));
+      const blob = await renderPagePng(comic, page, { scale: DEFAULT_SCALE, assets: editor.assets });
+      download(blob, pngFileName(comic, index));
+      say(`Saved ✓ Page ${index + 1} is in your downloads.`);
+    } catch (e) {
+      console.error(e);
+      say('Sorry, that picture did not work. Try again?', 'error');
+    } finally {
+      setBusy(false);
+    }
+  });
+
+  allBtn.addEventListener('click', async () => {
+    setBusy(true);
+    say('Getting your pages ready…');
+    try {
+      const comic = editor.comic;
+      const total = comic.pages.length;
+      const onProgress = (done, count) => say(`Making page ${done} of ${count}…`);
+      const zip = await exportAllPngs(comic, editor.assets, onProgress);
+      download(zip, zipFileName(comic));
+      say(`Saved ✓ All ${total} pages are in your downloads.`);
+    } catch (e) {
+      console.error(e);
+      say('Sorry, the zip did not work. Try one page at a time?', 'error');
+    } finally {
+      setBusy(false);
+    }
+  });
+}
+
+// ---------------------------------------------------------------------------
+// "Read my comic" tool: a full-screen reader.
+// ---------------------------------------------------------------------------
+
+/** @type {null | (() => void)} */
+let closeReaderOverlay = null;
+
+/**
+ * @param {import('../../core/editor.js').Editor} editor
+ */
+function openReader(editor) {
+  ensureStyle();
+  if (closeReaderOverlay) return;
+
+  const overlay = el('div', 'export-reader');
+  overlay.tabIndex = -1;
+  overlay.setAttribute('role', 'dialog');
+  overlay.setAttribute('aria-modal', 'true');
+  overlay.setAttribute('aria-label', 'Reading your comic');
+
+  const top = el('div', 'export-reader-top');
+  const counter = el('span', 'export-reader-count', '1 / 1');
+  counter.setAttribute('aria-live', 'polite');
+  const closeBtn = makeButton('✖ Close', 'export-pill');
+  top.append(counter, closeBtn);
+
+  const stage = el('div', 'export-reader-stage');
+  const img = document.createElement('img');
+  img.className = 'export-reader-page export-loading';
+  img.alt = 'Comic page';
+  const note = el('p', 'export-reader-note', '');
+  stage.append(img, note);
+
+  const bar = el('div', 'export-reader-bar');
+  const backBtn = makeButton('◀ Back', 'export-big');
+  const nextBtn = makeButton('Next ▶', 'export-big');
+  const printBtn = makeButton('🖨️ Print', 'export-pill');
+  const episodeBtn = makeButton('✨ Make another episode', 'export-pill');
+  bar.append(backBtn, nextBtn, printBtn, episodeBtn);
+
+  overlay.append(top, stage, bar);
+
+  /** page index to JPEG data URL, for the page on screen and the next one */
+  const cache = new Map();
+  const start = editor.comic.pages.findIndex((p) => p.id === editor.currentPageId);
+  let index = start < 0 ? 0 : start;
+  let token = 0;
+  let busy = false;
+  let resizeTimer = 0;
+  let closed = false;
+
+  /** How wide to draw a page so it fills the reader's height. */
+  function pictureWidth() {
+    const { page } = editor.comic;
+    const byHeight = Math.round((stage.clientHeight - 8) * (page.width / page.height));
+    return Math.max(240, Math.min(byHeight, Math.max(240, stage.clientWidth - 24)));
+  }
+
+  /** @param {number} at @returns {Promise<string | null>} */
+  async function pictureFor(at) {
+    if (cache.has(at)) return cache.get(at);
+    const comic = editor.comic;
+    const page = comic.pages[at];
+    if (!page) return null;
+    const url = await renderPageImage(comic, page, {
+      width: pictureWidth(),
+      assets: editor.assets,
+      quality: 0.8,
+    });
+    cache.set(at, url);
+    return url;
+  }
+
+  /** Keep only the page on screen and the one after it in memory (plan B7). */
+  function forgetOthers(keep) {
+    for (const key of [...cache.keys()]) {
+      if (key !== keep && key !== keep + 1) cache.delete(key);
+    }
+  }
+
+  /** @param {number} wanted */
+  async function showPage(wanted, { quiet = false } = {}) {
+    const comic = editor.comic;
+    const last = comic.pages.length - 1;
+    const at = Math.max(0, Math.min(last, wanted));
+    index = at;
+    const mine = ++token;
+    counter.textContent = `${at + 1} / ${comic.pages.length}`;
+    backBtn.disabled = at === 0;
+    nextBtn.disabled = at === last;
+    if (!quiet) note.textContent = '';
+    img.classList.toggle('export-loading', !cache.has(at));
+    try {
+      const url = await pictureFor(at);
+      if (closed || mine !== token) return;
+      if (!url) return;
+      img.src = url;
+      img.classList.remove('export-loading');
+      forgetOthers(at);
+      pictureFor(at + 1).catch(() => {}); // have the next page ready
+    } catch (e) {
+      console.error(e);
+      if (mine === token) {
+        img.classList.remove('export-loading');
+        note.textContent = 'Sorry, this page did not draw. Try the next one.';
+      }
+    }
+  }
+
+  // --- Print: every page at A4, one per sheet -----------------------------
+
+  async function printAll() {
+    if (busy) return;
+    busy = true;
+    printBtn.disabled = true;
+    const sheet = el('div', 'export-print-sheet');
+    sheet.setAttribute('aria-hidden', 'true');
+    const style = document.createElement('style');
+    style.textContent = PRINT_CSS;
+    sheet.append(style);
+    let done = false;
+    const cleanUp = () => {
+      if (done) return;
+      done = true;
+      window.removeEventListener('afterprint', cleanUp);
+      sheet.remove();
+      note.textContent = '';
+    };
+    try {
+      const comic = editor.comic;
+      const total = comic.pages.length;
+      for (let i = 0; i < total; i++) {
+        note.textContent = `Making page ${i + 1} of ${total}…`;
+        await breathe();
+        const url = await renderPageImage(comic, comic.pages[i], {
+          width: PRINT_WIDTH,
+          assets: editor.assets,
+          quality: 0.9,
+        });
+        const pageImage = document.createElement('img');
+        pageImage.className = 'export-print-page';
+        pageImage.alt = `Page ${i + 1}`;
+        pageImage.src = url;
+        sheet.append(pageImage);
+      }
+      document.body.append(sheet);
+      await Promise.all(
+        [...sheet.querySelectorAll('img')].map((pageImage) => pageImage.decode().catch(() => {})),
+      );
+      note.textContent = 'The printer box should open.';
+      window.addEventListener('afterprint', cleanUp);
+      window.print();
+      // Some browsers skip "afterprint" if the printer box is cancelled.
+      setTimeout(cleanUp, 120000);
+    } catch (e) {
+      console.error(e);
+      cleanUp();
+      note.textContent = 'Sorry, printing did not work.';
+    } finally {
+      busy = false;
+      printBtn.disabled = false;
+    }
+  }
+
+  // --- Another episode: keep the cast, start fresh pages ------------------
+
+  /** @param {number} number @returns {Promise<boolean>} */
+  function askAboutEpisode(number) {
+    return new Promise((resolve) => {
+      const dialog = document.createElement('dialog');
+      dialog.className = 'export-dialog';
+      const text = el('p', 'export-dialog-text', `Start episode ${number}? Your characters come too.`);
+      const buttons = el('div', 'export-dialog-buttons');
+      const noBtn = makeButton('↩️ Keep reading', 'export-pill');
+      const yesBtn = makeButton('✨ Yes, start it', 'export-big');
+      buttons.append(noBtn, yesBtn);
+      dialog.append(text, buttons);
+      const finish = (answer) => {
+        if (dialog.open) dialog.close();
+        dialog.remove();
+        resolve(answer);
+      };
+      noBtn.addEventListener('click', () => finish(false));
+      yesBtn.addEventListener('click', () => finish(true));
+      dialog.addEventListener('cancel', (e) => {
+        e.preventDefault();
+        finish(false);
+      });
+      document.body.append(dialog);
+      dialog.showModal();
+      yesBtn.focus();
+    });
+  }
+
+  async function makeEpisode() {
+    if (busy) return;
+    const current = editor.comic;
+    const number = nextEpisodeNumber(current.title);
+    const yes = await askAboutEpisode(number);
+    if (!yes) return;
+    try {
+      // Build it from the comic as it is right now, not from a saved copy.
+      const nextComic = nextEpisodeComic(editor.comic);
+      close();
+      editor.loadComic(nextComic);
+    } catch (e) {
+      console.error(e);
+      note.textContent = 'Sorry, the new episode did not start. Please try again.';
+    }
+  }
+
+  // --- Wiring -------------------------------------------------------------
+
+  function close() {
+    if (closed) return;
+    closed = true;
+    token += 1;
+    clearTimeout(resizeTimer);
+    window.removeEventListener('resize', onResize);
+    overlay.remove();
+    cache.clear();
+    img.removeAttribute('src');
+    closeReaderOverlay = null;
+    editor.requestRender();
+  }
+  closeReaderOverlay = close;
+
+  closeBtn.addEventListener('click', close);
+  backBtn.addEventListener('click', () => showPage(index - 1));
+  nextBtn.addEventListener('click', () => showPage(index + 1));
+  printBtn.addEventListener('click', printAll);
+  episodeBtn.addEventListener('click', makeEpisode);
+
+  overlay.addEventListener('keydown', (e) => {
+    // Keep every shortcut away from the editor while the reader is open.
+    e.stopPropagation();
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      close();
+    } else if (e.key === 'ArrowLeft') {
+      e.preventDefault();
+      showPage(index - 1);
+    } else if (e.key === 'ArrowRight') {
+      e.preventDefault();
+      showPage(index + 1);
+    }
+  });
+
+  function onResize() {
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(() => {
+      cache.clear();
+      showPage(index, { quiet: true });
+    }, 250);
+  }
+  window.addEventListener('resize', onResize);
+
+  document.body.append(overlay);
+  overlay.focus();
+  showPage(index);
+}
+
+// ---------------------------------------------------------------------------
+// Tools
+// ---------------------------------------------------------------------------
+
+registry.register({
+  id: 'export-png',
+  label: 'Picture',
+  icon: '🖼️',
+  group: 'page',
+  order: 50,
+  oneShot: true,
+  activate: (editor) => openPicturePanel(editor),
+});
+
+registry.register({
+  id: 'read',
+  label: 'Read my comic',
+  icon: '📖',
+  group: 'page',
+  order: 40,
+  oneShot: true,
+  shortcut: 'r',
+  activate: (editor) => openReader(editor),
+});
