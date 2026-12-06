@@ -1,0 +1,294 @@
+/**
+ * Google sign-in for Drive, using the Google Identity Services (GIS) token
+ * client (plan sections 1, 2 and 5; piece B).
+ *
+ * The token model gives an access token for about an hour and no refresh
+ * token, so the token is kept in one closure variable: never in
+ * localStorage, sessionStorage, IndexedDB, on `window`, or in a log or an
+ * error message. Every renewal needs a click, which is what keeps a child
+ * from reaching Drive on their own unless the grown-up allows it.
+ *
+ * Nothing here touches the network until `loadGis()` is called, and piece D
+ * calls that when My comics opens, not at start-up. A shared `askPin(title)`
+ * function (piece E, `src/ui/grownUpPin.js`) is injected, so this module has
+ * no UI of its own and can be tested with a stub.
+ */
+
+import {
+  DRIVE_SCOPE,
+  GIS_URL,
+  CHILD_MAY_SYNC_AFTER_CONNECT,
+  DRIVE_ON_OLD_BROWSERS,
+  TOKEN_MARGIN_MS,
+  driveClientId,
+} from './config.js';
+
+/** Said when the script has not arrived yet. */
+export const NOT_READY_MESSAGE = 'Google sign-in is still loading. Try again in a moment.';
+
+/** The two buttons that may need the grown-up PIN. */
+export const CONNECT_TITLE = '☁️ Connect Google Drive';
+export const ACTION_TITLE = '☁️ Google Drive';
+export const DISCONNECT_TITLE = 'Disconnect Google Drive';
+
+/** A token lasts about an hour; used only if Google forgets to say how long. */
+const DEFAULT_EXPIRES_SECONDS = 3600;
+
+/**
+ * True for a browser older than the baseline the app supports for Drive:
+ * Firefox below 116, or Chrome/Chromium below 113.
+ * @param {string} userAgent
+ * @returns {boolean}
+ */
+export function oldBrowser(userAgent) {
+  const text = typeof userAgent === 'string' ? userAgent : '';
+  const firefox = /Firefox\/(\d+)/.exec(text);
+  if (firefox) return Number(firefox[1]) < 116;
+  const chrome = /Chrome\/(\d+)/.exec(text);
+  if (chrome) return Number(chrome[1]) < 113;
+  return false;
+}
+
+/**
+ * Plain words for a popup problem (plan section 3). A closed popup is a
+ * cancel, so it gets no message at all.
+ * @param {string} type
+ * @returns {string}
+ */
+export function popupMessage(type) {
+  if (type === 'popup_failed_to_open') return 'Allow pop-ups for this site, then try again.';
+  if (type === 'popup_closed') return '';
+  return 'Google Drive could not connect. Please try again.';
+}
+
+/**
+ * The default way to load GIS: one `<script async>` in `<head>`, resolving on
+ * load and rejecting on error. The element is left in place on error, because
+ * a failed request may have been a floppy moment on the wifi; `loadGis()`
+ * still forgets its promise so the next try adds a fresh script.
+ * @param {string} url
+ * @returns {Promise<void>}
+ */
+export function defaultLoadScript(url) {
+  return new Promise((resolve, reject) => {
+    const script = document.createElement('script');
+    script.src = url;
+    script.async = true;
+    script.onload = () => resolve();
+    script.onerror = () => reject(new Error('Google sign-in could not load.'));
+    document.head.appendChild(script);
+  });
+}
+
+/**
+ * @typedef {object} AuthOptions
+ * @property {string} [clientId]            Public OAuth client ID; empty hides Drive.
+ * @property {(title: string) => Promise<boolean>} [askPin] Grown-up PIN check.
+ * @property {boolean} [childMaySync]       Child may press Drive buttons while the token lasts.
+ * @property {boolean} [allowOldBrowsers]   Allow Firefox 115 / Chromium 112.
+ * @property {string} [userAgent]           For the browser check.
+ * @property {() => number} [now]           Clock, injected for tests.
+ * @property {(url: string) => Promise<void>} [loadScript] Script loader, injected for tests.
+ * @property {() => any} [getGoogle]        Where `google.accounts.oauth2` is looked up.
+ */
+
+/**
+ * @typedef {object} AuthResult
+ * @property {boolean} ok
+ * @property {string} message  Plain words for the child, '' when there is nothing to say.
+ */
+
+/**
+ * Build the sign-in object. The token it holds lives only inside this
+ * closure; the token client is created once, on the first connect.
+ * @param {AuthOptions} [options]
+ */
+export function createAuth(options = {}) {
+  const {
+    clientId = driveClientId(),
+    askPin = async () => false,
+    childMaySync = CHILD_MAY_SYNC_AFTER_CONNECT,
+    allowOldBrowsers = DRIVE_ON_OLD_BROWSERS,
+    userAgent = navigator.userAgent,
+    now = Date.now,
+    loadScript = defaultLoadScript,
+    getGoogle = () => globalThis.google,
+  } = options;
+
+  /** @type {string | null} */
+  let accessToken = null;
+  /** @type {number} Epoch milliseconds at which Google says the token ends. */
+  let expiresAt = 0;
+  /** @type {Promise<void> | null} One script load shared by every caller. */
+  let loadPromise = null;
+  /** @type {{ requestAccessToken: (options?: any) => void } | null} */
+  let tokenClient = null;
+  /** @type {((result: AuthResult) => void) | null} */
+  let pending = null;
+
+  /** @returns {any} the oauth2 namespace, or undefined before the script loads */
+  function oauth2() {
+    const google = getGoogle();
+    return google && google.accounts ? google.accounts.oauth2 : undefined;
+  }
+
+  /** @returns {boolean} the GIS script has arrived */
+  function ready() {
+    return Boolean(oauth2());
+  }
+
+  /** Forget the token, without telling Google. */
+  function dropToken() {
+    accessToken = null;
+    expiresAt = 0;
+  }
+
+  /**
+   * The live token, or null when there is none or it is about to end.
+   * @returns {string | null}
+   */
+  function token() {
+    if (!accessToken) return null;
+    if (now() >= expiresAt - TOKEN_MARGIN_MS) {
+      dropToken();
+      return null;
+    }
+    return accessToken;
+  }
+
+  /** @param {AuthResult} result */
+  function settle(result) {
+    const done = pending;
+    pending = null;
+    if (done) done(result);
+  }
+
+  /**
+   * GIS calls this when the grown-up finishes in the popup.
+   * @param {any} response
+   */
+  function onToken(response) {
+    if (!response) {
+      settle({ ok: false, message: popupMessage('unknown') });
+      return;
+    }
+    if (response.error) {
+      settle({ ok: false, message: popupMessage(response.error) });
+      return;
+    }
+    const granted = typeof response.scope === 'string' ? response.scope.split(/\s+/) : [];
+    if (!response.access_token || granted.indexOf(DRIVE_SCOPE) < 0) {
+      // A token without drive.file could not do the app's one job, so drop it.
+      settle({ ok: false, message: popupMessage('scope') });
+      return;
+    }
+    const seconds = Number(response.expires_in);
+    const lived = Number.isFinite(seconds) && seconds > 0 ? seconds : DEFAULT_EXPIRES_SECONDS;
+    accessToken = String(response.access_token);
+    expiresAt = now() + lived * 1000;
+    settle({ ok: true, message: '' });
+  }
+
+  /** @param {any} error */
+  function onError(error) {
+    const type = error && error.type ? String(error.type) : 'unknown';
+    settle({ ok: false, message: popupMessage(type) });
+  }
+
+  /**
+   * Load Google's script once. Concurrent callers share one promise, and a
+   * failure clears it so the grown-up can simply try again.
+   * @returns {Promise<void>}
+   */
+  function loadGis() {
+    if (loadPromise) return loadPromise;
+    const started = Promise.resolve().then(() => loadScript(GIS_URL));
+    loadPromise = started.catch((error) => {
+      loadPromise = null;
+      throw error;
+    });
+    return loadPromise;
+  }
+
+  /**
+   * Ask for a token for the Drive scope. The grown-up PIN comes first, and
+   * the popup is opened straight after the PIN's OK click, with no other
+   * await in between, because Firefox blocks a popup that is not tied to a
+   * user gesture.
+   * @returns {Promise<AuthResult>}
+   */
+  async function connect() {
+    if (!ready()) return { ok: false, message: NOT_READY_MESSAGE };
+    const allowed = await askPin(CONNECT_TITLE);
+    if (!allowed) return { ok: false, message: '' };
+    const api = oauth2();
+    if (!api) return { ok: false, message: NOT_READY_MESSAGE };
+    if (!tokenClient) {
+      tokenClient = api.initTokenClient({
+        client_id: clientId,
+        scope: DRIVE_SCOPE,
+        callback: onToken,
+        error_callback: onError,
+      });
+    }
+    return new Promise((resolve) => {
+      pending = resolve;
+      tokenClient.requestAccessToken({ prompt: '' });
+    });
+  }
+
+  /** @returns {boolean} a live token is held */
+  function connected() {
+    return token() !== null;
+  }
+
+  /**
+   * Called before a Drive action: no token means no action, otherwise the
+   * PIN is asked again only when the parent turned that rule off.
+   * @returns {Promise<boolean>}
+   */
+  async function beforeAction() {
+    if (!token()) return false;
+    if (childMaySync) return true;
+    return Boolean(await askPin(ACTION_TITLE));
+  }
+
+  /** Drop the token after a 401, without revoking the grant. */
+  function forget() {
+    dropToken();
+  }
+
+  /**
+   * Ask the grown-up, then revoke the token at Google and forget it. Comics
+   * in the browser and in Drive are left alone; piece C's `sync.forget()`,
+   * which piece D calls, clears the stored folder id and records.
+   * @returns {Promise<boolean>} true when the grown-up disconnected
+   */
+  async function disconnect() {
+    const allowed = await askPin(DISCONNECT_TITLE);
+    if (!allowed) return false;
+    const current = token();
+    const api = oauth2();
+    if (current && api && typeof api.revoke === 'function') api.revoke(current, () => {});
+    dropToken();
+    return true;
+  }
+
+  return {
+    /**
+     * Drive is usable: there is a client ID and the browser is allowed.
+     * @returns {boolean}
+     */
+    available() {
+      return Boolean(clientId) && (allowOldBrowsers || !oldBrowser(userAgent));
+    },
+    loadGis,
+    ready,
+    connect,
+    token,
+    connected,
+    beforeAction,
+    forget,
+    disconnect,
+  };
+}
