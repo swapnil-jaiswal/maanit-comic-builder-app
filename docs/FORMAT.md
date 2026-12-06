@@ -85,7 +85,9 @@ Rules:
 - `kind` is `part`, `sticker`, `background` or `font`. `slot` is required for `part` (one of `head`, `eyes`, `mouth`, `body`, `legs` or `accessory`) and must be absent or `null` otherwise.
 - `file` is a plain file name inside the pack folder (no `/`, `\` or `..`), ending in `.svg`, `.png`, `.jpg`, `.woff2` or `.woff`. Fonts use `.woff2` or `.woff`; other kinds use images.
 - `width` and `height` are positive and at most 1600 (not needed for fonts).
-- `tags` is an array of short lowercase words. `recolourable` is true or false (default false).
+- `name` is optional display text and must not be blank when present.
+- `tags` is an array (it may be empty) of lowercase words of up to 24 characters. `recolourable` is true or false (default false).
+- File extensions are compared without regard to case. Only `.jpg` is accepted for JPEG, not `.jpeg`.
 - SVG files are sanitised when loaded (no scripts, event handlers or external references).
 
 Code: `src/assets/packIndex.js` (`validatePackIndex`).
