@@ -126,3 +126,11 @@ describe('cleanSpots', () => {
     expect(cleanSpots({ sounds: [] })).toEqual([]);
   });
 });
+
+describe('one sound list', () => {
+  it('uses the format module\'s SOUND_IDS, not a second copy', async () => {
+    const look = await import('../../src/format/look.js');
+    expect(SOUND_IDS).toBe(look.SOUND_IDS);
+    expect(SOUND_IDS).toEqual(['boom', 'zap', 'crash', 'pow', 'whoosh', 'splat', 'ding', 'boing', 'zoom', 'pop']);
+  });
+});

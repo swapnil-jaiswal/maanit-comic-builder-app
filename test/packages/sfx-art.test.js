@@ -168,3 +168,10 @@ describe('the module itself', () => {
     expect(source).not.toMatch(/\bwww\./i);
   });
 });
+
+describe('one sound list', () => {
+  it('uses the format module\'s SOUND_IDS, not a second copy', async () => {
+    const look = await import('../../src/format/look.js');
+    expect(SOUND_IDS).toBe(look.SOUND_IDS);
+  });
+});

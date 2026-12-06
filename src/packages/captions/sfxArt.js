@@ -12,24 +12,15 @@
  * @typedef {{ text: string, art: string, fill: string, fill2: string, stroke: string, sound: string }} SoundWord
  */
 
+import { SOUND_IDS } from '../../format/look.js';
+
 /**
- * The sound effects the comic can play. This mirrors the format's enum
- * (docs/FORMAT.md, sfx.sound) so this piece stands alone; when the format
- * module gains `SOUND_IDS`, this list should be imported from there instead.
+ * The sound effects the comic can play, from the one list the format owns
+ * (src/format/look.js, sfx.sound). Re-exported here so callers of this module
+ * keep one import and there is only ever one list.
  * @type {readonly string[]}
  */
-export const SOUND_IDS = Object.freeze([
-  'boom',
-  'zap',
-  'crash',
-  'pow',
-  'whoosh',
-  'splat',
-  'ding',
-  'boing',
-  'zoom',
-  'pop',
-]);
+export { SOUND_IDS };
 
 /**
  * Every art shape a sound word may use. 'plain' draws nothing.

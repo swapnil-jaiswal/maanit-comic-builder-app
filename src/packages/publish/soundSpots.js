@@ -13,13 +13,14 @@
  * Pure: no DOM, no Fabric.js, no editor, no audio.
  */
 import { PAGE_SIZES, isKnownPageSize, shapeOf } from '../../format/shapes.js';
+import { SOUND_IDS } from '../../format/look.js';
 
 /**
- * The sounds a sound word can make. This is the list in the plan (piece 1
- * moves it into format/look.js in the same wave); the copy here keeps this
- * file standalone, which is how it is briefed.
+ * The sounds a sound word can make, from the one list the format owns
+ * (src/format/look.js, sfx.sound). Re-exported here so this module keeps its
+ * own import and there is only ever one list.
  */
-export const SOUND_IDS = Object.freeze(['boom', 'zap', 'crash', 'pow', 'whoosh', 'splat', 'ding', 'boing', 'zoom', 'pop']);
+export { SOUND_IDS };
 
 /** A published page carries no more than this many sound spots. */
 export const MAX_SPOTS_PER_PAGE = 30;
