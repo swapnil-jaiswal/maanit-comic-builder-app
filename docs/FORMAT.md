@@ -43,6 +43,8 @@ Every object has `id`, `type`, `x`, `y`, `w`, `h`, `rotation` (degrees), `flipX`
 | `sticker` | `assetRef` (`"<pack>/<item>"`), `tint` (`null` or a colour) |
 | `drawing` | `strokes: [{ color, width, points: [x1, y1, x2, y2, ...] }]` |
 
+A drawing's points are not page units: each x and y is from 0 to 1000 across the object's own box, so a drawing stretches with its box when it is resized. A line is 2 points; shapes are stored as strokes too (a closed rectangle is 5 points, an ellipse a closed polyline).
+
 The text fields are `text`, `font` (`"<pack>/<item>"`, default `core/comic-body`), `fontSize` (`null` means "shrink to fit the box", otherwise 8 to 400), `color`, `align` (left, center or right), `fill` and `stroke`. Colours are `#rrggbb` strings.
 
 Limits: 60 pages, 200 objects, 12 panels and 40 dialogue lines a page, 50 characters, 500 strokes and 20,000 points a drawing, 2000 characters a text field and 300 pictures a comic. A `.comic` file may be at most 60 MB, and it may unpack to at most 160 MB (8 MB for `comic.json` and 12 MB a picture); other files in the zip are ignored.
@@ -80,6 +82,7 @@ Code: `src/core/registry.js`.
 - Choosing the active tool again does nothing. Escape deactivates the tool and clears the selection.
 - A tool with `oneShot: true` (such as "add a bubble") runs `activate(editor)` on every click or shortcut and never stays pressed. Popovers that follow the selection belong in the package's `setup(editor)`.
 - Page layers (`pageLayers.register({ id, order, build(page, ctx) })` in `src/core/renderers.js`) draw page-level parts under the objects: panel frames, the title bar, narration and dialogue.
+- A tool that stays on (not `oneShot`) is left with `editor.leaveTool()`, the same as pressing Escape; its `deactivate(editor)` then runs.
 - Renderers draw an object at w x h with its top-left at (0, 0). The core resets the returned object's `scaleX` and `scaleY` to 1, so size it by `width` and `height`, or scale children inside a `ctx.fixedGroup`. A `fabric.FabricImage`'s width and height crop its pixels instead of scaling them, so put a scaled image in a fixed group; the canvas core sets position, rotation and flips, and saves moves and resizes. Build groups with `ctx.fixedGroup(children, w, h)` (`src/canvas/fixedGroup.js`): a Fabric 7 group that is exactly w x h with children placed by top-left coordinates, so parts that stick out (a bubble's tail) do not change the object's size or position. In an optional `update`, swap the parts with `ctx.replaceGroupParts(group, parts, w, h)`, never with a bare `group.add()`, which would bake the group's move and turn into the new parts.
 - `src/core/textFit.js` has `fitText` and `canvasMeasure` for shrinking text to a box. The "✏️ Edit words" button is part of the core and works for any selected object with a `text` field.
 - Groups are `add`, `draw`, `arrange` and `page`. Shortcuts are single keys. Z, Y, C, V, Delete, Backspace and Escape are reserved for the app.

@@ -63,3 +63,16 @@ test('a new character can be built, used and changed', async ({ page }) => {
   await expect(page.locator('#undo')).toHaveAttribute('title', 'Undo add Zed');
   expect(errors).toEqual([]);
 });
+
+test('a star sticker can change colour and go back', async ({ page }) => {
+  await page.goto('./');
+  await page.locator('#tools button[data-tool="sticker"]').click();
+  await page.getByRole('button', { name: 'star' }).click();
+  const bar = page.getByLabel('Sticker colour');
+  await expect(bar).toBeVisible();
+  await bar.getByRole('button', { name: 'Colour #2f6fdf' }).click();
+  await expect(page.locator('#undo')).toHaveAttribute('title', 'Undo colour');
+  await expect(bar.getByRole('button', { name: 'Colour #2f6fdf' })).toHaveAttribute('aria-pressed', 'true');
+  await bar.getByRole('button', { name: '↩️ Original' }).click();
+  await expect(bar.getByRole('button', { name: '↩️ Original' })).toHaveAttribute('aria-pressed', 'true');
+});
