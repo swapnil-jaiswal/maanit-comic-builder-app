@@ -425,20 +425,23 @@ export async function openBuilder(start, { title, saveLabel }) {
   }
 
   // The dialog opens at once; the option rows fill in as the packs arrive.
+  // Listen for close before the packs load: a quick click on the save button
+  // must still be heard.
   dialog.returnValue = 'cancel';
+  const closed = new Promise((resolve) => {
+    dialog.addEventListener('close', () => resolve(dialog.returnValue), { once: true });
+  });
   dialog.showModal();
   name.focus();
   styles = await availableStyles();
-  if (!styles.includes(draft.style)) {
+  if (dialog.open && !styles.includes(draft.style)) {
     const next = chooseStyle(styleMemory, draft, styles[0] || 'blocky');
     styleMemory = next.memory;
     draft = next.draft;
   }
-  await refresh();
+  if (dialog.open) await refresh();
 
-  const answer = await new Promise((resolve) => {
-    dialog.addEventListener('close', () => resolve(dialog.returnValue), { once: true });
-  });
+  const answer = await closed;
   const typed = name.value;
   dialog.remove();
   if (answer !== 'save') return null;
