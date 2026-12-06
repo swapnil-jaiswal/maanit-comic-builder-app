@@ -133,12 +133,13 @@ export function setupDrive({ editor, store, saver, say, dialog, switchTo, pin: p
   /**
    * The one short line that says where the comics are in Drive, with a link to
    * the folder. It is built only from the folder id and name this browser
-   * already stored, so showing it asks Google nothing; with no stored folder
-   * there is nothing to show.
+   * already stored, so showing it asks Google nothing and needs no token: the
+   * link still works after the token lapses, and a real Disconnect has already
+   * cleared the folder id, which is what takes the line away.
    */
   function renderWhere() {
     if (!whereEl) return;
-    const line = auth.connected() ? whereLine(whereKind, readDriveState()) : null;
+    const line = whereLine(whereKind, readDriveState());
     if (!line) {
       whereEl.hidden = true;
       whereEl.textContent = '';
@@ -488,7 +489,15 @@ export function setupDrive({ editor, store, saver, say, dialog, switchTo, pin: p
   // A comic opened or switched to while a token is live gets the same cheap
   // "is Drive newer?" look as opening My comics. checkNewer() ignores a result
   // for a comic that has since been switched away from.
+  //
+  // The where-is-it line describes the last save of the comic that was open, so
+  // a newly opened comic clears it: it must never suggest an unsaved comic is on
+  // Drive. With no kind the line shows nothing at all (location.js).
   editor.on('comic', () => {
+    if (whereKind) {
+      whereKind = '';
+      render();
+    }
     if (auth.connected()) checkNewer();
   });
 

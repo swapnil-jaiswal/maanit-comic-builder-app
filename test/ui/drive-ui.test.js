@@ -17,6 +17,7 @@ function markup() {
       <button data-drive-open></button>
       <button data-drive-newer hidden></button>
       <div data-drive-list hidden></div>
+      <p data-drive-where hidden></p>
       <p data-drive-hint hidden></p>
       <button data-drive-disconnect></button>
       <button data-drive-pin></button>
@@ -147,5 +148,64 @@ describe('a newer Drive copy when a comic is opened', () => {
     });
     editor.emit('comic', comic);
     expect(sync.checkOnOpen).not.toHaveBeenCalled();
+  });
+});
+
+describe('the where-are-my-comics line', () => {
+  const state = { folderId: 'f1', folderName: 'Comic Studio', deviceId: 'dev-a', records: {} };
+
+  /** A block wired to a Drive that answers an empty list, after one save. */
+  function wired(comic, auth = stubAuth()) {
+    localStorage.setItem('comic-studio:drive', JSON.stringify(state));
+    const editor = stubEditor(comic);
+    const sync = gatedSync();
+    sync.listRemote = vi.fn(async () => []);
+    const setup = setupDrive({
+      editor,
+      store: {},
+      saver: { flush: async () => {} },
+      say: () => {},
+      dialog: null,
+      switchTo: async () => {},
+      pin: { askPin: async () => true, changePin: async () => true, hasPin: () => true },
+      auth,
+      drive: {},
+      sync,
+    });
+    return { editor, auth, setup };
+  }
+
+  const whereEl = () => document.querySelector('[data-drive-where]');
+
+  it('keeps the line when the token lapses: the link needs no token', async () => {
+    const comic = { id: 'c1', updatedAt: '2026-12-06T10:00:00.000Z', title: 'Space Cats' };
+    const { auth, setup } = wired(comic);
+    expect(whereEl().hidden).toBe(true);
+
+    document.querySelector('[data-drive-open]').click();
+    await flush();
+    await flush();
+    expect(whereEl().hidden).toBe(false);
+    expect(whereEl().textContent).toContain('Comics are in: My Drive > Comic Studio');
+
+    // An hour later the token is gone, but the stored folder is not.
+    auth.connected = () => false;
+    setup.refresh();
+    expect(whereEl().hidden).toBe(false);
+    expect(whereEl().textContent).toContain('Comics are in: My Drive > Comic Studio');
+  });
+
+  it('goes away when the open comic changes, so it never speaks for a new one', async () => {
+    const comic = { id: 'c1', updatedAt: '2026-12-06T10:00:00.000Z', title: 'Space Cats' };
+    const { editor } = wired(comic);
+    document.querySelector('[data-drive-open]').click();
+    await flush();
+    await flush();
+    expect(whereEl().hidden).toBe(false);
+
+    editor.comic = { id: 'c2', updatedAt: '2026-12-06T10:05:00.000Z', title: 'Space Dogs' };
+    editor.emit('comic', editor.comic);
+    expect(whereEl().hidden).toBe(true);
+    expect(whereEl().textContent).toBe('');
   });
 });

@@ -28,6 +28,7 @@ function stubDrive() {
   const sessions = new Map();
   let next = 1;
   let clock = Date.now();
+  let requests = 0;
   const stamp = () => new Date((clock = Math.max(clock + 1000, Date.now()))).toISOString();
   const pick = (f) => ({ id: f.id, name: f.name, mimeType: f.mimeType, size: String(f.bytes.length), version: String(f.version), modifiedTime: f.modifiedTime, appProperties: { ...f.appProperties } });
   const json = (route, status, body, headers = {}) => route.fulfill({ status, headers: { ...CORS, 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) });
@@ -46,6 +47,7 @@ function stubDrive() {
     const req = route.request();
     const method = req.method();
     if (method === 'OPTIONS') return route.fulfill({ status: 204, headers: CORS, body: '' });
+    requests += 1;
     const headers = req.headers();
     if (headers.authorization !== `Bearer ${TOKEN}`) return json(route, 401, { error: { code: 401 } });
     const u = new URL(req.url());
@@ -112,7 +114,7 @@ function stubDrive() {
   }
   const comics = () => [...files.values()].filter((f) => f.appProperties.app === 'comic-studio');
   const folder = () => [...files.values()].find((f) => f.appProperties.app === 'comic-studio-folder');
-  return { files, handle, comics, folder };
+  return { files, handle, comics, folder, requests: () => requests };
 }
 
 /** A laptop: a page with Google stubbed and a test client id. */
@@ -230,11 +232,14 @@ test('the Drive block says where the comic is saved, with a link to the folder',
 
   await saveToDrive(page);
   await expect(driveBlock(page)).toContainText('Saved to Drive ✓');
+  const asked = drive.requests();
   const folder = drive.folder();
   expect(folder.name).toBe('Comic Studio');
   const href = `https://drive.google.com/drive/folders/${folder.id}`;
 
   await expect(where).toBeVisible();
+  // The line comes from what this laptop stored; showing it asks Google nothing.
+  expect(drive.requests()).toBe(asked);
   await expect(where).toContainText('Saved to: My Drive > Comic Studio');
   const link = where.getByRole('link', { name: 'Open in Drive' });
   await expect(link).toHaveAttribute('href', href);
@@ -348,6 +353,8 @@ test('disconnect asks for the PIN, revokes and goes back to Connect', async ({ p
   // A save gives this laptop a device id, which a disconnect must keep.
   await saveToDrive(page);
   await expect(driveBlock(page)).toContainText('Saved to Drive ✓');
+  const where = driveBlock(page).locator('[data-drive-where]');
+  await expect(where).toBeVisible();
   const deviceId = await page.evaluate(() => JSON.parse(localStorage.getItem('comic-studio:drive')).deviceId);
   await driveBlock(page).getByRole('button', { name: /Disconnect Drive/ }).click();
   const pin = page.locator('dialog.grown-up-pin');
@@ -362,4 +369,6 @@ test('disconnect asks for the PIN, revokes and goes back to Connect', async ({ p
   expect(state.folderId).toBe('');
   expect(state.records).toEqual({});
   expect(state.deviceId).toBe(deviceId);
+  // The line pointed at a folder this laptop no longer tracks, so it is gone.
+  await expect(where).toBeHidden();
 });

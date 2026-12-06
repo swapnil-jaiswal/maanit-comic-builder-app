@@ -15,9 +15,6 @@ export const OPEN_IN_DRIVE = 'Open in Drive';
 /** A folder name longer than this is cut: the line has to stay one line. */
 const MAX_NAME_CHARS = 60;
 
-/** The tallest the whole path can get, so a wild name cannot push the page about. */
-const MAX_PATH_CHARS = 80;
-
 /**
  * The Drive address of the app's folder, or '' when its id is not known.
  * @param {unknown} folderId
@@ -33,26 +30,36 @@ export function folderUrl(folderId) {
  * `My Drive > <name>`, with the name as the app's folder record has it. A
  * missing name falls back to the name the app gives the folder it makes in the
  * Drive root. Line breaks and runs of spaces in a name are folded to one space.
+ *
+ * The name is cut to MAX_NAME_CHARS characters counted with Array.from, so a
+ * face made of two UTF-16 units is one character and is never split in half,
+ * and a cut name ends in "…" so a grown-up can see it is shorter than Drive's.
  * @param {unknown} [name]
  * @returns {string}
  */
 export function folderPath(name) {
   const clean = String(typeof name === 'string' ? name : '')
     .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, MAX_NAME_CHARS);
-  return `My Drive > ${clean || FOLDER_NAME}`.slice(0, MAX_PATH_CHARS);
+    .trim();
+  const chars = Array.from(clean);
+  const shown = chars.length > MAX_NAME_CHARS
+    ? `${chars.slice(0, MAX_NAME_CHARS - 1).join('')}…`
+    : clean;
+  return `My Drive > ${shown || FOLDER_NAME}`;
 }
 
 /**
  * The line for the Drive block, or null when there is nothing to say. `kind` is
- * 'saved' after a save and 'list' while the comics on Drive are listed.
+ * 'saved' after a save and 'list' while the comics on Drive are listed; any
+ * other kind (nothing yet, or a line that has been reset) has no line, so a
+ * stale one can never linger beside a comic it does not describe.
  * @param {'saved' | 'list'} kind
  * @param {{ folderId?: string, folderName?: string } | null | undefined} state
  *   the stored Drive state (syncState.js): only the folder fields are read
  * @returns {{ text: string, href: string } | null}
  */
 export function whereLine(kind, state) {
+  if (kind !== 'saved' && kind !== 'list') return null;
   if (!state || typeof state !== 'object') return null;
   const href = folderUrl(state.folderId);
   if (!href) return null;

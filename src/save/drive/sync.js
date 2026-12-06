@@ -271,14 +271,18 @@ export function createSync({
     let folderName = state.folderName || '';
     if (state.folderId) {
       const folder = await drive.getMeta(state.folderId);
-      if (!folder || folder.trashed) state = { ...state, folderId: '' };
+      // A binned or vanished folder loses its name too: the line must never
+      // name a folder that is in the bin.
+      if (!folder || folder.trashed) state = { ...state, folderId: '', folderName: '' };
       else folderName = String(folder.name || folderName);
     }
     if (!state.folderId) {
-      state = { ...state, folderId: String(await drive.ensureFolder()) };
-      // ensureFolder makes the app's own folder in the Drive root, and only
-      // ever uses this name for it.
-      if (!folderName) folderName = FOLDER_NAME;
+      // ensureFolder makes the app's own folder in the Drive root, or hands back
+      // the one that is already there together with the name Drive holds for
+      // it, so a renamed folder is named as it is, with no second request.
+      const folder = await drive.ensureFolder();
+      state = { ...state, folderId: String(folder.id) };
+      folderName = String(folder.name || FOLDER_NAME);
     }
     // Re-read so records another tab wrote while we waited for Drive are kept.
     const latest = readDriveState(storage);

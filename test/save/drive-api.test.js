@@ -11,6 +11,7 @@ import {
   DRIVE_API,
   DRIVE_UPLOAD,
   FOLDER_MIME,
+  FOLDER_TAG,
 } from '../../src/save/drive/api.js';
 import { createFakeDrive } from '../../src/save/drive/fakeDrive.js';
 import { MAX_FILE_BYTES } from '../../src/save/comicFile.js';
@@ -138,18 +139,19 @@ const makers = {
 
 for (const [label, make] of Object.entries(makers)) {
   describe(`Drive contract: ${label}`, () => {
-    it('finds no folder at first, then makes exactly one', async () => {
+    it('finds no folder at first, then makes exactly one, and says what it is called', async () => {
       const { drive } = make();
       expect(await drive.findFolder()).toBe(null);
-      const id = await drive.ensureFolder();
-      expect(typeof id).toBe('string');
-      expect(await drive.ensureFolder()).toBe(id);
-      expect(await drive.findFolder()).toBe(id);
+      const folder = await drive.ensureFolder();
+      expect(typeof folder.id).toBe('string');
+      expect(folder.name).toBe('Comic Studio');
+      expect(await drive.ensureFolder()).toEqual(folder);
+      expect(await drive.findFolder()).toBe(folder.id);
     });
 
     it('uploads in chunks, then lists, finds by comic id and downloads the same bytes', async () => {
       const { drive } = make();
-      const folderId = await drive.ensureFolder();
+      const folderId = (await drive.ensureFolder()).id;
       const steps = [];
       const meta = await drive.upload({ folderId, name: 'space-cats.comic', blob: blobOf(KB256 * 2 + 1000), appProperties: props('c1'), onProgress: (done, total) => steps.push([done, total]) });
       expect(meta.id).toBeTruthy();
@@ -168,7 +170,7 @@ for (const [label, make] of Object.entries(makers)) {
 
     it('updates the same file and its version goes up', async () => {
       const { drive } = make();
-      const folderId = await drive.ensureFolder();
+      const folderId = (await drive.ensureFolder()).id;
       const first = await drive.upload({ folderId, name: 'a.comic', blob: blobOf(1000), appProperties: props('c1') });
       const second = await drive.upload({ fileId: first.id, folderId, name: 'b.comic', blob: blobOf(2000, 9), appProperties: props('c1', { updatedAt: '2026-12-06T11:00:00.000Z' }) });
       expect(second.id).toBe(first.id);
@@ -180,7 +182,7 @@ for (const [label, make] of Object.entries(makers)) {
 
     it('a failed chunk throws a DriveError that can be resumed from its offset', async () => {
       const { drive, failNextChunk } = make();
-      const folderId = await drive.ensureFolder();
+      const folderId = (await drive.ensureFolder()).id;
       const blob = blobOf(KB256 * 3 + 5);
       let caught = null;
       let calls = 0;
@@ -217,7 +219,7 @@ describe('api.js requests', () => {
   it('sends the token, the resumable headers and chunks of 256 KB multiples', async () => {
     const server = driveServer();
     const drive = createDriveApi({ getToken: () => 'tok', fetchImpl: server.fetchImpl, chunkBytes: KB256 * 2, wait: noWait });
-    const folderId = await drive.ensureFolder();
+    const folderId = (await drive.ensureFolder()).id;
     const create = server.state.requests.find((r) => r.method === 'POST' && r.url.startsWith(`${DRIVE_API}/files`));
     expect(JSON.parse(String(create.body))).toMatchObject({ name: 'Comic Studio', mimeType: FOLDER_MIME, appProperties: { app: 'comic-studio-folder' } });
     server.state.requests.length = 0;
@@ -244,7 +246,7 @@ describe('api.js requests', () => {
   it('updates with PATCH on the file id and never sends parents again', async () => {
     const server = driveServer();
     const drive = createDriveApi({ getToken: () => 'tok', fetchImpl: server.fetchImpl, chunkBytes: KB256, wait: noWait });
-    const folderId = await drive.ensureFolder();
+    const folderId = (await drive.ensureFolder()).id;
     const first = await drive.upload({ folderId, name: 'a.comic', blob: blobOf(10), appProperties: props('c1') });
     server.state.requests.length = 0;
     await drive.upload({ fileId: first.id, folderId, name: 'a.comic', blob: blobOf(20), appProperties: props('c1') });
@@ -258,7 +260,7 @@ describe('api.js requests', () => {
     const server = driveServer();
     const waits = [];
     const drive = createDriveApi({ getToken: () => 'tok', fetchImpl: server.fetchImpl, chunkBytes: KB256, wait: (ms) => { waits.push(ms); return Promise.resolve(); } });
-    const folderId = await drive.ensureFolder();
+    const folderId = (await drive.ensureFolder()).id;
     server.state.failNextChunk = 2;
     const meta = await drive.upload({ folderId, name: 'a.comic', blob: blobOf(KB256 + 3), appProperties: props('c1') });
     expect(meta.version).toBe(1);
@@ -269,7 +271,7 @@ describe('api.js requests', () => {
   it('resumes by asking with "bytes */size" and continues from the Range Drive reports', async () => {
     const server = driveServer();
     const drive = createDriveApi({ getToken: () => 'tok', fetchImpl: server.fetchImpl, chunkBytes: KB256, wait: noWait });
-    const folderId = await drive.ensureFolder();
+    const folderId = (await drive.ensureFolder()).id;
     const size = KB256 * 3;
     let failed = null;
     // Let the first chunk through, then fail the second one three times.
@@ -333,7 +335,7 @@ describe('api.js requests', () => {
   it('stops a download that grows past maxBytes and reports progress', async () => {
     const server = driveServer();
     const drive = createDriveApi({ getToken: () => 'tok', fetchImpl: server.fetchImpl, chunkBytes: KB256, wait: noWait });
-    const folderId = await drive.ensureFolder();
+    const folderId = (await drive.ensureFolder()).id;
     const meta = await drive.upload({ folderId, name: 'a.comic', blob: blobOf(5000), appProperties: props('c1') });
     const progress = [];
     const blob = await drive.download(meta.id, { onProgress: (done, total) => progress.push([done, total]) });
@@ -345,7 +347,7 @@ describe('api.js requests', () => {
   it('lists newest first with numeric versions and sizes', async () => {
     const server = driveServer();
     const drive = createDriveApi({ getToken: () => 'tok', fetchImpl: server.fetchImpl, chunkBytes: KB256, wait: noWait });
-    const folderId = await drive.ensureFolder();
+    const folderId = (await drive.ensureFolder()).id;
     const a = await drive.upload({ folderId, name: 'a.comic', blob: blobOf(10), appProperties: props('c1') });
     const b = await drive.upload({ folderId, name: 'b.comic', blob: blobOf(10), appProperties: props('c2') });
     const list = await drive.list(folderId);
@@ -361,7 +363,7 @@ describe('a dead resumable session', () => {
   it('is replaced by exactly one fresh upload, and the saves after it are ordinary', async () => {
     const server = driveServer();
     const drive = createDriveApi({ getToken: () => 'tok', fetchImpl: server.fetchImpl, chunkBytes: KB256, wait: noWait });
-    const folderId = await drive.ensureFolder();
+    const folderId = (await drive.ensureFolder()).id;
     const blob = blobOf(KB256 * 3 + 5);
     server.state.failNextChunk = 4;
     let dead = null;
@@ -396,7 +398,7 @@ describe('a dead resumable session', () => {
       fetchImpl: (url, init) =>
         real(url, init).then((res) => (init && init.method === 'PUT' && res.status === 404 ? new Response(null, { status: 410 }) : res)),
     });
-    const folderId = await drive.ensureFolder();
+    const folderId = (await drive.ensureFolder()).id;
     const blob = blobOf(KB256 + 20);
     server.state.failNextChunk = 4;
     let dead = null;
@@ -471,7 +473,7 @@ describe('which upload failures are retried', () => {
         return real(url, init);
       },
     });
-    const folderId = await drive.ensureFolder();
+    const folderId = (await drive.ensureFolder()).id;
     const meta = await drive.upload({ folderId, name: 'a.comic', blob: blobOf(KB256 + 7), appProperties: props('c1') });
     expect(meta.version).toBe(1);
     expect(refusals).toBe(0);
@@ -501,7 +503,7 @@ describe('trashed files', () => {
   it('asks for trashed, answers null for a trashed file, and skips it in a list', async () => {
     const server = driveServer();
     const drive = createDriveApi({ getToken: () => 'tok', fetchImpl: server.fetchImpl, chunkBytes: KB256, wait: noWait });
-    const folderId = await drive.ensureFolder();
+    const folderId = (await drive.ensureFolder()).id;
     const a = await drive.upload({ folderId, name: 'a.comic', blob: blobOf(10), appProperties: props('c1') });
     const b = await drive.upload({ folderId, name: 'b.comic', blob: blobOf(10), appProperties: props('c2') });
     server.state.files.get(a.id).trashed = true;
@@ -584,7 +586,7 @@ describe('paging through files.list', () => {
       return page({ files });
     };
     const drive = createDriveApi({ getToken: () => 'tok', fetchImpl, wait: noWait });
-    expect(await drive.ensureFolder()).toBe('early');
+    expect((await drive.ensureFolder()).id).toBe('early');
     expect(posts).toBe(1);
   });
 
@@ -607,10 +609,31 @@ describe('paging through files.list', () => {
   });
 });
 
+describe('naming the folder', () => {
+  it('ensureFolder() uses the name Drive already has, without a second request', async () => {
+    const server = driveServer();
+    server.state.files.set('maya', {
+      id: 'maya',
+      name: 'Comics by Maya',
+      mimeType: FOLDER_MIME,
+      parents: [],
+      appProperties: { app: FOLDER_TAG },
+      version: 3,
+      modifiedTime: '2026-12-06T09:00:00.000Z',
+      bytes: new Uint8Array(0),
+    });
+    const drive = createDriveApi({ getToken: () => 'tok', fetchImpl: server.fetchImpl, wait: noWait });
+    server.state.requests.length = 0;
+    expect(await drive.ensureFolder()).toEqual({ id: 'maya', name: 'Comics by Maya' });
+    // The query that found the folder already selected its name.
+    expect(server.state.requests.length).toBe(1);
+  });
+});
+
 describe('fakeDrive controls', () => {
   it('can go offline, expire the token and let another device write', async () => {
     const drive = createFakeDrive({ chunkBytes: KB256 });
-    const folderId = await drive.ensureFolder();
+    const folderId = (await drive.ensureFolder()).id;
     const meta = await drive.upload({ folderId, name: 'a.comic', blob: blobOf(10), appProperties: props('c1') });
     drive.otherDeviceWrites('c1', { updatedAt: '2026-12-07T09:00:00.000Z' });
     const after = await drive.getMeta(meta.id);
@@ -628,7 +651,7 @@ describe('fakeDrive controls', () => {
 
   it('a trashed folder takes its comics with it, and a new folder can be made', async () => {
     const drive = createFakeDrive({ chunkBytes: KB256 });
-    const folderId = await drive.ensureFolder();
+    const folderId = (await drive.ensureFolder()).id;
     const meta = await drive.upload({ folderId, name: 'a.comic', blob: blobOf(10), appProperties: props('c1') });
     expect(drive.trash(folderId)).toBe(true);
     expect(await drive.findFolder()).toBe(null);
@@ -637,7 +660,7 @@ describe('fakeDrive controls', () => {
     expect((await drive.list(folderId)).length).toBe(0);
     await expect(drive.download(meta.id, {})).rejects.toMatchObject({ code: 'not-found' });
     await expect(drive.upload({ fileId: meta.id, folderId, name: 'a.comic', blob: blobOf(10), appProperties: props('c1') })).rejects.toMatchObject({ code: 'not-found' });
-    const fresh = await drive.ensureFolder();
+    const fresh = (await drive.ensureFolder()).id;
     expect(fresh).not.toBe(folderId);
   });
 });

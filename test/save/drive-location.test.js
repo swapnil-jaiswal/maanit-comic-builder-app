@@ -31,9 +31,18 @@ describe('folderPath()', () => {
     expect(folderPath()).toBe(`My Drive > ${FOLDER_NAME}`);
   });
 
-  it('keeps a name from Drive to one short plain line', () => {
+  it('folds line breaks and runs of spaces to one space', () => {
     expect(folderPath('  My\n Comics  ')).toBe('My Drive > My Comics');
-    expect(folderPath('x'.repeat(500)).length).toBeLessThanOrEqual(80);
+  });
+
+  it('cuts a long name to 60 characters and says, with an ellipsis, that it was cut', () => {
+    expect(folderPath('x'.repeat(60))).toBe(`My Drive > ${'x'.repeat(60)}`);
+    expect(folderPath('x'.repeat(61))).toBe(`My Drive > ${'x'.repeat(59)}…`);
+    expect(folderPath('x'.repeat(500))).toBe(`My Drive > ${'x'.repeat(59)}…`);
+  });
+
+  it('cuts by characters, so a face or an accent is never split in half', () => {
+    expect(folderPath('😀'.repeat(70))).toBe(`My Drive > ${'😀'.repeat(59)}…`);
   });
 });
 
@@ -59,6 +68,12 @@ describe('whereLine()', () => {
     expect(whereLine('list', {})).toBe(null);
     expect(whereLine('saved', null)).toBe(null);
     expect(whereLine('saved', undefined)).toBe(null);
+  });
+
+  it('says nothing for any other kind, so a stale line can never linger', () => {
+    expect(whereLine('', state)).toBe(null);
+    expect(whereLine('none', state)).toBe(null);
+    expect(whereLine(undefined, state)).toBe(null);
   });
 
   it('uses the folder\'s real name, not a name of its own', () => {

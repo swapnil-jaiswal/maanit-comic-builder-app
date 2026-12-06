@@ -8,6 +8,7 @@
  */
 import { describe, it, expect } from 'vitest';
 import { decide, createSync, driveFileName } from '../../src/save/drive/sync.js';
+import { whereLine } from '../../src/save/drive/location.js';
 import {
   DRIVE_STATE_KEY,
   UPLOAD_KEY,
@@ -66,10 +67,10 @@ function memoryDrive() {
     async findFolder() { const [f] = folders(); return f ? f.id : null; },
     async ensureFolder() {
       const [f] = folders();
-      if (f) return f.id;
+      if (f) return { id: f.id, name: f.name };
       const id = files.has('folder') ? `folder${next++}` : 'folder';
       files.set(id, { id, name: 'Comic Studio', folder: true, blob: new Blob([]), version: 1, appProperties: { app: 'comic-studio-folder' }, trashed: false });
-      return id;
+      return { id, name: 'Comic Studio' };
     },
     async list() {
       return [...files.values()].filter((f) => !f.folder && !f.trashed).map(meta).sort((a, b) => (a.modifiedTime < b.modifiedTime ? 1 : -1));
@@ -332,6 +333,44 @@ describe('saving to Drive', () => {
     expect(state.records.c1.fileId).not.toBe(oldFile);
     expect((await drive.list()).length).toBe(1);
     expect((await drive.list())[0].appProperties.updatedAt).toBe(T2);
+  });
+
+  it('a trashed folder is never named on the line: the new folder is named instead', async () => {
+    const { sync, drive, storage } = setup();
+    const comic = comicAt('Space Cats', T1, 'c1');
+    await sync.saveComic(comic);
+    const oldFolder = readDriveState(storage).folderId;
+    // A grown-up renamed the folder, then binned it with the comics inside.
+    drive.files.get(oldFolder).name = 'Maya comics';
+    drive.trash(oldFolder);
+    comic.updatedAt = T2;
+    expect((await sync.saveComic(comic)).status).toBe('saved');
+    const state = readDriveState(storage);
+    expect(state.folderId).not.toBe(oldFolder);
+    expect(state.folderName).not.toBe('Maya comics');
+    expect(whereLine('saved', state)).toEqual({
+      text: 'Saved to: My Drive > Comic Studio',
+      href: `https://drive.google.com/drive/folders/${state.folderId}`,
+    });
+  });
+
+  it('an existing folder is named as it is in Drive, not as the app calls it', async () => {
+    const { sync, drive, storage } = setup();
+    // A folder another laptop made, under a name the grown-up chose.
+    drive.files.set('maya', {
+      id: 'maya',
+      name: 'Comics by Maya',
+      folder: true,
+      blob: new Blob([]),
+      version: 1,
+      appProperties: { app: 'comic-studio-folder' },
+      trashed: false,
+    });
+    await sync.saveComic(comicAt('Space Cats', T1, 'c1'));
+    const state = readDriveState(storage);
+    expect(state.folderId).toBe('maya');
+    expect(state.folderName).toBe('Comics by Maya');
+    expect(whereLine('saved', state).text).toBe('Saved to: My Drive > Comics by Maya');
   });
 
   it('an edit made during a slow upload is not recorded; the next save sends it', async () => {

@@ -220,27 +220,43 @@ export function createDriveApi({
 
   const folderQuery = `mimeType='${FOLDER_MIME}' and appProperties has { key='app' and value='${FOLDER_TAG}' } and trashed=false`;
 
+  /**
+   * The Comic Studio folder as Drive has it. The query already selects `name`,
+   * so naming the folder to a caller costs nothing extra.
+   * @returns {Promise<{ id: string, name: string } | null>}
+   */
+  async function findFolderMeta() {
+    const [first] = await queryPages(folderQuery);
+    return first || null;
+  }
+
   /** @returns {Promise<string | null>} the Comic Studio folder id, if it exists */
   async function findFolder() {
-    const [first] = await queryPages(folderQuery);
+    const first = await findFolderMeta();
     return first ? first.id : null;
   }
 
-  /** @returns {Promise<string>} the folder id, making the folder if it is missing */
+  /**
+   * The folder id and its own name, making the folder if it is missing. The
+   * name is what Drive holds, so a folder a grown-up renamed is spoken of as it
+   * is called there.
+   * @returns {Promise<{ id: string, name: string }>}
+   */
   async function ensureFolder() {
-    const found = await findFolder();
-    if (found) return found;
+    const found = await findFolderMeta();
+    if (found) return { id: found.id, name: String(found.name || FOLDER_NAME) };
     const res = await call(`${DRIVE_API}/files?fields=${encodeURIComponent(META_FIELDS)}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json; charset=UTF-8' },
       body: JSON.stringify({ name: FOLDER_NAME, mimeType: FOLDER_MIME, appProperties: { app: FOLDER_TAG } }),
     });
     if (res.status !== 200 && res.status !== 201) throw failure(res);
-    const created = (await readMeta(res)).id;
+    const created = await readMeta(res);
     // Another tab may have made a folder at the same moment. List again and use
     // the oldest, so both laptops settle on the same one.
     const oldest = oldestFirst(await queryPages(folderQuery))[0];
-    return oldest ? oldest.id : created;
+    if (oldest) return { id: oldest.id, name: String(oldest.name || FOLDER_NAME) };
+    return { id: created.id, name: String(created.name || FOLDER_NAME) };
   }
 
   /**
