@@ -246,7 +246,9 @@ test('the Drive block says where the comic is saved, with a link to the folder',
   await expect(link).toHaveAttribute('target', '_blank');
   await expect(link).toHaveAttribute('rel', 'noopener noreferrer');
   const box = await link.boundingBox();
+  // A child's finger needs a target in both directions, not just a tall one.
   expect(box.height).toBeGreaterThanOrEqual(44);
+  expect(box.width).toBeGreaterThanOrEqual(44);
 
   // The same line, worded for the list, inside "Open from Drive".
   await driveBlock(page).getByRole('button', { name: /Open from Drive/ }).click();

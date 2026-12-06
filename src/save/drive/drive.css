@@ -81,7 +81,9 @@
 .drive-where a {
   display: inline-flex;
   align-items: center;
+  /* A child's finger needs a target both ways: tall enough and wide enough. */
   min-height: 44px;
+  min-width: 44px;
   padding: 0 4px;
   font-size: 18px;
   color: #1d4ed8;
