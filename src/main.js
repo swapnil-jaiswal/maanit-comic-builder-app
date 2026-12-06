@@ -122,20 +122,40 @@ async function main() {
   });
 
   let activeTool = null;
+  /**
+   * The last one-shot tool. It leaves no pressed tile behind, but it may leave
+   * something open over the page (Panel colour's colours, the Layout popover),
+   * so it is remembered here and put away when another tool starts (review 20).
+   * @type {{ deactivate?: (editor: object) => void } | null}
+   */
+  let oneShotTool = null;
   /** The first-run help over the stage; made a little further down. */
   /** @type {{ refresh: () => boolean } | null} */
   let hint = null;
+
+  /** Put away whatever the last one-shot tool left open. */
+  function closeOneShot() {
+    const tool = oneShotTool;
+    oneShotTool = null;
+    if (tool && tool.deactivate) tool.deactivate(editor);
+  }
+
   function setActive(tool) {
     // A one-shot tool (like "add a bubble") runs each time and never stays pressed.
     if (tool && tool.oneShot) {
       // Leave a mode such as drawing first, so the new bubble or picture can be picked up.
       if (activeTool) setActive(null);
+      // A popover belongs to one tool: the next one takes the last one away, or
+      // Panel colour's colours would hang over the page while the child draws.
+      if (oneShotTool !== tool) closeOneShot();
+      oneShotTool = tool;
       if (tool.activate) tool.activate(editor);
       if (hint) hint.refresh(); // a one-shot tool may have left a mode such as drawing
       return;
     }
     if (tool === activeTool) return;
     if (activeTool && activeTool.deactivate) activeTool.deactivate(editor);
+    closeOneShot();
     activeTool = tool;
     for (const b of document.querySelectorAll('#tools button')) {
       b.setAttribute('aria-pressed', String(!!tool && b.dataset.tool === tool.id));

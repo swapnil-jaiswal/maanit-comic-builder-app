@@ -330,3 +330,25 @@ test('a chosen expression button looks chosen, and a package keeps its own press
   expect(styleLook.background).toBe('rgb(255, 233, 168)');
   expect(styleLook.shadow).toContain('inset');
 });
+
+test('starting another tool puts the Panel colour popover away', async ({ page }) => {
+  await page.goto('./');
+  await expect(page.locator('#stage canvas.lower-canvas')).toBeVisible();
+  const popover = page.locator('.panels-colour-popover');
+
+  await page.locator('#tools button[data-tool="panel-colour"]').click();
+  await expect(popover).toBeVisible();
+  await page.locator('#tools button[data-tool="draw"]').click();
+  await expect(popover).toHaveCount(0);
+  await expect(page.getByRole('button', { name: /Done/ })).toBeVisible();
+  await page.getByRole('button', { name: /Done/ }).click();
+
+  // And a popover does not stay behind for the next one either.
+  await page.locator('#tools button[data-tool="panel-colour"]').click();
+  await expect(popover).toBeVisible();
+  await page.locator('#tools button[data-tool="layout"]').click();
+  await expect(popover).toHaveCount(0);
+  await expect(page.locator('.panels-popover')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.panels-popover')).toHaveCount(0);
+});
