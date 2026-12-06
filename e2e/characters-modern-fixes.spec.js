@@ -44,9 +44,19 @@ const figureBox = (page) => page.evaluate(() => {
 const selectFigure = async (page) => {
   const box = await page.locator('#stage canvas.upper-canvas').boundingBox();
   const figure = await figureBox(page);
-  // The kid is placed near the middle of the page; the middle of the canvas
-  // is inside its body (the ink's own middle can fall between two layers).
-  await page.mouse.click(box.x + box.width * 0.5, box.y + box.height * 0.5);
+  const shown = () => page.getByRole('button', { name: '✏️ Change look' }).isVisible();
+  // A new character stands in its panel (review fix 9), not at the middle of
+  // the page, so try the drawing's own middle first, then where a figure that
+  // stands on a panel floor sits, and the page's middle last.
+  const spots = [
+    { x: figure.fx, y: figure.fy },
+    { x: 0.5, y: 0.8 },
+    { x: 0.5, y: 0.5 },
+  ];
+  for (const spot of spots) {
+    await page.mouse.click(box.x + spot.x * box.width, box.y + spot.y * box.height);
+    if (await shown()) break;
+  }
   await expect(page.getByRole('button', { name: '✏️ Change look' })).toBeVisible();
   return figure;
 };
