@@ -16,6 +16,9 @@ concurrency:
 
 jobs:
   build:
+    # Off until the repository has a neutral name (plan B8). To turn it on, add
+    # the repository variable DEPLOY_PAGES = true and set Pages to "GitHub Actions".
+    if: vars.DEPLOY_PAGES == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
