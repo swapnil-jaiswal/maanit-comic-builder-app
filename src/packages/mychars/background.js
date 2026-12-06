@@ -14,36 +14,119 @@ export const DEFAULT_TOLERANCE = 40;
 export const TRIM_ALPHA = 16;
 /** The alpha a background pixel keeps when it touches the character. */
 export const SOFT_ALPHA = 128;
+/** How many steps each colour channel is cut into when the border is read. */
+export const QUANT_LEVELS = 16;
+/** A border colour group holding this share of the border is "dominant". */
+export const DOMINANT_SHARE = 0.1;
+/** The most border colours a fill may start from. */
+export const MAX_DOMINANT = 3;
+
+/** The messages the wand gives a child when it cannot do a good job. */
+export const NO_BACKGROUND_MESSAGE = 'The background could not come off that picture. Try a plain white background, or switch the wand off.';
+export const PHOTO_MESSAGE = 'That looks like a photo. Switching the wand off may look better.';
+
+/**
+ * Is this pixel already see-through? Its colour then means nothing (often
+ * 0,0,0), so it must never be compared with anything.
+ * @param {Uint8ClampedArray | Uint8Array} data RGBA bytes, 4 per pixel
+ * @param {number} i pixel index
+ */
+function isClear(data, i) {
+  return data[i * 4 + 3] <= TRIM_ALPHA;
+}
+
+/**
+ * The colours the border is mostly made of: every opaque border pixel is
+ * cut to QUANT_LEVELS steps per channel, groups holding at least
+ * DOMINANT_SHARE of the opaque border are kept, biggest first, at most
+ * MAX_DOMINANT of them.
+ * @param {Uint8ClampedArray | Uint8Array} data
+ * @param {number} w
+ * @param {number} h
+ * @returns {{ dominant: { r: number, g: number, b: number }[], groups: number }}
+ *   `groups` counts every group that passed the share test, before the cap
+ */
+export function borderColours(data, w, h) {
+  const counts = new Int32Array(QUANT_LEVELS ** 3);
+  let border = 0;
+  /** Count one border pixel, unless it has no colour to speak of. */
+  const add = (i) => {
+    if (isClear(data, i)) return;
+    const at = i * 4;
+    border++;
+    const key = ((data[at] >> 4) << 8) | ((data[at + 1] >> 4) << 4) | (data[at + 2] >> 4);
+    counts[key]++;
+  };
+  for (let x = 0; x < w; x++) {
+    add(x);
+    if (h > 1) add((h - 1) * w + x);
+  }
+  for (let y = 0; y < h; y++) {
+    add(y * w);
+    if (w > 1) add(y * w + w - 1);
+  }
+  if (border === 0) return { dominant: [], groups: 0 };
+  const need = border * DOMINANT_SHARE;
+  const qualifying = [];
+  for (let key = 0; key < counts.length; key++) {
+    if (counts[key] > 0 && counts[key] >= need) qualifying.push({ key, count: counts[key] });
+  }
+  qualifying.sort((a, b) => b.count - a.count);
+  const dominant = qualifying.slice(0, MAX_DOMINANT).map(({ key }) => ({
+    // The middle of the step, so every colour inside it is close to it.
+    r: ((key >> 8) & 15) * 16 + 8,
+    g: ((key >> 4) & 15) * 16 + 8,
+    b: (key & 15) * 16 + 8,
+  }));
+  return { dominant, groups: qualifying.length };
+}
 
 /**
  * Cut the plain background away from a picture.
  *
- * Every border pixel starts a flood fill through the pixels that are within
- * `tolerance` (Euclidean RGB distance) of the colour that pixel started
- * with. Filled pixels become transparent. A filled pixel that touches a kept
- * pixel gets alpha 128 instead of 0, which softens the jagged edge a plain
- * flood fill leaves behind.
+ * The border is read first: only a colour the border is mostly made of may
+ * start a fill, so a character that runs off the edge of the picture (and so
+ * owns a few border pixels) is not mistaken for background and eaten.
+ *
+ * A fill then spreads through the pixels within `tolerance` of the colour it
+ * started from. See-through pixels have no meaningful colour, so a fill
+ * passes through them without comparing anything, and an opaque pixel is
+ * never removed for matching the RGB of a see-through one: that is how a
+ * PNG with its background already cut out keeps its black outline.
+ *
+ * A filled pixel that touches a kept pixel gets alpha 128 instead of 0,
+ * which softens the jagged edge a plain flood fill leaves behind.
  *
  * @param {Uint8ClampedArray | Uint8Array} data RGBA bytes, 4 per pixel
  * @param {number} width
  * @param {number} height
  * @param {{ tolerance?: number }} [options]
- * @returns {{ width: number, height: number }} the size it worked on
+ * @returns {{ width: number, height: number, filled: number, total: number,
+ *   transparent: number, groups: number, dominant: number }} how many opaque
+ *   pixels the fill took (`filled`), out of `total`; `transparent` counts the
+ *   pixels that were already see-through; `groups`/`dominant` describe the
+ *   border colours it had to choose from
  */
 export function removeBackground(data, width, height, { tolerance = DEFAULT_TOLERANCE } = {}) {
   const w = Math.floor(Number(width));
   const h = Math.floor(Number(height));
-  if (!data || !(w > 0) || !(h > 0)) return { width: 0, height: 0 };
+  const empty = { width: 0, height: 0, filled: 0, total: 0, transparent: 0, groups: 0, dominant: 0 };
+  if (!data || !(w > 0) || !(h > 0)) return empty;
   const total = w * h;
   if (data.length < total * 4) throw new Error('The picture data is smaller than its size.');
   const limit = Math.max(0, Number(tolerance) || 0) ** 2;
+
+  let transparent = 0;
+  for (let i = 0; i < total; i++) if (isClear(data, i)) transparent++;
+
+  const { dominant, groups } = borderColours(data, w, h);
 
   /** 1 when the flood fill took this pixel. */
   const filled = new Uint8Array(total);
   /** Indexes waiting to be looked at; every index goes in at most once. */
   const queue = new Int32Array(total);
 
-  /** Fill through one colour, starting at one border pixel. */
+  /** Fill through one colour, starting at one opaque border pixel. */
   function flood(start) {
     if (filled[start]) return;
     const first = start * 4;
@@ -62,10 +145,16 @@ export function removeBackground(data, width, height, { tolerance = DEFAULT_TOLE
       if (i >= w) visit(i - w);
       if (i + w < total) visit(i + w);
     }
-    /** Mark a neighbour as filled when its colour is close enough. */
+    /** Mark a neighbour as filled: see-through space, or a close colour. */
     function visit(n) {
       if (filled[n]) return;
       const at = n * 4;
+      if (data[at + 3] <= TRIM_ALPHA) {
+        // Nothing to compare: the fill just passes through.
+        filled[n] = 1;
+        queue[tail++] = n;
+        return;
+      }
       const dr = data[at] - r0;
       const dg = data[at + 1] - g0;
       const db = data[at + 2] - b0;
@@ -75,23 +164,46 @@ export function removeBackground(data, width, height, { tolerance = DEFAULT_TOLE
     }
   }
 
+  /** Is this opaque border pixel close to a colour the border is mostly made of? */
+  function startsFill(i) {
+    if (isClear(data, i)) return false; // no colour: it joins as passing space only
+    const at = i * 4;
+    return dominant.some((colour) => {
+      const dr = data[at] - colour.r;
+      const dg = data[at + 1] - colour.g;
+      const db = data[at + 2] - colour.b;
+      return dr * dr + dg * dg + db * db <= limit;
+    });
+  }
+
   for (let x = 0; x < w; x++) {
-    flood(x);
-    if (h > 1) flood((h - 1) * w + x);
+    const top = x;
+    if (startsFill(top)) flood(top);
+    if (h > 1) {
+      const bottom = (h - 1) * w + x;
+      if (startsFill(bottom)) flood(bottom);
+    }
   }
   for (let y = 0; y < h; y++) {
-    flood(y * w);
-    if (w > 1) flood(y * w + w - 1);
+    const left = y * w;
+    if (startsFill(left)) flood(left);
+    if (w > 1) {
+      const right = y * w + w - 1;
+      if (startsFill(right)) flood(right);
+    }
   }
 
   // Now the alphas: 0 inside the background, 128 on its edge. A pixel that
-  // was already see-through stays at 0, so no grey halo appears.
+  // was already see-through is left exactly as it is, so no grey halo appears.
+  let removed = 0;
   for (let y = 0; y < h; y++) {
     for (let x = 0; x < w; x++) {
       const i = y * w + x;
       if (!filled[i]) continue;
       const at = i * 4;
-      data[at + 3] = edge(x, y) && data[at + 3] > 0 ? SOFT_ALPHA : 0;
+      if (data[at + 3] <= TRIM_ALPHA) continue;
+      data[at + 3] = edge(x, y) ? SOFT_ALPHA : 0;
+      removed++;
     }
   }
   /** Does this filled pixel touch a pixel the character keeps? */
@@ -108,7 +220,30 @@ export function removeBackground(data, width, height, { tolerance = DEFAULT_TOLE
     return false;
   }
 
-  return { width: w, height: h };
+  return { width: w, height: h, filled: removed, total, transparent, groups, dominant: dominant.length };
+}
+
+/**
+ * What to tell a child about a background removal, or null when it went well.
+ *
+ * Two cases are worth words: nothing came off (the wand found no plain
+ * background to take), or the whole picture went (every pixel was the same
+ * colour, so nothing is left). A busy border that lost most of the picture
+ * is usually a photo, where the wand does more harm than good.
+ * @param {{ filled: number, total: number, transparent: number, groups: number, dominant: number }} result
+ * @param {{ x: number, y: number, w: number, h: number } | null} box the
+ *   box trimTransparent() found, or null when nothing is left
+ * @returns {string | null}
+ */
+export function backgroundProblem(result, box) {
+  if (!result || !(result.total > 0)) return null;
+  if (!box) return NO_BACKGROUND_MESSAGE; // everything went away
+  // Nothing came off, and the picture was not already see-through either.
+  if (result.filled === 0 && result.transparent === 0) return NO_BACKGROUND_MESSAGE;
+  if (result.filled / result.total > 0.6 && (result.groups > MAX_DOMINANT || result.dominant === 0)) {
+    return PHOTO_MESSAGE;
+  }
+  return null;
 }
 
 /**

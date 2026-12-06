@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { removeBackground, trimTransparent, SOFT_ALPHA, TRIM_ALPHA } from '../../src/packages/mychars/background.js';
+import { removeBackground, trimTransparent, backgroundProblem, SOFT_ALPHA, TRIM_ALPHA, NO_BACKGROUND_MESSAGE, PHOTO_MESSAGE } from '../../src/packages/mychars/background.js';
 import {
   DEFAULT_POSE, MAX_NAME, MAX_POSE_NAME, cleanLabel, characterNameProblem, fitInBox, pictureCharacter,
   placeSize, poseFor, poseNameProblem, withPose, withoutPose,
@@ -125,8 +125,82 @@ describe('removeBackground', () => {
 
   it('ignores a size it cannot work with', () => {
     const data = filled(2, 2, [255, 255, 255]);
-    expect(removeBackground(data, 0, 2)).toEqual({ width: 0, height: 0 });
+    const none = removeBackground(data, 0, 2);
+    expect(none.width).toBe(0);
+    expect(none.total).toBe(0);
     expect(() => removeBackground(data, 4, 4)).toThrow();
+  });
+
+  it('says how much it took', () => {
+    const w = 6;
+    const h = 6;
+    const data = filled(w, h, [255, 255, 255]);
+    for (let y = 2; y <= 3; y++) for (let x = 2; x <= 3; x++) put(data, w, x, y, [200, 30, 30]);
+    const result = removeBackground(data, w, h);
+    expect(result.total).toBe(36);
+    expect(result.filled).toBe(32); // everything but the 2 x 2 character
+    expect(result.transparent).toBe(0);
+    expect(result.dominant).toBe(1);
+  });
+
+  it('keeps a black outline on a picture that is already see-through', () => {
+    const w = 7;
+    const h = 7;
+    // A transparent background whose RGB is meaningless black, and a black
+    // ring standing on it: the ring must survive, not be taken for background.
+    const data = filled(w, h, [0, 0, 0, 0]);
+    for (let y = 2; y <= 4; y++) for (let x = 2; x <= 4; x++) put(data, w, x, y, [0, 0, 0]);
+    const result = removeBackground(data, w, h);
+    expect(alpha(data, w, 3, 3)).toBe(255); // the middle stays
+    expect(alpha(data, w, 2, 2)).toBe(255); // and so does the outline
+    expect(alpha(data, w, 0, 0)).toBe(0);
+    expect(result.filled).toBe(0); // there was no opaque background to take
+    expect(result.transparent).toBe(40);
+  });
+
+  it('keeps a character that touches the bottom edge', () => {
+    const w = 6;
+    const h = 6;
+    const data = filled(w, h, [255, 255, 255]);
+    // A red figure running off the bottom of the picture: two of its pixels
+    // are border pixels, with their own colour.
+    for (let y = 2; y < h; y++) for (let x = 2; x <= 3; x++) put(data, w, x, y, [200, 30, 30]);
+    removeBackground(data, w, h);
+    expect(alpha(data, w, 2, 5)).toBe(255); // stands on the very bottom
+    expect(alpha(data, w, 2, 2)).toBe(255);
+    expect(alpha(data, w, 0, 0)).toBe(0); // the white came off
+  });
+
+  it('takes a whole picture of one colour away, and reports it', () => {
+    const w = 4;
+    const h = 4;
+    const data = filled(w, h, [120, 120, 120]);
+    const result = removeBackground(data, w, h);
+    expect(result.filled).toBe(16);
+    expect(trimTransparent(data, w, h)).toBe(null);
+    expect(backgroundProblem(result, null)).toBe(NO_BACKGROUND_MESSAGE);
+  });
+
+  it('takes a white character on white away, and reports it', () => {
+    const w = 5;
+    const h = 5;
+    const data = filled(w, h, [255, 255, 255]);
+    for (let y = 1; y <= 3; y++) for (let x = 1; x <= 3; x++) put(data, w, x, y, [252, 252, 252]);
+    const result = removeBackground(data, w, h);
+    expect(trimTransparent(data, w, h)).toBe(null);
+    expect(backgroundProblem(result, null)).toBe(NO_BACKGROUND_MESSAGE);
+  });
+
+  it('warns that a busy picture that lost most of itself may be a photo', () => {
+    const photo = { filled: 70, total: 100, transparent: 0, groups: 9, dominant: 3 };
+    expect(backgroundProblem(photo, { x: 0, y: 0, w: 3, h: 3 })).toBe(PHOTO_MESSAGE);
+    const noDominant = { filled: 70, total: 100, transparent: 0, groups: 2, dominant: 0 };
+    expect(backgroundProblem(noDominant, { x: 0, y: 0, w: 3, h: 3 })).toBe(PHOTO_MESSAGE);
+    const fine = { filled: 30, total: 100, transparent: 0, groups: 1, dominant: 1 };
+    expect(backgroundProblem(fine, { x: 0, y: 0, w: 3, h: 3 })).toBe(null);
+    // An already see-through picture needs no warning.
+    const clear = { filled: 0, total: 100, transparent: 40, groups: 0, dominant: 0 };
+    expect(backgroundProblem(clear, { x: 0, y: 0, w: 3, h: 3 })).toBe(null);
   });
 });
 

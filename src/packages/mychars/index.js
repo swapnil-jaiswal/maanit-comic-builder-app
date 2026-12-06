@@ -19,7 +19,7 @@ import { createObject, MAX_POSES } from '../../format/comic.js';
 import { buildObject, renderContext } from '../../canvas/page.js';
 import { checkPictureFile, pictureSize, sizeAllowed } from '../images/files.js';
 import { fitInside } from '../images/resize.js';
-import { removeBackground, trimTransparent } from './background.js';
+import { removeBackground, trimTransparent, backgroundProblem } from './background.js';
 import {
   DEFAULT_POSE, MAX_NAME, MAX_POSE_NAME, PICTURE_STYLE, characterNameProblem, placeSize, poseNameProblem, withoutPose,
 } from './poses.js';
@@ -92,18 +92,28 @@ function copyOf(image) {
  * Cut the background away (when asked) and crop to the character itself.
  * A picture whose every pixel is background is left alone rather than going
  * blank, which would look broken to a child.
+ *
+ * The wand's report is turned into words for the child here, because this is
+ * the only place that knows both what came off and what is left.
  * @param {ImageData} pristine
  * @param {boolean} cut
- * @returns {ImageData}
+ * @param {{ alwaysTrim?: boolean }} [options] trim even with the wand off (a
+ *   drawing arrives with a see-through background of its own)
+ * @returns {{ image: ImageData, problem: string | null }} the picture to save,
+ *   and what to tell the child about it (or null)
  */
-function processPicture(pristine, cut) {
+function processPicture(pristine, cut, { alwaysTrim = false } = {}) {
+  if (!cut && !alwaysTrim) return { image: copyOf(pristine), problem: null };
   const work = copyOf(pristine);
-  if (!cut) return work;
-  removeBackground(work.data, work.width, work.height);
+  let problem = null;
+  if (cut) {
+    const result = removeBackground(work.data, work.width, work.height);
+    problem = backgroundProblem(result, trimTransparent(work.data, work.width, work.height));
+  }
   const box = trimTransparent(work.data, work.width, work.height);
-  if (!box) return copyOf(pristine);
-  if (box.x === 0 && box.y === 0 && box.w === work.width && box.h === work.height) return work;
-  return cropImage(work, box);
+  if (!box) return { image: copyOf(pristine), problem };
+  if (box.x === 0 && box.y === 0 && box.w === work.width && box.h === work.height) return { image: work, problem };
+  return { image: cropImage(work, box), problem };
 }
 
 /**
@@ -485,6 +495,7 @@ function showPictureStep(mode, character = null, startingBlob = null) {
     image: null,
     blob: null,
     cut: mode !== 'drawing',
+    alwaysTrim: mode === 'drawing',
     name: '',
     poseName: mode === 'pose' ? '' : DEFAULT_POSE,
     busy: false,
@@ -547,10 +558,11 @@ function showPictureStep(mode, character = null, startingBlob = null) {
     step.busy = true;
     saveButton.disabled = true;
     try {
-      const image = processPicture(step.pristine, step.cut);
+      const { image, problem } = processPicture(step.pristine, step.cut, { alwaysTrim: step.alwaysTrim });
       drawPreview(image);
       step.blob = await toPng(image);
       step.image = { width: image.width, height: image.height };
+      say(problem || '');
       if (current && current.dialog.contains(body)) saveButton.disabled = false;
     } catch (e) {
       console.error('Could not prepare the picture:', e);
