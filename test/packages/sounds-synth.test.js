@@ -169,6 +169,16 @@ describe('play', () => {
     expect(play(ctx, 'not-a-sound')).toBe(0);
     expect(created).toHaveLength(0);
   });
+
+  it('returns 0 for a name that only Object.prototype has', () => {
+    // A plain `RECIPES[id]` finds Object.prototype's own keys, so 'constructor'
+    // would be a "recipe" with no layers and throw instead of returning 0.
+    for (const id of ['constructor', 'toString', 'hasOwnProperty', '__proto__', 'valueOf']) {
+      const { ctx, created } = fakeContext();
+      expect(play(ctx, id)).toBe(0);
+      expect(created).toHaveLength(0);
+    }
+  });
 });
 
 describe('SYNTH_SOURCE', () => {
@@ -201,6 +211,16 @@ describe('SYNTH_SOURCE', () => {
     for (const id of Object.keys(RECIPES)) {
       const { ctx } = fakeContext();
       expect(win.csPlaySound(ctx, id)).toBe(play(fakeContext().ctx, id));
+    }
+  });
+
+  it('returns 0 in the reader for a name that only Object.prototype has', () => {
+    const win = {};
+    new Function('window', SYNTH_SOURCE)(win);
+    for (const id of ['constructor', 'toString', 'hasOwnProperty', '__proto__', 'valueOf']) {
+      const { ctx, created } = fakeContext();
+      expect(win.csPlaySound(ctx, id)).toBe(0);
+      expect(created).toHaveLength(0);
     }
   });
 });

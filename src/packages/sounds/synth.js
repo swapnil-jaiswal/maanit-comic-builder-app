@@ -185,7 +185,9 @@ function scheduleLayer(ctx, layer, start, dur, gain, all, sources) {
  * @returns {number} the sound's length in seconds, or 0 for an unknown id
  */
 export function play(ctx, id, options) {
-  const recipe = RECIPES[id];
+  // Only our own ids are recipes: a plain lookup would find Object.prototype's
+  // own keys ('constructor', 'toString'), which have no layers at all.
+  const recipe = Object.prototype.hasOwnProperty.call(RECIPES, id) ? RECIPES[id] : null;
   if (!recipe) return 0;
 
   const opts = options || {};
@@ -241,7 +243,7 @@ export function play(ctx, id, options) {
  */
 const ES5_BODY = `var R=__RECIPES__;
 window.csPlaySound=function(ctx,id,o){
-  var r=R[id];
+  var r=Object.prototype.hasOwnProperty.call(R,id)?R[id]:null;
   if(!r){return 0;}
   var vol=o&&typeof o.volume==="number"?o.volume:0.6;
   var t0=typeof ctx.currentTime==="number"?ctx.currentTime:0;
