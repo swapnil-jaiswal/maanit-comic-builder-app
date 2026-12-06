@@ -5,6 +5,7 @@ import { Editor } from '../../src/core/editor.js';
 import {
   STARTER_MAX, STARTER_LABEL_MAX, starterItems, starterPath, importStarter, appendStarterTab, STARTER_TAB_LABEL,
 } from '../../src/packages/mychars/starter.js';
+import { forgetPanels } from '../../src/packages/images/paste.js';
 
 const item = (over) => ({ file: 'meadow.png', label: 'Meadow', shelf: 'background', width: 800, height: 600, ...over });
 const PNG = new Uint8Array([137, 80, 78, 71]);
@@ -121,6 +122,35 @@ describe('importStarter', () => {
     expect(typeof args[4]).toBe('function'); // stillWanted, as the paste passes it
     expect(args[5]).toEqual({ panelId: null, label: 'add starter picture' });
     expect(object).toEqual({ id: 'object-1' });
+  });
+
+  it('goes into the selected panel, exactly where a paste would land', async () => {
+    const editor = new Editor({ comic: createComic('test') });
+    const page = editor.currentPage;
+    // A page with one panel, and the child has just picked something in it.
+    const panel = { id: 'panel-1', x: 0, y: 0, w: 300, h: 200 };
+    page.panels = [panel];
+    forgetPanels();
+    const chosen = { id: 'shape-1', type: 'shape', panelId: null, x: 20, y: 20, w: 40, h: 40 };
+    page.objects.push(chosen);
+    editor.select([chosen.id]);
+    const blob = new Blob([PNG], { type: 'image/png' });
+    stubFetch(blob);
+    const addPicture = vi.fn(async () => ({}));
+    await importStarter(editor, starterItems({ items: [item({ shelf: 'object', width: 400, height: 300 })] })[0], { addPicture });
+    // Same panelForPaste() the paste path uses, so the picture lands in the panel.
+    expect(addPicture.mock.calls[0][5]).toEqual({ panelId: 'panel-1', label: 'add starter picture' });
+  });
+
+  it('uses the page itself when nothing picks a panel', async () => {
+    const editor = new Editor({ comic: createComic('test') });
+    const page = editor.currentPage;
+    page.panels = [{ id: 'panel-1', x: 0, y: 0, w: 300, h: 200 }];
+    forgetPanels();
+    stubFetch(new Blob([PNG], { type: 'image/png' }));
+    const addPicture = vi.fn(async () => ({}));
+    await importStarter(editor, starterItems({ items: [item()] })[0], { addPicture });
+    expect(addPicture.mock.calls[0][5]).toEqual({ panelId: null, label: 'add starter picture' });
   });
 
   it('says so and imports nothing when the file is missing', async () => {
