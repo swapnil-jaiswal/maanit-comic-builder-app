@@ -18,7 +18,7 @@ import { addAssetCommand } from '../../core/assetEdits.js';
 import { makePaperTransparent, paperToWhite } from './cleanup.js';
 import { checkPictureFile, pictureSize, sizeAllowed } from './files.js';
 import { fitInside, placeOnPage } from './resize.js';
-import { clipboardPicture, hasAppMarker, panelForPaste, pastePlace, rememberedPanel } from './paste.js';
+import { clipboardPicture, hasAppMarker, objectsFallbackPasted, panelForPaste, pastePlace, rememberedPanel } from './paste.js';
 
 /** How much the "Clean paper" button whitens the paper. */
 const CLEAN_STRENGTH = 0.8;
@@ -915,6 +915,9 @@ export function setup(editor) {
   function onPaste(event) {
     if (isTyping(event.target)) return;
     if (document.querySelector('dialog[open]')) return; // keys belong to the open dialog
+    // The objects package's 100 ms fallback already answered this Ctrl+V:
+    // no picture goes on top of the objects it just pasted.
+    if (objectsFallbackPasted()) return;
     const data = event.clipboardData;
     const file = clipboardPicture(data);
     if (!file || hasAppMarker(data)) return; // not a picture: the objects package or a field has it

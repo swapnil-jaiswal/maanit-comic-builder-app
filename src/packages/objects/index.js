@@ -16,12 +16,14 @@ import { addObject, removeObject, reorderObject, updateObject, putCharacter } fr
 import { addAssetCommand } from '../../core/assetEdits.js';
 import { registry } from '../../core/registry.js';
 import { duplicateObject, pasteObjects, snapToPanel, flipPatch, clipboardNeeds, pasteable, pastedUses } from './ops.js';
-import { APP_MARKER_PREFIX, clipboardPicture, hasAppMarker } from '../images/paste.js';
+import { APP_MARKER_PREFIX, clipboardPicture, hasAppMarker, noteObjectsFallbackPasted } from '../images/paste.js';
 
 /** Page units a copy is moved by when it is duplicated or pasted. */
 const OFFSET = 30;
 /** How long Ctrl+V waits for the browser's own 'paste' event. */
 const PASTE_WAIT = 100;
+/** How long after that fallback a late 'paste' event still counts as its own. */
+const FALLBACK_SETTLE = 500;
 
 /**
  * Objects kept by Ctrl+C, as plain copies. A module variable, so a copy
@@ -109,6 +111,8 @@ export function setup(editor) {
   let pasteTimer = 0;
   /** True when that wait pasted, so a late 'paste' event does not paste twice. */
   let pastedByFallback = false;
+  /** Clears pastedByFallback a moment after the fallback pasted (0 when none). */
+  let fallbackSettleTimer = 0;
 
   /**
    * The selected objects of the current page, in stacking order, so the
@@ -412,11 +416,26 @@ export function setup(editor) {
       // never sends it on a page with nothing to type in gets the objects
       // after a short wait.
       if (clipboard.length === 0) return;
+      // A new keypress is its own paste: the last one's fallback must not
+      // swallow it (the flag below is only for its own late 'paste' event).
       clearTimeout(pasteTimer);
+      clearTimeout(fallbackSettleTimer);
+      fallbackSettleTimer = 0;
+      pastedByFallback = false;
+      noteObjectsFallbackPasted(false);
       pasteTimer = setTimeout(() => {
         pasteTimer = 0;
         pastedByFallback = true;
+        noteObjectsFallbackPasted(true);
         pasteClipboard().catch((e) => console.error(e));
+        // No 'paste' event is coming for this keypress, so the flag is
+        // cleared again shortly: an unrelated paste later still works.
+        clearTimeout(fallbackSettleTimer);
+        fallbackSettleTimer = setTimeout(() => {
+          fallbackSettleTimer = 0;
+          pastedByFallback = false;
+          noteObjectsFallbackPasted(false);
+        }, FALLBACK_SETTLE);
       }, PASTE_WAIT);
       return;
     }
@@ -464,10 +483,10 @@ export function setup(editor) {
     clearTimeout(pasteTimer);
     pasteTimer = 0;
     if (keysBlocked(event.target)) return;
-    if (pastedByFallback) { // the 100 ms fallback already pasted it
-      pastedByFallback = false;
-      return;
-    }
+    // One Ctrl+V gets one paste: when the fallback already pasted for this
+    // keypress, the event that arrives late does nothing here (and nothing
+    // in the images package either: it asks objectsFallbackPasted()).
+    if (pastedByFallback) return;
     if (clipboard.length === 0) return;
     const data = event.clipboardData;
     if (clipboardPicture(data) !== null && !hasAppMarker(data)) return; // a picture: the images package pastes it
@@ -498,7 +517,10 @@ export function setup(editor) {
     for (const off of offs) off();
     clearTimeout(pasteTimer);
     pasteTimer = 0;
+    clearTimeout(fallbackSettleTimer);
+    fallbackSettleTimer = 0;
     pastedByFallback = false;
+    noteObjectsFallbackPasted(false);
     document.removeEventListener('keydown', onKeyDown);
     document.removeEventListener('copy', onCopy);
     document.removeEventListener('paste', onPaste);

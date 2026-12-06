@@ -1,3 +1,4 @@
+/* global document, DataTransfer, ClipboardEvent, KeyboardEvent */
 import { test, expect } from '@playwright/test';
 
 /** Dispatch a paste with a w x h PNG (and an optional text marker), as the browser does for Ctrl+V. */
@@ -54,4 +55,30 @@ test('pasting while a dialog is open does nothing', async ({ page }) => {
   await pastePicture(page);
   await page.waitForTimeout(300);
   await expect(page.locator('#undo')).not.toHaveAttribute('title', /paste picture/);
+});
+
+test('one Ctrl+V pastes once: a late paste event after the fallback adds no picture', async ({ page }) => {
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await page.goto('./');
+  await page.locator('.page-add').click();
+  // A picture object on the page, and the picture is left selected.
+  await pastePicture(page);
+  await expect(page.locator('#undo')).toHaveAttribute('title', 'Undo paste picture');
+  /** A Ctrl+C / Ctrl+V keypress, with no clipboard event of the browser's own. */
+  const press = (key) => page.evaluate((k) => {
+    document.body.dispatchEvent(new KeyboardEvent('keydown', { key: k, ctrlKey: true, bubbles: true, cancelable: true }));
+  }, key);
+  await press('c'); // the app's own objects clipboard takes the selected picture
+  await press('v'); // no 'paste' event follows, so the 100 ms fallback pastes the objects
+  await page.waitForTimeout(150); // the fallback has pasted; its 500 ms window is open
+  // The 'paste' event a slower browser sends for that same keypress arrives late:
+  // it must not paste the picture as well (the fallback already answered it).
+  await pastePicture(page);
+  await expect(page.locator('#undo')).toHaveAttribute('title', 'Undo paste');
+  // A later, unrelated paste is its own: the flag must not stay stuck on.
+  await page.waitForTimeout(600);
+  await pastePicture(page);
+  await expect(page.locator('#undo')).toHaveAttribute('title', 'Undo paste picture');
+  expect(errors).toEqual([]);
 });

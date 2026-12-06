@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import {
-  APP_MARKER_PREFIX, clipboardPicture, hasAppMarker, fitInBox, pastePlace, panelForPaste, rememberPanel, rememberedPanel, forgetPanels,
+  APP_MARKER_PREFIX, clipboardPicture, hasAppMarker, fitInBox, pastePlace, panelForPaste, rememberPanel, rememberedPanel,
+  forgetPanels, noteObjectsFallbackPasted, objectsFallbackPasted,
 } from '../../src/packages/images/paste.js';
 import { placeOnPage } from '../../src/packages/images/resize.js';
 
@@ -70,5 +71,27 @@ describe('panelForPaste and the remembered panel', () => {
     rememberPanel('pg', 'p2');
     forgetPanels();
     expect(rememberedPanel('pg')).toBeNull();
+  });
+});
+
+describe('the objects fallback flag (QA fix for ai-3)', () => {
+  // The objects package pastes after 100 ms when no 'paste' event arrives, and
+  // a real paste for that same keypress may still turn up late. The flag is
+  // what stops both packages pasting for one Ctrl+V, so both sides must see
+  // the same value and a new keypress must clear it.
+  beforeEach(() => noteObjectsFallbackPasted(false));
+
+  it('is off until the fallback pasted, and off again for the next keypress', () => {
+    expect(objectsFallbackPasted()).toBe(false);
+    noteObjectsFallbackPasted(true);
+    expect(objectsFallbackPasted()).toBe(true);
+    noteObjectsFallbackPasted(false); // what the next Ctrl+V keydown does first
+    expect(objectsFallbackPasted()).toBe(false);
+  });
+
+  it('takes only a real true as "pasted"', () => {
+    noteObjectsFallbackPasted(true);
+    noteObjectsFallbackPasted(undefined);
+    expect(objectsFallbackPasted()).toBe(false);
   });
 });

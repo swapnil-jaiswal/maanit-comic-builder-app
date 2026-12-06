@@ -170,6 +170,29 @@ export function rememberPanel(pageId, panelId) {
 }
 
 /**
+ * True while a Ctrl+V has already been answered by the objects package's
+ * 100 ms fallback: the late 'paste' event for that same keypress must not put
+ * a picture on the page as well. The objects package sets it and clears it
+ * again shortly after, and clears it at the start of the next Ctrl+V.
+ * @type {boolean}
+ */
+let objectsFallback = false;
+
+/**
+ * Note that the objects package's fallback pasted for the keypress now
+ * arriving (or that a new keypress has started, which clears it).
+ * @param {boolean} pasted
+ */
+export function noteObjectsFallbackPasted(pasted) {
+  objectsFallback = pasted === true;
+}
+
+/** Did the objects package's fallback already answer this Ctrl+V? @returns {boolean} */
+export function objectsFallbackPasted() {
+  return objectsFallback;
+}
+
+/**
  * The panel remembered for a page.
  * @param {string | null | undefined} pageId
  * @returns {string | null}
