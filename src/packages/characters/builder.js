@@ -8,10 +8,14 @@ import { loadPack, svgText, recolour } from '../../assets/packs.js';
 import {
   partBoxes, partRef, packFor, withStyle, cleanName, BUILDER_SLOTS, SWATCHES, SLOT_COLOURS, MAX_NAME,
 } from './parts.js';
+import { MODERN_STYLE, MODERN_SWATCHES, modernLayers, modernBox, recolourModern } from './modern.js';
+import {
+  MODERN_GROUPS, MODERN_COLOUR_KEYS, MODERN_COLOUR_LABELS, applyModernOption, modernOptionValue,
+} from './modernOptions.js';
 
 const SLOT_LABELS = { head: '🙂 Head', body: '👕 Body', legs: '👖 Legs', accessory: '🧢 Extra' };
 const COLOUR_LABELS = { skin: 'Skin', shirt: 'Top', pants: 'Bottom', hat: 'Hat' };
-const STYLE_LABELS = { blocky: '🧱 Blocky', cartoon: '🙂 Cartoon' };
+const STYLE_LABELS = { blocky: '🧱 Blocky', cartoon: '🙂 Cartoon', [MODERN_STYLE]: '🧑 Modern' };
 /** Names a child understands, by item id (both styles share the ids). */
 const PART_NAMES = {
   'head-square': 'Plain head', 'head-hair': 'Hair', 'head-helmet': 'Helmet',
@@ -26,6 +30,24 @@ const PREVIEW_H = 300;
 async function partUrl(ref, colour) {
   const svg = recolour(await svgText(ref), colour || null);
   return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+}
+
+/**
+ * A data URL for one modern layer: its own colour plus the skin colour that
+ * shows inside it (for example a shirt neckline). A layer that will not load
+ * is skipped rather than failing the whole preview.
+ * @param {{ ref: string, colour: string | null }} layer
+ * @param {string} skin
+ * @returns {Promise<string | null>}
+ */
+async function modernLayerUrl(layer, skin) {
+  try {
+    const svg = recolourModern(await svgText(layer.ref), layer.colour, skin);
+    return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+  } catch (e) {
+    console.warn(`Could not draw ${layer.ref}:`, e);
+    return null;
+  }
 }
 
 /** Packs that load; a missing style pack just hides that style. */
@@ -59,6 +81,7 @@ function injectStyle() {
 .characters-row { display: flex; flex-wrap: wrap; gap: 0.35rem; align-items: center; }
 .characters-row-label { width: 100%; font-weight: bold; }
 .characters-option { padding: 2px; min-width: 52px; min-height: 52px; }
+.characters-option-text { font-size: 18px; padding: 0.4rem 0.7rem; min-width: 0; }
 .characters-option img { width: 44px; height: 44px; display: block; }
 .characters-swatch { width: 44px; height: 44px; min-width: 44px; padding: 0; border: 3px solid #fff;
   box-shadow: 0 0 0 2px #888; }
@@ -131,6 +154,27 @@ export async function openBuilder(start, { title, saveLabel }) {
   async function drawPreview() {
     const mine = ++drawToken;
     const pack = await loadPack(packFor(draft.style));
+    // The modern style is one figure in one frame: every layer sits in the
+    // same 1 : 3 box, back to front, so the parts line up by construction.
+    if (draft.style === MODERN_STYLE) {
+      const box = modernBox(PREVIEW_W, PREVIEW_H);
+      const skin = draft.colors.skin || '#f2c9a0';
+      const urls = await Promise.all(
+        modernLayers(pack, draft, 'happy').map((layer) => modernLayerUrl(layer, skin)),
+      );
+      if (mine !== drawToken) return;
+      const layers = [];
+      for (const url of urls) {
+        if (!url) continue;
+        const img = document.createElement('img');
+        img.src = url;
+        img.alt = '';
+        Object.assign(img.style, { left: `${box.x}px`, top: `${box.y}px`, width: `${box.w}px`, height: `${box.h}px` });
+        layers.push(img);
+      }
+      preview.replaceChildren(...layers);
+      return;
+    }
     const boxes = partBoxes(PREVIEW_W, PREVIEW_H);
     const layers = [];
     const skin = draft.colors.skin || '#f2c9a0';
@@ -160,6 +204,79 @@ export async function openBuilder(start, { title, saveLabel }) {
     button.setAttribute('aria-pressed', String(on));
   }
 
+  /** A row of text buttons, one per appearance option of one modern group. */
+  function modernOptionRow(group) {
+    const row = document.createElement('div');
+    row.className = 'characters-row';
+    row.setAttribute('role', 'group');
+    row.setAttribute('aria-label', group.label);
+    const label = document.createElement('span');
+    label.className = 'characters-row-label';
+    label.textContent = group.label;
+    row.append(label);
+    const current = modernOptionValue(draft, group.key);
+    for (const option of group.options) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'characters-option characters-option-text';
+      b.textContent = option.label;
+      b.setAttribute('aria-label', option.label);
+      pressed(b, current === option.value);
+      b.addEventListener('click', () => {
+        draft = applyModernOption(draft, group.key, option.value);
+        refresh();
+      });
+      row.append(b);
+    }
+    return row;
+  }
+
+  /** A modern colour row: the agreed swatches plus the "any colour" picker. */
+  function modernColourRow(key) {
+    const label = MODERN_COLOUR_LABELS[key];
+    const row = document.createElement('div');
+    row.className = 'characters-row';
+    row.setAttribute('role', 'group');
+    row.setAttribute('aria-label', `${label} colour`);
+    const head = document.createElement('span');
+    head.className = 'characters-row-label';
+    head.textContent = `🎨 ${label}`;
+    row.append(head);
+    for (const colour of MODERN_SWATCHES[key]) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'characters-swatch';
+      b.style.background = colour;
+      b.setAttribute('aria-label', `${label} ${colour}`);
+      pressed(b, draft.colors[key] === colour);
+      b.addEventListener('click', () => {
+        draft.colors[key] = colour;
+        refresh();
+      });
+      row.append(b);
+    }
+    const picker = document.createElement('input');
+    picker.type = 'color';
+    picker.value = draft.colors[key] || '#ffffff';
+    picker.setAttribute('aria-label', `Any ${label.toLowerCase()} colour`);
+    picker.style.width = '44px';
+    picker.style.height = '44px';
+    picker.addEventListener('change', () => {
+      draft.colors[key] = picker.value.toLowerCase();
+      refresh();
+    });
+    row.append(picker);
+    return row;
+  }
+
+  /** The modern appearance rows, then the modern colour rows, in order. */
+  function modernRows() {
+    const out = [];
+    for (const group of MODERN_GROUPS) out.push(modernOptionRow(group));
+    for (const key of MODERN_COLOUR_KEYS) out.push(modernColourRow(key));
+    return out;
+  }
+
   async function drawChoices() {
     const pack = await loadPack(packFor(draft.style));
     const rows = [];
@@ -184,6 +301,11 @@ export async function openBuilder(start, { title, saveLabel }) {
         row.append(b);
       }
       rows.push(row);
+    }
+
+    if (draft.style === MODERN_STYLE) {
+      rows.push(...modernRows());
+      return rows;
     }
 
     for (const slot of BUILDER_SLOTS) {
