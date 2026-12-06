@@ -157,6 +157,92 @@ describe('checkOverflow: text objects', () => {
   });
 });
 
+describe('checkOverflow: a text object is measured in its own text box', () => {
+  /** Page 2 of the old comic with one text object and no story text. */
+  function pageWithText(object) {
+    const comic = legacy();
+    const page = comic.pages[1];
+    page.narration = '';
+    page.dialogue = [];
+    page.objects = [{
+      id: 'obj_text',
+      type: 'caption',
+      x: 100,
+      y: 100,
+      w: 300,
+      h: 80,
+      rotation: 0,
+      flipX: false,
+      flipY: false,
+      locked: false,
+      panelId: null,
+      text: 'Hello world',
+      fill: '#ffffff',
+      stroke: '#000000',
+      font: 'core/comic-body',
+      fontSize: null,
+      color: '#000000',
+      align: 'left',
+      ...object,
+    }];
+    return comic;
+  }
+
+  /** A Wide plan that moves the one object to the given box. */
+  function movedTo(patch) {
+    return planFor('wide', ['page_legacy_2'], { page_legacy_2: [{ id: 'obj_text', patch }] });
+  }
+
+  const warning = { pageId: 'page_legacy_2', pageNumber: 2, kind: 'text-object', objectId: 'obj_text' };
+
+  it('warns for the review example: 200 x 80 caption on Wide is 115.4 x 46.1', () => {
+    // Tall: 200 x 80, automatic size. Inside the caption's 16-unit padding
+    // that is 168 x 48, which "Hello world" fills.
+    const comic = pageWithText({ w: 200, h: 80 });
+    expect(checkOverflow(comic, movedTo({ x: 100, y: 100, w: 200, h: 80 }))).toEqual([]);
+    // Wide: 115.4 x 46.1. The padded text box is 83.4 x 14.1: "Hello world"
+    // fits across it at the renderer's smallest size, 14, but not in 14.1
+    // of height. The old check measured the whole object at size 8 and saw
+    // nothing wrong.
+    expect(checkOverflow(comic, movedTo({ x: 30, y: 120, w: 115.4, h: 46.1 }))).toEqual([warning]);
+  });
+
+  it('measures a caption in its padded box, not the whole object', () => {
+    // 60 x 60: the 16-unit padding leaves 28 x 28, and "Hello world" needs
+    // two lines at 14 (32.5 high). The whole 60 x 60 object would have taken
+    // one line at 8.
+    const comic = pageWithText({ w: 60, h: 60 });
+    expect(checkOverflow(comic, movedTo({ x: 100, y: 100, w: 60, h: 60 }))).toEqual([warning]);
+  });
+
+  it('measures a bubble in the inner box of its style', () => {
+    // A speech bubble keeps 70% x 62% of the box for its words: 100 x 50
+    // leaves 70 x 31, and "Hello world" is 74.8 wide at 14, so it wraps to
+    // two lines (32.5), too high.
+    const comic = pageWithText({ type: 'bubble', style: 'speech', w: 100, h: 50 });
+    expect(checkOverflow(comic, movedTo({ x: 100, y: 100, w: 100, h: 50 }))).toEqual([warning]);
+  });
+
+  it('measures a sound effect at its bold minimum in its padded box', () => {
+    // A sound effect keeps a 14-unit padding and never draws below 24:
+    // 100 x 50 leaves 72 x 22, which "BANG!" (70.6 wide) no longer fits in.
+    const comic = pageWithText({ type: 'sfx', w: 100, h: 50, text: 'BANG!' });
+    expect(checkOverflow(comic, movedTo({ x: 100, y: 100, w: 100, h: 50 }))).toEqual([warning]);
+  });
+
+  it('uses the converted fixed font size instead of assuming the smallest', () => {
+    // A caption saved at 26 keeps 26 through the conversion. 168 x 48 holds
+    // "Hello world" at 26, but the Wide box's 83.4 x 14.1 does not.
+    const comic = pageWithText({ w: 200, h: 80, fontSize: 26 });
+    expect(checkOverflow(comic, movedTo({ x: 100, y: 100, w: 200, h: 80 }))).toEqual([]);
+    expect(checkOverflow(comic, movedTo({ x: 30, y: 120, w: 115.4, h: 46.1, fontSize: 26 })))
+      .toEqual([warning]);
+    // A fixed font that still fits says nothing, however small the plan's
+    // font would have made it.
+    expect(checkOverflow(comic, movedTo({ x: 30, y: 120, w: 200, h: 80, fontSize: 20 }))).toEqual([]);
+  });
+});
+
 describe('checkOverflow: order and numbering', () => {
   it('numbers pages from 1 and sorts by page number, then by kind', () => {
     const comic = legacy();

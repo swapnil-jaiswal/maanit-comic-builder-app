@@ -82,38 +82,65 @@ function el(tag, className, text) {
 }
 
 /**
- * The measure function the warnings use: the real letter widths of the comic
- * font when a canvas answers, the overflow module's estimate when it does not.
- * Probed once for the whole page, so a canvas-less window is never asked twice.
- * @returns {((text: string, fontSize: number) => number) | null} null when no canvas works
+ * One measure that gives up on the canvas mid-dialog without breaking the
+ * warning: after the canvas fails it answers with the plain estimate.
+ * @param {((text: string, fontSize: number) => number) | null} real
+ * @returns {(text: string, fontSize: number) => number}
  */
-function makeMeasure() {
-  let real = null;
-  try {
-    real = canvasMeasure(fontFamily(DEFAULT_FONT));
-    real('x', 10); // a canvas that exists but cannot measure throws here, not later
-  } catch {
-    real = null;
-  }
-  if (!real) return null;
+function withEstimateFallback(real) {
+  let canvas = real;
   return (text, fontSize) => {
-    if (real) {
+    if (canvas) {
       try {
-        return real(text, fontSize);
+        return canvas(text, fontSize);
       } catch {
-        real = null; // the canvas gave up mid-dialog: keep the dialog working
+        canvas = null; // the canvas gave up mid-dialog: keep the dialog working
       }
     }
     return estimateTextWidth(text, fontSize);
   };
 }
 
+/**
+ * A canvas measure for one font face, or null when this window cannot make a
+ * canvas or cannot measure with it.
+ * @param {string} family CSS font-family
+ * @param {string} [weight]
+ * @returns {((text: string, fontSize: number) => number) | null}
+ */
+function measureOnCanvas(family, weight) {
+  try {
+    const measure = canvasMeasure(family, weight);
+    measure('x', 10); // a canvas that exists but cannot measure throws here, not later
+    return measure;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The measure functions the warnings use: the real letter widths of the comic
+ * font when a canvas answers, the overflow module's estimate when it does not.
+ * Sound effects are drawn bold, so they get a bold measure of their own.
+ * Probed once for the whole page, so a canvas-less window is never asked twice.
+ * @returns {{ measure: (text: string, fontSize: number) => number,
+ *   bold: (text: string, fontSize: number) => number } | null} null when no canvas works
+ */
+function makeMeasure() {
+  const family = fontFamily(DEFAULT_FONT);
+  const plain = measureOnCanvas(family);
+  if (!plain) return null;
+  const bold = measureOnCanvas(family, 'bold') || plain;
+  return { measure: withEstimateFallback(plain), bold: withEstimateFallback(bold) };
+}
+
 /** The probe result, kept so the canvas is asked once per page, not per dialog. */
 let probedMeasure;
 
 /**
- * The warnings' measure, probed at most once.
- * @returns {((text: string, fontSize: number) => number) | null}
+ * The warnings' measures, probed at most once.
+ * @returns {{ measure: (text: string, fontSize: number) => number,
+ *   bold: (text: string, fontSize: number) => number } | null}
  */
 function measureFor() {
   if (probedMeasure === undefined) probedMeasure = makeMeasure();
@@ -245,7 +272,9 @@ export function createShapeDialog(editor) {
       return;
     }
     plan = planConversion(editor.comic, selected, (context) =>
-      checkOverflow(context.comic, context, measure ? { measure } : {}),
+      checkOverflow(context.comic, context, measure
+        ? { measure: measure.measure, measureBold: measure.bold }
+        : {}),
     );
     showWarnings(plan ? plan.warnings : []);
   }
@@ -314,7 +343,9 @@ export function createShapeDialog(editor) {
    */
   function prepare(wanted) {
     const fresh = planConversion(editor.comic, wanted, (context) =>
-      checkOverflow(context.comic, context, measure ? { measure } : {}),
+      checkOverflow(context.comic, context, measure
+        ? { measure: measure.measure, measureBold: measure.bold }
+        : {}),
     );
     if (!fresh) return null;
     const command = changeShapeCommand(editor.comic, fresh);
