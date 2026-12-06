@@ -81,27 +81,63 @@ function targetFrame(editor) {
   return frames[0];
 }
 
+/** How far a sticker steps aside when the last one landed on the same spot. */
+const STEP = 16;
+
 /**
  * Drop one sticker into the middle of the target frame, as one undo step.
+ *
+ * Repeated taps used to put every sticker in exactly the same place, so a
+ * child tapping six stickers saw nothing happen. `last` is where the previous
+ * sticker of this picker went: when the middle of the frame is still that
+ * spot, the new one steps STEP right and down, and the next tap steps again.
+ *
  * @param {import('../../core/editor.js').Editor} editor
  * @param {object} item a pack item
+ * @param {{ panelId: string | null, x: number, y: number } | null} [last]
+ * @returns {{ panelId: string | null, x: number, y: number }} where it landed
  */
-function addSticker(editor, item) {
+function addSticker(editor, item, last = null) {
   const frame = targetFrame(editor);
   const side = Math.max(Number(item.width) || LONG_SIDE, Number(item.height) || LONG_SIDE);
   const scale = LONG_SIDE / side;
   const w = Math.round((Number(item.width) || LONG_SIDE) * scale);
   const h = Math.round((Number(item.height) || LONG_SIDE) * scale);
+  let x = Math.round(frame.x + (frame.w - w) / 2);
+  let y = Math.round(frame.y + (frame.h - h) / 2);
+  if (last && last.panelId === frame.id && x <= last.x && y <= last.y) {
+    const stepX = last.x + STEP;
+    const stepY = last.y + STEP;
+    // Keep stepping while there is room, so taps three, four and five fan out
+    // instead of bouncing back to the middle; once the step would leave the
+    // frame, start again from the middle.
+    if (stepX >= frame.x && stepY >= frame.y && stepX + w <= frame.x + frame.w && stepY + h <= frame.y + frame.h) {
+      x = stepX;
+      y = stepY;
+    }
+  }
   const object = createObject('sticker', {
     assetRef: `${PACK_ID}/${item.id}`,
-    x: Math.round(frame.x + (frame.w - w) / 2),
-    y: Math.round(frame.y + (frame.h - h) / 2),
+    x,
+    y,
     w,
     h,
     panelId: frame.id,
   });
   editor.stack.execute(addObject(editor.comic, editor.currentPageId, object));
   editor.select([object.id]);
+  // Say what the tap did, with the page's real object count, so a test (or a
+  // grown-up's log) can see the sticker is on the page and not just in a menu.
+  document.dispatchEvent(new CustomEvent('block-sticker-added', {
+    detail: {
+      id: object.id,
+      assetRef: object.assetRef,
+      x: object.x,
+      y: object.y,
+      count: editor.currentPage.objects.length,
+    },
+  }));
+  return { panelId: frame.id, x: object.x, y: object.y };
 }
 
 /** @param {string} label @param {string} className */
@@ -150,6 +186,9 @@ function createPicker(editor) {
   const grids = new Map();
   /** @type {Map<string, HTMLButtonElement>} */
   const tabButtons = new Map();
+  /** Where the last sticker of this picker went, so the next one steps aside. */
+  /** @type {{ panelId: string | null, x: number, y: number } | null} */
+  let lastDrop = null;
 
   /** @param {string} message */
   function showMessage(message) {
@@ -176,7 +215,12 @@ function createPicker(editor) {
       button.setAttribute('aria-label', item.label || item.id);
       button.title = item.label || item.id;
       button.append(img);
-      button.addEventListener('click', () => addSticker(editor, item));
+      button.addEventListener('click', () => {
+        // Close first, so the child sees the sticker they just added instead
+        // of the picker sitting on top of the middle of the page.
+        lastDrop = addSticker(editor, item, lastDrop);
+        close_();
+      });
       grid.append(button);
     }
     grids.set(tag, grid);
