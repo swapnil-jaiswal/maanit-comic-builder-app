@@ -180,7 +180,7 @@ Format 4 is **additive**: every field below is optional, and a field at its defa
 
 | Where | Field | Rule |
 | --- | --- | --- |
-| bubble | `joinId` | 1 to 40 characters of `[a-z0-9_-]`. 2 to 4 bubbles on one page share it, and only bubbles may carry one; a group of one, or of five, is an error. Joining draws one connector behind the bubbles. |
+| bubble | `joinId` | 1 to 40 characters of `[a-z0-9_-]`. Only bubbles may carry one; 2 to 4 bubbles on one page share it, and a group of one or of five is drawn apart, never refused. Joining draws one connector behind the bubbles. |
 | bubble | `tailBend` | a number from -1 to 1 (0 = straight, the default omitted): the curve of the tail |
 | bubble, caption, sfx | `bold`, `italic` | `true` or `false` |
 | bubble, caption, sfx | `outlineColor` | `#rrggbb`, the colour drawn around each letter |
