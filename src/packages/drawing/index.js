@@ -48,6 +48,8 @@ const MAX_STROKE_POINTS = 2000;
 const TOLERANCE = 1.5;
 /** Eraser radius in page units (its stroke width is 24). */
 const ERASER_RADIUS = 12;
+/** The eraser never gets thinner than this, in page units, when zoomed in. */
+const MIN_ERASER_RADIUS = 3;
 
 /** @param {string} id tool id */
 function toolFor(id) {
@@ -96,7 +98,8 @@ function polylineFor(fabric, points, stroke) {
   }
   return new fabric.Polyline(
     points.map((p) => ({ x: p.x - minX, y: p.y - minY })),
-    { ...shared, left: minX, top: minY },
+    // left/top is the outer edge of the ink, half a stroke past the points.
+    { ...shared, left: minX - stroke.width / 2, top: minY - stroke.width / 2 },
   );
 }
 
@@ -130,17 +133,19 @@ renderers.register(drawingRenderer);
 
 const CSS = `
 .drawing-bar {
+  /* A column at the right of the screen, beside the page: it covers neither
+     the page nor the page strip. */
   position: fixed;
-  left: 50%;
-  bottom: 12px;
-  transform: translateX(-50%);
+  right: 10px;
+  top: 70px;
   z-index: 50;
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: center;
+  flex-direction: column;
+  align-items: stretch;
   gap: 8px;
-  max-width: min(96vw, 980px);
+  width: 128px;
+  max-height: calc(100vh - 190px);
+  overflow-y: auto;
   padding: 10px;
   background: #ffffff;
   border: 3px solid #222222;
@@ -151,9 +156,13 @@ const CSS = `
 .drawing-bar[hidden] { display: none; }
 .drawing-row {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
+  flex-direction: column;
+  gap: 6px;
+}
+.drawing-colors {
+  display: grid;
+  grid-template-columns: repeat(2, 46px);
+  justify-content: center;
 }
 .drawing-btn {
   font: 600 18px/1 system-ui, sans-serif;
@@ -250,7 +259,7 @@ function buildBar() {
   }
 
   const colors = document.createElement('div');
-  colors.className = 'drawing-row';
+  colors.className = 'drawing-row drawing-colors';
   for (const { color, name } of COLORS) {
     const button = document.createElement('button');
     button.type = 'button';
@@ -304,12 +313,19 @@ function canvasOf(editor) {
  */
 function pagePoint(event) {
   const scene = event && event.scenePoint;
-  if (scene && Number.isFinite(scene.x) && Number.isFinite(scene.y)) return { x: scene.x, y: scene.y };
-  const native = event && event.e;
-  const editor = mode.editor;
-  if (!native || !editor || !editor.view) return null;
-  const p = editor.view.screenToPage({ x: native.clientX, y: native.clientY });
-  return Number.isFinite(p.x) && Number.isFinite(p.y) ? p : null;
+  let p;
+  if (scene && Number.isFinite(scene.x) && Number.isFinite(scene.y)) p = { x: scene.x, y: scene.y };
+  else {
+    const native = event && event.e;
+    const editor = mode.editor;
+    if (!native || !editor || !editor.view) return null;
+    p = editor.view.screenToPage({ x: native.clientX, y: native.clientY });
+    if (!Number.isFinite(p.x) || !Number.isFinite(p.y)) return null;
+  }
+  // Ink stays on the page even if the mouse leaves it mid-stroke.
+  const size = mode.editor && mode.editor.comic.page;
+  if (size) p = { x: Math.max(0, Math.min(size.width, p.x)), y: Math.max(0, Math.min(size.height, p.y)) };
+  return p;
 }
 
 /** The stroke being drawn, in page units, for the chosen tool. */
@@ -353,8 +369,10 @@ function showPreview() {
   // Reuse one object while the child draws: freeing and remaking a picture on
   // every mouse move is what fills the old laptop's memory.
   if (points.length > 1 && mode.preview instanceof fabric.Polyline) {
-    mode.preview.set({ points: points.map((p) => ({ x: p.x - minX, y: p.y - minY })), left: minX, top: minY });
+    mode.preview.set({ points: points.map((p) => ({ x: p.x - minX, y: p.y - minY })) });
     mode.preview.setBoundingBox();
+    const half = (mode.preview.strokeWidth || 0) / 2;
+    mode.preview.set({ left: minX - half, top: minY - half });
     mode.preview.dirty = true;
     mode.preview.setCoords();
   } else {
@@ -427,10 +445,18 @@ function eraseAt(flat) {
   const editor = mode.editor;
   if (!editor) return;
   const page = editor.currentPage;
-  const own = mode.drawingId ? page.objects.find((o) => o.id === mode.drawingId && o.type === 'drawing') : null;
-  const object = own || topmostDrawing(page, flat, ERASER_RADIUS);
-  if (!object) return;
-  const plan = planErase(object, flat, ERASER_RADIUS);
+  // The eraser keeps the same reach on screen at every zoom level.
+  const zoom = editor.view && editor.view.zoom > 0 ? editor.view.zoom : 1;
+  const radius = Math.max(MIN_ERASER_RADIUS, ERASER_RADIUS / zoom);
+  const own = mode.drawingId ? page.objects.find((o) => o.id === mode.drawingId && o.type === 'drawing' && !o.locked) : null;
+  // Use the session's own drawing only when the rub really touches it.
+  let object = own;
+  let plan = own ? planErase(own, flat, radius) : { changed: false };
+  if (!plan.changed) {
+    object = topmostDrawing(page, flat, radius);
+    if (!object) return;
+    plan = planErase(object, flat, radius);
+  }
   if (!plan.changed) return;
   const command = plan.empty
     ? removeObject(editor.comic, page.id, object.id)
@@ -456,9 +482,20 @@ function onMove(event) {
   const p = pagePoint(event);
   if (!p) return;
   if (mode.tool === 'pencil' || mode.tool === 'brush' || mode.tool === 'eraser') {
-    // A very long scribble stops collecting points instead of filling memory.
-    if (mode.points.length / 2 >= MAX_STROKE_POINTS) return;
     const n = mode.points.length;
+    // A very long scribble is saved in pieces instead of filling memory, so
+    // the line goes on without a gap.
+    if (n / 2 >= MAX_STROKE_POINTS) {
+      const lastX = mode.points[n - 2];
+      const lastY = mode.points[n - 1];
+      const flat = mode.points;
+      clearPreview();
+      if (mode.tool === 'eraser') eraseAt(flat);
+      else commitStroke(simplify(flat, TOLERANCE));
+      mode.points = [lastX, lastY, p.x, p.y];
+      showPreview();
+      return;
+    }
     if (mode.points[n - 2] === p.x && mode.points[n - 1] === p.y) return;
     mode.points.push(p.x, p.y);
   } else {

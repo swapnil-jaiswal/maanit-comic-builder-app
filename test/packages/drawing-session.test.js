@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { LIMITS } from '../../src/format/comic.js';
 import { fromBox } from '../../src/packages/drawing/geometry.js';
-import { pageStrokes, planErase, planStroke, pointCount, topmostDrawing } from '../../src/packages/drawing/session.js';
+import { pageStrokes, planErase, planStroke, pointCount, topmostDrawing, unturn } from '../../src/packages/drawing/session.js';
 
 const INK = { color: '#000000', width: 4, points: [100, 100, 200, 100] };
 
@@ -131,5 +131,55 @@ describe('topmostDrawing', () => {
   it('picks nothing when the rub misses every drawing', () => {
     expect(topmostDrawing(page, [600, 600], 6)).toBeNull();
     expect(topmostDrawing(null, [0, 0], 6)).toBeNull();
+  });
+});
+
+describe('erasing turned and flipped drawings', () => {
+  /** Where a 0 to 1000 point of an object lands on the page (Fabric origin left/top). */
+  function toPage(object, px, py) {
+    let lx = (px * object.w) / 1000;
+    let ly = (py * object.h) / 1000;
+    if (object.flipX) lx = object.w - lx;
+    if (object.flipY) ly = object.h - ly;
+    const a = ((object.rotation || 0) * Math.PI) / 180;
+    return { x: object.x + lx * Math.cos(a) - ly * Math.sin(a), y: object.y + lx * Math.sin(a) + ly * Math.cos(a) };
+  }
+  const base = {
+    type: 'drawing',
+    x: 100,
+    y: 100,
+    w: 200,
+    h: 100,
+    strokes: [
+      { color: '#000000', width: 4, points: [100, 500, 300, 500] },
+      { color: '#000000', width: 4, points: [700, 200, 900, 800] },
+    ],
+  };
+
+  for (const extra of [{ rotation: 90 }, { flipX: true }, { flipY: true, rotation: 30 }, { flipX: true, flipY: true, rotation: -45 }]) {
+    it(`rubs the line the child sees, and keeps the rest still (${JSON.stringify(extra)})`, () => {
+      const object = { ...base, ...extra };
+      const a = toPage(object, 200, 400);
+      const b = toPage(object, 200, 600);
+      const plan = planErase(object, [a.x, a.y, b.x, b.y], 3);
+      expect(plan.changed).toBe(true);
+      expect(plan.removed).toBe(1);
+      const after = { ...object, ...plan.box, strokes: plan.strokes };
+      const keptStart = toPage(object, 700, 200);
+      const nowStart = toPage(after, plan.strokes[0].points[0], plan.strokes[0].points[1]);
+      expect(nowStart.x).toBeCloseTo(keptStart.x, 0);
+      expect(nowStart.y).toBeCloseTo(keptStart.y, 0);
+    });
+  }
+
+  it('unturn leaves an unturned drawing alone', () => {
+    const pts = [1, 2, 3, 4];
+    expect(unturn(base, pts)).toBe(pts);
+  });
+
+  it('skips locked drawings when looking for the topmost one', () => {
+    const a = { ...base, id: 'a' };
+    const b = { ...base, id: 'b', locked: true };
+    expect(topmostDrawing({ objects: [a, b] }, [120, 150, 140, 150], 5)).toBe(a);
   });
 });

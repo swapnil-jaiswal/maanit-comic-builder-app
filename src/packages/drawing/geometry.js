@@ -227,8 +227,35 @@ export function ellipsePoints(a, b, segments = 32) {
 }
 
 /**
- * Which strokes a rub of the eraser touches: a stroke is hit when an eraser
- * point is within `radius` plus half the stroke's width of any of its parts.
+ * The shortest distance between two line segments (0 when they cross).
+ * @param {number} ax @param {number} ay @param {number} bx @param {number} by first segment
+ * @param {number} cx @param {number} cy @param {number} dx @param {number} dy second segment
+ * @returns {number}
+ */
+export function segmentsDistance(ax, ay, bx, by, cx, cy, dx, dy) {
+  const d1 = cross(cx, cy, dx, dy, ax, ay);
+  const d2 = cross(cx, cy, dx, dy, bx, by);
+  const d3 = cross(ax, ay, bx, by, cx, cy);
+  const d4 = cross(ax, ay, bx, by, dx, dy);
+  if (((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) && ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0))) return 0;
+  return Math.min(
+    segmentDistance(ax, ay, cx, cy, dx, dy),
+    segmentDistance(bx, by, cx, cy, dx, dy),
+    segmentDistance(cx, cy, ax, ay, bx, by),
+    segmentDistance(dx, dy, ax, ay, bx, by),
+  );
+}
+
+/** Which side of the line a to b the point p is on (the 2D cross product). */
+function cross(ax, ay, bx, by, px, py) {
+  return (bx - ax) * (py - ay) - (by - ay) * (px - ax);
+}
+
+/**
+ * Which strokes a rub of the eraser touches: a stroke is hit when any piece
+ * of the eraser's path comes within `radius` plus half the stroke's width of
+ * any piece of the stroke. Whole pieces are compared, not only their end
+ * points, so a quick rub that jumps across a thin line still catches it.
  * @param {{ width: number, points: number[] }[]} strokes strokes in page units
  * @param {number[]} eraserPoints the eraser's path, page units
  * @param {number} radius eraser radius in page units
@@ -236,22 +263,17 @@ export function ellipsePoints(a, b, segments = 32) {
  */
 export function strokesHit(strokes, eraserPoints, radius) {
   const hits = [];
+  if (eraserPoints.length < 2) return hits;
+  // A single click is a path of one point: compare it as a zero-length piece.
+  const path = eraserPoints.length >= 4 ? eraserPoints : [eraserPoints[0], eraserPoints[1], eraserPoints[0], eraserPoints[1]];
   for (let s = 0; s < strokes.length; s += 1) {
     const stroke = strokes[s];
     const reach = radius + stroke.width / 2;
-    const points = stroke.points;
-    outer: for (let e = 0; e + 1 < eraserPoints.length; e += 2) {
-      const ex = eraserPoints[e];
-      const ey = eraserPoints[e + 1];
-      if (points.length === 2) {
-        if (Math.hypot(ex - points[0], ey - points[1]) <= reach) {
-          hits.push(s);
-          break outer;
-        }
-        continue;
-      }
+    const points = stroke.points.length === 2 ? [stroke.points[0], stroke.points[1], stroke.points[0], stroke.points[1]] : stroke.points;
+    outer: for (let e = 0; e + 3 < path.length; e += 2) {
       for (let i = 0; i + 3 < points.length; i += 2) {
-        if (segmentDistance(ex, ey, points[i], points[i + 1], points[i + 2], points[i + 3]) <= reach) {
+        const d = segmentsDistance(path[e], path[e + 1], path[e + 2], path[e + 3], points[i], points[i + 1], points[i + 2], points[i + 3]);
+        if (d <= reach) {
           hits.push(s);
           break outer;
         }

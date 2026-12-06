@@ -10,6 +10,7 @@ import {
   pageCount,
   pagesFromStoryboard,
   parseLines,
+  spokenLineCount,
   summaryText,
 } from '../../src/packages/storyboard/plan.js';
 import { makeStoryboardPages } from '../../src/packages/storyboard/build.js';
@@ -184,7 +185,8 @@ describe('pagesFromStoryboard', () => {
       lines: [{ who: 'JJ', says: 'One' }, { who: 'JJ', says: 'Two' }, { who: 'JJ', says: 'Three' }],
     }], 1), PAGE, []);
     const bubbles = pages[0].beats[0].objects.filter((o) => o.type === 'bubble');
-    expect(bubbles.map((b) => b.text)).toEqual(['One', 'Two', 'Three']);
+    // JJ has no character in this comic, so each bubble keeps the name.
+    expect(bubbles.map((b) => b.text)).toEqual(['JJ: One', 'JJ: Two', 'JJ: Three']);
     expect(bubbles[0].y).toBeLessThan(bubbles[1].y);
     expect(bubbles[1].y).toBeLessThan(bubbles[2].y);
     // Down-left, down-right, down-left.
@@ -299,5 +301,45 @@ describe('makeStoryboardPages', () => {
     expect(() => makeStoryboardPages(editor, boardOf(beats, 1))).toThrow(/up to 60/);
     // Nothing was added: the whole transaction was refused before it began.
     expect(editor.comic.pages.length).toBe(2);
+  });
+});
+
+describe('storyboard review fixes', () => {
+  it('zig-zags several bubbles in two columns, tall enough to read', () => {
+    const pages = pagesFromStoryboard(boardOf([{
+      what: '',
+      lines: [{ who: '', says: 'One' }, { who: '', says: 'Two' }, { who: '', says: 'Three' }, { who: '', says: 'Four' }],
+    }], 3), PAGE, []);
+    const beat = pages[0].beats[0];
+    const bubbles = beat.objects.filter((o) => o.type === 'bubble');
+    expect(bubbles[0].x).toBeLessThan(bubbles[1].x);
+    expect(bubbles[0].x).toBe(bubbles[2].x);
+    for (const b of bubbles) {
+      expect(b.h).toBeGreaterThanOrEqual(70);
+      expect(b.w).toBeLessThanOrEqual(beat.panel.w / 2);
+      expect(b.y + b.h).toBeLessThanOrEqual(beat.panel.y + beat.panel.h);
+      expect(b.y).toBeGreaterThanOrEqual(beat.panel.y);
+    }
+    // Bubbles in the same column never overlap.
+    expect(bubbles[2].y).toBeGreaterThanOrEqual(bubbles[0].y + bubbles[0].h);
+    expect(bubbles[3].y).toBeGreaterThanOrEqual(bubbles[1].y + bubbles[1].h);
+  });
+
+  it('drops the name of a speaker who is drawn in the panel', () => {
+    const jj = { id: 'char_jj', name: 'JJ' };
+    const pages = pagesFromStoryboard(boardOf([{ what: '', lines: [{ who: 'JJ', says: 'Hi!' }, { who: 'Zed', says: 'Yo!' }] }], 1), PAGE, [jj]);
+    const bubbles = pages[0].beats[0].objects.filter((o) => o.type === 'bubble');
+    expect(bubbles.map((b) => b.text)).toEqual(['Hi!', 'Zed: Yo!']);
+  });
+
+  it('counts every spoken line, past the limit', () => {
+    expect(spokenLineCount('a\nB: b\nC:\n\nd\ne\nf')).toBe(5);
+    expect(spokenLineCount(undefined)).toBe(0);
+  });
+
+  it('keeps the typed text in a draft and reads the lines from it', () => {
+    const board = normaliseBoard({ beats: [{ id: 'b1', what: '', lines: [], text: 'JJ: Hi!\nMikey:' }] });
+    expect(board.beats[0].text).toBe('JJ: Hi!\nMikey:');
+    expect(board.beats[0].lines).toEqual([{ who: 'JJ', says: 'Hi!' }]);
   });
 });

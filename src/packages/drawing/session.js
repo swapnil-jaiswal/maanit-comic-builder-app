@@ -8,7 +8,7 @@
  * No DOM, no Fabric.js, so Vitest can test them in node.
  */
 import { LIMITS } from '../../format/comic.js';
-import { bounds, fromBox, strokesHit, toBox } from './geometry.js';
+import { bounds, fromBox, round1, strokesHit, toBox } from './geometry.js';
 
 /**
  * A drawing object's strokes in page units.
@@ -55,6 +55,59 @@ export function planStroke(object, stroke) {
 }
 
 /**
+ * Move page points into a drawing's own unturned frame, so they line up
+ * with pageStrokes() even when the drawing is turned or flipped. The canvas
+ * core turns an object about its top-left corner (x, y) and flips it inside
+ * its own box (src/canvas/page.js, Fabric.js origin left/top).
+ * @param {{ x: number, y: number, w: number, h: number, rotation?: number, flipX?: boolean, flipY?: boolean }} object
+ * @param {number[]} points flat page points
+ * @returns {number[]}
+ */
+export function unturn(object, points) {
+  const angle = ((Number(object.rotation) || 0) * Math.PI) / 180;
+  if (!angle && !object.flipX && !object.flipY) return points;
+  const cos = Math.cos(-angle);
+  const sin = Math.sin(-angle);
+  const out = new Array(points.length);
+  for (let i = 0; i + 1 < points.length; i += 2) {
+    const dx = points[i] - object.x;
+    const dy = points[i + 1] - object.y;
+    let lx = dx * cos - dy * sin;
+    let ly = dx * sin + dy * cos;
+    if (object.flipX) lx = object.w - lx;
+    if (object.flipY) ly = object.h - ly;
+    out[i] = object.x + lx;
+    out[i + 1] = object.y + ly;
+  }
+  return out;
+}
+
+/**
+ * Where a smaller box must go so the ink left in it stays exactly where it
+ * was on a turned or flipped drawing. `box` is in the unturned frame that
+ * pageStrokes() uses; the answer is the box's real top-left on the page.
+ * @param {{ x: number, y: number, w: number, h: number, rotation?: number, flipX?: boolean, flipY?: boolean }} object
+ * @param {{ x: number, y: number, w: number, h: number }} box
+ */
+export function placeBox(object, box) {
+  const angle = ((Number(object.rotation) || 0) * Math.PI) / 180;
+  if (!angle && !object.flipX && !object.flipY) return box;
+  const relX = box.x - object.x;
+  const relY = box.y - object.y;
+  // A flip mirrors inside the box, so the kept ink sits at the other end.
+  const offX = object.flipX ? object.w - relX - box.w : relX;
+  const offY = object.flipY ? object.h - relY - box.h : relY;
+  const cos = Math.cos(angle);
+  const sin = Math.sin(angle);
+  return {
+    x: round1(object.x + offX * cos - offY * sin),
+    y: round1(object.y + offX * sin + offY * cos),
+    w: box.w,
+    h: box.h,
+  };
+}
+
+/**
  * Rub strokes out of a drawing.
  * @param {{ x: number, y: number, w: number, h: number, strokes: object[] }} object
  * @param {number[]} eraserPoints the eraser's path, page units
@@ -64,12 +117,12 @@ export function planStroke(object, stroke) {
  */
 export function planErase(object, eraserPoints, radius) {
   const strokes = pageStrokes(object);
-  const hits = strokesHit(strokes, eraserPoints, radius);
+  const hits = strokesHit(strokes, unturn(object, eraserPoints), radius);
   if (hits.length === 0) return { changed: false };
   const kept = strokes.filter((_stroke, i) => !hits.includes(i));
   if (kept.length === 0) return { changed: true, empty: true, removed: hits.length };
   const box = bounds(kept);
-  return { changed: true, empty: false, removed: hits.length, box, strokes: toBox(kept, box) };
+  return { changed: true, empty: false, removed: hits.length, box: placeBox(object, box), strokes: toBox(kept, box) };
 }
 
 /**
@@ -84,8 +137,8 @@ export function topmostDrawing(page, eraserPoints, radius) {
   const objects = page && Array.isArray(page.objects) ? page.objects : [];
   for (let i = objects.length - 1; i >= 0; i -= 1) {
     const object = objects[i];
-    if (object.type !== 'drawing') continue;
-    if (strokesHit(pageStrokes(object), eraserPoints, radius).length > 0) return object;
+    if (object.type !== 'drawing' || object.locked) continue;
+    if (strokesHit(pageStrokes(object), unturn(object, eraserPoints), radius).length > 0) return object;
   }
   return null;
 }

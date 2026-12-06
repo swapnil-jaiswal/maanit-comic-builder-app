@@ -14,12 +14,14 @@ import { makeStoryboardPages } from './build.js';
 import {
   DEFAULT_PANELS_PER_PAGE,
   MAX_BEATS,
+  MAX_LINES_PER_BEAT,
   PANEL_COUNTS,
   formatLines,
   normaliseBoard,
   newBeat,
   pageCount,
   parseLines,
+  spokenLineCount,
   summaryText,
 } from './plan.js';
 
@@ -31,6 +33,7 @@ const DRAFT_PREFIX = 'comic-studio:storyboard:';
 let ui = null;
 /** Warn about a full or blocked localStorage only once, not on every keystroke. */
 let storageWarned = false;
+const STORAGE_WARNING = 'This browser will not keep the storyboard after you close it. Make the pages before you leave. 💾';
 
 const CSS = `
 .storyboard-dialog {
@@ -81,6 +84,8 @@ const CSS = `
   overscroll-behavior: contain;
 }
 .storyboard-empty { margin: 4px 0; color: #555555; }
+.storyboard-warn { margin: 2px 0 0; font-weight: 700; color: #8a4b00; }
+.storyboard-warn[hidden] { display: none; }
 .storyboard-beat {
   border: 3px solid #9aa7b4;
   border-radius: 18px;
@@ -275,6 +280,7 @@ function createUI(editor) {
       if (!storageWarned) {
         storageWarned = true;
         console.warn('The storyboard draft could not be saved.', error);
+        message.textContent = STORAGE_WARNING;
       }
     }
   }
@@ -365,15 +371,19 @@ function createUI(editor) {
     lines.id = linesId;
     lines.className = 'storyboard-field';
     lines.rows = 3;
-    lines.value = formatLines(beat.lines);
+    lines.value = typeof beat.text === 'string' ? beat.text : formatLines(beat.lines);
     lines.setAttribute('placeholder', 'JJ: Look, a map!');
+    const tooMany = element('p', 'storyboard-warn', `Only ${MAX_LINES_PER_BEAT} lines fit in one panel. ✂️`);
+    tooMany.hidden = spokenLineCount(lines.value) <= MAX_LINES_PER_BEAT;
     lines.addEventListener('input', () => {
+      beat.text = lines.value;
       beat.lines = parseLines(lines.value);
+      tooMany.hidden = spokenLineCount(lines.value) <= MAX_LINES_PER_BEAT;
       save();
       summary.textContent = summaryText(board);
     });
 
-    card.append(headRow, whatLabel, what, linesLabel, lines);
+    card.append(headRow, whatLabel, what, linesLabel, lines, tooMany);
     return card;
   }
 
@@ -400,13 +410,21 @@ function createUI(editor) {
       return;
     }
     if (created.length > 0) editor.setCurrentPage(created[0]);
+    // The story is on the pages now, so the next storyboard starts fresh.
+    try {
+      window.localStorage.removeItem(`${DRAFT_PREFIX}${editor.comic.id}`);
+    } catch {
+      // Nothing to clear when storage is blocked.
+    }
     close();
+    const made = created.length;
+    document.dispatchEvent(new CustomEvent('app-message', { detail: `Pages made! ✔ ${made} new ${made === 1 ? 'page' : 'pages'}. Press ↩️ Undo to take them away.` }));
   }
 
   function open() {
     const draft = load();
     board = draft || { panelsPerPage: DEFAULT_PANELS_PER_PAGE, beats: [newBeat(), newBeat(), newBeat()] };
-    message.textContent = '';
+    message.textContent = storageWarned ? STORAGE_WARNING : '';
     render();
     if (!dialog.open) {
       if (typeof dialog.showModal === 'function') dialog.showModal();

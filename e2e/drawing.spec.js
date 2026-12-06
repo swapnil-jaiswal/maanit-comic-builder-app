@@ -33,3 +33,49 @@ test('draw with the pencil and a box, erase, and undo stroke by stroke', async (
   await expect(page.locator('#undo')).toHaveAttribute('title', 'Undo add page');
   expect(errors).toEqual([]);
 });
+
+test('the eraser rubs out one line with a quick swipe, then the whole drawing', async ({ page }) => {
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await page.goto('./');
+  await page.locator('.page-add').click();
+  await page.keyboard.press('d');
+  const box = await page.locator('#stage canvas.upper-canvas').boundingBox();
+  const x = box.x + box.width * 0.3;
+  const y = box.y + box.height * 0.3;
+  // Two straight lines, one above the other.
+  await page.getByRole('button', { name: /Line/ }).click();
+  for (const dy of [0, 120]) {
+    await page.mouse.move(x, y + dy);
+    await page.mouse.down();
+    await page.mouse.move(x + 150, y + dy, { steps: 4 });
+    await page.mouse.up();
+  }
+  await expect(page.locator('#undo')).toHaveAttribute('title', 'Undo draw');
+
+  // One quick jump across the top line only: no mouse point lands on it.
+  await page.getByRole('button', { name: /Eraser/ }).click();
+  await page.mouse.move(x + 75, y - 50);
+  await page.mouse.down();
+  await page.mouse.move(x + 75, y + 50, { steps: 1 });
+  await page.mouse.up();
+  await expect(page.locator('#undo')).toHaveAttribute('title', 'Undo rub out');
+
+  // Rub out the last line: the empty drawing goes away.
+  await page.mouse.move(x + 75, y + 70);
+  await page.mouse.down();
+  await page.mouse.move(x + 75, y + 170, { steps: 1 });
+  await page.mouse.up();
+  await expect(page.locator('#undo')).toHaveAttribute('title', 'Undo delete');
+  expect(errors).toEqual([]);
+});
+
+test('adding a bubble while drawing leaves drawing mode', async ({ page }) => {
+  await page.goto('./');
+  await page.locator('.page-add').click();
+  await page.keyboard.press('d');
+  await expect(page.getByRole('button', { name: '✅ Done' })).toBeVisible();
+  await page.locator('#tools button[data-tool="bubble"]').click();
+  await expect(page.getByRole('button', { name: '✅ Done' })).toBeHidden();
+  await expect(page.locator('#undo')).toHaveAttribute('title', 'Undo add bubble');
+});

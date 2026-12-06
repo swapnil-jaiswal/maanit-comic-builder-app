@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
+  segmentsDistance,
   bounds,
   ellipsePoints,
   fromBox,
@@ -172,5 +173,18 @@ describe('strokesHit', () => {
 
   it('finds nothing far away', () => {
     expect(strokesHit(strokes, [900, 900], 5)).toEqual([]);
+  });
+});
+
+describe('segmentsDistance', () => {
+  it('is 0 when two pieces cross', () => {
+    expect(segmentsDistance(0, 0, 10, 10, 0, 10, 10, 0)).toBe(0);
+  });
+  it('measures the gap between pieces that do not cross', () => {
+    expect(segmentsDistance(0, 0, 10, 0, 0, 5, 10, 5)).toBeCloseTo(5);
+  });
+  it('lets a quick rub catch a thin line it jumps across', () => {
+    // The eraser's two points are far from the line; the piece between them crosses it.
+    expect(strokesHit([{ width: 1, points: [50, 0, 50, 100] }], [0, 50, 100, 50], 2)).toEqual([0]);
   });
 });

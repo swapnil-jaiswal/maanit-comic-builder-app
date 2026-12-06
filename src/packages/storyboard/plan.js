@@ -9,7 +9,9 @@
  * units (docs/FORMAT.md), and every object stays inside its panel.
  *
  * @typedef {{ who: string, says: string }} Line
- * @typedef {{ id: string, what: string, lines: Line[] }} Beat
+ * @typedef {{ id: string, what: string, lines: Line[], text?: string }} Beat
+ *   `text` is what the child typed in "Who says what?", kept as typed so a
+ *   half-written line is not lost when the draft is saved and opened again.
  * @typedef {{ panelsPerPage: number, beats: Beat[] }} Storyboard
  * @typedef {{ x: number, y: number, w: number, h: number }} Rect
  */
@@ -55,6 +57,24 @@ export function parseLines(text) {
     if (lines.length >= MAX_LINES_PER_BEAT) break;
   }
   return lines;
+}
+
+/**
+ * How many spoken lines a "Who says what?" box holds, with no limit, so the
+ * dialog can say when some will not fit in the panel.
+ * @param {unknown} text
+ * @returns {number}
+ */
+export function spokenLineCount(text) {
+  if (typeof text !== 'string') return 0;
+  let count = 0;
+  for (const raw of text.split('\n')) {
+    const line = raw.trim();
+    if (!line) continue;
+    const at = line.indexOf(':');
+    if ((at < 0 ? line : line.slice(at + 1)).trim()) count += 1;
+  }
+  return count;
 }
 
 /**
@@ -109,11 +129,17 @@ export function normaliseBoard(raw) {
             }))
             .filter((line) => line.says.trim() !== '')
         : [];
-      return {
+      const beatOut = {
         id: typeof item.id === 'string' && item.id ? item.id : newId('beat'),
         what: typeof item.what === 'string' ? item.what.slice(0, MAX_TEXT) : '',
         lines,
       };
+      if (typeof item.text === 'string') {
+        beatOut.text = item.text.slice(0, MAX_TEXT * MAX_LINES_PER_BEAT);
+        // The typed text is the truth: the lines always come from it.
+        beatOut.lines = parseLines(beatOut.text);
+      }
+      return beatOut;
     }),
   };
 }
@@ -245,22 +271,31 @@ function planBeat(beat, rect, characters, panelIndex) {
   if (lines.length) {
     const top = inner.y + captionH + (captionH ? gap : 0);
     const bottom = inner.y + inner.h - (cast.length ? bandH + gap : tailLength);
-    const room = Math.max(lines.length * 24, bottom - top - (lines.length - 1) * gap);
-    const h = Math.max(28, Math.min(220, Math.floor(room / lines.length)));
-    const step = h + gap;
-    // Not too wide, so a short line still gets a round bubble and big words.
-    const w = Math.min(inner.w, Math.round(inner.w * 0.62), Math.round(h * 3.2));
+    // Two columns that zig-zag down the panel like a chat: each bubble starts
+    // half a step below the one before, in the other column, so the bubbles
+    // can be tall enough for big words.
+    const n = lines.length;
+    const room = bottom - top;
+    const fit = Math.floor((room - ((n - 1) * gap) / 2) / (1 + (n - 1) / 2));
+    const h = Math.max(70, Math.min(220, fit));
+    const step = (h + gap) / 2;
+    const w = n === 1 ? Math.min(Math.round(inner.w * 0.62), Math.round(h * 3.2)) : Math.round((inner.w - gap) * 0.5);
+    const shown = new Set(cast.map((c) => c.name.trim().toLowerCase()));
     lines.forEach((line, i) => {
       // The tail points down-left, then down-right, so the panel reads like a chat.
       const left = i % 2 === 0;
+      const who = String(line.who || '').trim();
+      // A speaker with no character drawn in the panel keeps their name, so
+      // the reader still knows who is talking.
+      const text = who && !shown.has(who.toLowerCase()) ? `${who}: ${line.says}` : line.says;
       objects.push({
         type: 'bubble',
         style: 'speech',
-        text: line.says.slice(0, MAX_TEXT),
+        text: text.slice(0, MAX_TEXT),
         align: 'left',
         x: Math.round(left ? inner.x : inner.x + inner.w - w),
         // Never let a stack of bubbles leave the panel.
-        y: Math.round(Math.min(top + i * step, inner.y + inner.h - h)),
+        y: Math.round(Math.max(inner.y, Math.min(top + i * step, inner.y + inner.h - h))),
         w,
         h,
         tail: { x: Math.round(w * (left ? 0.16 : 0.84)), y: h + tailLength },

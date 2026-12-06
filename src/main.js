@@ -67,6 +67,8 @@ async function main() {
   function setActive(tool) {
     // A one-shot tool (like "add a bubble") runs each time and never stays pressed.
     if (tool && tool.oneShot) {
+      // Leave a mode such as drawing first, so the new bubble or picture can be picked up.
+      if (activeTool) setActive(null);
       if (tool.activate) tool.activate(editor);
       return;
     }
