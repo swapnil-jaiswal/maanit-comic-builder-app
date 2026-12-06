@@ -866,11 +866,19 @@ async function pasteFromClipboard(editor, file) {
   const comic = editor.comic;
   const page = editor.currentPage;
   const stillWanted = () => editor.comic === comic && comic.pages.includes(page);
+  /** The checked reason the picture was refused, shown instead of a general line. */
+  let reason = null;
   try {
     const checked = checkPictureFile(file);
-    if (!checked.ok) throw new Error(checked.message);
+    if (!checked.ok) {
+      reason = checked.message;
+      throw new Error(reason);
+    }
     const head = new Uint8Array(await file.slice(0, 65536).arrayBuffer());
-    if (!sizeAllowed(pictureSize(head))) throw new Error('That picture has too many pixels for this laptop.');
+    if (!sizeAllowed(pictureSize(head))) {
+      reason = 'That picture has too many pixels for this laptop.';
+      throw new Error(reason);
+    }
     // Where it goes is decided before the slow part, from what the child can
     // see right now: one selected object, else the remembered panel.
     const selected = page ? page.objects.filter((object) => editor.selection.includes(object.id)) : [];
@@ -884,7 +892,7 @@ async function pasteFromClipboard(editor, file) {
     });
   } catch (e) {
     console.warn('That picture could not be pasted:', e);
-    tell('That picture could not be pasted.');
+    tell(reason || 'That picture could not be pasted.');
   }
 }
 
@@ -924,7 +932,9 @@ export function setup(editor) {
     event.preventDefault();
     pasteFromClipboard(editor, file).catch((e) => {
       console.warn('The pasted picture did not go in:', e);
-      tell('That picture could not be pasted.');
+      tell(typeof e === 'object' && e && typeof e.message === 'string' && e.message
+        ? e.message
+        : 'That picture could not be pasted.');
     });
   }
 

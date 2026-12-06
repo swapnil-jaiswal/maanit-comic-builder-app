@@ -35,6 +35,14 @@ let clipboard = [];
 let clipboardExtras = { characters: [], assets: [] };
 /** Goes up on every copy, so each marker on the clipboard is a new one. */
 let copyCount = 0;
+/**
+ * True once this document has seen a real 'paste' event. The 100 ms objects
+ * fallback exists only for a browser that never sends one; on a slow laptop
+ * the event can arrive after 100 ms, and starting the fallback then would
+ * paste the objects on top of the late picture. So it is only ever started
+ * while no 'paste' event has been seen here yet (review fix 12).
+ */
+let pasteEventSeen = false;
 
 /** The bar and its buttons. Class names start with "objects-". */
 const STYLES = `
@@ -412,17 +420,19 @@ export function setup(editor) {
     }
     if (key === 'v') {
       // No preventDefault either: the 'paste' event decides whether a
-      // picture (the images package) or our objects go in. A browser that
-      // never sends it on a page with nothing to type in gets the objects
-      // after a short wait.
+      // picture (the images package) or our objects go in. Only a browser
+      // that has never sent a 'paste' event here gets the objects after a
+      // short wait; once one is seen, the event is trusted to come, however
+      // slow the laptop (review fix 12).
       if (clipboard.length === 0) return;
-      // A new keypress is its own paste: the last one's fallback must not
-      // swallow it (the flag below is only for its own late 'paste' event).
-      clearTimeout(pasteTimer);
       clearTimeout(fallbackSettleTimer);
       fallbackSettleTimer = 0;
       pastedByFallback = false;
       noteObjectsFallbackPasted(false);
+      if (pasteEventSeen) return;
+      // A new keypress is its own paste: the last one's fallback must not
+      // swallow it (the flag below is only for its own late 'paste' event).
+      clearTimeout(pasteTimer);
       pasteTimer = setTimeout(() => {
         pasteTimer = 0;
         pastedByFallback = true;
@@ -480,6 +490,9 @@ export function setup(editor) {
    * @param {ClipboardEvent} event
    */
   function onPaste(event) {
+    // Remembered even when this event is not ours: the browser does send
+    // 'paste' events here, so the 100 ms fallback is never needed again.
+    pasteEventSeen = true;
     clearTimeout(pasteTimer);
     pasteTimer = 0;
     if (keysBlocked(event.target)) return;

@@ -57,28 +57,54 @@ test('pasting while a dialog is open does nothing', async ({ page }) => {
   await expect(page.locator('#undo')).not.toHaveAttribute('title', /paste picture/);
 });
 
-test('one Ctrl+V pastes once: a late paste event after the fallback adds no picture', async ({ page }) => {
+test('a refused picture says the real reason, not a general line', async ({ page }) => {
+  await page.goto('./');
+  await page.locator('.page-add').click();
+  // A PNG with no bytes at all: the clipboard hands it over, the check refuses it.
+  await page.evaluate(() => {
+    const dt = new DataTransfer();
+    dt.items.add(new File([], 'empty.png', { type: 'image/png' }));
+    document.body.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+  });
+  await expect(page.locator('#status')).toHaveText('That file is empty. Please choose another picture.');
+  await expect(page.locator('#undo')).not.toHaveAttribute('title', /paste picture/);
+});
+
+test('after a real paste event, a slow picture paste is never swallowed', async ({ page }) => {
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
   await page.goto('./');
   await page.locator('.page-add').click();
-  // A picture object on the page, and the picture is left selected.
-  await pastePicture(page);
-  await expect(page.locator('#undo')).toHaveAttribute('title', 'Undo paste picture');
+  // One real 'paste' event has been seen here (a marker copy the app ignores).
+  await pastePicture(page, { marker: 'comic-studio:objects:1' });
+  // An object of the app's own, copied with Ctrl+C.
+  await page.keyboard.press('b');
+  await expect(page.locator('#undo')).toHaveAttribute('title', 'Undo add bubble');
   /** A Ctrl+C / Ctrl+V keypress, with no clipboard event of the browser's own. */
   const press = (key) => page.evaluate((k) => {
     document.body.dispatchEvent(new KeyboardEvent('keydown', { key: k, ctrlKey: true, bubbles: true, cancelable: true }));
   }, key);
-  await press('c'); // the app's own objects clipboard takes the selected picture
-  await press('v'); // no 'paste' event follows, so the 100 ms fallback pastes the objects
-  await page.waitForTimeout(150); // the fallback has pasted; its 500 ms window is open
-  // The 'paste' event a slower browser sends for that same keypress arrives late:
-  // it must not paste the picture as well (the fallback already answered it).
-  await pastePicture(page);
-  await expect(page.locator('#undo')).toHaveAttribute('title', 'Undo paste');
-  // A later, unrelated paste is its own: the flag must not stay stuck on.
-  await page.waitForTimeout(600);
+  await press('c');
+  await press('v');
+  // Well past the old 100 ms fallback: it must NOT paste the objects now.
+  await page.waitForTimeout(300);
+  await expect(page.locator('#undo')).toHaveAttribute('title', 'Undo add bubble');
+  // The late promise of a real paste event arrives with a picture instead.
   await pastePicture(page);
   await expect(page.locator('#undo')).toHaveAttribute('title', 'Undo paste picture');
   expect(errors).toEqual([]);
 });
+
+test('the first Ctrl+V on a browser that never sends paste still falls back', async ({ page }) => {
+  await page.goto('./');
+  await page.locator('.page-add').click();
+  await page.keyboard.press('b');
+  await expect(page.locator('#undo')).toHaveAttribute('title', 'Undo add bubble');
+  const press = (key) => page.evaluate((k) => {
+    document.body.dispatchEvent(new KeyboardEvent('keydown', { key: k, ctrlKey: true, bubbles: true, cancelable: true }));
+  }, key);
+  await press('c');
+  await press('v');
+  await expect(page.locator('#undo')).toHaveAttribute('title', 'Undo paste');
+});
+
