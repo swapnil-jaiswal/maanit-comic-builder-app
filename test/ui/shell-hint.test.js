@@ -116,6 +116,30 @@ describe('the three big buttons on an empty page', () => {
     expect(element.hidden).toBe(true);
   });
 
+  it('docks the buttons at the bottom of the stage once the page has a panel colour', () => {
+    // The child is working on the page now, so the first steps move out of the
+    // middle: a click aimed at the page must not land on one (review 20).
+    const blank = build();
+    expect(blank.element.classList.contains('is-docked')).toBe(false);
+
+    const { editor, element, hint } = build();
+    editor.page.objects.push({
+      id: 'colour-1',
+      type: 'drawing',
+      x: 10, y: 10, w: 300, h: 200, rotation: 0, flipX: false, flipY: false,
+      locked: true,
+      panelId: 'panel-1',
+      strokes: panelColourStrokes(SKY_AND_GROUND),
+    });
+    hint.refresh();
+    expect(element.hidden).toBe(false);
+    expect(element.classList.contains('is-docked')).toBe(true);
+    // An empty page again puts them back in the middle.
+    editor.page.objects.length = 0;
+    editor.emit('change');
+    expect(element.classList.contains('is-docked')).toBe(false);
+  });
+
   it('does not call a locked drawing the child made a panel colour', () => {
     const { editor, element, hint } = build();
     editor.page.objects.push({

@@ -119,6 +119,13 @@ export function setupShellHint(editor, {
     return objects.some((object) => !isPanelColour(object));
   }
 
+  /** True once the page has a panel colour of its own. */
+  function hasPanelColour(page) {
+    if (!page) return false;
+    const objects = Array.isArray(page.objects) ? page.objects : [];
+    return objects.some((object) => isPanelColour(object));
+  }
+
   /** Show or hide both parts from the page, the tool in hand and the dialogs. */
   function refresh() {
     const page = editor.currentPage;
@@ -126,6 +133,10 @@ export function setupShellHint(editor, {
     const busy = isDrawing() || dialogOpen();
     steps.hidden = !(empty && !busy);
     note.hidden = !(sampleId && editor.comic && editor.comic.id === sampleId && !dismissed && !busy);
+    // A page the child has coloured with a panel colour is not blank any more:
+    // the steps go to the bottom of the stage, off the page, so a click aimed
+    // at the page cannot land on one (review 20).
+    container.classList.toggle('is-docked', empty && hasPanelColour(page));
     container.hidden = steps.hidden && note.hidden;
     return container.hidden;
   }

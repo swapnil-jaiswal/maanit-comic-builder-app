@@ -234,6 +234,10 @@ button.primary { background: var(--accent); color: #fff; }
   gap: 0.8rem;
   pointer-events: none;
 }
+/* A page with a panel colour is not blank any more: the child is working on the
+   page, so the three steps go to the bottom-left of the stage, where the page is
+   not, and a click aimed at the page cannot land on one (review 20). */
+.shell-hint.is-docked { place-items: end start; }
 .shell-empty[hidden] { display: none; }
 .shell-big {
   pointer-events: auto;

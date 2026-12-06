@@ -409,3 +409,37 @@ test('two objects nudge together and one undo takes the whole gesture back', asy
   await page.keyboard.press('Control+z');
   expect(bubbleXs(await comicDoc(page))).toEqual(before);
 });
+
+test('the first-step buttons move off the page once it has a panel colour', async ({ page }) => {
+  await page.goto('./');
+  await expect(page.locator('#stage canvas.lower-canvas')).toBeVisible();
+  await page.locator('.page-add').click();
+  const empty = page.locator('[data-shell-empty]');
+  await expect(empty).toBeVisible();
+
+  // Two panels, so the page holds a panel colour like a child's own page.
+  await page.locator('#tools button[data-tool="layout"]').click();
+  await page.locator('.panels-choice', { hasText: '2' }).first().click();
+  await page.keyboard.press('Escape');
+
+  // A truly blank page keeps the buttons in the middle.
+  const centred = await empty.boundingBox();
+  const stage = await page.locator('#stage').boundingBox();
+  expect(Math.abs((centred.y + centred.height / 2) - (stage.y + stage.height / 2))).toBeLessThan(60);
+
+  await page.locator('#tools button[data-tool="panel-colour"]').click();
+  await page.locator('.panels-colour-popover').getByRole('button', { name: 'Red', exact: true }).click();
+  await page.keyboard.press('Escape');
+  await expect(empty).toBeVisible();
+
+  // The buttons are docked at the bottom-left of the stage, clear of the page.
+  const docked = await empty.locator('button').evaluateAll((buttons) => buttons
+    .map((b) => b.getBoundingClientRect())
+    .map((r) => ({ left: r.left, top: r.top, right: r.right, bottom: r.bottom })));
+  const page0 = await page.locator('#stage canvas.upper-canvas').boundingBox();
+  for (const box of docked) {
+    const covers = box.left < page0.x + page0.width && page0.x < box.right
+      && box.top < page0.y + page0.height && page0.y < box.bottom;
+    expect(covers).toBe(false);
+  }
+});
