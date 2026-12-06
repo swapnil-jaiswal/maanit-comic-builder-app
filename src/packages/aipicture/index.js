@@ -17,6 +17,7 @@ import { registry } from '../../core/registry.js';
 import {
   MAX_WHAT, OBJECT_KINDS, STEPS_FOR, buildRequest, describeShape, objectKindIn, storyFor, styleOf,
 } from './request.js';
+import { OBJECT_IDEAS, SCENE_IDEAS } from './ideas.js';
 import { addToHistory, clearHistory, readHistory, removeFromHistory } from './history.js';
 import { panelForPaste, rememberPanel, rememberedPanel } from '../images/paste.js';
 import { MAX_PROMPT_FIELD, POSES, STYLES } from '../mychars/prompt.js';
@@ -39,6 +40,22 @@ function exampleFor(kindId) {
   const kind = OBJECT_KINDS.find((k) => k.id === kindId);
   return (kind && kind.example) || 'a treasure chest';
 }
+
+/** The light buttons, keyed as in request.js's LIGHTS, in the order shown. */
+const LIGHT_BUTTONS = [
+  ['day', '☀️ Day'],
+  ['sunset', '🌇 Sunset'],
+  ['night', '🌙 Night'],
+  ['cave', '🔥 Cave glow'],
+];
+
+/** The camera buttons, keyed as in request.js's CAMERAS, in the order shown. */
+const CAMERA_BUTTONS = [
+  ['eye', '👀 Eye level'],
+  ['above', '⬆️ From above'],
+  ['close', '🔍 Close up'],
+  ['far', '🌄 Far away'],
+];
 
 // ------------------------------------------------------------------ CSS ---
 
@@ -343,6 +360,11 @@ function openDialog(editor) {
     style: STYLES[0],
     kind: 'other',
     sceneOpen: false,
+    ideasOpen: false,
+    /** a key of LIGHTS, or null for just the realism sentence */
+    light: null,
+    /** a key of CAMERAS, or null for just the realism sentence */
+    camera: null,
     copied: false,
     message: '',
     confirmingClear: false,
@@ -406,7 +428,12 @@ function openDialog(editor) {
     const characters = state.mode === 'panel' && Array.isArray(cast.characters)
       ? cast.characters.filter((c) => state.ticked.has(c.id))
       : [];
-    return buildRequest({ mode: state.mode, what: state.what, shape, style, story, characters });
+    // A light and a camera frame a whole picture; an object keeps its own
+    // fixed studio light and three-quarter view (piece 8).
+    const look = state.mode === 'scene' || state.mode === 'panel'
+      ? { light: state.light, camera: state.camera }
+      : {};
+    return buildRequest({ mode: state.mode, what: state.what, shape, style, story, characters, ...look });
   }
 
   function refreshWords() {
@@ -429,6 +456,32 @@ function openDialog(editor) {
     return b;
   }
 
+  /**
+   * One idea, drawn as one button: its emoji and its few plain words.
+   * @param {import('./ideas.js').Idea} idea
+   * @returns {HTMLButtonElement}
+   */
+  function ideaButton(idea) {
+    const b = el('button', 'aipic-btn', `${idea.emoji} ${idea.label}`);
+    b.type = 'button';
+    b.setAttribute('title', `Fill in: ${idea.what}`);
+    b.addEventListener('click', () => useIdea(idea));
+    return b;
+  }
+
+  /**
+   * Start a request from an idea: its words go into the box, and a thing
+   * also picks its kind. The panel, style and story are chosen as usual.
+   * @param {import('./ideas.js').Idea} idea
+   */
+  function useIdea(idea) {
+    startRequest(idea.mode);
+    state.what = idea.what;
+    if (idea.kind) state.kind = idea.kind;
+    state.ideasOpen = false;
+    render();
+  }
+
   function pickStep() {
     const frag = document.createDocumentFragment();
     frag.append(el('h2', 'aipic-question', 'What do you want to make?'));
@@ -448,7 +501,26 @@ function openDialog(editor) {
       frag.append(row);
     }
 
+    if (state.ideasOpen) {
+      const ideas = el('div', 'aipic-ideas');
+      ideas.append(el('p', 'aipic-question', '🏞️ Places'));
+      const places = el('div', 'aipic-toggles');
+      for (const idea of SCENE_IDEAS) places.append(ideaButton(idea));
+      ideas.append(places);
+      ideas.append(el('p', 'aipic-question', '📦 Things'));
+      const things = el('div', 'aipic-toggles');
+      for (const idea of OBJECT_IDEAS) things.append(ideaButton(idea));
+      ideas.append(things);
+      frag.append(ideas);
+    }
+
     const row = el('div', 'aipic-actions');
+    const ideasToggle = button('💡 Ideas', () => {
+      state.ideasOpen = !state.ideasOpen;
+      render();
+    });
+    ideasToggle.setAttribute('aria-pressed', String(state.ideasOpen));
+    row.append(ideasToggle);
     row.append(button('🕘 My past requests', () => {
       state.step = 'history';
       state.confirmingClear = false;
@@ -484,6 +556,35 @@ function openDialog(editor) {
       state.ticked = new Set((story && Array.isArray(story.characters) ? story.characters : []).map((c) => c.id));
     }
     render();
+  }
+
+  /**
+   * One row of light or camera buttons. The pressed one wins; pressing it
+   * again clears it, so only the realism sentence is asked for.
+   * @param {string} title
+   * @param {Array<[string, string]>} options
+   * @param {'light' | 'camera'} field
+   * @returns {HTMLElement[]}
+   */
+  function lookRow(title, options, field) {
+    const out = [el('p', 'aipic-question', title)];
+    const row = el('div', 'aipic-toggles');
+    /** @type {Array<[string, HTMLButtonElement]>} */
+    const buttons = [];
+    for (const [key, label] of options) {
+      const b = el('button', 'aipic-btn', label);
+      b.type = 'button';
+      b.setAttribute('aria-pressed', String(state[field] === key));
+      b.addEventListener('click', () => {
+        state[field] = state[field] === key ? null : key;
+        for (const [id, other] of buttons) other.setAttribute('aria-pressed', String(id === state[field]));
+        refreshWords();
+      });
+      buttons.push([key, b]);
+      row.append(b);
+    }
+    out.push(row);
+    return out;
   }
 
   function sceneFields() {
@@ -536,6 +637,9 @@ function openDialog(editor) {
     const storyLabel = /** @type {HTMLLabelElement} */ (el('label', 'aipic-toggle'));
     storyLabel.append(storyToggle, el('span', '', 'Use my story words'));
     out.push(storyLabel);
+
+    for (const node of lookRow('☀️ Light', LIGHT_BUTTONS, 'light')) out.push(node);
+    for (const node of lookRow('📷 Camera', CAMERA_BUTTONS, 'camera')) out.push(node);
 
     if (state.mode === 'panel') {
       const story = storyFor(editor.comic, page, panelOf(state.panelId));
