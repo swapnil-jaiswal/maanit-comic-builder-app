@@ -79,11 +79,16 @@ function withWholePage(stops) {
 
 /**
  * The text of publication.json.
+ *
+ * `sounds` (piece 24) are the reader's 🔊 spots. A sound is a version 4
+ * field, written only when there is one: without a spot the text is exactly
+ * what it was before, so an old publication keeps its size.
  * @param {{ title?: string, credit?: string, pages?: number, date?: Date,
- *   pageSize?: { width: number, height: number }, stops?: object[][] }} info
+ *   pageSize?: { width: number, height: number }, stops?: object[][],
+ *   sounds?: object[] }} info
  * @returns {string}
  */
-export function publicationJson({ title, credit, pages, date, pageSize, stops } = {}) {
+export function publicationJson({ title, credit, pages, date, pageSize, stops, sounds } = {}) {
   const count = Math.floor(Number(pages));
   const doc = {
     format: 'comic-studio-publication',
@@ -102,6 +107,8 @@ export function publicationJson({ title, credit, pages, date, pageSize, stops } 
     doc.stops = doc.pages === 0 ? [] : lists.slice(0, doc.pages).map((list) => (Array.isArray(list) ? list : []));
     while (doc.stops.length < doc.pages) doc.stops.push([]);
   }
+  const spots = Array.isArray(sounds) ? sounds : [];
+  if (spots.length) doc.sounds = spots;
   return `${JSON.stringify(doc, null, 2)}\n`;
 }
 

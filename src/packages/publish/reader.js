@@ -14,7 +14,15 @@
  *
  * Everything a child typed is HTML-escaped, and the page list and the reading
  * stops inside the script are escaped so a name can never close the script tag.
+ *
+ * Since the sounds wave (piece 24, plan section 2.3) a page whose words have
+ * sounds carries one 🔊 button over each of them, and a "🔇 Sounds off" toggle
+ * in the bar. The recipes are inlined as SYNTH_SOURCE and nothing is made or
+ * played until a button is tapped: a browser makes an AudioContext no other
+ * way. A comic whose words have no sound gives exactly the page it gave before.
  */
+import { cleanSpots } from './soundSpots.js';
+import { SYNTH_SOURCE } from '../sounds/synth.js';
 
 /** Kept short: an old laptop draws this page.
  * @param {string} text
@@ -110,7 +118,49 @@ body {
 }
 `;
 
-/** The reader's own script, with its page list and reading stops filled in. */
+/**
+ * The sounds' own part of the stylesheet: the layer of 🔊 buttons and the
+ * buttons themselves. Only a reader with at least one sound gets it, so the
+ * page of a comic without sounds is unchanged, byte for byte.
+ *
+ * The layer is the same size and in the same place as the page picture, so a
+ * button placed by a fraction of the page lands on its word, whole page or one
+ * reading stop (a phone shows a stop by moving the picture, not by cropping it).
+ */
+const SOUND_STYLE = `
+.reader-sounds { position: absolute; left: 0; top: 0; pointer-events: none; }
+.reader-sound {
+  position: absolute; transform: translate(-50%, -50%);
+  min-width: 44px; min-height: 44px; padding: 0;
+  display: flex; align-items: center; justify-content: center;
+  font: 22px/1 system-ui, -apple-system, "Segoe UI", sans-serif;
+  color: #17151f; background: rgba(255, 255, 255, 0.78);
+  border: 3px solid #17151f; border-radius: 16px;
+  cursor: pointer; pointer-events: auto;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
+}
+.reader-sound:hover, .reader-sound:focus { background: #ffe066; }
+.reader-sound[hidden] { display: none; }
+/* Sounds off: the button keeps its place on the word and stops looking as if
+   it would speak. It stays a button a child can tap (a tap simply does
+   nothing), and the toggle in the bar says how to bring the sounds back. */
+.reader-sound-off {
+  color: #6f6a80; background: rgba(233, 228, 247, 0.55);
+  border-color: #6f6a80; border-style: dashed;
+  box-shadow: none; opacity: 0.55; cursor: default;
+}
+.reader-sound-off:hover, .reader-sound-off:focus {
+  background: rgba(233, 228, 247, 0.55);
+}
+`;
+
+/** The reader's own script, with its page list and reading stops filled in.
+ *
+ * Its last line is SOUND_PLACEHOLDER: the exact place the sounds' part is
+ * pasted when a word has a sound (see withSounds). A marker rather than a
+ * guess at how the function ends, so a change to the lines above it can never
+ * paste nothing and leave 🔊 buttons that do nothing.
+ */
 const SCRIPT = `
 (function () {
   var pages = __PAGES__;
@@ -324,7 +374,93 @@ const SCRIPT = `
   // Opened from a file on the computer there is no gallery, so the link stays
   // hidden and nothing is ever fetched.
   if (home && location.protocol.indexOf('http') === 0) home.hidden = false;
+/*__SOUND_CODE__*/
 })();
+`;
+
+/**
+ * The sounds' part of the reader's script, added just before the closing brace
+ * of the reader's own function (so it can use `at`, `img`, `render` and
+ * `pageAspect`), and only when a word has a sound.
+ *
+ * The buttons are already in the page: this sizes and moves their layer with
+ * the picture, shows only the ones on the page being read, and makes the
+ * AudioContext on the first tap. Nothing is made at load, on a page turn or on
+ * a swipe, so nothing plays and an old laptop keeps its memory.
+ */
+const SOUND_SCRIPT = `
+  // Sounds (next wave, pieces 7 and 24). One 🔊 is already in the page for
+  // every spot; this keeps them on their words and plays one on a tap.
+  var sounds = __SOUNDS__;
+  var soundButtons = document.querySelectorAll('.reader-sound');
+  var soundLayer = document.getElementById('reader-sounds');
+  var muteButton = document.getElementById('reader-mute');
+  var muted = false;
+  var audio = null;
+
+  function playSpot(spot) {
+    if (!spot || muted) return;
+    if (!audio) {
+      var Ctx = window.AudioContext || window.webkitAudioContext;
+      if (!Ctx) return;
+      audio = new Ctx();
+    }
+    if (audio.state === 'suspended' && audio.resume) audio.resume();
+    if (typeof window.csPlaySound === 'function') window.csPlaySound(audio, spot.sound, { volume: 0.6 });
+  }
+
+  // The layer takes the picture's size and place, so a fraction of the page is
+  // a fraction of the picture in every reading stop.
+  function placeSounds() {
+    if (!soundLayer) return;
+    var width = parseFloat(img.style.width);
+    if (width > 0) {
+      soundLayer.style.width = width + 'px';
+      soundLayer.style.height = (width / pageAspect()) + 'px';
+      soundLayer.style.left = img.style.left;
+      soundLayer.style.top = img.style.top;
+    }
+    for (var i = 0; i < soundButtons.length; i++) {
+      var spot = sounds[i];
+      soundButtons[i].hidden = !(spot && spot.page === at);
+      // A muted reader looks muted (review finding 2): a greyed button, and a
+      // screen reader is told it is off. Tapping it still does nothing; the
+      // toggle in the bar says how to bring the sounds back.
+      if (muted) {
+        soundButtons[i].setAttribute('aria-disabled', 'true');
+        soundButtons[i].classList.add('reader-sound-off');
+      } else {
+        soundButtons[i].removeAttribute('aria-disabled');
+        soundButtons[i].classList.remove('reader-sound-off');
+      }
+    }
+    if (muteButton) muteButton.textContent = muted ? '🔊 Sounds on' : '🔇 Sounds off';
+  }
+
+  function wire(i) {
+    var button = soundButtons[i];
+    button.addEventListener('click', function () { playSpot(sounds[i]); });
+    button.addEventListener('pointerdown', function (event) { event.stopPropagation(); });
+  }
+  for (var i = 0; i < soundButtons.length; i++) wire(i);
+
+  if (muteButton) {
+    muteButton.addEventListener('click', function () {
+      muted = !muted;
+      placeSounds();
+    });
+  }
+
+  // Every page turn and every resize ends in render(), so the buttons follow
+  // it. resize and orientationchange run after the reader's own handlers.
+  var drawPage = render;
+  render = function () {
+    drawPage();
+    placeSounds();
+  };
+  window.addEventListener('resize', placeSounds);
+  window.addEventListener('orientationchange', placeSounds);
+  placeSounds();
 `;
 
 /**
@@ -386,25 +522,121 @@ function cleanStops(stops, count) {
 }
 
 /**
+ * The spots the reader may use: the ones cleanSpots() keeps (a whole page
+ * number, four fractions inside the page, a sound it knows) on a page this
+ * publication really has, and with something to put a button on.
+ * @param {unknown} sounds
+ * @param {number} count how many pages the publication has
+ * @returns {{ page: number, x: number, y: number, w: number, h: number, sound: string }[]}
+ */
+function usableSounds(sounds, count) {
+  return cleanSpots(sounds).filter((spot) => spot.page < count && spot.w > 0 && spot.h > 0);
+}
+
+/** A fraction of the page as a CSS percentage, without needless decimals. */
+function percent(fraction) {
+  return `${Math.round(fraction * 10000) / 100}%`;
+}
+
+/**
+ * One 🔊 button, centred on its spot and as big as it: the layer it sits in is
+ * the size of the page picture, so these percentages land on the word.
+ * @param {{ x: number, y: number, w: number, h: number, sound: string }} spot
+ * @returns {string}
+ */
+function soundButton(spot) {
+  const label = `Play the sound: ${spot.sound}`;
+  const style = `left:${percent(spot.x + spot.w / 2)};top:${percent(spot.y + spot.h / 2)};` +
+    `width:${percent(spot.w)};height:${percent(spot.h)}`;
+  return `\n        <button type="button" class="reader-sound" style="${style}"` +
+    ` aria-label="${escapeHtml(label)}" title="${escapeHtml(label)}">🔊</button>`;
+}
+
+/**
+ * The marker the sounds' code is pasted at: the last line of the reader's own
+ * function, after the reader's own code and before the call that starts it.
+ * The sounds use `at`, `img`, `render` and `pageAspect`, so they can only run
+ * inside that function; and they must get there even when the lines above
+ * change, so an exact marker is pasted and checked, never a guessed ending.
+ * @type {string}
+ */
+export const SOUND_PLACEHOLDER = '/*__SOUND_CODE__*/';
+
+/**
+ * The reader's script with the sounds' part added at the placeholder, the
+ * recipes first so running them defines window.csPlaySound.
+ * @param {string} script
+ * @param {{ page: number, x: number, y: number, w: number, h: number, sound: string }[]} spots
+ * @returns {string}
+ * @throws {Error} when the script no longer carries the placeholder: a page
+ *   with 🔊 buttons over no code is worse than a failed publish.
+ */
+export function withSounds(script, spots) {
+  requirePlaceholder(script);
+  const code = SOUND_SCRIPT.replace('__SOUNDS__', () => scriptJson(spots));
+  // Function replacements, so a "$" in a word is never read as a pattern.
+  return script.replace(SOUND_PLACEHOLDER, () => `${SYNTH_SOURCE}${code}`);
+}
+
+/**
+ * The reader's script with the marker taken out, for a page whose words have
+ * no sound: removed with its line, so that page is the one it always was,
+ * byte for byte.
+ * @param {string} script
+ * @returns {string}
+ * @throws {Error} when the script no longer carries the placeholder
+ */
+function withoutSounds(script) {
+  requirePlaceholder(script);
+  return script.replace(`${SOUND_PLACEHOLDER}\n`, '');
+}
+
+/**
+ * Say so, loudly, when the marker is gone: the old code replaced a guessed
+ * ending and a replacement that finds nothing pastes nothing and says nothing.
+ * @param {string} script
+ * @returns {void}
+ */
+function requirePlaceholder(script) {
+  if (script.indexOf(SOUND_PLACEHOLDER) < 0) {
+    throw new Error(`the reader script has no ${SOUND_PLACEHOLDER} to put the sounds at`);
+  }
+}
+
+/**
  * The text of the publication's index.html.
  * @param {{ title?: string, credit?: string, pageFiles?: string[],
  *   pageSize?: { width: number, height: number },
- *   stops?: unknown[][] }} info
+ *   stops?: unknown[][], sounds?: unknown }} info
  * @returns {string}
  */
-export function readerHtml({ title, credit, pageFiles, pageSize, stops } = {}) {
+export function readerHtml({ title, credit, pageFiles, pageSize, stops, sounds } = {}) {
   const safeTitle = escapeHtml(title).trim() || 'My comic';
   const safeCredit = escapeHtml(credit).trim();
   const files = (Array.isArray(pageFiles) ? pageFiles : []).filter((file) => typeof file === 'string');
   const size = usablePageSize(pageSize);
   const lists = cleanStops(stops, files.length);
+  const spots = usableSounds(sounds, files.length);
   const by = safeCredit ? `\n      <p class="reader-by">by ${safeCredit}</p>` : '';
   const first = files.length ? ` src="${escapeHtml(files[0])}"` : '';
   // Function replacements, so "$" in a name is never read as a pattern.
-  const script = SCRIPT
+  let script = SCRIPT
     .replace('__PAGES__', () => scriptJson(files))
     .replace('__STOPS__', () => scriptJson(lists))
     .replace('__PAGE_SIZE__', () => scriptJson(size));
+  // Either the sounds' code goes in at the marker or the marker comes out:
+  // never a marker left in the page, and never a silent no-op.
+  script = spots.length ? withSounds(script, spots) : withoutSounds(script);
+  // Nothing of the sounds is in the page when no word has one: no style, no
+  // layer, no toggle, no code. Such a page is the one it always was.
+  const soundStyle = spots.length ? SOUND_STYLE : '';
+  const soundLayer = spots.length
+    ? `\n      <div id="reader-sounds" class="reader-sounds" role="group" aria-label="Sounds on this page">` +
+      `${spots.map(soundButton).join('')}\n      </div>`
+    : '';
+  const muteButton = spots.length
+    ? `\n    <button id="reader-mute" class="reader-btn reader-mute" type="button">🔇 Sounds off</button>`
+    : '';
 
   return `<!DOCTYPE html>
 <html lang="en">
@@ -413,7 +645,7 @@ export function readerHtml({ title, credit, pageFiles, pageSize, stops } = {}) {
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file:; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
   <title>${safeTitle}</title>
-  <style>${STYLE}</style>
+  <style>${STYLE}${soundStyle}</style>
 </head>
 <body>
   <header class="reader-top">
@@ -421,13 +653,13 @@ export function readerHtml({ title, credit, pageFiles, pageSize, stops } = {}) {
       <h1 class="reader-title">${safeTitle}</h1>${by}
   </header>
   <main id="reader-stage" class="reader-stage">
-    <div id="reader-crop" class="reader-crop"><img id="reader-page" class="reader-page" alt="Page 1 of ${files.length}"${first}></div>
+    <div id="reader-crop" class="reader-crop"><img id="reader-page" class="reader-page" alt="Page 1 of ${files.length}"${first}>${soundLayer}</div>
   </main>
   <nav class="reader-bar" aria-label="Turning the pages">
     <button id="reader-back" class="reader-btn" type="button">⬅️ Back</button>
     <p id="reader-count" class="reader-count" aria-live="polite">Page 1 of ${files.length}</p>
     <button id="reader-next" class="reader-btn" type="button">Next ➡️</button>
-    <button id="reader-whole" class="reader-btn reader-whole" type="button" hidden>🔍 Whole page</button>
+    <button id="reader-whole" class="reader-btn reader-whole" type="button" hidden>🔍 Whole page</button>${muteButton}
   </nav>
   <script>${script}</script>
 </body>

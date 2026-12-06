@@ -1,0 +1,30 @@
+Comic Studio starter pictures -- licence and credits
+====================================================
+
+The pictures listed below are free for anyone to use: they are given to the
+public as CC0 1.0 (public domain dedication), so they may be copied, changed,
+published and used in comics made with Comic Studio or anywhere else, with no
+permission and no credit needed.
+
+  https://creativecommons.org/publicdomain/zero/1.0/
+
+They were made with ChatGPT by the Comic Studio family, 2026-12, and given to
+the public as CC0.
+
+Every picture in this folder is original artwork made for this project. No
+picture is copied from another game, film, book or website, and no character
+belongs to someone else. Each file is compressed by the project's lead to a
+JPEG or PNG of at most 250 KB (long side 1600 px).
+
+The list of pictures
+--------------------
+
+(Blank for now. The lead fills in one line per picture when the pictures are
+added to public/starter/manifest.json.)
+
+  file name | what it shows | who made it | made when (month)
+
+Example of one filled line:
+
+  meadow.png | sunny meadow with a tree and a fence | ChatGPT, for the Comic
+  Studio family | 2026-12

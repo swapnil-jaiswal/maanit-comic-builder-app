@@ -15,12 +15,33 @@
 import { fitInBox, pastePlace } from '../images/paste.js';
 import { MAX_SHELF_LABEL, SHELF_TAGS } from '../../format/comic.js';
 import { chargeGrowth, guardGrowth, jsonBytes } from '../../core/sizeBudget.js';
+import { STARTER_TAB_LABEL, appendStarterTab, renderStarter, starterItems } from './starter.js';
 
 /** The two shelves, in the order the dialog shows them (defined once in the format). */
 export const SHELVES = SHELF_TAGS;
 export { MAX_SHELF_LABEL };
 /** How many pictures one shelf can hold. */
 export const MAX_SHELF_ITEMS = 100;
+
+/**
+ * The "⭐ Starter" tab is a fourth tab of 🧺 My stuff, but only when the
+ * manifest the site ships has good pictures in it: an empty manifest means no
+ * tab (plan NEXT-WAVE 2.4). Its label, button and body live in ./starter.js;
+ * this is the one place 🧺 My stuff needs to ask about it.
+ */
+export const STARTER_TAB = Object.freeze({ id: 'starter', label: STARTER_TAB_LABEL });
+
+/**
+ * The extra tabs this dialog should show, after the three fixed ones.
+ * `starterTabs(manifest)` is `[]` for an empty (or broken) manifest.
+ * @param {{ items?: unknown } | null | undefined} manifest the parsed public/starter/manifest.json
+ * @returns {{ id: string, label: string }[]}
+ */
+export function starterTabs(manifest) {
+  return starterItems(manifest).length ? [{ ...STARTER_TAB }] : [];
+}
+
+export { appendStarterTab, renderStarter, starterItems };
 
 /**
  * Which shelf an asset entry is on, or '' for a plain picture.

@@ -278,6 +278,9 @@ async function build(out) {
   const assets = { get: async (hash) => pictures.get(hash) || null };
 
   const wide = wideComic();
+  // The fixture stays a format 3 file on purpose: it is the old sample the
+  // migration tests read, and format 4 reinterprets none of its fields.
+  wide.version = 3;
   const blob = await writeComicFile(wide, assets);
   writeFileSync(join(out, 'wide-3page.comic'), Buffer.from(await blob.arrayBuffer()));
   writeFileSync(join(out, 'wide-3page.json'), `${JSON.stringify(wide, null, 2)}\n`);

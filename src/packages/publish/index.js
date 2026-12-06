@@ -14,6 +14,7 @@ import { zipSync, strToU8 } from 'fflate';
 import { registry } from '../../core/registry.js';
 import { cleanCredit, pageFileNames, publishTitle, slugify, zipEntryNames } from './names.js';
 import { publicationJson, publicationStops } from './publication.js';
+import { cleanSpots, soundSpots } from './soundSpots.js';
 import { readerHtml } from './reader.js';
 import { breathe, DEFAULT_SCALE, renderPageJpeg } from './render.js';
 
@@ -136,6 +137,22 @@ function download(blob, name) {
 }
 
 /**
+ * Every sound spot of the comic, in page order, checked once more by
+ * cleanSpots() so the reader and publication.json carry the same safe list.
+ * @param {{ pages?: object[] }} comic
+ * @param {number} total
+ * @returns {{ page: number, x: number, y: number, w: number, h: number, sound: string }[]}
+ */
+function collectedSounds(comic, total) {
+  /** @type {{ page: number, x: number, y: number, w: number, h: number, sound: string }[]} */
+  const spots = [];
+  for (let i = 0; i < total; i++) {
+    for (const spot of soundSpots(comic, i)) spots.push(spot);
+  }
+  return cleanSpots(spots);
+}
+
+/**
  * Draw every page, the cover and the two text files, and zip them.
  * Pages are drawn one at a time, and JPEGs are stored without deflating
  * (they are already compressed); the text files are deflated.
@@ -184,12 +201,15 @@ export async function buildPublication(editor, { title, credit, onProgress = () 
   // page; the reader page gets them too, so an upright phone can show one
   // picture at a time (page shapes piece 10, plan v2 section 7).
   const { pageSize, stops } = publicationStops(comic);
+  // Sound spots (piece 24, plan 2.3): where each sound word's 🔊 goes, as
+  // fractions of its page, worked out page by page from the comic alone.
+  const sounds = collectedSounds(comic, total);
   files[htmlName] = [
-    strToU8(readerHtml({ title, credit, pageFiles: pageNames, pageSize, stops })),
+    strToU8(readerHtml({ title, credit, pageFiles: pageNames, pageSize, stops, sounds })),
     { level: 6 },
   ];
   files[jsonName] = [
-    strToU8(publicationJson({ title, credit, pages: total, date: new Date(), pageSize, stops })),
+    strToU8(publicationJson({ title, credit, pages: total, date: new Date(), pageSize, stops, sounds })),
     { level: 6 },
   ];
 

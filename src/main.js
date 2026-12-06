@@ -11,6 +11,13 @@ import { setupEditWords } from './ui/editWords.js';
 import { ComicStore } from './save/projects.js';
 import { setupSaving } from './save/ui.js';
 import { keepOnlyPinHash } from './save/aiKey.js';
+import { registerLookFonts } from './core/textLook.js';
+import { registerFont } from './core/fonts.js';
+
+// The five look fonts (Comic, Handwriting, Blocky, Round, Book) must be in the
+// font registry before the first word is measured or drawn, or a Blocky bubble
+// would be validated and saved but drawn in the default font.
+registerLookFonts(registerFont);
 
 const status = /** @type {HTMLElement} */ (document.getElementById('status'));
 function say(message) {

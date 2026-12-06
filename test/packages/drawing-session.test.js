@@ -1,9 +1,22 @@
 import { describe, it, expect } from 'vitest';
 import { LIMITS } from '../../src/format/comic.js';
 import { fromBox } from '../../src/packages/drawing/geometry.js';
-import { pageStrokes, planErase, planStroke, pointCount, topmostDrawing, unturn } from '../../src/packages/drawing/session.js';
+import {
+  ERASER_SIZES, eraserRadius, pageStrokes, planErase, planStroke, pointCount, topmostDrawing, unturn,
+} from '../../src/packages/drawing/session.js';
 
 const INK = { color: '#000000', width: 4, points: [100, 100, 200, 100] };
+
+/**
+ * A closed stroke with a fill on it, in the drawing's own 0..1000 frame:
+ * page 210..250 by 102..106, so a rub at the left of the drawing misses it.
+ */
+const SQUARE = {
+  color: '#000000',
+  width: 4,
+  points: [600, 600, 800, 600, 800, 800, 600, 800, 600, 600],
+  fill: '#00c853',
+};
 
 /** A drawing object as the comic stores it. */
 function drawing(props = {}) {
@@ -87,6 +100,48 @@ describe('planStroke', () => {
     expect(plan.ok).toBe(false);
     expect(plan.reason).toContain('full');
   });
+
+  it('mirrors the very first stroke about the drawing area, not itself', () => {
+    // 100..200 on a page whose middle is 500 comes back at 900..800. Mirrored
+    // about its own box instead, the copy would land back on the stroke.
+    const plan = planStroke(null, INK, { mirror: true, centre: 500 });
+    expect(plan.ok).toBe(true);
+    expect(plan.strokes).toHaveLength(2);
+    const page = fromBox(plan.strokes, plan.box);
+    expect(page[0].points[0]).toBeCloseTo(100, 0);
+    expect(page[1].points[0]).toBeCloseTo(900, 0);
+    expect(page[1].points[2]).toBeCloseTo(800, 0);
+    expect(page[1].points[1]).toBeCloseTo(100, 0);
+  });
+
+  it('falls back to the middle of the page when no centre is given', () => {
+    const plan = planStroke(null, INK, { mirror: true });
+    const page = fromBox(plan.strokes, plan.box);
+    expect(page[1].points[0]).toBeCloseTo(900, 0);
+  });
+
+  it('keeps mirroring about the drawing box once there is one', () => {
+    // The drawing sits at x 90, 200 wide, so its axis is 190 whatever the
+    // page centre says: the axis never jumps between strokes.
+    const plan = planStroke(drawing(), INK, { mirror: true, centre: 5000 });
+    const page = fromBox(plan.strokes, plan.box);
+    const copy = page[page.length - 1].points;
+    expect(copy[0]).toBeCloseTo(280, 0);
+    expect(copy[2]).toBeCloseTo(180, 0);
+  });
+
+  it('keeps the fill of a stroke it is given', () => {
+    const plan = planStroke(drawing(), { ...SQUARE, fill: '#00c853' });
+    expect(plan.ok).toBe(true);
+    expect(plan.strokes[plan.strokes.length - 1].fill).toBe('#00c853');
+  });
+
+  it('keeps the fill of the strokes already on the drawing', () => {
+    // Ink on the page keeps its fill when another line joins it.
+    const plan = planStroke(drawing({ strokes: [SQUARE] }), INK);
+    expect(plan.ok).toBe(true);
+    expect(plan.strokes[0].fill).toBe('#00c853');
+  });
 });
 
 describe('planErase', () => {
@@ -116,6 +171,44 @@ describe('planErase', () => {
   it('says the drawing is empty when nothing is left', () => {
     const plan = planErase(drawing(), [100, 95], 6);
     expect(plan).toEqual({ changed: true, empty: true, removed: 1 });
+  });
+
+  it('keeps the fill of the strokes it does not touch', () => {
+    // Rubbing out one line leaves the filled square exactly as it was.
+    const object = drawing({
+      strokes: [SQUARE, { color: '#e53935', width: 4, points: [50, 250, 550, 250] }],
+    });
+    const plan = planErase(object, [100, 95], 6);
+    expect(plan.changed).toBe(true);
+    expect(plan.removed).toBe(1);
+    expect(plan.strokes).toHaveLength(1);
+    expect(plan.strokes[0].fill).toBe('#00c853');
+    expect(plan.strokes[0].points).toHaveLength(SQUARE.points.length);
+  });
+});
+
+describe('eraser sizes', () => {
+  it('offers small, medium and large in page units', () => {
+    expect(ERASER_SIZES).toEqual({ S: 12, M: 24, L: 48 });
+    expect(eraserRadius('S')).toBe(12);
+    expect(eraserRadius('M')).toBe(24);
+    expect(eraserRadius('L')).toBe(48);
+    expect(eraserRadius('nonsense')).toBe(ERASER_SIZES.M);
+    expect(eraserRadius(30)).toBe(30);
+  });
+
+  it('a large rub takes out a stroke 40 units away, a small one does not', () => {
+    const object = drawing();
+    // The stroke's page line is y 95, x 100 to 200; the rub is 40 below it.
+    const rub = [150, 135];
+    const big = planErase(object, rub, ERASER_SIZES.L);
+    expect(big.changed).toBe(true);
+    expect(big.removed).toBe(1);
+    const small = planErase(object, rub, ERASER_SIZES.S);
+    expect(small).toEqual({ changed: false });
+    // The size name is accepted where a radius is.
+    expect(planErase(object, rub, 'L').removed).toBe(1);
+    expect(planErase(object, rub, 'S')).toEqual({ changed: false });
   });
 });
 

@@ -15,7 +15,7 @@
 import { LIMITS } from '../format/comic.js';
 import { flipbookProblem, pageFlipbookProblem, inkProblem } from '../format/flipbook.js';
 import {
-  jsonBytes, patchDelta, insertDelta, removeDelta, guardGrowth, chargeGrowth,
+  jsonBytes, patchDelta, insertDelta, removeDelta, keyRemoveDelta, guardGrowth, chargeGrowth,
 } from './sizeBudget.js';
 
 /**
@@ -152,6 +152,11 @@ export function addObject(comic, pageId, object, index) {
 }
 
 /**
+ * Remove one object from a page.
+ *
+ * If it was part of a join and the group is left with a single bubble, that
+ * bubble's joinId is dropped in the same undo step: a join of one is not a
+ * join, and leaving it would make the comic look damaged to the next open.
  * @param {object} comic
  * @param {string} pageId
  * @param {string} objectId
@@ -160,6 +165,9 @@ export function removeObject(comic, pageId, objectId) {
   let removed = null;
   let at = -1;
   let delta = 0;
+  /** The lone bubble left behind, and the join it had, so undo can put it back. */
+  let lone = null;
+  let loneJoinId;
   return {
     label: 'delete',
     pageId,
@@ -169,11 +177,26 @@ export function removeObject(comic, pageId, objectId) {
       at = findObject(page, objectId);
       delta = removeDelta(page.objects, page.objects[at]);
       [removed] = page.objects.splice(at, 1);
+      lone = null;
+      if (removed.joinId !== undefined) {
+        const left = page.objects.filter((o) => o.joinId === removed.joinId);
+        if (left.length === 1) {
+          lone = left[0];
+          loneJoinId = lone.joinId;
+          delta += keyRemoveDelta(lone, 'joinId');
+          delete lone.joinId;
+        }
+      }
       chargeGrowth(comic, delta);
       touch(comic);
     },
     undo() {
-      findPage(comic, pageId).objects.splice(at, 0, removed);
+      const page = findPage(comic, pageId);
+      if (lone) {
+        const still = page.objects.find((o) => o.id === lone.id);
+        if (still) still.joinId = loneJoinId;
+      }
+      page.objects.splice(at, 0, removed);
       chargeGrowth(comic, -delta);
       touch(comic);
     },

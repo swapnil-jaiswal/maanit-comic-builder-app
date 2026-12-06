@@ -8,7 +8,26 @@
  * No DOM, no Fabric.js, so Vitest can test them in node.
  */
 import { LIMITS } from '../../format/comic.js';
-import { bounds, fromBox, round1, strokesHit, toBox } from './geometry.js';
+import { bounds, fromBox, round1, strokesHit, toBox, withPoints } from './geometry.js';
+import { MIRROR_CENTRE, mirrorStroke } from './symmetry.js';
+
+/**
+ * Eraser sizes in page units (plan 2.6: the bar offers S, M and L, never a
+ * number field). The child picks a name; these are what it means.
+ */
+export const ERASER_SIZES = Object.freeze({ S: 12, M: 24, L: 48 });
+
+/**
+ * A radius for the eraser from a size name or a number. An unknown name gets
+ * the medium rub, so a missing setting never erases nothing.
+ * @param {number | string} size 'S', 'M', 'L' or a radius in page units
+ * @returns {number} radius in page units
+ */
+export function eraserRadius(size) {
+  if (typeof size === 'number' && Number.isFinite(size) && size > 0) return size;
+  const key = typeof size === 'string' ? size.toUpperCase() : '';
+  return ERASER_SIZES[key] || ERASER_SIZES.M;
+}
 
 /**
  * A drawing object's strokes in page units.
@@ -32,26 +51,58 @@ export function pointCount(strokes) {
 }
 
 /**
+ * Where the mirror line is for a stroke being added, in page units: the
+ * middle of the drawing's box now, so ink on one side comes back on the
+ * other. A brand new drawing has no box yet, so the middle of the drawing
+ * area is used. It must never be the new stroke's own middle: the copy would
+ * land back on the line the child just drew, and the axis would jump as soon
+ * as a second stroke made a real box.
+ * @param {object | null} object the drawing being added to
+ * @param {number} [centre] the middle of the drawing area, page units
+ * @returns {number} an x in page units
+ */
+function mirrorLine(object, centre) {
+  if (object && Number.isFinite(object.w) && object.w > 0 && Number.isFinite(object.x)) {
+    return object.x + object.w / 2;
+  }
+  return Number.isFinite(centre) ? centre : MIRROR_CENTRE;
+}
+
+/**
  * The new strokes array and box after adding one stroke, or the reason it
  * cannot be added. Every stroke is converted back from page units, so the
  * ink already on the page never moves when the box grows.
+ *
+ * With `mirror`, the stroke and its left-right copy are added together, in
+ * the same plan: one undo step, and the format's point limit is counted for
+ * both (plan 2.6 says a mirrored line costs its points twice). The copy is
+ * flipped about the drawing's own middle, or about `centre` (the drawing
+ * area's middle, page units) while the drawing is still new.
  * @param {{ x: number, y: number, w: number, h: number, strokes: object[] } | null} object
  *   the drawing being added to, or null for a new one
  * @param {{ color: string, width: number, points: number[] }} stroke in page units
- * @returns {{ ok: true, box: object, strokes: object[] } | { ok: false, reason: string }}
+ * @param {{ mirror?: boolean, centre?: number }} [options]
+ * @returns {{ ok: true, box: object, strokes: object[], added: number } | { ok: false, reason: string }}
  */
-export function planStroke(object, stroke) {
+export function planStroke(object, stroke, options = {}) {
   const strokes = pageStrokes(object);
-  const next = [...strokes, { color: stroke.color, width: stroke.width, points: stroke.points.slice() }];
+  // The new stroke keeps everything it was given (a fill, and anything else
+  // the tool put on it), with its own copy of the points.
+  const own = withPoints(stroke, stroke.points.slice());
+  const next = [...strokes, own];
+  if (options && options.mirror) {
+    if (own.points.length < 2) return { ok: false, reason: 'That line was too short. Try again with a bigger movement.' };
+    next.push(mirrorStroke(own, mirrorLine(object, options.centre)));
+  }
   if (next.length > LIMITS.maxStrokesPerDrawing) {
     return { ok: false, reason: `A drawing can hold ${LIMITS.maxStrokesPerDrawing} lines. Press ✅ Done and start a new one.` };
   }
   if (pointCount(next) > LIMITS.maxPointsPerDrawing) {
-    return { ok: false, reason: `This drawing is full. Press ✅ Done and start a new one.` };
+    return { ok: false, reason: 'This drawing is full. Press ✅ Done and start a new one.' };
   }
   const box = bounds(next);
   if (!box) return { ok: false, reason: 'That line was too short. Try again with a bigger movement.' };
-  return { ok: true, box, strokes: toBox(next, box) };
+  return { ok: true, box, strokes: toBox(next, box), added: next.length - strokes.length };
 }
 
 /**
@@ -111,13 +162,14 @@ export function placeBox(object, box) {
  * Rub strokes out of a drawing.
  * @param {{ x: number, y: number, w: number, h: number, strokes: object[] }} object
  * @param {number[]} eraserPoints the eraser's path, page units
- * @param {number} radius eraser radius, page units
+ * @param {number | string} radius eraser radius in page units, or 'S', 'M', 'L'
  * @returns {{ changed: false } | { changed: true, empty: true, removed: number }
  *   | { changed: true, empty: false, removed: number, box: object, strokes: object[] }}
  */
 export function planErase(object, eraserPoints, radius) {
   const strokes = pageStrokes(object);
-  const hits = strokesHit(strokes, unturn(object, eraserPoints), radius);
+  const reach = eraserRadius(radius);
+  const hits = strokesHit(strokes, unturn(object, eraserPoints), reach);
   if (hits.length === 0) return { changed: false };
   const kept = strokes.filter((_stroke, i) => !hits.includes(i));
   if (kept.length === 0) return { changed: true, empty: true, removed: hits.length };
@@ -130,15 +182,16 @@ export function planErase(object, eraserPoints, radius) {
  * drawing of its own still works on what the child sees on top.
  * @param {{ objects: object[] }} page
  * @param {number[]} eraserPoints page units
- * @param {number} radius page units
+ * @param {number | string} radius page units, or 'S', 'M', 'L'
  * @returns {object | null}
  */
 export function topmostDrawing(page, eraserPoints, radius) {
   const objects = page && Array.isArray(page.objects) ? page.objects : [];
+  const reach = eraserRadius(radius);
   for (let i = objects.length - 1; i >= 0; i -= 1) {
     const object = objects[i];
     if (object.type !== 'drawing' || object.locked) continue;
-    if (strokesHit(pageStrokes(object), unturn(object, eraserPoints), radius).length > 0) return object;
+    if (strokesHit(pageStrokes(object), unturn(object, eraserPoints), reach).length > 0) return object;
   }
   return null;
 }

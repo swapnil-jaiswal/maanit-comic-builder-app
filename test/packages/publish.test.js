@@ -166,6 +166,15 @@ describe('publicationJson', () => {
   it('never writes a negative page count', () => {
     expect(JSON.parse(publicationJson({ title: 'x', credit: '', pages: -3 })).pages).toBe(0);
   });
+
+  it('writes the reader sound spots only when a word has a sound', () => {
+    const spot = { page: 0, x: 0.25, y: 0.25, w: 0.2, h: 0.1, sound: 'boom' };
+    const withSpot = publicationJson({ title: 'x', credit: '', pages: 1, date: new Date(2026, 0, 2), sounds: [spot] });
+    expect(JSON.parse(withSpot).sounds).toEqual([spot]);
+    // No spot: not one byte of sound in the file, so an old publication keeps its size.
+    expect(publicationJson({ title: 'x', credit: '', pages: 1, sounds: [] })).not.toContain('sounds');
+    expect(publicationJson({ title: 'x', credit: '', pages: 1 })).not.toContain('sounds');
+  });
 });
 
 describe('readerHtml', () => {
@@ -259,5 +268,386 @@ describe('escaping helpers', () => {
   it('makes JSON that cannot close a script tag', () => {
     expect(scriptJson(['</script>'])).toBe('["\\u003c/script\\u003e"]');
     expect(JSON.parse(scriptJson(['pages/page-01.jpg']))).toEqual(['pages/page-01.jpg']);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Sounds in the reader (next wave, piece 24; plan NEXT-WAVE-PLAN section 2.3)
+// ---------------------------------------------------------------------------
+
+/** The pages and stops the recorded reader page was made with. */
+const SOUND_PAGES = ['pages/page-01.jpg', 'pages/page-02.jpg'];
+const SOUND_PAGE_SIZE = { width: 1240, height: 1754 };
+const SOUND_STOPS = [
+  [{ x: 0, y: 0, w: 1, h: 0.2, kind: 'title' }, { x: 0, y: 0.2, w: 1, h: 0.8, kind: 'panel' }],
+  [],
+];
+const SOUND_BASE = {
+  title: 'Boom test',
+  credit: 'MJ',
+  pageFiles: SOUND_PAGES,
+  pageSize: SOUND_PAGE_SIZE,
+  stops: SOUND_STOPS,
+};
+
+/**
+ * readerHtml's whole output before sound spots existed, recorded from that
+ * code (piece 24). A comic whose words have no sound must still give this,
+ * character for character: nothing a child published before changes at all.
+ */
+const READER_HTML_BEFORE_SOUNDS = `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file:; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+  <title>Boom test</title>
+  <style>
+:root { color-scheme: dark; }
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body {
+  display: flex; flex-direction: column;
+  background: #17151f; color: #f6f2ff;
+  font: 18px/1.35 system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+.reader-top { padding: 10px 16px 6px; text-align: center; }
+.reader-title { margin: 0; font-size: 22px; line-height: 1.2; }
+.reader-home {
+  display: inline-block; margin: 0 0 6px; padding: 2px 6px;
+  color: #cfc6e8; font-size: 16px; text-decoration: underline;
+}
+.reader-home[hidden] { display: none; }
+.reader-home:hover, .reader-home:focus { color: #f6f2ff; }
+.reader-by { margin: 2px 0 0; font-size: 16px; color: #cfc6e8; }
+.reader-stage {
+  flex: 1 1 auto; min-height: 0;
+  display: flex; align-items: center; justify-content: center;
+  padding: 6px 12px;
+  /* A sideways drag on a picture belongs to the reader, not the browser;
+     scrolling up and down and pinching still work as they should. */
+  touch-action: pan-y pinch-zoom;
+}
+/* The box shows one stop at a time: the picture inside is drawn bigger than
+   the box and the box hides the rest, so no stop is ever shrunk. */
+.reader-crop {
+  position: relative; overflow: hidden;
+  border-radius: 8px; background: #ffffff;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
+}
+.reader-page {
+  position: absolute; left: 0; top: 0; display: block;
+  max-width: none; max-height: none;
+  -webkit-user-drag: none; user-select: none;
+}
+/* While a page is on its way the box keeps its shape, in a light colour. */
+.reader-page[data-loading="true"] { background: #e9e4f7; box-shadow: none; }
+.reader-bar {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: center;
+  gap: 10px; padding: 10px 16px 16px;
+}
+.reader-btn {
+  font: 600 18px/1 system-ui, -apple-system, "Segoe UI", sans-serif;
+  min-height: 52px; min-width: 150px; padding: 12px 18px;
+  border: 3px solid #f6f2ff; border-radius: 14px;
+  background: #2c2740; color: #f6f2ff; cursor: pointer;
+}
+.reader-btn:hover { background: #3d3658; }
+.reader-btn:disabled { opacity: 0.45; cursor: default; }
+.reader-whole[hidden] { display: none; }
+.reader-whole { min-width: 0; }
+.reader-count { margin: 0; min-width: 130px; text-align: center; font-weight: 700; }
+@media (max-width: 380px) {
+  .reader-btn { min-width: 120px; font-size: 18px; }
+  .reader-title { font-size: 20px; }
+}
+</style>
+</head>
+<body>
+  <header class="reader-top">
+      <a id="reader-home" class="reader-home" href="../../gallery/" hidden>🏠 All comics</a>
+      <h1 class="reader-title">Boom test</h1>
+      <p class="reader-by">by MJ</p>
+  </header>
+  <main id="reader-stage" class="reader-stage">
+    <div id="reader-crop" class="reader-crop"><img id="reader-page" class="reader-page" alt="Page 1 of 2" src="pages/page-01.jpg"></div>
+  </main>
+  <nav class="reader-bar" aria-label="Turning the pages">
+    <button id="reader-back" class="reader-btn" type="button">⬅️ Back</button>
+    <p id="reader-count" class="reader-count" aria-live="polite">Page 1 of 2</p>
+    <button id="reader-next" class="reader-btn" type="button">Next ➡️</button>
+    <button id="reader-whole" class="reader-btn reader-whole" type="button" hidden>🔍 Whole page</button>
+  </nav>
+  <script>
+(function () {
+  var pages = ["pages/page-01.jpg","pages/page-02.jpg"];
+  var stops = [[{"x":0,"y":0,"w":1,"h":0.2,"kind":"title"},{"x":0,"y":0.2,"w":1,"h":0.8,"kind":"panel"}],[]];
+  var pageSize = {"width":1240,"height":1754};
+  var total = pages.length;
+  var at = 0;        // which page
+  var vi = 0;        // which stop of that page
+  var whole = false; // showing the whole page while the phone is upright
+  var shown = -1;    // the page whose picture is in the box
+  var img = document.getElementById('reader-page');
+  var crop = document.getElementById('reader-crop');
+  var stage = document.getElementById('reader-stage');
+  var counter = document.getElementById('reader-count');
+  var back = document.getElementById('reader-back');
+  var next = document.getElementById('reader-next');
+  var wholeBtn = document.getElementById('reader-whole');
+  var home = document.getElementById('reader-home');
+  var narrow = window.matchMedia('(orientation: portrait) and (max-width: 600px)');
+
+  // Upright on a narrow screen: one stop at a time (plan v2 section 7).
+  function panelMode() { return narrow.matches; }
+
+  function listOf(index) {
+    var list = stops && stops[index];
+    return list && list.length ? list : [];
+  }
+
+  function pageAspect() {
+    if (pageSize && pageSize.width > 0 && pageSize.height > 0) return pageSize.width / pageSize.height;
+    if (img.naturalWidth > 0 && img.naturalHeight > 0) return img.naturalWidth / img.naturalHeight;
+    return 0.7079; // a Tall page, until the picture says otherwise
+  }
+
+  // Size the box to the stop and the picture to the page, so the stop fills
+  // the box exactly; every number the stops carry is a fraction of the page.
+  function fit(rect) {
+    var style = window.getComputedStyle(stage);
+    var padX = parseFloat(style.paddingLeft) + parseFloat(style.paddingRight);
+    var padY = parseFloat(style.paddingTop) + parseFloat(style.paddingBottom);
+    var availW = Math.max(stage.clientWidth - padX, 1);
+    var availH = Math.max(stage.clientHeight - padY, 1);
+    var boxAspect = pageAspect() * (rect.w / rect.h);
+    var w = availW;
+    var h = w / boxAspect;
+    if (h > availH) { h = availH; w = h * boxAspect; }
+    w = Math.round(w);
+    h = Math.round(h);
+    crop.style.width = w + 'px';
+    crop.style.height = h + 'px';
+    var pageWidth = w / rect.w;
+    img.style.width = pageWidth + 'px';
+    img.style.height = 'auto';
+    img.style.left = (-rect.x * pageWidth) + 'px';
+    img.style.top = (-rect.y * (h / rect.h)) + 'px';
+  }
+
+  function label(rect, list, showWhole) {
+    var page = 'Page ' + (at + 1);
+    if (showWhole) return panelMode() && list.length ? page + ' · whole page' : page + ' of ' + total;
+    if (rect.kind === 'title') return page + ' · the title';
+    if (rect.kind === 'story') return page + ' · the words';
+    if (rect.kind === 'whole') return page + ' · whole page';
+    var count = 0;
+    var index = 0;
+    for (var i = 0; i < list.length; i++) {
+      if (list[i].kind !== 'panel') continue;
+      count++;
+      if (i <= vi) index++;
+    }
+    if (!count) return page + ' of ' + total;
+    return page + ' · picture ' + Math.max(index, 1) + ' of ' + count;
+  }
+
+  function canBack() {
+    if (whole) return true;
+    if (at > 0) return true;
+    return panelMode() && vi > 0;
+  }
+
+  function canNext() {
+    if (total < 1) return false;
+    if (whole || !panelMode()) return at < total - 1;
+    var list = listOf(at);
+    if (vi < list.length - 1) return true;
+    return at < total - 1;
+  }
+
+  function render() {
+    if (total < 1) return;
+    var list = panelMode() ? listOf(at) : [];
+    var showWhole = !panelMode() || whole || list.length === 0;
+    var rect = { x: 0, y: 0, w: 1, h: 1, kind: 'whole' };
+    if (!showWhole) {
+      if (vi < 0) vi = 0;
+      if (vi > list.length - 1) vi = list.length - 1;
+      rect = list[vi];
+    }
+    fit(rect);
+    // A light box while the picture is on its way, so the page never jumps.
+    if (shown !== at) {
+      shown = at;
+      img.setAttribute('data-loading', 'true');
+      img.src = pages[at];
+    }
+    img.alt = 'Page ' + (at + 1) + ' of ' + total;
+    counter.textContent = label(rect, list, showWhole);
+    back.disabled = !canBack();
+    next.disabled = !canNext();
+    if (wholeBtn) {
+      wholeBtn.hidden = !(panelMode() && list.length > 0);
+      wholeBtn.textContent = whole ? '🔍 Back to pictures' : '🔍 Whole page';
+    }
+  }
+
+  function forward() {
+    var list = panelMode() ? listOf(at) : [];
+    if (!panelMode() || list.length === 0) {
+      if (at < total - 1) { at++; vi = 0; whole = false; render(); }
+      return;
+    }
+    if (whole) {
+      whole = false;
+      if (at < total - 1) { at++; vi = 0; }
+      render();
+      return;
+    }
+    if (vi < list.length - 1) { vi++; render(); return; }
+    if (at < total - 1) { at++; vi = 0; render(); }
+  }
+
+  function backward() {
+    if (whole) { whole = false; render(); return; }
+    if (!panelMode()) {
+      if (at > 0) { at--; render(); }
+      return;
+    }
+    if (vi > 0) { vi--; render(); return; }
+    if (at > 0) {
+      var before = listOf(at - 1);
+      at--;
+      vi = before.length ? before.length - 1 : 0;
+      whole = false;
+      render();
+    }
+  }
+
+  img.addEventListener('load', function () {
+    img.removeAttribute('data-loading');
+    render();
+  });
+
+  // A page file that is not there says so instead of showing a broken picture.
+  img.addEventListener('error', function () {
+    img.removeAttribute('data-loading');
+    counter.textContent = 'Page ' + (at + 1) + ' is missing';
+  });
+
+  back.addEventListener('click', backward);
+  next.addEventListener('click', forward);
+  if (wholeBtn) {
+    wholeBtn.addEventListener('click', function () {
+      whole = !whole;
+      render();
+    });
+  }
+
+  document.addEventListener('keydown', function (event) {
+    var key = event.key;
+    if (key === 'ArrowLeft' || key === 'PageUp') {
+      event.preventDefault();
+      backward();
+    } else if (key === 'ArrowRight' || key === 'PageDown') {
+      event.preventDefault();
+      forward();
+    }
+  });
+
+  // One finger, sideways: pointer events, so a mouse drag turns the page too.
+  // Up-and-down drags are left to the browser (the stage says so in its CSS).
+  var swipe = null;
+  stage.addEventListener('pointerdown', function (event) {
+    if (event.button > 0) return;
+    swipe = { id: event.pointerId, x: event.clientX, y: event.clientY };
+  });
+  stage.addEventListener('pointerup', function (event) {
+    if (!swipe || event.pointerId !== swipe.id) return;
+    var dx = event.clientX - swipe.x;
+    var dy = event.clientY - swipe.y;
+    swipe = null;
+    // A sideways flick turns the page; a small or mostly vertical drag does not.
+    if (Math.abs(dx) > 40 && Math.abs(dx) > Math.abs(dy)) {
+      if (dx < 0) forward();
+      else backward();
+    }
+  });
+  // A finger taken away, or turned into a scroll, is not a swipe.
+  stage.addEventListener('pointercancel', function () { swipe = null; });
+  stage.addEventListener('pointerleave', function () { swipe = null; });
+
+  // Turning the phone about, or a window that changes size, keeps the place:
+  // the page and the stop are kept and only the boxes are worked out again.
+  window.addEventListener('resize', render);
+  window.addEventListener('orientationchange', render);
+  if (narrow.addEventListener) narrow.addEventListener('change', render);
+  else if (narrow.addListener) narrow.addListener(render);
+
+  render();
+
+  // Served from the site (http or https): offer the way back to the gallery.
+  // Opened from a file on the computer there is no gallery, so the link stays
+  // hidden and nothing is ever fetched.
+  if (home && location.protocol.indexOf('http') === 0) home.hidden = false;
+})();
+</script>
+</body>
+</html>
+`;
+
+const BOOM_SPOT = { page: 0, x: 0.1, y: 0.2, w: 0.3, h: 0.15, sound: 'boom' };
+const ZAP_SPOT = { page: 1, x: 0.5, y: 0.6, w: 0.2, h: 0.1, sound: 'zap' };
+
+describe('readerHtml: sound spots', () => {
+  it('gives the old page, byte for byte, when no word has a sound', () => {
+    expect(readerHtml(SOUND_BASE)).toBe(READER_HTML_BEFORE_SOUNDS);
+    expect(readerHtml({ ...SOUND_BASE, sounds: [] })).toBe(READER_HTML_BEFORE_SOUNDS);
+    // Not one byte of sound code, style or button.
+    expect(readerHtml(SOUND_BASE)).not.toContain('csPlaySound');
+    expect(readerHtml(SOUND_BASE)).not.toContain('reader-sound');
+    expect(readerHtml(SOUND_BASE)).not.toContain('Sounds off');
+  });
+
+  it('inlines the synth once and puts one button over each spot', () => {
+    const html = readerHtml({ ...SOUND_BASE, sounds: [BOOM_SPOT, ZAP_SPOT] });
+    // One button per spot, and the recipes inlined exactly once.
+    expect((html.match(/class="reader-sound"/g) || []).length).toBe(2);
+    expect((html.match(/window\.csPlaySound=function/g) || []).length).toBe(1);
+    // Each button is centred on its spot and as big as it, as fractions.
+    expect(html).toContain('left:25%;top:27.5%;width:30%;height:15%');
+    expect(html).toContain('left:60%;top:65%;width:20%;height:10%');
+    // A small word still gets a button a finger can hit.
+    expect(html).toContain('min-height: 44px');
+    expect(html).toContain('min-width: 44px');
+    // The spots travel inside the script as escaped JSON.
+    expect(html).toContain(scriptJson([BOOM_SPOT, ZAP_SPOT]));
+    // The toggle is in the bar and every button says what it does.
+    expect(html).toContain('🔇 Sounds off');
+    expect(html).toContain('aria-label="Play the sound: boom"');
+    expect(html).toContain('aria-label="Play the sound: zap"');
+    // Still nothing from the network, and still the same lock.
+    expect(html).not.toContain('http://');
+    expect(html).not.toContain('https://');
+    expect(html).toContain(
+      `content="default-src 'none'; img-src 'self' file:; style-src 'unsafe-inline'; script-src 'unsafe-inline'"`,
+    );
+  });
+
+  it('drops a spot it cannot trust and one for a page that is not there', () => {
+    const html = readerHtml({
+      ...SOUND_BASE,
+      sounds: [
+        BOOM_SPOT,
+        { ...ZAP_SPOT, sound: 'klaxon' },
+        { ...ZAP_SPOT, page: 9 },
+        { ...ZAP_SPOT, x: 2 },
+        { ...ZAP_SPOT, page: 0.5 },
+      ],
+    });
+    expect((html.match(/class="reader-sound"/g) || []).length).toBe(1);
+    expect(html).toContain('aria-label="Play the sound: boom"');
+    expect(html).not.toContain('klaxon');
   });
 });

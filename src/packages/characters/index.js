@@ -18,7 +18,8 @@ import {
 } from './modern.js';
 import { makeLayerCache, LAYER_CACHE_LIMIT } from './layerCache.js';
 import {
-  BLOCKWORLD_STYLE, blockworldLayers, blockworldColours, blockworldBox, recolourBlock, blockworldPresets,
+  BLOCKWORLD_STYLE, blockworldLayers, blockworldColours, blockworldBox, blockworldSignature,
+  recolourBlock, blockworldPresets,
 } from './blockworld.js';
 import { openBuilder } from './builder.js';
 import { loadPicture } from '../images/index.js';
@@ -311,6 +312,12 @@ function updateCharacter(view, object, ctx) {
     // a move or a resize keeps the group (the core scales it).
     return view.modernSignature === modernSignature(character, object.expression) ? undefined : 'rebuild';
   }
+  if (character.style === BLOCKWORLD_STYLE) {
+    // The same rule for the 14 block-world layers (whose box is anchored on the
+    // figure's feet): moving or resizing a placed figure is geometry, not new
+    // ink, so re-reading and re-parsing every part would only slow a drag.
+    return view.blockworldSignature === blockworldSignature(character, object.expression) ? undefined : 'rebuild';
+  }
   if (character.style !== PICTURE_STYLE) return 'rebuild';
   const samePose = view.pictureHash === pictureHash(character, object.expression);
   const sameBox = !!view.pictureBox && view.pictureBox.w === object.w && view.pictureBox.h === object.h;
@@ -326,6 +333,11 @@ renderers.register({
       // What this group was drawn from, so update() can tell a move from a
       // change that needs new layers.
       view.modernSignature = modernSignature(character, object.expression);
+    }
+    if (character && character.style === BLOCKWORLD_STYLE) {
+      // The same record for a block-world figure (blockworldSignature covers
+      // the expression, the parts and the resolved colours, not the box).
+      view.blockworldSignature = blockworldSignature(character, object.expression);
     }
     if (character && character.style === PICTURE_STYLE) {
       // What this group was drawn from, so update() can tell a move from a

@@ -113,6 +113,25 @@ describe('toBox and fromBox', () => {
     const out = toBox([{ color: '#000000', width: 4, points: [5, 5, 6, 6] }], { x: 5, y: 5, w: 0, h: 0 });
     expect(out[0].points).toEqual([0, 0, 1000, 1000]);
   });
+
+  it('keeps the fill on a stroke, both ways', () => {
+    const stroke = { color: '#000000', width: 4, points: [100, 50, 300, 450, 100, 50], fill: '#00c853' };
+    const inBox = toBox([stroke], box);
+    expect(inBox[0].fill).toBe('#00c853');
+    expect(fromBox(inBox, box)[0].fill).toBe('#00c853');
+  });
+
+  it('keeps any other field the tool puts on a stroke', () => {
+    const stroke = { color: '#000000', width: 4, points: [100, 50, 300, 450], dash: 'rough' };
+    expect(toBox([stroke], box)[0].dash).toBe('rough');
+    expect(fromBox([stroke], box)[0].dash).toBe('rough');
+  });
+
+  it('never invents a fill on a stroke that has none', () => {
+    const out = toBox([{ color: '#000000', width: 4, points: [100, 50, 300, 450] }], box);
+    expect('fill' in out[0]).toBe(false);
+    expect('fill' in fromBox(out, box)[0]).toBe(false);
+  });
 });
 
 describe('shape points', () => {

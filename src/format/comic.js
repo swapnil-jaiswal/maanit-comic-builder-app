@@ -1,5 +1,5 @@
 /**
- * Comic format v3: the saved shape of a comic.
+ * Comic format v4: the saved shape of a comic.
  *
  * The format is plain JSON in page coordinates and does not depend on
  * Fabric.js. Image bytes are never stored inside the JSON: an image object
@@ -7,9 +7,13 @@
  * IndexedDB (or in the `.comic` zip). See docs/FORMAT.md.
  *
  * Version 2 adds the `flipbook` object. Version 3 adds page shapes (a page is
- * Tall, Wide or Square) and the Wide/Square layouts; it reinterprets no
- * existing object either. A version 1 or 2 comic is upgraded in place by
- * migrateComic.
+ * Tall, Wide or Square) and the Wide/Square layouts. Version 4 adds looks and
+ * sounds: four more bubble styles, joined and curved-tail bubbles, bold/italic
+ * letters, a letter outline, a box line and box shape, sound-word art, a second
+ * fill and a sound, and a fill on a closed drawing stroke. Every version 4 field
+ * is optional and absent at its default, so no existing object is reinterpreted
+ * and an old comic keeps its bytes. A version 1, 2 or 3 comic is upgraded in
+ * place by migrateComic; the rules of the new fields are in look.js.
  */
 
 import {
@@ -18,11 +22,12 @@ import {
 import {
   SHAPES, PAGE_SIZES, shapeOf, isKnownPageSize, pageSizeChoices,
 } from './shapes.js';
+import { validateLook, validateJoins, validateFill } from './look.js';
 
 export { SHAPES, PAGE_SIZES, shapeOf, isKnownPageSize, pageSizeChoices };
 
 export const FORMAT_NAME = 'comic-studio';
-export const FORMAT_VERSION = 3;
+export const FORMAT_VERSION = 4;
 
 /**
  * The default page size in page units (A4 at 150 dpi), kept under its old name
@@ -34,7 +39,9 @@ export const PAGE_SIZE = PAGE_SIZES.tall;
 export const PAGE_KINDS = Object.freeze(['cover', 'credits', 'story', 'recap']);
 /** Layouts of every shape; any known layout validates on any page. */
 export const LAYOUTS = Object.freeze(['splash', '1', '2', '3', '4', 'w2', 'w3', 'w3b', 's2']);
-export const BUBBLE_STYLES = Object.freeze(['speech', 'thought', 'shout']);
+export const BUBBLE_STYLES = Object.freeze([
+  'speech', 'thought', 'shout', 'whisper', 'scream', 'robot', 'narrator',
+]);
 export const CHARACTER_STYLES = Object.freeze(['blocky', 'cartoon', 'picture', 'modern', 'blockworld']);
 /** A picture character (style 'picture') has 1 to this many poses. */
 export const MAX_POSES = 12;
@@ -351,10 +358,13 @@ function validatePage(pg, p, ids, characterIds, doc, err) {
         if (!BUBBLE_STYLES.includes(o.style)) err(`${q}.style`, 'unknown bubble style');
         if (!isObj(o.tail) || !isNum(o.tail.x) || !isNum(o.tail.y)) err(`${q}.tail`, 'needs x and y');
         checkText(o, q, err);
+        // The version 4 look fields, and the joined bubbles a page can hold.
+        validateLook(o, q, err);
         break;
       case 'caption':
       case 'sfx':
         checkText(o, q, err);
+        validateLook(o, q, err);
         break;
       case 'image':
         if (typeof o.assetHash !== 'string' || !HASH_RE.test(o.assetHash) || !isObj(doc.assets) ||
@@ -383,6 +393,8 @@ function validatePage(pg, p, ids, characterIds, doc, err) {
           if (!Array.isArray(s.points) || s.points.length % 2 !== 0 || !s.points.every(isNum)) {
             err(`${r}.points`, 'must be a flat array of x, y numbers');
           }
+          // A version 4 fill, which only a closed stroke can hold.
+          validateFill(s, r, err);
         });
         if (points > LIMITS.maxPointsPerDrawing) err(`${q}.strokes`, `more than ${LIMITS.maxPointsPerDrawing} points`);
         break;
@@ -392,6 +404,8 @@ function validatePage(pg, p, ids, characterIds, doc, err) {
         break;
     }
   });
+  // Version 4: joined bubbles are a rule of the page, not of one object.
+  validateJoins(pg, p, err);
 }
 
 /**
@@ -399,8 +413,9 @@ function validatePage(pg, p, ids, characterIds, doc, err) {
  * `doc.version` and returns the same object (Editor.loadComic and
  * readComicFile ignore the return value). Each step only raises the version,
  * because no added version reinterprets an existing field: v2 added the
- * flipbook type (new objects only) and v3 added page shapes (the page size was
- * already saved, and a Tall page keeps its size).
+ * flipbook type (new objects only), v3 added page shapes (the page size was
+ * already saved, and a Tall page keeps its size) and v4 added optional looks and
+ * sounds, absent at their defaults.
  * @param {object} doc
  * @returns {object} the same document
  */
@@ -412,6 +427,7 @@ export function migrateComic(doc) {
   }
   if (doc.version < 2) doc.version = 2;
   if (doc.version < 3) doc.version = 3;
+  if (doc.version < 4) doc.version = 4;
   return doc;
 }
 

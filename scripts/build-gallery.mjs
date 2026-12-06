@@ -21,6 +21,7 @@ import { join, basename } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { pageFileNames } from '../src/packages/publish/names.js';
 import { readerHtml, scriptJson } from '../src/packages/publish/reader.js';
+import { cleanSpots, SOUND_IDS, MAX_SPOTS_PER_PAGE } from '../src/packages/publish/soundSpots.js';
 import { isKnownPageSize } from '../src/format/shapes.js';
 
 /** Folder names we accept. Keeps paths and URLs simple and safe. */
@@ -124,6 +125,69 @@ export function escapeHtml(value) {
  */
 function warn(message) {
   console.warn(`build-gallery: ${message}`);
+}
+
+/**
+ * Why cleanSpots() refused a spot, in words a parent can read in the Action
+ * log. Only used to explain a drop that already happened; it never decides it.
+ * @param {unknown} spot
+ * @returns {string}
+ */
+function whyDropped(spot) {
+  if (!spot || typeof spot !== 'object' || Array.isArray(spot)) return 'it is not a sound spot';
+  if (typeof spot.sound !== 'string' || !SOUND_IDS.includes(spot.sound)) {
+    return `the sound ${JSON.stringify(spot.sound)} is not one of ${SOUND_IDS.join(', ')}`;
+  }
+  const places = [spot.x, spot.y, spot.w, spot.h];
+  if (places.some((value) => typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 1)) {
+    return 'its place on the page is not four numbers from 0 to 1';
+  }
+  return 'its page is not a whole number from 0 up';
+}
+
+/**
+ * The sound spots a publication.json carries, as the reader may see them
+ * (next wave piece 25, plan section 2.3).
+ *
+ * The reader puts one 🔊 button over each sound word, so the gallery must hand
+ * the spots on unchanged after a rebuild. They are checked with piece 7's
+ * cleanSpots(): a whole page number, four fractions inside the page, a sound
+ * the reader knows, at most 30 per page. A spot that fails is DROPPED with one
+ * warning line, never repaired and never fatal, so a hand-edited publication
+ * still publishes, with one button fewer. The list itself is left alone.
+ *
+ * An absent list (an old publication) or an empty one is no sounds, silently;
+ * a page built then holds not one byte of the sounds' code.
+ * @param {unknown} list the `sounds` from publication.json
+ * @param {string} [slug] the comic, for the warning line
+ * @returns {{ page: number, x: number, y: number, w: number, h: number, sound: string }[]}
+ */
+export function cleanSounds(list, slug = '') {
+  if (list === undefined || list === null) return [];
+  const where = slug ? `"${slug}"` : 'a comic';
+  if (!Array.isArray(list)) {
+    warn(`${where} has sounds that are not a list, so it gets no sound buttons.`);
+    return [];
+  }
+  const spots = [];
+  /** @type {Map<number, number>} */
+  const perPage = new Map();
+  list.forEach((spot, index) => {
+    const one = cleanSpots([spot]);
+    if (one.length === 0) {
+      warn(`${where} has a sound spot (number ${index + 1}) dropped: ${whyDropped(spot)}.`);
+      return;
+    }
+    const { page } = one[0];
+    const count = perPage.get(page) || 0;
+    if (count >= MAX_SPOTS_PER_PAGE) {
+      warn(`${where} has a sound spot (number ${index + 1}) dropped: page ${page + 1} already has ${MAX_SPOTS_PER_PAGE} sounds.`);
+      return;
+    }
+    perPage.set(page, count + 1);
+    spots.push(one[0]);
+  });
+  return spots;
 }
 
 /**
@@ -231,6 +295,12 @@ export async function readPublication(dir) {
   // exactly as it did before.
   const shape = shapeDataOf({ pageSize: data.pageSize, stops: data.stops, pages: data.pages });
 
+  // Sound spots (next wave piece 25): the reader can only make a noise if the
+  // spot survives this rebuild, so the list is carried through, cleaned. Like
+  // the shape data it is only present when it is sound, so a comic without
+  // sounds is published as exactly the page it was before.
+  const sounds = cleanSounds(data.sounds, slug);
+
   return {
     slug,
     title: data.title,
@@ -239,6 +309,7 @@ export async function readPublication(dir) {
     published,
     dir,
     ...(shape || {}),
+    ...(sounds.length ? { sounds } : {}),
   };
 }
 
@@ -468,7 +539,8 @@ export function withReaderData(html, pageSize, stops) {
  * copied, and the reader page is written from the checked values. The uploaded
  * `index.html` is left behind on purpose.
  * @param {{slug: string, title: string, credit: string, pages: number, dir: string,
- *   pageSize?: {width: number, height: number}, stops?: object[][]}} item
+ *   pageSize?: {width: number, height: number}, stops?: object[][],
+ *   sounds?: object[]}} item
  * @param {string} distDir
  */
 async function publishComic(item, distDir) {
@@ -485,7 +557,10 @@ async function publishComic(item, distDir) {
   // phone reader that shows one picture at a time; without them it is exactly
   // the page it was before page shapes.
   const shape = item.pageSize && item.stops ? { pageSize: item.pageSize, stops: item.stops } : {};
-  let html = readerHtml({ title: item.title, credit: item.credit, pageFiles, ...shape });
+  // The sound spots travel with them (next wave piece 25) and are only handed
+  // on when there are some, so a comic without sounds gets the page it had.
+  const sounds = Array.isArray(item.sounds) && item.sounds.length ? { sounds: item.sounds } : {};
+  let html = readerHtml({ title: item.title, credit: item.credit, pageFiles, ...shape, ...sounds });
   if (shape.pageSize) html = withReaderData(html, shape.pageSize, shape.stops);
   await writeFile(join(target, 'index.html'), html, 'utf8');
 }

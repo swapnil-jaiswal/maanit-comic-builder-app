@@ -1,0 +1,637 @@
+{
+ "formatVersion": 1,
+ "id": "blockworld-stickers",
+ "name": "Block stickers",
+ "style": "blockworld",
+ "licence": {
+  "id": "CC0-1.0",
+  "author": "Comic Studio contributors",
+  "url": "https://creativecommons.org/publicdomain/zero/1.0/"
+ },
+ "items": [
+  {
+   "id": "block-blue-tile",
+   "kind": "sticker",
+   "file": "block-blue-tile.svg",
+   "width": 160,
+   "height": 160,
+   "tags": [
+    "blockworld",
+    "blocks"
+   ],
+   "recolourable": false,
+   "label": "Blue tile"
+  },
+  {
+   "id": "block-brick-wall",
+   "kind": "sticker",
+   "file": "block-brick-wall.svg",
+   "width": 160,
+   "height": 160,
+   "tags": [
+    "blockworld",
+    "blocks"
+   ],
+   "recolourable": false,
+   "label": "Brick wall"
+  },
+  {
+   "id": "block-bubble-block",
+   "kind": "sticker",
+   "file": "block-bubble-block.svg",
+   "width": 160,
+   "height": 160,
+   "tags": [
+    "blockworld",
+    "blocks"
+   ],
+   "recolourable": false,
+   "label": "Bubble block"
+  },
+  {
+   "id": "block-cloud-puff",
+   "kind": "sticker",
+   "file": "block-cloud-puff.svg",
+   "width": 160,
+   "height": 160,
+   "tags": [
+    "blockworld",
+    "blocks"
+   ],
+   "recolourable": false,
+   "label": "Cloud puff"
+  },
+  {
+   "id": "block-glass-pane",
+   "kind": "sticker",
+   "file": "block-glass-pane.svg",
+   "width": 160,
+   "height": 160,
+   "tags": [
+    "blockworld",
+    "blocks"
+   ],
+   "recolourable": false,
+   "label": "Glass pane"
+  },
+  {
+   "id": "block-patch-quilt",
+   "kind": "sticker",
+   "file": "block-patch-quilt.svg",
+   "width": 160,
+   "height": 160,
+   "tags": [
+    "blockworld",
+    "blocks"
+   ],
+   "recolourable": false,
+   "label": "Patch quilt"
+  },
+  {
+   "id": "block-wood-crate",
+   "kind": "sticker",
+   "file": "block-wood-crate.svg",
+   "width": 160,
+   "height": 160,
+   "tags": [
+    "blockworld",
+    "blocks"
+   ],
+   "recolourable": false,
+   "label": "Wood crate"
+  },
+  {
+   "id": "block-wood-plank",
+   "kind": "sticker",
+   "file": "block-wood-plank.svg",
+   "width": 160,
+   "height": 160,
+   "tags": [
+    "blockworld",
+    "blocks"
+   ],
+   "recolourable": false,
+   "label": "Wood plank"
+  },
+  {
+   "id": "ore-coin-stack",
+   "kind": "sticker",
+   "file": "ore-coin-stack.svg",
+   "width": 160,
+   "height": 160,
+   "tags": [
+    "blockworld",
+    "ores"
+   ],
+   "recolourable": false,
+   "label": "Coin stack"
+  },
+  {
+   "id": "ore-gold-pile",
+   "kind": "sticker",
+   "file": "ore-gold-pile.svg",
+   "width": 160,
+   "height": 160,
+   "tags": [
+    "blockworld",
+    "ores"
+   ],
+   "recolourable": false,
+   "label": "Gold pile"
+  },
+  {
+   "id": "ore-heart-gem",
+   "kind": "sticker",
+   "file": "ore-heart-gem.svg",
+   "width": 160,
+   "height": 160,
+   "tags": [
+    "blockworld",
+    "ores"
+   ],
+   "recolourable": false,
+   "label": "Heart gem"
+  },
+  {
+   "id": "ore-round-pebble",
+   "kind": "sticker",
+   "file": "ore-round-pebble.svg",
+   "width": 160,
+   "height": 160,
+   "tags": [
+    "blockworld",
+    "ores"
+   ],
+   "recolourable": false,
+   "label": "Round pebble"
+  },
+  {
+   "id": "ore-star-crystal",
+   "kind": "sticker",
+   "file": "ore-star-crystal.svg",
+   "width": 160,
+   "height": 160,
+   "tags": [
+    "blockworld",
+    "ores"
+   ],
+   "recolourable": false,
+   "label": "Star crystal"
+  },
+  {
+   "id": "ore-treasure-chest",
+   "kind": "sticker",
+   "file": "ore-treasure-chest.svg",
+   "width": 160,
+   "height": 160,
+   "tags": [
+    "blockworld",
+    "ores"
+   ],
+   "recolourable": false,
+   "label": "Treasure chest"
+  },
+  {
+   "id": "tool-compass",
+   "kind": "sticker",
+   "file": "tool-compass.svg",
+   "width": 160,
+   "height": 160,
+   "tags": [
+    "blockworld",
+    "tools"
+   ],
+   "recolourable": false,
+   "label": "Compass"
+  },
+  {
+   "id": "tool-magnifier",
+   "kind": "sticker",
+   "file": "tool-magnifier.svg",
+   "width": 160,
+   "height": 160,
+   "tags": [
+    "blockworld",
+    "tools"
+   ],
+   "recolourable": false,
+   "label": "Magnifier"
+  },
+  {
+   "id": "tool-paintbrush",
+   "kind": "sticker",
+   "file": "tool-paintbrush.svg",
+   "width": 160,
+   "height": 160,
+   "tags": [
+    "blockworld",
+    "tools"
+   ],
+   "recolourable": false,
+   "label": "Paintbrush"
+  },
+  {
+   "id": "tool-rope-ladder",
+   "kind": "sticker",
+   "file": "tool-rope-ladder.svg",
+   "width": 160,
+   "height": 160,
+   "tags": [
+    "blockworld",
+    "tools"
+   ],
+   "recolourable": false,
+   "label": "Rope ladder"
+  },
+  {
+   "id": "tool-star-shield",
+   "kind": "sticker",
+   "file": "tool-star-shield.svg",
+   "width": 160,
+   "height": 160,
+   "tags": [
+    "blockworld",
+    "tools"
+   ],
+   "recolourable": false,
+   "label": "Star shield"
+  },
+  {
+   "id": "tool-toolbox",
+   "kind": "sticker",
+   "file": "tool-toolbox.svg",
+   "width": 160,
+   "height": 160,
+   "tags": [
+    "blockworld",
+    "tools"
+   ],
+   "recolourable": false,
+   "label": "Toolbox"
+  },
+  {
+   "id": "tool-torch",
+   "kind": "sticker",
+   "file": "tool-torch.svg",
+   "width": 160,
+   "height": 160,
+   "tags": [
+    "blockworld",
+    "tools"
+   ],
+   "recolourable": false,
+   "label": "Torch"
+  },
+  {
+   "id": "tool-watering-can",
+   "kind": "sticker",
+   "file": "tool-watering-can.svg",
+   "width": 160,
+   "height": 160,
+   "tags": [
+    "blockworld",
+    "tools"
+   ],
+   "recolourable": false,
+   "label": "Watering can"
+  },
+  {
+   "id": "critter-cat-cub",
+   "kind": "sticker",
+   "file": "critter-cat-cub.svg",
+   "width": 200,
+   "height": 200,
+   "tags": [
+    "blockworld",
+    "critters"
+   ],
+   "recolourable": false,
+   "label": "Cat cub"
+  },
+  {
+   "id": "critter-fox-kit",
+   "kind": "sticker",
+   "file": "critter-fox-kit.svg",
+   "width": 200,
+   "height": 200,
+   "tags": [
+    "blockworld",
+    "critters"
+   ],
+   "recolourable": false,
+   "label": "Fox kit"
+  },
+  {
+   "id": "critter-frog-hop",
+   "kind": "sticker",
+   "file": "critter-frog-hop.svg",
+   "width": 200,
+   "height": 200,
+   "tags": [
+    "blockworld",
+    "critters"
+   ],
+   "recolourable": false,
+   "label": "Frog hop"
+  },
+  {
+   "id": "critter-mouse",
+   "kind": "sticker",
+   "file": "critter-mouse.svg",
+   "width": 200,
+   "height": 200,
+   "tags": [
+    "blockworld",
+    "critters"
+   ],
+   "recolourable": false,
+   "label": "Mouse"
+  },
+  {
+   "id": "critter-penguin-pip",
+   "kind": "sticker",
+   "file": "critter-penguin-pip.svg",
+   "width": 200,
+   "height": 200,
+   "tags": [
+    "blockworld",
+    "critters"
+   ],
+   "recolourable": false,
+   "label": "Penguin pip"
+  },
+  {
+   "id": "critter-puff-bunny",
+   "kind": "sticker",
+   "file": "critter-puff-bunny.svg",
+   "width": 200,
+   "height": 200,
+   "tags": [
+    "blockworld",
+    "critters"
+   ],
+   "recolourable": false,
+   "label": "Puff bunny"
+  },
+  {
+   "id": "critter-round-owl",
+   "kind": "sticker",
+   "file": "critter-round-owl.svg",
+   "width": 200,
+   "height": 200,
+   "tags": [
+    "blockworld",
+    "critters"
+   ],
+   "recolourable": false,
+   "label": "Round owl"
+  },
+  {
+   "id": "critter-turtle",
+   "kind": "sticker",
+   "file": "critter-turtle.svg",
+   "width": 200,
+   "height": 200,
+   "tags": [
+    "blockworld",
+    "critters"
+   ],
+   "recolourable": false,
+   "label": "Turtle"
+  },
+  {
+   "id": "food-cupcake",
+   "kind": "sticker",
+   "file": "food-cupcake.svg",
+   "width": 160,
+   "height": 160,
+   "tags": [
+    "blockworld",
+    "food"
+   ],
+   "recolourable": false,
+   "label": "Cupcake"
+  },
+  {
+   "id": "food-honey-jar",
+   "kind": "sticker",
+   "file": "food-honey-jar.svg",
+   "width": 160,
+   "height": 160,
+   "tags": [
+    "blockworld",
+    "food"
+   ],
+   "recolourable": false,
+   "label": "Honey jar"
+  },
+  {
+   "id": "food-ice-cream",
+   "kind": "sticker",
+   "file": "food-ice-cream.svg",
+   "width": 160,
+   "height": 160,
+   "tags": [
+    "blockworld",
+    "food"
+   ],
+   "recolourable": false,
+   "label": "Ice cream"
+  },
+  {
+   "id": "food-lollipop",
+   "kind": "sticker",
+   "file": "food-lollipop.svg",
+   "width": 160,
+   "height": 160,
+   "tags": [
+    "blockworld",
+    "food"
+   ],
+   "recolourable": false,
+   "label": "Lollipop"
+  },
+  {
+   "id": "food-melon-wedge",
+   "kind": "sticker",
+   "file": "food-melon-wedge.svg",
+   "width": 160,
+   "height": 160,
+   "tags": [
+    "blockworld",
+    "food"
+   ],
+   "recolourable": false,
+   "label": "Melon wedge"
+  },
+  {
+   "id": "food-pizza-slice",
+   "kind": "sticker",
+   "file": "food-pizza-slice.svg",
+   "width": 160,
+   "height": 160,
+   "tags": [
+    "blockworld",
+    "food"
+   ],
+   "recolourable": false,
+   "label": "Pizza slice"
+  },
+  {
+   "id": "food-popcorn",
+   "kind": "sticker",
+   "file": "food-popcorn.svg",
+   "width": 160,
+   "height": 160,
+   "tags": [
+    "blockworld",
+    "food"
+   ],
+   "recolourable": false,
+   "label": "Popcorn"
+  },
+  {
+   "id": "food-sandwich",
+   "kind": "sticker",
+   "file": "food-sandwich.svg",
+   "width": 160,
+   "height": 160,
+   "tags": [
+    "blockworld",
+    "food"
+   ],
+   "recolourable": false,
+   "label": "Sandwich"
+  },
+  {
+   "id": "fx-exclaim",
+   "kind": "sticker",
+   "file": "fx-exclaim.svg",
+   "width": 160,
+   "height": 160,
+   "tags": [
+    "blockworld",
+    "effects"
+   ],
+   "recolourable": false,
+   "label": "Exclaim"
+  },
+  {
+   "id": "fx-flame",
+   "kind": "sticker",
+   "file": "fx-flame.svg",
+   "width": 160,
+   "height": 160,
+   "tags": [
+    "blockworld",
+    "effects"
+   ],
+   "recolourable": false,
+   "label": "Flame"
+  },
+  {
+   "id": "fx-heart-up",
+   "kind": "sticker",
+   "file": "fx-heart-up.svg",
+   "width": 160,
+   "height": 160,
+   "tags": [
+    "blockworld",
+    "effects"
+   ],
+   "recolourable": false,
+   "label": "Heart up"
+  },
+  {
+   "id": "fx-question",
+   "kind": "sticker",
+   "file": "fx-question.svg",
+   "width": 160,
+   "height": 160,
+   "tags": [
+    "blockworld",
+    "effects"
+   ],
+   "recolourable": false,
+   "label": "Question"
+  },
+  {
+   "id": "fx-smoke-puff",
+   "kind": "sticker",
+   "file": "fx-smoke-puff.svg",
+   "width": 160,
+   "height": 160,
+   "tags": [
+    "blockworld",
+    "effects"
+   ],
+   "recolourable": false,
+   "label": "Smoke puff"
+  },
+  {
+   "id": "fx-sparkle",
+   "kind": "sticker",
+   "file": "fx-sparkle.svg",
+   "width": 160,
+   "height": 160,
+   "tags": [
+    "blockworld",
+    "effects"
+   ],
+   "recolourable": false,
+   "label": "Sparkle"
+  },
+  {
+   "id": "fx-speed-dash",
+   "kind": "sticker",
+   "file": "fx-speed-dash.svg",
+   "width": 160,
+   "height": 160,
+   "tags": [
+    "blockworld",
+    "effects"
+   ],
+   "recolourable": false,
+   "label": "Speed dash"
+  },
+  {
+   "id": "fx-splash",
+   "kind": "sticker",
+   "file": "fx-splash.svg",
+   "width": 160,
+   "height": 160,
+   "tags": [
+    "blockworld",
+    "effects"
+   ],
+   "recolourable": false,
+   "label": "Splash"
+  },
+  {
+   "id": "fx-star-burst",
+   "kind": "sticker",
+   "file": "fx-star-burst.svg",
+   "width": 160,
+   "height": 160,
+   "tags": [
+    "blockworld",
+    "effects"
+   ],
+   "recolourable": false,
+   "label": "Star burst"
+  },
+  {
+   "id": "fx-zzz",
+   "kind": "sticker",
+   "file": "fx-zzz.svg",
+   "width": 160,
+   "height": 160,
+   "tags": [
+    "blockworld",
+    "effects"
+   ],
+   "recolourable": false,
+   "label": "Zzz"
+  }
+ ]
+}

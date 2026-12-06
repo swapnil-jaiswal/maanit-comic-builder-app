@@ -28,7 +28,9 @@ import {
 import {
   addCharacterPose, addPictureCharacter, addShelfPicture, placeShelfPicture, removeCharacterPose, removeShelfPicture, shelveAsset,
 } from './save.js';
-import { MAX_SHELF_LABEL, shelfItems } from './shelf.js';
+import {
+  MAX_SHELF_LABEL, appendStarterTab, renderStarter, shelfItems, starterTabs,
+} from './shelf.js';
 import { COPY_MESSAGE, buildPoseNotice, buildPosePrompt } from './prompt.js';
 
 /** The tip line that makes background removal work well. */
@@ -45,6 +47,32 @@ const TABS = Object.freeze([
 ]);
 /** The tab the dialog opens on, remembered while the page is open. */
 let openTab = 'characters';
+
+/**
+ * The site's starter manifest (public/starter/manifest.json, plan 2.4), or
+ * null when the site has none or it cannot be read. Never throws: the ⭐
+ * Starter tab is an extra, never a reason the dialog fails to open.
+ * @returns {Promise<object | null>}
+ */
+async function loadStarterManifest() {
+  try {
+    const response = await fetch(`${import.meta.env.BASE_URL}starter/manifest.json`);
+    if (!response || !response.ok) return null;
+    return await response.json();
+  } catch (e) {
+    console.warn('Could not read the starter pictures:', e);
+    return null;
+  }
+}
+
+/**
+ * The ids of the tabs this dialog shows right now: the three fixed ones, plus
+ * ⭐ Starter when the site's manifest has good pictures in it.
+ * @returns {string[]}
+ */
+function tabIds() {
+  return [...TABS.map((tab) => tab.id), ...starterTabs(current ? current.starter : null).map((tab) => tab.id)];
+}
 
 // ------------------------------------------------------------- pictures ---
 
@@ -400,7 +428,7 @@ function pickedDrawing(editor) {
 }
 
 /**
- * The one dialog: a title, three tabs, a message line and the body of the open
+ * The one dialog: a title, its tabs, a message line and the body of the open
  * tab. `current` holds everything the step functions need.
  * @param {import('../../core/editor.js').Editor} editor
  */
@@ -454,6 +482,8 @@ function openDialog(editor) {
     shelf: '',
     drawing: pickedDrawing(editor),
     release: null,
+    /** the parsed starter manifest, once it has been read (null: none) */
+    starter: null,
     /** picture hashes whose object URLs this dialog is showing */
     shown: new Set(),
   };
@@ -463,14 +493,31 @@ function openDialog(editor) {
     // who has learned to use the keyboard expects.
     if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
     if (!tablist.contains(document.activeElement)) return;
-    const at = TABS.findIndex((t) => t.id === openTab);
-    const step = e.key === 'ArrowRight' ? 1 : TABS.length - 1;
-    showTab(TABS[(at + step) % TABS.length].id);
+    const ids = tabIds();
+    const at = ids.indexOf(openTab);
+    const step = e.key === 'ArrowRight' ? 1 : ids.length - 1;
+    showTab(ids[(at + step) % ids.length]);
     e.preventDefault();
   });
   showTab(openTab);
   if (typeof dialog.showModal === 'function') dialog.showModal();
   else dialog.setAttribute('open', '');
+  // ⭐ Starter is the one tab that is not known up front: its pictures come
+  // from a file the site ships (public/starter/manifest.json). It joins the
+  // strip when — and only when — that file has good pictures in it.
+  loadStarterManifest().then((manifest) => {
+    if (!current || current.dialog !== dialog) return;
+    current.starter = manifest;
+    const starterButton = appendStarterTab(tablist, manifest, () => {
+      if (current) showTab('starter');
+    });
+    if (!starterButton) return;
+    starterButton.setAttribute('aria-controls', body.id);
+    current.tabButtons.set('starter', starterButton);
+    // The dialog was opened on ⭐ Starter (the tab the child last used), but the
+    // strip could not show it until now: put them on it.
+    if (openTab === 'starter') showTab('starter');
+  });
 }
 
 function say(text) {
@@ -487,12 +534,17 @@ function releaseStep() {
 
 /**
  * Show one tab: mark it as open (aria-selected) and build its body.
- * @param {string} tabId 'characters', 'object' or 'background'
+ * @param {string} tabId 'characters', 'object', 'background' or 'starter'
  */
 function showTab(tabId) {
   if (!current) return;
-  const wanted = TABS.some((tab) => tab.id === tabId) ? tabId : 'characters';
-  openTab = wanted;
+  const ids = tabIds();
+  const known = ids.includes(tabId);
+  const wanted = known ? tabId : 'characters';
+  // ⭐ Starter joins the strip only once its manifest has arrived, so a child
+  // who left the dialog on it sees Characters for the first moment. The ask is
+  // still remembered, and openDialog shows ⭐ Starter when the manifest lands.
+  openTab = known || tabId === 'starter' ? tabId : wanted;
   releaseStep();
   const { body, tabButtons } = current;
   body.setAttribute('aria-labelledby', `mychars-tab-${wanted}`);
@@ -506,8 +558,27 @@ function showTab(tabId) {
     showLibrary();
     return;
   }
+  if (wanted === 'starter') {
+    current.shelf = '';
+    showStarter();
+    return;
+  }
   current.shelf = wanted;
   showShelf(wanted);
+}
+
+/**
+ * The ⭐ Starter tab: the pictures the site ships (./starter.js), each a card
+ * that adds itself to the page through the same guard a pasted picture uses.
+ */
+function showStarter() {
+  if (!current) return;
+  const { editor, body, title } = current;
+  current.shelf = '';
+  releaseStep();
+  say('');
+  title.textContent = '🧺 My stuff';
+  renderStarter(body, editor, current.starter, { say, close: closeDialog });
 }
 
 /**
