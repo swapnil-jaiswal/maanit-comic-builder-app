@@ -13,6 +13,7 @@
 import { newId } from '../../format/comic.js';
 import { readComicFile, writeComicFile } from '../comicFile.js';
 import { prepareImport } from '../projects.js';
+import { FOLDER_NAME } from './api.js';
 import {
   UPLOAD_KEY,
   clearDriveState,
@@ -260,19 +261,32 @@ export function createSync({
   /**
    * Read the state and make sure it has this device's id and a folder that is
    * still in Drive. A grown-up who trashed "Comic Studio" gets a new folder.
+   * The folder's own name is kept too, so the block can say where the comics
+   * are without asking Google a second time.
    * @returns {Promise<DriveState>}
    */
   async function readyState() {
     let state = readDriveState(storage);
     if (!state.deviceId) state = withDeviceId(state, makeId);
+    let folderName = state.folderName || '';
     if (state.folderId) {
       const folder = await drive.getMeta(state.folderId);
-      if (!folder || folder.trashed) state = { ...state, folderId: '' };
+      // A binned or vanished folder loses its name too: the line must never
+      // name a folder that is in the bin.
+      if (!folder || folder.trashed) state = { ...state, folderId: '', folderName: '' };
+      else folderName = String(folder.name || folderName);
     }
-    if (!state.folderId) state = { ...state, folderId: String(await drive.ensureFolder()) };
+    if (!state.folderId) {
+      // ensureFolder makes the app's own folder in the Drive root, or hands back
+      // the one that is already there together with the name Drive holds for
+      // it, so a renamed folder is named as it is, with no second request.
+      const folder = await drive.ensureFolder();
+      state = { ...state, folderId: String(folder.id) };
+      folderName = String(folder.name || FOLDER_NAME);
+    }
     // Re-read so records another tab wrote while we waited for Drive are kept.
     const latest = readDriveState(storage);
-    const merged = { ...latest, folderId: state.folderId, deviceId: state.deviceId || latest.deviceId };
+    const merged = { ...latest, folderId: state.folderId, folderName, deviceId: state.deviceId || latest.deviceId };
     writeDriveState(merged, storage);
     return merged;
   }

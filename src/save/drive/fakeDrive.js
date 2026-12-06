@@ -93,8 +93,12 @@ export function createFakeDrive({ chunkBytes = CHUNK_BYTES } = {}) {
   }
 
   async function ensureFolder() {
-    const found = await findFolder();
-    if (found) return found;
+    check();
+    for (const f of files.values()) {
+      if (f.mimeType === FOLDER_MIME && f.appProperties.app === FOLDER_TAG && !f.trashed) {
+        return { id: f.id, name: f.name };
+      }
+    }
     const id = `folder-${nextId++}`;
     files.set(id, {
       id,
@@ -108,7 +112,7 @@ export function createFakeDrive({ chunkBytes = CHUNK_BYTES } = {}) {
       trashed: false,
       bytes: new Blob([], { type: 'application/zip' }),
     });
-    return id;
+    return { id, name: FOLDER_NAME };
   }
 
   async function list(folderId) {

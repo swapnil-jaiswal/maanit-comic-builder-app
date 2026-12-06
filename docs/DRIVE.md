@@ -20,6 +20,9 @@ format and the grown-up PIN.
   child draws.
 - The comics in the browser (IndexedDB) stay the main copy. Drive is a second
   copy for moving between laptops.
+- After a save, and inside "Open from Drive", the app says where the folder is
+  ("Saved to: My Drive > Comic Studio") and links to it, using the folder id and
+  name it already stored, so that line costs no extra Google request.
 
 ## The "Drive copy" format
 

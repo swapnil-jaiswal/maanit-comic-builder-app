@@ -13,7 +13,7 @@ export const UPLOAD_KEY = 'comic-studio:drive-upload';
 
 /**
  * @typedef {{ fileId: string, version: number, updatedAt: string, syncedAt: string }} SyncRecord
- * @typedef {{ folderId: string, deviceId: string, records: Record<string, SyncRecord> }} DriveState
+ * @typedef {{ folderId: string, folderName?: string, deviceId: string, records: Record<string, SyncRecord> }} DriveState
  */
 
 /** @returns {DriveState} */
@@ -51,6 +51,9 @@ export function normalizeState(data) {
   const state = emptyState();
   if (!isObj(data)) return state;
   if (typeof data.folderId === 'string') state.folderId = data.folderId;
+  // The folder's own name, kept only so the block can say where the comics
+  // are without asking Google again ('My Drive > Comic Studio').
+  if (typeof data.folderName === 'string' && data.folderName !== '') state.folderName = data.folderName;
   if (typeof data.deviceId === 'string') state.deviceId = data.deviceId;
   if (isObj(data.records)) {
     for (const [comicId, value] of Object.entries(data.records)) {

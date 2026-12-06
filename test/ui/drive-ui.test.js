@@ -17,6 +17,7 @@ function markup() {
       <button data-drive-open></button>
       <button data-drive-newer hidden></button>
       <div data-drive-list hidden></div>
+      <p data-drive-where hidden></p>
       <p data-drive-hint hidden></p>
       <button data-drive-disconnect></button>
       <button data-drive-pin></button>
@@ -89,6 +90,7 @@ const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 beforeEach(() => {
   markup();
+  localStorage.clear();
 });
 
 describe('a newer Drive copy when a comic is opened', () => {
@@ -147,5 +149,200 @@ describe('a newer Drive copy when a comic is opened', () => {
     });
     editor.emit('comic', comic);
     expect(sync.checkOnOpen).not.toHaveBeenCalled();
+  });
+});
+
+describe('the where-are-my-comics line', () => {
+  const state = { folderId: 'f1', folderName: 'Comic Studio', deviceId: 'dev-a', records: {} };
+
+  /**
+   * A block wired to a Drive that answers an empty list, on top of whatever
+   * this browser already stored (`seed` null: a fresh browser, nothing stored).
+   */
+  function wired(comic, auth = stubAuth(), seed = state) {
+    if (seed) localStorage.setItem('comic-studio:drive', JSON.stringify(seed));
+    const editor = stubEditor(comic);
+    const sync = gatedSync();
+    sync.listRemote = vi.fn(async () => []);
+    const setup = setupDrive({
+      editor,
+      store: {},
+      saver: { flush: async () => {} },
+      say: () => {},
+      dialog: null,
+      switchTo: async () => {},
+      pin: { askPin: async () => true, changePin: async () => true, hasPin: () => true },
+      auth,
+      drive: {},
+      sync,
+    });
+    return { editor, auth, setup, sync };
+  }
+
+  /** What sync.js's readyState() does before it uploads: store the folder it used. */
+  function remembers(folderId, folderName = 'Comic Studio') {
+    const stored = JSON.parse(localStorage.getItem('comic-studio:drive') || '{"deviceId":"dev-a","records":{}}');
+    localStorage.setItem('comic-studio:drive', JSON.stringify({ ...stored, folderId, folderName }));
+  }
+
+  const whereEl = () => document.querySelector('[data-drive-where]');
+
+  it('keeps the line when the token lapses: the link needs no token', async () => {
+    const comic = { id: 'c1', updatedAt: '2026-12-06T10:00:00.000Z', title: 'Space Cats' };
+    const { auth, setup } = wired(comic);
+    expect(whereEl().hidden).toBe(true);
+
+    document.querySelector('[data-drive-open]').click();
+    await flush();
+    await flush();
+    expect(whereEl().hidden).toBe(false);
+    expect(whereEl().textContent).toContain('Comics are in: My Drive > Comic Studio');
+
+    // An hour later the token is gone, but the stored folder is not.
+    auth.connected = () => false;
+    setup.refresh();
+    expect(whereEl().hidden).toBe(false);
+    expect(whereEl().textContent).toContain('Comics are in: My Drive > Comic Studio');
+  });
+
+  it('goes away when the open comic changes, so it never speaks for a new one', async () => {
+    const comic = { id: 'c1', updatedAt: '2026-12-06T10:00:00.000Z', title: 'Space Cats' };
+    const { editor } = wired(comic);
+    document.querySelector('[data-drive-open]').click();
+    await flush();
+    await flush();
+    expect(whereEl().hidden).toBe(false);
+
+    editor.comic = { id: 'c2', updatedAt: '2026-12-06T10:05:00.000Z', title: 'Space Dogs' };
+    editor.emit('comic', editor.comic);
+    expect(whereEl().hidden).toBe(true);
+    expect(whereEl().textContent).toBe('');
+  });
+
+  // A line outlives the action that made it unless the action takes it away
+  // first: it must never sit under an error, saying where a comic that was not
+  // saved is.
+
+  it('a save that fails takes the line away, even when it made a new folder first', async () => {
+    const comic = { id: 'c1', updatedAt: '2026-12-06T10:00:00.000Z', title: 'Space Cats' };
+    const { sync } = wired(comic);
+    document.querySelector('[data-drive-open]').click();
+    await flush();
+    await flush();
+    expect(whereEl().textContent).toContain('Comics are in: My Drive > Comic Studio');
+
+    // The folder this laptop had was binned, so the save makes a new one, stores
+    // it, and then the upload fails.
+    sync.saveComic = vi.fn(async () => {
+      remembers('f2', 'New folder');
+      throw Object.assign(new Error('server'), { code: 'server' });
+    });
+    document.querySelector('[data-drive-save]').click();
+    await flush();
+    await flush();
+    expect(whereEl().hidden).toBe(true);
+    expect(whereEl().textContent).toBe('');
+  });
+
+  it('a list that fails takes the line away', async () => {
+    const comic = { id: 'c1', updatedAt: '2026-12-06T10:00:00.000Z', title: 'Space Cats' };
+    const { sync } = wired(comic);
+    sync.saveComic = vi.fn(async () => {
+      remembers('f1');
+      return { status: 'saved' };
+    });
+    document.querySelector('[data-drive-save]').click();
+    await flush();
+    await flush();
+    expect(whereEl().textContent).toContain('Saved to: My Drive > Comic Studio');
+
+    sync.listRemote = vi.fn(async () => {
+      throw Object.assign(new Error('server'), { code: 'server' });
+    });
+    document.querySelector('[data-drive-open]').click();
+    await flush();
+    await flush();
+    expect(whereEl().hidden).toBe(true);
+    expect(whereEl().textContent).toBe('');
+  });
+
+  it('a reload that comes back online with no save or list shows no line', async () => {
+    const comic = { id: 'c1', updatedAt: '2026-12-06T10:00:00.000Z', title: 'Space Cats' };
+    // A folder is remembered from an earlier visit, but nothing has been saved
+    // or listed in this page: the line describes an action, not the storage.
+    const { setup } = wired(comic);
+    expect(whereEl().hidden).toBe(true);
+
+    window.dispatchEvent(new Event('offline'));
+    window.dispatchEvent(new Event('online'));
+    setup.refresh();
+    await flush();
+    expect(whereEl().hidden).toBe(true);
+    expect(whereEl().textContent).toBe('');
+  });
+
+  it('the line goes when the stored folder is no longer the one it describes', async () => {
+    const comic = { id: 'c1', updatedAt: '2026-12-06T10:00:00.000Z', title: 'Space Cats' };
+    const { setup, sync } = wired(comic);
+    document.querySelector('[data-drive-open]').click();
+    await flush();
+    await flush();
+    expect(whereEl().textContent).toContain('Comics are in: My Drive > Comic Studio');
+
+    // Something else put a different folder in this browser's storage: another
+    // tab whose save made a new folder, or a binned folder replaced. The line
+    // still names the folder it was built from, so it goes until the next
+    // success says where the comics are now.
+    remembers('f2', 'Second folder');
+    setup.refresh();
+    expect(whereEl().hidden).toBe(true);
+    expect(whereEl().textContent).toBe('');
+
+    // The next save is about the new folder, so the line comes back for it.
+    sync.saveComic = vi.fn(async () => ({ status: 'saved' }));
+    document.querySelector('[data-drive-save]').click();
+    await flush();
+    await flush();
+    expect(whereEl().hidden).toBe(false);
+    expect(whereEl().textContent).toContain('Saved to: My Drive > Second folder');
+    expect(whereEl().querySelector('a').getAttribute('href')).toBe('https://drive.google.com/drive/folders/f2');
+  });
+
+  it('a save names the folder Drive really has, even one renamed and found afresh', async () => {
+    const comic = { id: 'c1', updatedAt: '2026-12-06T10:00:00.000Z', title: 'Space Cats' };
+    // A fresh browser: nothing stored about a folder.
+    const { sync } = wired(comic, stubAuth(), null);
+    expect(whereEl().hidden).toBe(true);
+
+    // sync.saveComic() found the folder a grown-up renamed, and stored its name
+    // as Drive has it.
+    sync.saveComic = vi.fn(async () => {
+      remembers('maya', 'Comics by Maya');
+      return { status: 'saved' };
+    });
+    document.querySelector('[data-drive-save]').click();
+    await flush();
+    await flush();
+    expect(whereEl().hidden).toBe(false);
+    expect(whereEl().textContent).toContain('Saved to: My Drive > Comics by Maya');
+    expect(whereEl().querySelector('a').getAttribute('href')).toBe('https://drive.google.com/drive/folders/maya');
+  });
+
+  it('a Disconnect takes the line away', async () => {
+    const comic = { id: 'c1', updatedAt: '2026-12-06T10:00:00.000Z', title: 'Space Cats' };
+    const { sync } = wired(comic);
+    document.querySelector('[data-drive-open]').click();
+    await flush();
+    await flush();
+    expect(whereEl().hidden).toBe(false);
+
+    // sync.forget() is what clears the folder id on a real disconnect.
+    sync.forget = vi.fn(() => localStorage.removeItem('comic-studio:drive'));
+    document.querySelector('[data-drive-disconnect]').click();
+    await flush();
+    await flush();
+    expect(localStorage.getItem('comic-studio:drive')).toBe(null);
+    expect(whereEl().hidden).toBe(true);
+    expect(whereEl().textContent).toBe('');
   });
 });
