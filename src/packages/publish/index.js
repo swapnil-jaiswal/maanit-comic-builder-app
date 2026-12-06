@@ -153,22 +153,6 @@ function collectedSounds(comic, total) {
 }
 
 /**
- * publication.json with the sound spots added (piece 24). A sound is a version
- * 4 field, written only when there is one: without a spot the text is exactly
- * what it was before, so an old publication keeps its size.
- * @param {object} info what publicationJson() takes
- * @param {object[]} sounds
- * @returns {string}
- */
-function publicationText(info, sounds) {
-  const text = publicationJson(info);
-  if (!sounds.length) return text;
-  const doc = JSON.parse(text);
-  doc.sounds = sounds;
-  return `${JSON.stringify(doc, null, 2)}\n`;
-}
-
-/**
  * Draw every page, the cover and the two text files, and zip them.
  * Pages are drawn one at a time, and JPEGs are stored without deflating
  * (they are already compressed); the text files are deflated.
@@ -225,7 +209,7 @@ export async function buildPublication(editor, { title, credit, onProgress = () 
     { level: 6 },
   ];
   files[jsonName] = [
-    strToU8(publicationText({ title, credit, pages: total, date: new Date(), pageSize, stops }, sounds)),
+    strToU8(publicationJson({ title, credit, pages: total, date: new Date(), pageSize, stops, sounds })),
     { level: 6 },
   ];
 

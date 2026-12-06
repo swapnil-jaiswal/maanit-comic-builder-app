@@ -166,6 +166,15 @@ describe('publicationJson', () => {
   it('never writes a negative page count', () => {
     expect(JSON.parse(publicationJson({ title: 'x', credit: '', pages: -3 })).pages).toBe(0);
   });
+
+  it('writes the reader sound spots only when a word has a sound', () => {
+    const spot = { page: 0, x: 0.25, y: 0.25, w: 0.2, h: 0.1, sound: 'boom' };
+    const withSpot = publicationJson({ title: 'x', credit: '', pages: 1, date: new Date(2026, 0, 2), sounds: [spot] });
+    expect(JSON.parse(withSpot).sounds).toEqual([spot]);
+    // No spot: not one byte of sound in the file, so an old publication keeps its size.
+    expect(publicationJson({ title: 'x', credit: '', pages: 1, sounds: [] })).not.toContain('sounds');
+    expect(publicationJson({ title: 'x', credit: '', pages: 1 })).not.toContain('sounds');
+  });
 });
 
 describe('readerHtml', () => {
