@@ -2,7 +2,7 @@ import 'fake-indexeddb/auto';
 import { describe, it, expect } from 'vitest';
 import { AssetStore } from '../../src/core/assets.js';
 import { ComicStore } from '../../src/save/projects.js';
-import { BackupFailed, keepCopy } from '../../src/save/backup.js';
+import { BackupFailed, copyTitle, keepCopy } from '../../src/save/backup.js';
 import { createComic, createPage, createObject } from '../../src/format/comic.js';
 import { PAGE_SIZES } from '../../src/format/shapes.js';
 
@@ -189,5 +189,50 @@ describe('keepCopy', () => {
     expect(b.pages).toEqual(comic.pages);
     expect(a.id).toBe(first);
     expect(b.id).toBe(second);
+  });
+});
+
+/**
+ * Review fix 4: the shape label used to be cut off a long title, because
+ * `${title} (Tall)`.slice(0, 120) shortens from the end. The title is cut
+ * first, so the label the copy is told apart by always survives.
+ */
+describe('copyTitle', () => {
+  /** A comic with this title and shape, and nothing else. */
+  function titled(title, shape) {
+    return { title, page: PAGE_SIZES[shape] };
+  }
+
+  it('adds the shape after a short title', () => {
+    expect(copyTitle(titled('My comic', 'tall'))).toBe('My comic (Tall)');
+    expect(copyTitle(titled('My comic', 'wide'))).toBe('My comic (Wide)');
+    expect(copyTitle(titled('My comic', 'square'))).toBe('My comic (Square)');
+  });
+
+  it('keeps the shape label on a title of the full 120 characters', () => {
+    const title = 'a'.repeat(120);
+    const copy = copyTitle(titled(title, 'wide'));
+    expect(copy.length).toBeLessThanOrEqual(120);
+    expect(copy.endsWith(' (Wide)')).toBe(true);
+    expect(copy.startsWith('a'.repeat(120 - ' (Wide)'.length))).toBe(true);
+  });
+
+  it('keeps the shape label when the title is longer than the limit', () => {
+    const copy = copyTitle(titled('My very long comic '.repeat(20), 'square'));
+    expect(copy.length).toBeLessThanOrEqual(120);
+    expect(copy.endsWith(' (Square)')).toBe(true);
+  });
+
+  it('does not leave a space before the label when it cuts at one', () => {
+    // 112 characters of title fill the room left for it and one more: the cut
+    // lands on a space, and that space must not double the label's own.
+    const copy = copyTitle(titled(`${'b'.repeat(112)} cde`, 'tall'));
+    expect(copy).toBe(`${'b'.repeat(112)} (Tall)`);
+    expect(copy.length).toBeLessThanOrEqual(120);
+  });
+
+  it('survives a title that is empty or missing', () => {
+    expect(copyTitle({ title: '', page: PAGE_SIZES.tall })).toBe(' (Tall)');
+    expect(copyTitle({ page: PAGE_SIZES.wide })).toBe(' (Wide)');
   });
 });

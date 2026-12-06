@@ -37,12 +37,21 @@ export class BackupFailed extends Error {
 /**
  * The title a kept copy gets: the comic's own title and the shape it has, so
  * two copies of the same comic can be told apart in My comics.
+ *
+ * The title is cut to leave room for the label and only then is the label
+ * added (review fix 4): slicing the whole thing at 120 cut " (Square)" off a
+ * long title, and the copy then had no shape in its name at all. A cut that
+ * lands on a space leaves no doubled space before the label.
  * @param {object} comic
  * @returns {string}
  */
 export function copyTitle(comic) {
   const shape = shapeOf(comic.page);
-  return `${comic.title} (${SHAPE_LABELS[shape]})`.slice(0, TITLE_MAX);
+  const label = ` (${SHAPE_LABELS[shape]})`;
+  const title = String(comic.title === undefined || comic.title === null ? '' : comic.title)
+    .slice(0, Math.max(0, TITLE_MAX - label.length))
+    .replace(/\s+$/, '');
+  return `${title}${label}`;
 }
 
 /**
