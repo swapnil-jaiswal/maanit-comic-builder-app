@@ -29,7 +29,10 @@ export function folderUrl(folderId) {
 /**
  * `My Drive > <name>`, with the name as the app's folder record has it. A
  * missing name falls back to the name the app gives the folder it makes in the
- * Drive root. Line breaks and runs of spaces in a name are folded to one space.
+ * Drive root. Zero-width and bidi characters are dropped, then line breaks and
+ * runs of spaces are folded to one space: a name pasted from a right-to-left
+ * document can carry a bidirectional override or an isolate that would reorder
+ * the rest of the line, and a zero-width character would show as a gap.
  *
  * The name is cut to MAX_NAME_CHARS characters counted with Array.from, so a
  * face made of two UTF-16 units is one character and is never split in half,
@@ -39,6 +42,7 @@ export function folderUrl(folderId) {
  */
 export function folderPath(name) {
   const clean = String(typeof name === 'string' ? name : '')
+    .replace(/[\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g, '')
     .replace(/\s+/g, ' ')
     .trim();
   const chars = Array.from(clean);

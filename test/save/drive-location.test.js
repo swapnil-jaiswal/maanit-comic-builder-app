@@ -44,6 +44,19 @@ describe('folderPath()', () => {
   it('cuts by characters, so a face or an accent is never split in half', () => {
     expect(folderPath('😀'.repeat(70))).toBe(`My Drive > ${'😀'.repeat(59)}…`);
   });
+
+  it('drops zero-width and bidi characters, so a name cannot reorder the line', () => {
+    // A name pasted from a right-to-left document can carry a bidi override or
+    // an isolate that reorders everything after it; zero-width characters would
+    // show as gaps. Neither may reach the line.
+    expect(folderPath('\u200BComic Studio\u200B')).toBe('My Drive > Comic Studio');
+    expect(folderPath('My\u202E Comics')).toBe('My Drive > My Comics');
+    expect(folderPath('Comic\u2066 Studio\u2069')).toBe('My Drive > Comic Studio');
+    expect(folderPath('a\u200Fb')).toBe('My Drive > ab');
+    // A name of nothing but those characters has nothing to say: the app's
+    // folder name stands in, as for any empty name.
+    expect(folderPath('\u200B\u202A\u2066')).toBe(`My Drive > ${FOLDER_NAME}`);
+  });
 });
 
 describe('whereLine()', () => {
