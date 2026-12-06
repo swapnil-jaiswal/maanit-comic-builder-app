@@ -13,6 +13,7 @@ import {
   MAX_FOLDER_BYTES,
   cleanStop,
   cleanStops,
+  withReaderData,
 } from '../../scripts/build-gallery.mjs';
 import { PAGE_SIZES } from '../../src/format/shapes.js';
 import { pageFileNames } from '../../src/packages/publish/names.js';
@@ -529,5 +530,69 @@ describe('page shape data (page shapes piece 12)', () => {
   it('builds as at base when the page size is not one of the three', async () => {
     await makeComic('odd-size', { pageSize: { width: 1240, height: 1000 }, stops: [GOOD, GOOD, GOOD] });
     expect(await builtPage('odd-size')).toBe(basePage());
+  });
+});
+
+/**
+ * Review fix 5: withReaderData() used to skip the page, stops and size when the
+ * HTML already carried the stops JSON anywhere, so a reader page built for one
+ * page size was never given another. It now finds the block by its id and
+ * replaces it.
+ */
+describe('withReaderData', () => {
+  const TALL = PAGE_SIZES.tall;
+  const WIDE = PAGE_SIZES.wide;
+  const STOPS = [[{ x: 0, y: 0, w: 1, h: 0.0627, kind: 'title' }], []];
+  const OTHER_STOPS = [[], [{ x: 0.1, y: 0.1, w: 0.2, h: 0.2, kind: 'panel' }]];
+  const DATA_RE = /<script type="application\/json" id="reader-shape-data">([\s\S]*?)<\/script>/g;
+
+  /** Every shape-data block in the page, parsed. */
+  function blocksIn(html) {
+    return [...html.matchAll(DATA_RE)].map((match) => JSON.parse(match[1]));
+  }
+
+  it('adds the block when the page has none', () => {
+    const html = withReaderData('<html><body><p>reader</p></body></html>', WIDE, STOPS);
+    expect(blocksIn(html)).toEqual([{ pageSize: WIDE, stops: STOPS }]);
+  });
+
+  it('replaces a block left by an earlier build, so a new page size lands', () => {
+    const first = withReaderData('<html><body></body></html>', TALL, STOPS);
+    expect(blocksIn(first)).toEqual([{ pageSize: TALL, stops: STOPS }]);
+
+    // The same stops and a new page size: the old check saw the stops already
+    // in the page and returned it untouched, so the size never changed.
+    const second = withReaderData(first, WIDE, STOPS);
+    expect(blocksIn(second)).toEqual([{ pageSize: WIDE, stops: STOPS }]);
+    expect(second).not.toContain('1240'); // no stale Tall size left behind
+
+    // New stops too: replaced, never added next to the old block.
+    const third = withReaderData(second, WIDE, OTHER_STOPS);
+    expect(blocksIn(third)).toEqual([{ pageSize: WIDE, stops: OTHER_STOPS }]);
+    expect(third.match(/id="reader-shape-data"/g)).toHaveLength(1);
+  });
+
+  it('replaces what the reader script carries instead of trusting it', () => {
+    // The reader page embeds the stops itself, so the old check found them
+    // here and returned the page untouched, whatever page size was asked for.
+    const page = readerHtml({ title: 'Wide', credit: 'MJ', pageFiles: pageFileNames(2), pageSize: TALL, stops: STOPS });
+    expect(page).toContain(scriptJson(STOPS));
+
+    const fixed = withReaderData(page, WIDE, OTHER_STOPS);
+
+    expect(blocksIn(fixed)).toEqual([{ pageSize: WIDE, stops: OTHER_STOPS }]);
+    expect(fixed.match(/id="reader-shape-data"/g)).toHaveLength(1);
+  });
+
+  it('never writes the block twice, however often it is given the page', () => {
+    let html = '<html><body></body></html>';
+    for (let i = 0; i < 3; i += 1) html = withReaderData(html, WIDE, STOPS);
+    expect(html.match(/id="reader-shape-data"/g)).toHaveLength(1);
+  });
+
+  it('adds the block at the end when there is no </body> to put it before', () => {
+    const html = withReaderData('<p>a fragment</p>', WIDE, STOPS);
+    expect(html.startsWith('<p>a fragment</p>')).toBe(true);
+    expect(blocksIn(html)).toEqual([{ pageSize: WIDE, stops: STOPS }]);
   });
 });

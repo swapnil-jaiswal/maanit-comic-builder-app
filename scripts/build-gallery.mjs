@@ -431,22 +431,33 @@ ${body}
 }
 
 /**
+ * The shape-data block this file writes, found by its id so it can be replaced
+ * rather than added next to the old one (review fix 5).
+ */
+const SHAPE_DATA_BLOCK = /[ \t]*<script type="application\/json" id="reader-shape-data">[\s\S]*?<\/script>\n?/;
+
+/**
  * A reader page that carries the page size and the reading stops.
  *
  * readerHtml() embeds them itself from page shapes piece 11 on. Until that
  * lands in this build it is given them and quietly drops them, which would
- * publish stops that never reach the phone; so the numbers are written into the
- * page as a JSON block whenever the page does not already carry them. A value
- * goes through scriptJson(), so it can never close the tag, and nothing is ever
- * added twice.
+ * publish stops that never reach the phone; so the numbers are also written
+ * into the page as a JSON block, through scriptJson(), so a value can never
+ * close the tag.
+ *
+ * The block is found by its id and REPLACED (review fix 5): the old version
+ * skipped the work whenever the HTML already held the stops JSON anywhere in
+ * it, which it always does once the reader script is in the page, so a comic
+ * re-published at another page size kept the old size for ever. Replacing by id
+ * also means the block is never written twice.
  * @param {string} html the reader page as readerHtml() made it
  * @param {{width: number, height: number}} pageSize
  * @param {object[][]} stops
  * @returns {string}
  */
 export function withReaderData(html, pageSize, stops) {
-  if (html.includes(scriptJson(stops))) return html;
   const block = `  <script type="application/json" id="reader-shape-data">${scriptJson({ pageSize, stops })}</script>\n`;
+  if (SHAPE_DATA_BLOCK.test(html)) return html.replace(SHAPE_DATA_BLOCK, () => block);
   const end = html.lastIndexOf('</body>');
   if (end < 0) return html + block;
   return `${html.slice(0, end)}${block}${html.slice(end)}`;
