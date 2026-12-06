@@ -114,6 +114,69 @@ describe('the buttons themselves', () => {
   });
 });
 
+describe('the compact bar', () => {
+  it('keeps Any colour and Keep on the tool row, where the tools are', () => {
+    const { bar } = makeBar({ tool: 'pencil' });
+    const tools = bar.querySelector('.draw-tools');
+    expect(tools).not.toBeNull();
+    for (const text of ['Any colour', 'Keep this colour']) {
+      expect(tools.contains(labelled(bar, text))).toBe(true);
+    }
+    // The colours row is now only the 24 swatches, so it stays one line.
+    const colours = bar.querySelector('.draw-colours');
+    expect(colours.contains(labelled(bar, 'Any colour'))).toBe(false);
+  });
+
+  it('hides the saved row until there is something saved', () => {
+    const empty = makeBar({ tool: 'pencil', savedColours: [] });
+    expect(empty.bar.querySelector('[data-saved-colours]').hidden).toBe(true);
+    document.body.textContent = '';
+    const one = makeBar({ tool: 'pencil', savedColours: ['#1b5e20'] });
+    expect(one.bar.querySelector('[data-saved-colours]').hidden).toBe(false);
+  });
+
+  it("takes the page strip away while drawing, using the bar's own stylesheet", () => {
+    makeBar({ tool: 'pencil' });
+    const css = document.getElementById('drawing-bar-style').textContent;
+    // The strip (.pages) goes, and its row with it, so the stage gets the room.
+    expect(css).toMatch(/body\.drawing-on\s+\.pages\s*\{\s*display:\s*none/);
+    expect(css).toMatch(/body\.drawing-on\s*\{[^}]*grid-template-rows:\s*auto\s+1fr\s+0/);
+  });
+});
+
+describe('the pen sizes', () => {
+  it('offers S, M and L for the pencil and the brush, and for no other tool', () => {
+    const { bar, last } = makeBar({ tool: 'pencil' });
+    const row = bar.querySelector('[data-pen-sizes]');
+    expect(row.hidden).toBe(false);
+    const sizes = [...row.querySelectorAll('button')];
+    expect(sizes.map((b) => b.dataset.penSize)).toEqual(['S', 'M', 'L']);
+    // Today's line is the middle one, so a drawing made before this looks the same.
+    expect(row.querySelector('[data-pen-size="M"]').getAttribute('aria-pressed')).toBe('true');
+
+    sizes[2].click();
+    expect(last()).toEqual({ penSize: 'L' });
+    expect(sizes[2].getAttribute('aria-pressed')).toBe('true');
+
+    labelled(bar, 'Brush').click();
+    expect(row.hidden).toBe(false);
+    // A size is a way of drawing, not a tool: it stays chosen when the tool changes.
+    expect(row.querySelector('[data-pen-size="L"]').getAttribute('aria-pressed')).toBe('true');
+
+    labelled(bar, 'Line').click();
+    expect(row.hidden).toBe(true);
+    labelled(bar, 'Eraser').click();
+    expect(row.hidden).toBe(true);
+  });
+
+  it('says which size is on in plain words for a screen reader', () => {
+    const { bar } = makeBar({ tool: 'brush' });
+    const row = bar.querySelector('[data-pen-sizes]');
+    expect(row.querySelector('.draw-label').textContent).toBe('Size');
+    expect(row.querySelector('[data-pen-size="M"]').getAttribute('aria-label')).toMatch(/normal/i);
+  });
+});
+
 describe('the second row', () => {
   it('shows the eraser sizes only for the eraser', () => {
     const { bar, last } = makeBar({ tool: 'pencil' });
