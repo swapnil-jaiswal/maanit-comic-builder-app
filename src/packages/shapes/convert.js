@@ -33,6 +33,7 @@
  * checker it is given.
  */
 
+import { newId } from '../../format/comic.js';
 import { PAGE_SIZES, SHAPES, shapeOf } from '../../format/shapes.js';
 import { effectivePanels, frameOf } from '../panels/effective.js';
 import {
@@ -100,7 +101,10 @@ function convertPage(comic, page, toShape, pageSize) {
   const panels = custom
     ? customPanels(saved, contentArea(pageSize, { titleBar, storyText: reservesStoryText(layout) }))
     : saved.length
-      ? template.map((frame, i) => ({ id: saved[i].id, ...roundBox(frame) }))
+      // A panel the page did not have keeps its place with a fresh id: every
+      // layout keeps its panel count today, but a template with one panel more
+      // must not crash the whole change (review fix 6).
+      ? template.map((frame, i) => ({ id: saved[i] ? saved[i].id : newId('panel'), ...roundBox(frame) }))
       : [];
   // Objects are placed against the template itself (not its rounded copy) so
   // a whole page of objects keeps one consistent transform.
