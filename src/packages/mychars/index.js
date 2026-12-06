@@ -20,20 +20,31 @@ import { createObject, MAX_POSES } from '../../format/comic.js';
 import { buildObject, renderContext } from '../../canvas/page.js';
 import { checkPictureFile, pictureSize, sizeAllowed } from '../images/files.js';
 import { fitInside } from '../images/resize.js';
+import { clipboardPicture, panelForPaste, rememberedPanel } from '../images/paste.js';
 import { removeBackground, trimTransparent, backgroundProblem } from './background.js';
 import {
   DEFAULT_POSE, MAX_NAME, MAX_POSE_NAME, PICTURE_STYLE, characterNameProblem, freePoseName, placeSize, poseNameProblem,
 } from './poses.js';
-import { addCharacterPose, addPictureCharacter, removeCharacterPose } from './save.js';
 import {
-  POSES, STYLES, MAX_PROMPT_FIELD, CHATGPT_URL, COPY_MESSAGE, STEPS, buildPrompt, buildPosePrompt, buildPoseNotice,
-} from './prompt.js';
+  addCharacterPose, addPictureCharacter, addShelfPicture, placeShelfPicture, removeCharacterPose, removeShelfPicture, shelveAsset,
+} from './save.js';
+import { MAX_SHELF_LABEL, shelfItems } from './shelf.js';
+import { COPY_MESSAGE, buildPoseNotice, buildPosePrompt } from './prompt.js';
 
 /** The tip line that makes background removal work well. */
 const TIP = 'Tip: in any AI tool, ask for \'full body, plain white background\' so the background comes off cleanly.';
 const SAFETY = 'Use made-up characters, not photos of real children.';
-const MAKE_UP = 'Make up your own character, not a real person or a friend\'s name.';
-const GROWN_UP = 'Ask a grown-up to sign in to ChatGPT first.';
+const PASTE_TIP = 'Or copy the picture in ChatGPT and press Ctrl+V here.';
+const CHATGPT_TIP = 'Need a new picture? Press ✨ Make with ChatGPT on the toolbar.';
+
+/** The three tabs of "🧺 My stuff", in the order they are shown. */
+const TABS = Object.freeze([
+  Object.freeze({ id: 'characters', label: '🧑‍🎨 Characters' }),
+  Object.freeze({ id: 'object', label: '📦 Objects' }),
+  Object.freeze({ id: 'background', label: '🏞️ Backgrounds' }),
+]);
+/** The tab the dialog opens on, remembered while the page is open. */
+let openTab = 'characters';
 
 // ------------------------------------------------------------- pictures ---
 
@@ -222,6 +233,12 @@ function injectStyle() {
 .mychars-head { display: flex; justify-content: space-between; align-items: center; gap: .5rem;
   padding: .5rem .8rem; border-bottom: 2px solid #e6e2d8; }
 .mychars-title { margin: 0; font-size: 1.15rem; }
+.mychars-tabs { display: flex; flex-wrap: wrap; gap: .35rem; padding: .5rem .8rem 0; }
+.mychars-tab { flex: 1 1 auto; min-height: 44px; font-size: 18px; padding: .3rem .6rem; border: 2px solid #1d1d1d;
+  border-bottom-width: 0; border-radius: 12px 12px 0 0; background: #f4f1e8; color: #1d1d1d; cursor: pointer;
+  font-family: inherit; }
+.mychars-tab[aria-selected='true'] { background: #fff; font-weight: bold; }
+.mychars-tab:focus-visible { outline: 3px solid #2f6fdf; }
 .mychars-body { display: flex; flex-direction: column; gap: .7rem; padding: .8rem; overflow: auto; max-height: 68vh; }
 .mychars-message { margin: 0; padding: .35rem .8rem; font-size: 16px; color: #a31515; }
 .mychars-message:empty { display: none; }
@@ -300,35 +317,6 @@ function tipLine(text) {
   return p;
 }
 
-/** A one-word label as a child reads it: "standing" → "Standing". */
-function capitalise(word) {
-  return word.charAt(0).toUpperCase() + word.slice(1);
-}
-
-/**
- * A picker holding one of a fixed list. The value is the plain word ("waving",
- * "pixel art"), because that is what the prompt is built from.
- * @param {string} labelText
- * @param {string[]} options
- * @returns {{ wrap: HTMLLabelElement, select: HTMLSelectElement }}
- */
-function selectField(labelText, options) {
-  const wrap = document.createElement('label');
-  wrap.className = 'mychars-field';
-  const caption = document.createElement('span');
-  caption.textContent = labelText;
-  const select = document.createElement('select');
-  select.className = 'mychars-select';
-  for (const option of options) {
-    const item = document.createElement('option');
-    item.value = option;
-    item.textContent = capitalise(option);
-    select.append(item);
-  }
-  wrap.append(caption, select);
-  return { wrap, select };
-}
-
 /**
  * A read-only box of words the child can still select by hand when the
  * browser will not copy for us.
@@ -386,17 +374,6 @@ function copyFromClick(text, box, onCopied) {
   });
 }
 
-/** A child's button drawn as a link: at least 44 px tall and 18 px text. */
-function linkButton(label, href) {
-  const a = document.createElement('a');
-  a.className = 'mychars-btn';
-  a.href = href;
-  a.target = '_blank';
-  a.rel = 'noopener noreferrer';
-  a.textContent = label;
-  return a;
-}
-
 // --------------------------------------------------------------- dialog ---
 
 /** The one dialog on screen, or null. */
@@ -422,12 +399,17 @@ function pickedDrawing(editor) {
   return JSON.parse(JSON.stringify(object)); // the selection may change later
 }
 
+/**
+ * The one dialog: a title, three tabs, a message line and the body of the open
+ * tab. `current` holds everything the step functions need.
+ * @param {import('../../core/editor.js').Editor} editor
+ */
 function openDialog(editor) {
   injectStyle();
   closeDialog();
   const dialog = document.createElement('dialog');
   dialog.className = 'mychars-dialog';
-  dialog.setAttribute('aria-label', 'My characters');
+  dialog.setAttribute('aria-label', 'My stuff');
   const head = document.createElement('div');
   head.className = 'mychars-head';
   const title = document.createElement('h2');
@@ -437,23 +419,56 @@ function openDialog(editor) {
   const message = document.createElement('p');
   message.className = 'mychars-message';
   message.setAttribute('role', 'status');
+  const tablist = document.createElement('div');
+  tablist.className = 'mychars-tabs';
+  tablist.setAttribute('role', 'tablist');
+  tablist.setAttribute('aria-label', 'My stuff');
   const body = document.createElement('div');
   body.className = 'mychars-body';
-  dialog.append(head, message, body);
+  body.id = 'mychars-panel';
+  body.setAttribute('role', 'tabpanel');
+  body.setAttribute('tabindex', '0');
+  /** @type {Map<string, HTMLButtonElement>} */
+  const tabButtons = new Map();
+  for (const tab of TABS) {
+    const b = button(tab.label, () => showTab(tab.id));
+    b.className = 'mychars-tab';
+    b.id = `mychars-tab-${tab.id}`;
+    b.setAttribute('role', 'tab');
+    b.setAttribute('aria-controls', body.id);
+    b.setAttribute('aria-selected', 'false');
+    tabButtons.set(tab.id, b);
+    tablist.append(b);
+  }
+  dialog.append(head, message, tablist, body);
   document.body.append(dialog);
   current = {
     dialog,
     editor,
     title,
     message,
+    tablist,
+    tabButtons,
     body,
+    /** the shelf of the open tab, when it is a shelf tab */
+    shelf: '',
     drawing: pickedDrawing(editor),
     release: null,
     /** picture hashes whose object URLs this dialog is showing */
     shown: new Set(),
   };
   dialog.addEventListener('cancel', (e) => { e.preventDefault(); closeDialog(); });
-  showLibrary();
+  dialog.addEventListener('keydown', (e) => {
+    // The tabs are a tablist: the left and right arrows walk it, as a child
+    // who has learned to use the keyboard expects.
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+    if (!tablist.contains(document.activeElement)) return;
+    const at = TABS.findIndex((t) => t.id === openTab);
+    const step = e.key === 'ArrowRight' ? 1 : TABS.length - 1;
+    showTab(TABS[(at + step) % TABS.length].id);
+    e.preventDefault();
+  });
+  showTab(openTab);
   if (typeof dialog.showModal === 'function') dialog.showModal();
   else dialog.setAttribute('open', '');
 }
@@ -470,12 +485,42 @@ function releaseStep() {
   current.release = null;
 }
 
+/**
+ * Show one tab: mark it as open (aria-selected) and build its body.
+ * @param {string} tabId 'characters', 'object' or 'background'
+ */
+function showTab(tabId) {
+  if (!current) return;
+  const wanted = TABS.some((tab) => tab.id === tabId) ? tabId : 'characters';
+  openTab = wanted;
+  releaseStep();
+  const { body, tabButtons } = current;
+  body.setAttribute('aria-labelledby', `mychars-tab-${wanted}`);
+  for (const [id, b] of tabButtons) {
+    b.setAttribute('aria-selected', String(id === wanted));
+    b.setAttribute('tabindex', id === wanted ? '0' : '-1');
+  }
+  say('');
+  if (wanted === 'characters') {
+    current.shelf = '';
+    showLibrary();
+    return;
+  }
+  current.shelf = wanted;
+  showShelf(wanted);
+}
+
+/**
+ * The Characters tab: today's picture library, plus a tip about the new
+ * toolbar button (the 🤖 step moved there, as "✨ Make with ChatGPT").
+ */
 function showLibrary() {
   if (!current) return;
   const { editor, body, title } = current;
+  current.shelf = '';
   releaseStep();
   say('');
-  title.textContent = '🧑‍🎨 My characters';
+  title.textContent = '🧺 My stuff';
   body.textContent = '';
   const characters = (editor.comic.characters || []).filter((c) => c.style === PICTURE_STYLE);
   if (characters.length) {
@@ -492,10 +537,9 @@ function showLibrary() {
   const row = document.createElement('div');
   row.className = 'mychars-row';
   row.append(button('➕ New character from a picture', () => showPictureStep('new')));
-  row.append(button('🤖 Make with ChatGPT', () => showChatGptStep()));
   if (current.drawing) row.append(button('✏️ Make this drawing a character', () => fromDrawing()));
   body.append(row);
-  body.append(tipLine(TIP), tipLine(SAFETY));
+  body.append(tipLine(TIP), tipLine(SAFETY), tipLine(CHATGPT_TIP));
 }
 
 /** @param {import('../../core/editor.js').Editor} editor @param {object} character */
@@ -545,77 +589,172 @@ function characterCard(editor, character) {
   return card;
 }
 
+/** The selected objects of the current page, in the order they were selected. */
+function selectedObjects(editor) {
+  const objects = editor.currentPage.objects;
+  return editor.selection.map((id) => objects.find((o) => o.id === id)).filter(Boolean);
+}
+
+/** The one selected picture object (an image), or null. */
+function selectedImage(editor) {
+  const objects = selectedObjects(editor);
+  if (objects.length !== 1 || objects[0].type !== 'image') return null;
+  return objects[0];
+}
+
 /**
- * The "🤖 Make with ChatGPT" step (handoff task 2): the pickers build the
- * words, one button copies them and opens ChatGPT, and the child brings the
- * picture back through "New character from a picture".
- *
- * No key, no account and no request of our own: Swapnil's own ChatGPT
- * subscription does the drawing, and nothing is sent anywhere by the app.
+ * The Objects or Backgrounds tab: a card per kept picture, the two ways of
+ * making one, and "📌 Keep the selected picture" when a picture is selected.
+ * @param {'object' | 'background'} shelf
  */
-function showChatGptStep() {
+function showShelf(shelf) {
   if (!current) return;
-  const { body, title } = current;
+  const { editor, body, title } = current;
+  current.shelf = shelf;
   releaseStep();
   say('');
-  title.textContent = '🤖 Make with ChatGPT';
+  title.textContent = '🧺 My stuff';
   body.textContent = '';
-
-  const who = textField('Who is it?', '', MAX_PROMPT_FIELD);
-  who.input.placeholder = 'a made-up hero, animal or robot';
-  const clothes = textField('Clothes', '', MAX_PROMPT_FIELD);
-  const colours = textField('Colours', '', MAX_PROMPT_FIELD);
-  const pose = selectField('Pose', POSES);
-  const style = selectField('Style', STYLES);
-  const words = wordsBox('The words to give ChatGPT');
-
-  /** What the pickers say right now. */
-  const chosen = () => ({
-    who: who.input.value,
-    clothes: clothes.input.value,
-    colours: colours.input.value,
-    pose: pose.select.value,
-    style: style.select.value,
-  });
-  const refresh = () => { words.value = buildPrompt(chosen()); };
-
-  const pair = document.createElement('div');
-  pair.className = 'mychars-pair';
-  pair.append(pose.wrap, style.wrap);
-
-  // Only after the words are really on the clipboard does the child get told
-  // what to do with them.
-  const steps = document.createElement('ol');
-  steps.className = 'mychars-steps';
-  for (const line of STEPS) {
-    const item = document.createElement('li');
-    item.textContent = line;
-    steps.append(item);
+  const items = shelfItems(editor.comic, shelf);
+  if (items.length) {
+    const grid = document.createElement('div');
+    grid.className = 'mychars-grid';
+    for (const entry of items) grid.append(shelfCard(shelf, entry));
+    body.append(grid);
+  } else {
+    const empty = document.createElement('p');
+    empty.className = 'mychars-empty';
+    empty.textContent = `No ${shelf}s yet. Make one with ✨ Make with ChatGPT!`;
+    body.append(empty);
   }
-  steps.setAttribute('role', 'status');
-  steps.hidden = true;
-
-  const openGpt = linkButton('📋 Copy and open ChatGPT', CHATGPT_URL);
-  openGpt.addEventListener('click', () => {
-    // The copy comes first and is synchronous; the link then opens itself, so
-    // the browser never has a reason to block the new tab.
-    copyFromClick(buildPrompt(chosen()), words, () => {
-      say('');
-      steps.hidden = false;
-    });
-  });
-
   const row = document.createElement('div');
   row.className = 'mychars-row';
-  row.append(openGpt, button('⬅️ Back', () => showLibrary()));
+  row.append(button(`➕ New ${shelf} from a picture`, () => showPictureStep(shelf)));
+  const picture = selectedImage(editor);
+  if (picture) row.append(button('📌 Keep the selected picture', () => keepSelectedPicture(shelf, picture)));
+  body.append(row, tipLine(CHATGPT_TIP));
+}
 
-  for (const field of [who, clothes, colours]) field.input.addEventListener('input', refresh);
-  pose.select.addEventListener('change', refresh);
-  style.select.addEventListener('change', refresh);
+/**
+ * One card of a shelf: its picture, its name, and its two buttons.
+ * @param {'object' | 'background'} shelf
+ * @param {{ hash: string, label?: string }} entry
+ */
+function shelfCard(shelf, entry) {
+  if (!current) return document.createElement('div');
+  const { editor } = current;
+  const card = document.createElement('div');
+  card.className = 'mychars-card';
+  const img = document.createElement('img');
+  img.className = 'mychars-thumb';
+  img.alt = '';
+  const name = document.createElement('span');
+  name.className = 'mychars-name';
+  name.textContent = entry.label || (shelf === 'background' ? 'Background' : 'Object');
+  if (editor.assets) {
+    editor.assets.url(entry.hash).then((url) => {
+      if (!url) return;
+      if (current && current.dialog.contains(card)) {
+        current.shown.add(entry.hash);
+        img.src = url;
+        return;
+      }
+      editor.assets.release(entry.hash);
+    }).catch((e) => console.warn('Could not show a shelf thumbnail:', e));
+  }
+  const row = document.createElement('div');
+  row.className = 'mychars-row';
+  row.append(button('➕ Put on page', () => putOnPage(entry.hash)));
+  const remove = button('🗑️', () => askRemove(entry.hash));
+  remove.setAttribute('aria-label', 'Remove');
+  row.append(remove);
+  card.append(img, name, row);
+  return card;
+}
 
-  body.append(who.wrap, clothes.wrap, colours.wrap, pair, words, row, steps,
-    tipLine(SAFETY), tipLine(MAKE_UP), tipLine(GROWN_UP));
-  refresh();
+/**
+ * Put a kept picture on the page: an object into the middle half of its panel,
+ * a background over the whole panel (or the page when no panel was chosen).
+ * @param {string} hash
+ */
+function putOnPage(hash) {
+  if (!current) return;
+  const { editor } = current;
+  const page = editor.currentPage;
+  const panel = panelForPaste(page, selectedObjects(editor), rememberedPanel(editor.currentPageId));
+  try {
+    placeShelfPicture(editor, hash, panel);
+  } catch (e) {
+    say(e.message);
+    return;
+  }
+  closeDialog();
+}
+
+/**
+ * Ask before taking a picture off the shelf: "Sure?" with ✔️ Yes / ✖️ No.
+ * The ask sits at the top of the body, so it is in view whichever card it was
+ * for.
+ * @param {string} hash
+ */
+function askRemove(hash) {
+  if (!current) return;
+  const { body } = current;
+  const old = body.querySelector('.mychars-ask');
+  if (old) old.remove();
+  const ask = document.createElement('div');
+  ask.className = 'mychars-ask mychars-row';
+  const question = document.createElement('span');
+  question.className = 'mychars-note';
+  question.textContent = 'Sure?';
+  ask.append(question, button('✔️ Yes', () => removeItem(hash)), button('✖️ No', () => ask.remove()));
+  body.prepend(ask);
+}
+
+/** Take a picture off the open shelf (its bytes go too when nothing shows it). */
+function removeItem(hash) {
+  if (!current) return;
+  const { editor, shelf } = current;
+  try {
+    removeShelfPicture(editor, hash);
+  } catch (e) {
+    say(e.message);
+    return;
+  }
+  if (shelf) showShelf(shelf);
+  else showLibrary();
+}
+
+/**
+ * "📌 Keep the selected picture": an object goes through the 🪄 picture step
+ * (so its background comes off); a background is the very same picture,
+ * tagged, with no new bytes.
+ * @param {'object' | 'background'} shelf
+ * @param {{ assetHash: string }} picture
+ */
+async function keepSelectedPicture(shelf, picture) {
+  if (!current) return;
+  const { editor } = current;
+  if (!editor.assets) { say('Pictures cannot be saved yet. Please try again in a moment.'); return; }
+  if (shelf === 'background') {
+    try {
+      shelveAsset(editor, picture.assetHash, { shelf: 'background', label: '' });
+    } catch (e) {
+      say(e.message);
+      return;
+    }
+    showShelf('background');
+    return;
+  }
+  try {
+    const blob = await editor.assets.get(picture.assetHash);
+    if (!current) return;
+    if (!blob) { say('That picture could not be read. Please try another one.'); return; }
+    showPictureStep('object', null, blob);
+  } catch (e) {
+    console.error('Could not read the selected picture:', e);
+    say('That picture could not be read. Please try another one.');
+  }
 }
 
 function showRemovePose(character) {
@@ -692,21 +831,25 @@ async function fromDrawing() {
 
 /**
  * The picture step: choose a picture (or already have one), take its
- * background off, then name it.
- * @param {'new' | 'pose' | 'drawing'} mode
+ * background off, then name it. The same step makes a character, a pose, an
+ * object and a background; the differences are the words and whether the
+ * background comes off.
+ * @param {'new' | 'pose' | 'drawing' | 'object' | 'background'} mode
  * @param {object | null} character for mode 'pose'
- * @param {Blob} [startingBlob] for mode 'drawing'
+ * @param {Blob} [startingBlob] for mode 'drawing' or 'object'
  */
 function showPictureStep(mode, character = null, startingBlob = null) {
   if (!current) return;
-  const { editor, body, title } = current;
+  const { editor, body, title, dialog } = current;
   releaseStep();
   say('');
+  const onShelf = mode === 'object' || mode === 'background';
   const step = {
     pristine: null,
     image: null,
     blob: null,
-    cut: mode !== 'drawing',
+    // A background stays whole: no wand, no trim, only the 1600 px cap.
+    cut: mode !== 'drawing' && mode !== 'background',
     alwaysTrim: mode === 'drawing',
     name: '',
     poseName: mode === 'pose' ? freePoseName(character) : DEFAULT_POSE,
@@ -715,7 +858,9 @@ function showPictureStep(mode, character = null, startingBlob = null) {
     pending: false,
   };
   title.textContent = mode === 'new' ? '➕ New character from a picture'
-    : mode === 'pose' ? `➕ Add a pose to ${character.name}` : '✏️ Your drawing';
+    : mode === 'pose' ? `➕ Add a pose to ${character.name}`
+      : mode === 'drawing' ? '✏️ Your drawing'
+        : `➕ New ${mode} from a picture`;
   body.textContent = '';
 
   const stage = document.createElement('div');
@@ -723,7 +868,7 @@ function showPictureStep(mode, character = null, startingBlob = null) {
   const preview = document.createElement('canvas');
   preview.className = 'mychars-preview';
   preview.setAttribute('role', 'img');
-  preview.setAttribute('aria-label', 'Your character, as it will look on the page');
+  preview.setAttribute('aria-label', onShelf ? 'Your picture, as it will look on the page' : 'Your character, as it will look on the page');
   const input = document.createElement('input');
   input.type = 'file';
   input.accept = 'image/png,image/jpeg';
@@ -742,13 +887,15 @@ function showPictureStep(mode, character = null, startingBlob = null) {
   cutBox.type = 'checkbox';
   cutBox.checked = step.cut;
   cutLabel.append(cutBox, document.createTextNode('🪄 Remove background'));
-  cutLabel.hidden = mode === 'drawing';
+  cutLabel.hidden = mode === 'drawing' || mode === 'background';
 
-  const makingNew = mode !== 'pose';
-  const nameField = textField('Name', step.name, MAX_NAME);
-  nameField.wrap.hidden = !makingNew;
+  const named = mode !== 'pose';
+  const nameField = textField('Name', step.name, onShelf ? MAX_SHELF_LABEL : MAX_NAME);
+  if (onShelf) nameField.input.placeholder = mode === 'background' ? 'the school yard' : 'a red car';
+  nameField.wrap.hidden = !named;
   const poseField = textField('Pose name', step.poseName, MAX_POSE_NAME);
-  const saveButton = button(makingNew ? '✅ Save character' : '✅ Add pose', () => savePicture());
+  poseField.wrap.hidden = onShelf;
+  const saveButton = button(mode === 'pose' ? '✅ Add pose' : onShelf ? '✔️ Keep it' : '✅ Save character', () => savePicture());
   saveButton.disabled = true;
 
   // For an existing character, ChatGPT can draw the next pose in the same
@@ -770,12 +917,12 @@ function showPictureStep(mode, character = null, startingBlob = null) {
 
   const row = document.createElement('div');
   row.className = 'mychars-row';
-  row.append(saveButton, button('↩️ Back', () => showLibrary()));
+  row.append(saveButton, button('↩️ Back', () => showTab(onShelf ? mode : 'characters')));
 
-  body.append(stage, cutLabel, nameField.wrap, poseField.wrap);
-  if (!makingNew) body.append(askForPose, poseWords, poseNote);
+  body.append(stage, tipLine(PASTE_TIP), cutLabel, nameField.wrap, poseField.wrap);
+  if (mode === 'pose') body.append(askForPose, poseWords, poseNote);
   body.append(row, tipLine(SAFETY));
-  if (!makingNew) body.append(tipLine(TIP));
+  if (mode === 'pose') body.append(tipLine(TIP));
 
   /** Show the picture the child is about to save, on a checkerboard. */
   function drawPreview(image) {
@@ -843,7 +990,7 @@ function showPictureStep(mode, character = null, startingBlob = null) {
     if (!current || !step.blob || step.busy) return;
     const comic = editor.comic;
     const pageId = editor.currentPageId;
-    if (makingNew) {
+    if (mode === 'new') {
       const problem = characterNameProblem(step.name, comic.characters);
       if (problem) { say(problem); nameField.input.focus(); return; }
     }
@@ -863,7 +1010,13 @@ function showPictureStep(mode, character = null, startingBlob = null) {
         if (!assetInUse(comic, entry.hash)) editor.assets.delete(entry.hash).catch(() => false);
         return;
       }
-      if (makingNew) {
+      if (onShelf) {
+        // The bytes and the shelf tag are ONE undo step.
+        addShelfPicture(editor, { shelf: mode, label: step.name, entry });
+        showTab(mode);
+        return;
+      }
+      if (mode === 'new' || mode === 'drawing') {
         // The picture entry, the character and the object are ONE undo step.
         addPictureCharacter(editor, { name: step.name, poseName: step.poseName, entry });
         closeDialog();
@@ -897,13 +1050,32 @@ function showPictureStep(mode, character = null, startingBlob = null) {
   nameField.input.addEventListener('input', () => { step.name = nameField.input.value; });
   poseField.input.addEventListener('input', () => { step.poseName = poseField.input.value; });
 
+  // A picture copied in ChatGPT comes in with Ctrl+V while this step is shown.
+  // The page-wide paste lets a paste alone when a dialog is open, so the two
+  // never fight over the same clipboard.
+  const onPaste = (e) => {
+    const file = clipboardPicture(e.clipboardData);
+    if (!file) return;
+    e.preventDefault();
+    openFile(file);
+  };
+  dialog.addEventListener('paste', onPaste);
+  // Dropping a picture on the stage does the same as choosing one.
+  stage.addEventListener('dragover', (e) => { e.preventDefault(); });
+  stage.addEventListener('drop', (e) => {
+    e.preventDefault();
+    const file = e.dataTransfer && e.dataTransfer.files ? e.dataTransfer.files[0] : null;
+    if (file) openFile(file);
+  });
+
   // Free the working pixels when this step is left or the dialog closes.
   current.release = () => {
+    dialog.removeEventListener('paste', onPaste);
+    preview.width = 0;
+    preview.height = 0;
     step.pristine = null;
     step.image = null;
     step.blob = null;
-    preview.width = 0;
-    preview.height = 0;
   };
 
   if (startingBlob) {
@@ -913,8 +1085,8 @@ function showPictureStep(mode, character = null, startingBlob = null) {
       showPreview();
       return refreshPicture();
     }).catch((e) => {
-      console.error('Could not read the drawing:', e);
-      say('That drawing could not be read. Please try again.');
+      console.error('Could not read the starting picture:', e);
+      say(onShelf ? 'That picture could not be read. Please try another one.' : 'That drawing could not be read. Please try again.');
     });
   }
 }
@@ -923,8 +1095,8 @@ function showPictureStep(mode, character = null, startingBlob = null) {
 
 registry.register({
   id: 'mychars',
-  label: 'My characters',
-  icon: '🧑‍🎨',
+  label: 'My stuff',
+  icon: '🧺',
   group: 'add',
   order: 45,
   oneShot: true,
@@ -932,7 +1104,7 @@ registry.register({
     try {
       openDialog(editor);
     } catch (e) {
-      console.error('Could not open My characters:', e);
+      console.error('Could not open My stuff:', e);
     }
   },
 });
