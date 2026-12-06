@@ -179,11 +179,12 @@ async function addPage(page) {
   await page.waitForTimeout(1500); // let the auto-save settle
 }
 
+// A Playwright page is automated (navigator.webdriver), so without a test id
+// it gets no client id: this is what every other spec sees.
 test('with no client id the Drive block stays hidden and Google is never asked', async ({ page }) => {
   let googleCalls = 0;
   await page.route('https://accounts.google.com/**', (route) => { googleCalls += 1; return route.abort(); });
   await page.route('https://www.googleapis.com/**', (route) => { googleCalls += 1; return route.abort(); });
-  await page.addInitScript(() => { globalThis.__COMIC_DRIVE_TEST_CLIENT_ID__ = 'none'; });
   await page.goto('./');
   await expect.poll(() => page.locator('.page-thumb').count()).toBeGreaterThan(0);
   await page.getByRole('button', { name: /My comics/ }).click();

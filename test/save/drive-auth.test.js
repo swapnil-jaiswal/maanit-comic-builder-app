@@ -3,7 +3,7 @@
  * environment: a fake `google.accounts.oauth2` stands in for Google's script,
  * and nothing touches the network.
  */
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { createAuth, popupMessage, oldBrowser } from '../../src/save/drive/auth.js';
 import {
   DRIVE_SCOPE,
@@ -13,6 +13,7 @@ import {
   CHILD_MAY_SYNC_AFTER_CONNECT,
   TOKEN_MARGIN_MS,
   driveClientId,
+  DRIVE_CLIENT_ID,
   FAMILY_CLIENT_ID,
 } from '../../src/save/drive/config.js';
 
@@ -100,15 +101,29 @@ describe('config', () => {
     expect(TOKEN_MARGIN_MS).toBe(60000);
   });
 
-  it('a normal build uses the family id, and a test page may set another one or none', () => {
+  it('a normal build uses its build id (the family id unless set), and a test page may set another one or none', () => {
     delete globalThis.__COMIC_DRIVE_TEST_CLIENT_ID__;
-    expect(driveClientId()).toBe(FAMILY_CLIENT_ID);
-    expect(FAMILY_CLIENT_ID).toMatch(/^\d+-[a-z0-9]+\.apps\.googleusercontent\.com$/);
+    expect(FAMILY_CLIENT_ID).toBe('1082267864945-jl0jamj9leregn9uiqbod0jug14hsntn.apps.googleusercontent.com');
+    const env = import.meta.env.VITE_DRIVE_CLIENT_ID;
+    expect(DRIVE_CLIENT_ID).toBe(typeof env === 'string' ? (env === 'none' ? '' : env) : FAMILY_CLIENT_ID);
+    vi.stubGlobal('navigator', { webdriver: false });
+    expect(driveClientId()).toBe(DRIVE_CLIENT_ID);
     globalThis.__COMIC_DRIVE_TEST_CLIENT_ID__ = 'e2e.apps.googleusercontent.com';
     expect(driveClientId()).toBe('e2e.apps.googleusercontent.com');
     globalThis.__COMIC_DRIVE_TEST_CLIENT_ID__ = 'none';
     expect(driveClientId()).toBe('');
     delete globalThis.__COMIC_DRIVE_TEST_CLIENT_ID__;
+    vi.unstubAllGlobals();
+  });
+
+  it('an automated browser gets no id unless the test page asks for one', () => {
+    delete globalThis.__COMIC_DRIVE_TEST_CLIENT_ID__;
+    vi.stubGlobal('navigator', { webdriver: true });
+    expect(driveClientId()).toBe('');
+    globalThis.__COMIC_DRIVE_TEST_CLIENT_ID__ = 'e2e.apps.googleusercontent.com';
+    expect(driveClientId()).toBe('e2e.apps.googleusercontent.com');
+    delete globalThis.__COMIC_DRIVE_TEST_CLIENT_ID__;
+    vi.unstubAllGlobals();
   });
 });
 

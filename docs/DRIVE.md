@@ -160,15 +160,21 @@ changed without hunting through the code:
 ## The client ID
 
 Section 6 of the Drive sync plan has the ten steps that produce a free OAuth
-client ID in the Google Cloud console. Paste it into
-`src/save/drive/config.js` (`DRIVE_CLIENT_ID`), or set `VITE_DRIVE_CLIENT_ID`
-for a build. With an empty client ID the Drive buttons are hidden, so forks and
-CI keep working. The client ID is public config; there is no client secret.
+client ID in the Google Cloud console. The client ID is public config; there
+is no client secret.
 
-The family's client ID is `FAMILY_CLIENT_ID` in `src/save/drive/config.js`.
-Its allowed origins are `https://swapnil-jaiswal.github.io` and
-`http://localhost:4173`. A test page can turn it off with
-`globalThis.__COMIC_DRIVE_TEST_CLIENT_ID__ = 'none'`.
+- The family's client ID is `FAMILY_CLIENT_ID` in `src/save/drive/config.js`,
+  the one constant to edit. Every build uses it unless told otherwise.
+- A fork sets `VITE_DRIVE_CLIENT_ID` for its build: its own ID, or `none` (or
+  an empty value) to hide the Drive block.
+- Its allowed origins are `https://swapnil-jaiswal.github.io` and
+  `http://localhost:4173`, so try Drive locally with `npm run build` then
+  `npm run preview` and open `http://localhost:4173`. The dev server on port
+  5173 and `http://127.0.0.1:4173` are different origins and Google refuses
+  them.
+- Browser tests run in an automated browser (`navigator.webdriver`), which gets
+  no client ID, so they never reach Google. The Drive tests set their own ID
+  with `globalThis.__COMIC_DRIVE_TEST_CLIENT_ID__`, and `'none'` turns it off.
 
 ## If a Content Security Policy is ever added
 
