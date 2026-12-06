@@ -17,19 +17,25 @@ import { registry } from '../../core/registry.js';
 import { addObject, updateObject, updatePage } from '../../core/edits.js';
 import { createObject, LIMITS } from '../../format/comic.js';
 import { fitText, canvasMeasure, needsLetterWrap } from '../../core/textFit.js';
-import { fontFamily as fontFamilyOf } from '../../core/fonts.js';
+import { fontFamily as fontFamilyOf, registerFont } from '../../core/fonts.js';
+import {
+  textOptions, lookPatch, boxPath, SIZE_STEPS, FONT_CHOICES, registerLookFonts,
+} from '../../core/textLook.js';
 import {
   CAPTION_LINE_HEIGHT, captionTextBox, captionFontSize, sfxFontSize, sfxTextBox, sfxTextRule,
 } from './words.js';
+import { CAPTION_PRESETS, applyPreset } from './presets.js';
+import { SOUND_WORDS, artPath, gradientFor } from './sfxArt.js';
 import { storyLines, storyTextBox, STORY_MIN_FONT, STORY_MAX_FONT } from './story.js';
 
 /** The bundled body font, used for the narration and dialogue layer. */
 const STORY_FONT = 'core/comic-body';
-/** Thin box around a caption, drawn on top of the object's bounds. */
+/** Box line of a caption that has never been given a `borderWidth`. */
 const CAPTION_STROKE = 5;
-
-/** Word buttons in the sound effect popover. */
-const SFX_WORDS = ['BANG!', 'POW!', 'BOOM!', 'ZAP!', 'WHOOSH!', 'CRASH!'];
+/** Extra room a torn paper keeps between its jagged edge and the words. */
+const TORN_TEXT_INSET = 12;
+/** The five fonts of the style popover, known to drawing, measuring and export. */
+registerLookFonts(registerFont);
 
 /** Colour pairs (fill, stroke) in the sound effect popover. */
 const SFX_COLOURS = [
@@ -53,6 +59,56 @@ function textOf(object, fallback) {
 }
 
 /**
+ * The width of a caption's box line: the `borderWidth` the child picked, or
+ * the thin line every caption had before format 4.
+ * @param {object} object
+ * @returns {number} 0 to 16 page units
+ */
+function borderWidthOf(object) {
+  const width = Number(object.borderWidth);
+  if (!Number.isFinite(width)) return CAPTION_STROKE;
+  return Math.max(0, Math.min(16, width));
+}
+
+/**
+ * The paper of a caption, drawn inside its w x h box.
+ *
+ * A square or rounded caption stays a fabric.Rect, so every caption drawn
+ * before format 4 keeps exactly the same pixels (and a rounded one is a
+ * rounded rectangle, no path needed). Only torn paper needs the jagged,
+ * seeded path of boxPath(), which is the same on every render and in print.
+ * @param {object} fabric
+ * @param {object} object
+ * @param {number} w @param {number} h
+ * @param {number} strokeWidth
+ * @returns {object} a Fabric object drawn in box coordinates
+ */
+function captionFrame(fabric, object, w, h, strokeWidth) {
+  // Inset by half the line so the outline sits on the box's edge, not outside.
+  const inset = strokeWidth / 2;
+  const innerW = Math.max(1, w - strokeWidth);
+  const innerH = Math.max(1, h - strokeWidth);
+  const shape = boxPath(object.box, innerW, innerH, object.id);
+  const common = {
+    left: inset,
+    top: inset,
+    fill: object.fill,
+    stroke: strokeWidth > 0 ? object.stroke : null,
+    strokeWidth,
+    originX: 'left',
+    originY: 'top',
+  };
+  if (object.box === 'torn') return new fabric.Path(shape.d, common);
+  return new fabric.Rect({
+    ...common,
+    width: innerW,
+    height: innerH,
+    rx: shape.radius,
+    ry: shape.radius,
+  });
+}
+
+/**
  * Build the parts of a caption, in box coordinates (0, 0 is the box's
  * top-left corner). The frame keeps the group's bounds exactly w x h.
  * @param {object} object
@@ -65,40 +121,43 @@ function captionParts(object, ctx) {
   const h = Math.max(1, object.h);
   const family = ctx.fontFamily(object.font);
   const text = textOf(object, ' ');
-  const box = captionTextBox(w, h);
+  const strokeWidth = borderWidthOf(object);
+  // Torn paper has teeth 10 units deep, so its words keep 12 units more room.
+  const inset = object.box === 'torn' ? TORN_TEXT_INSET : 0;
+  const innerW = Math.max(1, w - inset * 2);
+  const innerH = Math.max(1, h - inset * 2);
+  const box = captionTextBox(innerW, innerH);
   const measure = canvasMeasure(family);
-  const fontSize = captionFontSize(object, w, h, measure);
-  // Inset by half the stroke so the frame's outline sits on the box's edge.
-  const frame = new fabric.Rect({
-    left: CAPTION_STROKE / 2,
-    top: CAPTION_STROKE / 2,
-    width: Math.max(1, w - CAPTION_STROKE),
-    height: Math.max(1, h - CAPTION_STROKE),
-    fill: object.fill,
-    stroke: object.stroke,
-    strokeWidth: CAPTION_STROKE,
-    originX: 'left',
-    originY: 'top',
-  });
+  const fontSize = captionFontSize(object, innerW, innerH, measure);
+  const look = textOptions(object, fontSize);
+  const frame = captionFrame(fabric, object, w, h, strokeWidth);
   const words = new fabric.Textbox(text, {
-    left: box.x,
-    top: box.y,
+    left: box.x + inset,
+    top: box.y + inset,
     width: box.width,
     fontSize,
     splitByGrapheme: needsLetterWrap(text, box.width, fontSize, measure),
     fontFamily: family,
-    fill: object.color,
+    fontWeight: look.fontWeight,
+    fontStyle: look.fontStyle,
+    fill: look.fill || object.color,
     textAlign: object.align,
     lineHeight: CAPTION_LINE_HEIGHT,
     originX: 'left',
     originY: 'top',
   });
+  // The letter outline is drawn under the letters, so they stay readable.
+  if (look.stroke) {
+    words.set({ stroke: look.stroke, strokeWidth: look.strokeWidth, paintFirst: 'stroke' });
+  }
   return { parts: [frame, words], w, h };
 }
 
 /**
- * Build the parts of a sound effect: one big bold outlined word, centred in
- * the box. An invisible frame pins the group's bounds to exactly w x h.
+ * Build the parts of a sound effect: the art shape behind the word (when the
+ * child picked one), then one big outlined word, centred in the box. The
+ * letters run from `fill` at the top to `fill2` at the bottom when a second
+ * colour is set. An invisible frame pins the group's bounds to exactly w x h.
  * @param {object} object
  * @param {import('../../core/renderers.js').RenderContext} ctx
  * @returns {{ parts: object[], w: number, h: number }}
@@ -113,6 +172,20 @@ function sfxParts(object, ctx) {
   const bold = canvasMeasure(family, 'bold');
   const rule = sfxTextRule(w, h);
   const fontSize = sfxFontSize(object, w, h, bold);
+  const look = textOptions(object, fontSize);
+  const parts = [];
+  const shape = artPath(object.art, w, h, object.id);
+  if (shape) {
+    parts.push(new fabric.Path(shape, {
+      left: 0,
+      top: 0,
+      fill: object.fill,
+      stroke: object.stroke,
+      strokeWidth: Math.max(1, Math.round(Math.min(w, h) * 0.01)),
+      strokeLineJoin: 'round',
+      strokeLineCap: 'round',
+    }));
+  }
   const frame = new fabric.Rect({
     left: 0,
     top: 0,
@@ -133,14 +206,21 @@ function sfxParts(object, ctx) {
     textAlign: 'center',
     fontSize,
     fontFamily: family,
+    // A sound word is always shouted, so it stays bold; italic is optional.
     fontWeight: 'bold',
+    fontStyle: look.fontStyle,
     fill: object.fill,
-    stroke: object.stroke,
-    strokeWidth: Math.max(1, Math.round(fontSize * 0.08)),
+    stroke: look.stroke || object.stroke,
+    strokeWidth: look.strokeWidth || Math.max(1, Math.round(fontSize * 0.08)),
     paintFirst: 'stroke',
     lineHeight: rule.lineHeight,
   });
-  return { parts: [frame, word], w, h };
+  if (typeof object.fill2 === 'string' && /^#[0-9a-f]{6}$/i.test(object.fill2.trim())) {
+    // The gradient runs over the letters' own height, so it scales with them.
+    word.set({ fill: new fabric.Gradient(gradientFor(object.fill, object.fill2.trim().toLowerCase(), word.height)) });
+  }
+  parts.push(frame, word);
+  return { parts, w, h };
 }
 
 /**
@@ -339,11 +419,45 @@ const CSS = `
 .captions-hint { font-size: 15px; font-weight: bold; }
 .captions-row { display: flex; flex-wrap: wrap; gap: 6px; }
 .captions-word {
-  font: bold 17px system-ui, sans-serif; padding: 8px 12px;
+  font: bold 18px system-ui, sans-serif; min-height: 44px; padding: 6px 14px;
   border: 2px solid #1b1b1b; border-radius: 12px; background: #ffffff; cursor: pointer;
 }
 .captions-word:hover, .captions-word:focus-visible { background: #ffe9a8; }
-.captions-swatch { width: 46px; height: 34px; border: 2px solid #1b1b1b; border-radius: 10px; cursor: pointer; padding: 0; }
+.captions-swatch { width: 46px; height: 44px; border: 2px solid #1b1b1b; border-radius: 10px; cursor: pointer; padding: 0; }
+.captions-sound { font-size: 15px; color: #4a4a4a; }
+.captions-style {
+  position: fixed; left: 148px; right: 12px; bottom: 12px;
+  z-index: 42; display: flex; flex-direction: column; gap: 8px;
+  background: #fffdf3; border: 3px solid #1b1b1b; border-radius: 16px;
+  padding: 8px 12px; box-shadow: 0 6px 20px rgba(0, 0, 0, 0.25);
+  font: 16px system-ui, sans-serif; color: #1b1b1b;
+  max-height: 68vh; overflow: auto;
+}
+.captions-style[hidden] { display: none; }
+.captions-style-title { font-size: 18px; }
+.captions-style-grid {
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px 14px;
+}
+.captions-style-group { display: flex; flex-direction: column; gap: 4px; }
+.captions-style-wide { grid-column: 1 / -1; }
+.captions-style-label { font-size: 15px; font-weight: bold; }
+.captions-style-row { display: flex; flex-wrap: wrap; gap: 6px; }
+.captions-style-btn {
+  font: bold 18px system-ui, sans-serif; min-height: 44px; min-width: 44px; padding: 4px 12px;
+  border: 2px solid #1b1b1b; border-radius: 12px; background: #ffffff; color: #1b1b1b; cursor: pointer;
+}
+.captions-style-btn:hover, .captions-style-btn:focus-visible { background: #ffe9a8; }
+.captions-style-btn[aria-pressed="true"] {
+  background: #ffe9a8; box-shadow: inset 0 0 0 2px #1b1b1b;
+}
+.captions-style-swatch {
+  width: 44px; height: 44px; min-height: 44px; padding: 0;
+  border: 2px solid #1b1b1b; border-radius: 12px; cursor: pointer;
+}
+.captions-style-swatch[aria-pressed="true"] { outline: 3px solid #1b1b1b; outline-offset: 2px; }
+.captions-style-preset { padding: 4px 8px; }
+.captions-style-presets { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+.captions-any { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
 .captions-panel {
   position: fixed; right: 12px; top: 4.5rem; width: 360px; max-height: calc(100vh - 13rem);
   overflow: auto; z-index: 45; display: flex; flex-direction: column; gap: 8px;
@@ -390,9 +504,138 @@ function injectStyle() {
   document.head.append(style);
 }
 
+/** The single selected caption, or null. */
+function selectedCaption(editor) {
+  const ids = editor.selection;
+  if (ids.length !== 1) return null;
+  const object = editor.currentPage.objects.find((o) => o.id === ids[0]);
+  return object && object.type === 'caption' ? object : null;
+}
+
 /**
- * The popover that changes the selected sound effect: six words and four
- * colour pairs.
+ * Run one editor command for a change to a caption, so each tap is exactly one
+ * undo step. Fields that would keep their value are dropped first.
+ * @param {import('../../core/editor.js').Editor} editor
+ * @param {object} object the caption as it is now
+ * @param {object} patch the fields to write
+ * @param {string} label what Undo will say
+ */
+function applyFields(editor, object, patch, label) {
+  const keys = Object.keys(patch).filter((key) => patch[key] !== object[key]);
+  if (keys.length === 0) return;
+  /** @type {Record<string, unknown>} */
+  const small = {};
+  for (const key of keys) small[key] = patch[key];
+  editor.stack.sealLast();
+  editor.stack.execute(updateObject(editor.comic, editor.currentPageId, object.id, small, label));
+  editor.stack.sealLast();
+}
+
+/**
+ * Change one or more look fields of a caption. lookPatch() drops the fields
+ * that keep their default, so a tap that changes nothing writes nothing.
+ * @param {import('../../core/editor.js').Editor} editor
+ * @param {object} object
+ * @param {object} change only the fields the child touched
+ * @param {string} [label]
+ */
+function applyLook(editor, object, change, label = 'change style') {
+  applyFields(editor, object, lookPatch(object, change), label);
+}
+
+/**
+ * Put one ready-made look on a caption, in one command. The preset's words
+ * are written only when the box has none (applyPreset decides that), and the
+ * box line colour is kept as a plain field because it is not part of a look
+ * patch (it is the caption's own `stroke`, which every caption has).
+ * @param {import('../../core/editor.js').Editor} editor
+ * @param {object} object
+ * @param {object} preset one of CAPTION_PRESETS
+ */
+function applyCaptionPreset(editor, object, preset) {
+  const wanted = applyPreset(object, preset);
+  const patch = lookPatch(object, wanted);
+  if (typeof wanted.text === 'string' && wanted.text !== object.text) patch.text = wanted.text;
+  if (typeof wanted.stroke === 'string') patch.stroke = wanted.stroke.toLowerCase();
+  applyFields(editor, object, patch, 'ready-made style');
+}
+
+/**
+ * One tap on a ready-made sound word: the word, its art, its two colours, its
+ * outline and its sound, all in one command.
+ * @param {import('../../core/editor.js').Editor} editor
+ * @param {object} object the selected sound word
+ * @param {object} word one of SOUND_WORDS
+ */
+function applySoundWord(editor, object, word) {
+  /** @type {Record<string, string>} */
+  const patch = {};
+  for (const key of ['text', 'art', 'fill', 'fill2', 'stroke', 'sound']) {
+    if (object[key] !== word[key]) patch[key] = word[key];
+  }
+  applyFields(editor, object, patch, 'sound word');
+}
+
+/** Same colour, ignoring case and spaces. */
+function sameColour(value, hex) {
+  return typeof value === 'string' && value.trim().toLowerCase() === hex;
+}
+
+/** Colours the style popover offers for the letters. */
+const WORD_COLOURS = Object.freeze([
+  { hex: '#000000', name: 'black' },
+  { hex: '#ffffff', name: 'white' },
+  { hex: '#e01b2b', name: 'red' },
+  { hex: '#1d4ed8', name: 'blue' },
+  { hex: '#0b6b2f', name: 'green' },
+  { hex: '#7a2f8f', name: 'purple' },
+]);
+
+/** Colours the style popover offers for the paper of a caption. */
+const BOX_COLOURS = Object.freeze([
+  { hex: '#fff6c8', name: 'cream' },
+  { hex: '#ffe14d', name: 'yellow' },
+  { hex: '#cfe8ff', name: 'sky' },
+  { hex: '#e6f6c8', name: 'mint' },
+  { hex: '#ffffff', name: 'white' },
+  { hex: '#ffd9a0', name: 'sand' },
+]);
+
+/** Colours the style popover offers for the box line. */
+const LINE_COLOURS = Object.freeze([
+  { hex: '#000000', name: 'black' },
+  { hex: '#ffffff', name: 'white' },
+  { hex: '#3d6ea8', name: 'blue' },
+  { hex: '#8a5a1a', name: 'brown' },
+  { hex: '#7a2f8f', name: 'purple' },
+  { hex: '#e01b2b', name: 'red' },
+]);
+
+/** Line thickness buttons: 0 draws no line at all. */
+const LINE_WIDTHS = Object.freeze([
+  { value: 0, label: 'None' },
+  { value: 3, label: 'Thin' },
+  { value: 8, label: 'Thick' },
+]);
+
+/** Letter outlines: none, or white or black under the letters. */
+const OUTLINES = Object.freeze([
+  { label: 'None', width: 0, colour: null },
+  { label: 'White', width: 3, colour: '#ffffff' },
+  { label: 'Black', width: 3, colour: '#000000' },
+]);
+
+/** The paper buttons of the style popover. */
+const BOX_SHAPES = Object.freeze([
+  { value: 'square', label: '⬜ Square' },
+  { value: 'rounded', label: '🔲 Rounded' },
+  { value: 'torn', label: '📃 Torn' },
+]);
+
+/**
+ * The popover that changes the selected sound effect: the 12 ready-made words
+ * (each one sets the words, the art, the colours and the sound) and four
+ * colour pairs to recolour a word by hand.
  * @param {import('../../core/editor.js').Editor} editor
  * @returns {() => void} removes it and stops listening
  */
@@ -403,11 +646,13 @@ function setupSfxPopover(editor) {
 
   const hint = document.createElement('div');
   hint.className = 'captions-hint';
-  hint.textContent = '💥 Change the sound';
+  hint.textContent = '💥 Sound words';
   const wordRow = document.createElement('div');
   wordRow.className = 'captions-row';
   const colourRow = document.createElement('div');
   colourRow.className = 'captions-row';
+  const soundNote = document.createElement('div');
+  soundNote.className = 'captions-sound';
 
   /** @param {object} object @param {object} patch */
   const change = (object, patch) => {
@@ -417,14 +662,15 @@ function setupSfxPopover(editor) {
     editor.stack.sealLast();
   };
 
-  for (const word of SFX_WORDS) {
+  for (const word of SOUND_WORDS) {
     const b = document.createElement('button');
     b.type = 'button';
     b.className = 'captions-word';
-    b.textContent = word;
+    b.textContent = word.text;
+    b.title = `Write ${word.text} with its shape, colours and sound`;
     b.addEventListener('click', () => {
       const object = selectedSfx(editor);
-      if (object && object.text !== word) change(object, { text: word });
+      if (object) applySoundWord(editor, object, word);
     });
     wordRow.append(b);
   }
@@ -443,11 +689,231 @@ function setupSfxPopover(editor) {
     });
     colourRow.append(b);
   }
-  popover.append(hint, wordRow, colourRow);
+  popover.append(hint, wordRow, colourRow, soundNote);
   document.body.append(popover);
 
   const refresh = () => {
-    popover.hidden = !selectedSfx(editor);
+    const object = selectedSfx(editor);
+    popover.hidden = !object;
+    if (!object) return;
+    soundNote.textContent = typeof object.sound === 'string'
+      ? `🔊 Sound: ${object.sound}`
+      : '🔇 No sound yet';
+  };
+  const offs = [
+    editor.on('selection', refresh),
+    editor.on('page', refresh),
+    editor.on('change', refresh),
+    editor.on('comic', refresh),
+  ];
+  refresh();
+
+  return () => {
+    for (const off of offs) off();
+    popover.remove();
+  };
+}
+
+/**
+ * The "🎨 Style" popover of a caption: the words' colour, the paper's colour,
+ * the box line, the font, the size, bold and italic, an outline, the paper
+ * shape, and the 8 ready-made looks. It is shown while one caption is
+ * selected, and every button reads the caption at the moment it is tapped.
+ * @param {import('../../core/editor.js').Editor} editor
+ * @returns {() => void} removes it and stops listening
+ */
+function setupStylePopover(editor) {
+  const popover = document.createElement('div');
+  popover.className = 'captions-style';
+  popover.hidden = true;
+  popover.setAttribute('role', 'group');
+  popover.setAttribute('aria-label', 'Caption style');
+
+  const title = document.createElement('strong');
+  title.className = 'captions-style-title';
+  title.textContent = '🎨 Caption style';
+
+  const grid = document.createElement('div');
+  grid.className = 'captions-style-grid';
+  popover.append(title, grid);
+
+  /** @type {{ el: HTMLButtonElement, on: (object: object) => boolean }[]} */
+  const marks = [];
+
+  /**
+   * One labelled row of buttons inside the popover.
+   * @param {string} label
+   * @param {boolean} [wide] spans every column
+   * @returns {HTMLElement} the row to put buttons in
+   */
+  const group = (label, wide = false) => {
+    const cell = document.createElement('div');
+    cell.className = wide ? 'captions-style-group captions-style-wide' : 'captions-style-group';
+    const name = document.createElement('span');
+    name.className = 'captions-style-label';
+    name.textContent = label;
+    const row = document.createElement('div');
+    row.className = 'captions-style-row';
+    cell.append(name, row);
+    grid.append(cell);
+    return row;
+  };
+
+  /**
+   * A text button. `on` marks it as the current choice.
+   * @param {HTMLElement} row
+   * @param {string} text
+   * @param {string} aria its spoken name
+   * @param {(object: object) => void} act
+   * @param {(object: object) => boolean} on
+   * @returns {HTMLButtonElement}
+   */
+  const button = (row, text, aria, act, on) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'captions-style-btn';
+    b.textContent = text;
+    b.setAttribute('aria-label', aria);
+    b.title = aria;
+    b.addEventListener('click', () => {
+      const object = selectedCaption(editor);
+      if (object) act(object);
+    });
+    row.append(b);
+    marks.push({ el: b, on });
+    return b;
+  };
+
+  /**
+   * A colour button. `on` marks it as the current colour.
+   * @param {HTMLElement} row
+   * @param {string} hex
+   * @param {string} aria
+   * @param {(object: object) => void} act
+   * @param {(object: object) => boolean} on
+   */
+  const swatch = (row, hex, aria, act, on) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'captions-style-swatch';
+    b.style.background = hex;
+    b.setAttribute('aria-label', aria);
+    b.title = aria;
+    b.addEventListener('click', () => {
+      const object = selectedCaption(editor);
+      if (object) act(object);
+    });
+    row.append(b);
+    marks.push({ el: b, on });
+  };
+
+  /**
+   * "🎨 Any" opens the browser's own colour picker for one field.
+   * @param {HTMLElement} row
+   * @param {string} aria
+   * @param {(object: object, hex: string) => void} act
+   */
+  const anyColour = (row, aria, act) => {
+    const input = document.createElement('input');
+    input.type = 'color';
+    input.className = 'captions-any';
+    input.value = '#ff8a1e';
+    input.tabIndex = -1;
+    input.setAttribute('aria-hidden', 'true');
+    input.addEventListener('change', () => {
+      const object = selectedCaption(editor);
+      if (object) act(object, input.value);
+    });
+    row.append(input);
+    button(row, '🎨 Any', aria, () => input.click(), () => false);
+  };
+
+  const wordsRow = group('Words');
+  for (const colour of WORD_COLOURS) {
+    swatch(wordsRow, colour.hex, `Word colour ${colour.name}`,
+      (object) => applyLook(editor, object, { color: colour.hex }, 'word colour'),
+      (object) => sameColour(object.color, colour.hex));
+  }
+  anyColour(wordsRow, 'Words: any colour',
+    (object, hex) => applyLook(editor, object, { color: hex }, 'word colour'));
+
+  const boxRow = group('Box');
+  for (const colour of BOX_COLOURS) {
+    swatch(boxRow, colour.hex, `Box colour ${colour.name}`,
+      (object) => applyLook(editor, object, { fill: colour.hex }, 'box colour'),
+      (object) => sameColour(object.fill, colour.hex));
+  }
+  anyColour(boxRow, 'Box: any colour',
+    (object, hex) => applyLook(editor, object, { fill: hex }, 'box colour'));
+
+  const lineRow = group('Line');
+  for (const colour of LINE_COLOURS) {
+    swatch(lineRow, colour.hex, `Line colour ${colour.name}`,
+      (object) => applyFields(editor, object, { stroke: colour.hex }, 'line colour'),
+      (object) => sameColour(object.stroke, colour.hex));
+  }
+  for (const width of LINE_WIDTHS) {
+    button(lineRow, width.label, `Line width ${width.label.toLowerCase()}`,
+      (object) => applyLook(editor, object, { borderWidth: width.value }, 'line width'),
+      (object) => borderWidthOf(object) === width.value);
+  }
+  anyColour(lineRow, 'Line: any colour',
+    (object, hex) => applyFields(editor, object, { stroke: hex }, 'line colour'));
+
+  const fontRow = group('Font');
+  for (const choice of FONT_CHOICES) {
+    button(fontRow, choice.label, `Font ${choice.label}`,
+      (object) => applyLook(editor, object, { font: choice.ref }, 'font'),
+      (object) => (object.font || 'core/comic-body') === choice.ref);
+  }
+
+  const sizeRow = group('Size');
+  for (const name of Object.keys(SIZE_STEPS)) {
+    button(sizeRow, name, `Font size ${name}`,
+      (object) => applyLook(editor, object, { fontSize: SIZE_STEPS[name] }, 'font size'),
+      (object) => (object.fontSize === undefined ? null : object.fontSize) === SIZE_STEPS[name]);
+  }
+
+  const lettersRow = group('Letters');
+  button(lettersRow, 'B', 'Bold',
+    (object) => applyLook(editor, object, { bold: object.bold !== true }, 'bold'),
+    (object) => object.bold === true);
+  button(lettersRow, 'I', 'Italic',
+    (object) => applyLook(editor, object, { italic: object.italic !== true }, 'italic'),
+    (object) => object.italic === true);
+  for (const outline of OUTLINES) {
+    const on = outline.width > 0
+      ? (object) => Number(object.outlineWidth) > 0 && sameColour(object.outlineColor || '#ffffff', outline.colour)
+      : (object) => !(Number(object.outlineWidth) > 0);
+    button(lettersRow, outline.label, `Outline ${outline.label.toLowerCase()}`,
+      (object) => applyLook(editor, object, outline.width > 0
+        ? { outlineColor: outline.colour, outlineWidth: outline.width }
+        : { outlineColor: null, outlineWidth: 0 }, 'outline'),
+      on);
+  }
+
+  const shapeRow = group('Box shape');
+  for (const shape of BOX_SHAPES) {
+    button(shapeRow, shape.label, `Box shape ${shape.value}`,
+      (object) => applyLook(editor, object, { box: shape.value }, 'box shape'),
+      (object) => (object.box || 'square') === shape.value);
+  }
+
+  const presetRow = group('⭐ Ready-made', true);
+  presetRow.classList.add('captions-style-presets');
+  for (const preset of CAPTION_PRESETS) {
+    button(presetRow, `${preset.emoji} ${preset.label}`, `Ready-made ${preset.label}`,
+      (object) => applyCaptionPreset(editor, object, preset),
+      () => false).classList.add('captions-style-preset');
+  }
+
+  document.body.append(popover);
+
+  const refresh = () => {
+    const object = selectedCaption(editor);
+    popover.hidden = !object;
+    if (!object) return;
+    for (const mark of marks) mark.el.setAttribute('aria-pressed', String(mark.on(object)));
   };
   const offs = [
     editor.on('selection', refresh),
@@ -667,10 +1133,12 @@ let storyPanel = null;
  */
 export function setup(editor) {
   injectStyle();
+  const stopStyle = setupStylePopover(editor);
   const stopPopover = setupSfxPopover(editor);
   storyPanel = setupStoryPanel(editor);
 
   return () => {
+    stopStyle();
     stopPopover();
     for (const off of storyPanel.offs) off();
     storyPanel.close();
