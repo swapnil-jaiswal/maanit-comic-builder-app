@@ -54,8 +54,10 @@ export function checkPictureFile(file) {
 /** The longest side an imported picture keeps (docs/FORMAT.md limits). */
 export const MAX_PICTURE_SIDE = LIMITS.maxImageSide;
 
-/** The most pixels a picture may have before it is decoded (about 24 MP). */
-export const MAX_PICTURE_PIXELS = 24 * 1000 * 1000;
+/** The most pixels a picture may have before it is decoded (about 16 MP). */
+export const MAX_PICTURE_PIXELS = 16 * 1000 * 1000;
+/** The longest side a picture may have before it is decoded. */
+export const MAX_DECODE_SIDE = 8000;
 
 /**
  * Read a PNG's or JPEG's width and height from its first bytes, without
@@ -93,5 +95,6 @@ export function pictureSize(bytes) {
  */
 export function sizeAllowed(size) {
   if (!size) return true; // unknown: the decoder's own limits apply
-  return size.width > 0 && size.height > 0 && size.width * size.height <= MAX_PICTURE_PIXELS;
+  return size.width > 0 && size.height > 0 && size.width * size.height <= MAX_PICTURE_PIXELS &&
+    Math.max(size.width, size.height) <= MAX_DECODE_SIDE;
 }

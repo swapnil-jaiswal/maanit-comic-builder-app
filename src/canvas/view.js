@@ -39,6 +39,7 @@ export class CanvasView {
     this.zoom = 1;
     /** How much bigger than "fit the screen" the page is drawn. */
     this.zoomLevel = 1;
+    this.zoomIndex = 0;
 
     this.fit();
     this.resizeObserver = new ResizeObserver(() => this.fit());
@@ -75,10 +76,16 @@ export class CanvasView {
    * @param {number} direction 1 for in, -1 for out, 0 to fit
    */
   zoomStep(direction) {
-    const i = ZOOM_LEVELS.indexOf(this.zoomLevel);
-    const next = direction === 0 ? 0 : Math.max(0, Math.min(ZOOM_LEVELS.length - 1, i + direction));
+    const next = direction === 0 ? 0 : Math.max(0, Math.min(ZOOM_LEVELS.length - 1, this.zoomIndex + direction));
+    // Keep the part of the page in the middle of the screen in the middle.
+    const r = this.stage.getBoundingClientRect();
+    const centre = this.screenToPage({ x: r.left + this.stage.clientWidth / 2, y: r.top + this.stage.clientHeight / 2 });
+    this.zoomIndex = next;
     this.zoomLevel = ZOOM_LEVELS[next];
     this.fit();
+    const after = this.pageToScreen(centre);
+    this.stage.scrollLeft += after.x - (r.left + this.stage.clientWidth / 2);
+    this.stage.scrollTop += after.y - (r.top + this.stage.clientHeight / 2);
     this.stage.dispatchEvent(new CustomEvent('zoom-changed', { detail: { level: this.zoomLevel } }));
     return this.zoomLevel;
   }

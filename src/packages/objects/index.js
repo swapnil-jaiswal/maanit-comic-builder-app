@@ -317,8 +317,8 @@ export function setup(editor) {
 
   addButton('📄 Make a copy', duplicateSelection);
   const flipButton = addButton('↔️ Flip', flipSelection);
-  addButton('⬆️ Front', () => stepOrder(1));
-  addButton('⬇️ Back', () => stepOrder(-1));
+  addButton('⬆️ Forward', () => stepOrder(1));
+  addButton('⬇️ Backward', () => stepOrder(-1));
   lockButton = addButton('🔒 Lock', toggleLock);
   snapButton = addButton('🧲 Snap', snapSelection);
   addButton('🗑️ Delete', deleteSelection);

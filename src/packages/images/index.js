@@ -39,8 +39,30 @@ const MISSING_TEXT = '🖼️ missing picture';
  * @param {string} hash
  * @returns {Promise<HTMLImageElement | null>}
  */
-async function loadPicture(assets, hash) {
-  if (!assets || typeof hash !== 'string' || !hash) return null;
+function loadPicture(assets, hash) {
+  if (!assets || typeof hash !== 'string' || !hash) return Promise.resolve(null);
+  // Pictures are named by their bytes, so a decoded one can be reused by every
+  // redraw. Keep only a few, newest last, to stay light on the old laptop.
+  const cached = decoded.get(hash);
+  if (cached) {
+    decoded.delete(hash);
+    decoded.set(hash, cached);
+    return cached;
+  }
+  const p = decodePicture(assets, hash);
+  decoded.set(hash, p);
+  p.then((img) => { if (!img) decoded.delete(hash); }, () => decoded.delete(hash));
+  while (decoded.size > DECODED_KEEP) decoded.delete(decoded.keys().next().value);
+  return p;
+}
+
+/** How many decoded pictures to keep for redraws. */
+const DECODED_KEEP = 6;
+/** @type {Map<string, Promise<HTMLImageElement | null>>} */
+const decoded = new Map();
+
+/** @returns {Promise<HTMLImageElement | null>} */
+async function decodePicture(assets, hash) {
   const blob = await assets.get(hash);
   if (!blob) return null;
   const url = URL.createObjectURL(blob);
@@ -582,7 +604,7 @@ function createUi(editor) {
       await video.play().catch(() => {});
       if (!video.videoWidth) await new Promise((resolve) => setTimeout(resolve, 300));
       takeButton.disabled = false;
-      say('Hold your drawing up to the camera, then press “📸 Take picture”.');
+      say('Hold your drawing up to the camera, then press “📸 Take picture”. Ask a grown-up before you add a photo of a person.');
     } catch (e) {
       console.error('The camera did not start:', e);
       note.textContent =

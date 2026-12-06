@@ -375,4 +375,14 @@ describe('transactions and references', () => {
     expect(() => addObject(comic, pageId, createObject('character', { characterId: 'nobody' })).do()).toThrow(/character/);
     expect(validateComic(comic).ok).toBe(true);
   });
+
+  it('undoing a new character keeps it while a page still shows it', () => {
+    const comic = createComic();
+    const add = putCharacter(comic, { id: 'char_y', name: 'Y', style: 'blocky', parts: {}, colors: {} });
+    add.do();
+    comic.pages[0].objects.push(createObject('character', { characterId: 'char_y' }));
+    add.undo();
+    expect(comic.characters.map((c) => c.id)).toEqual(['char_y']);
+    expect(validateComic(comic).ok).toBe(true);
+  });
 });

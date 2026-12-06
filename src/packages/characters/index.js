@@ -293,7 +293,9 @@ export function setup(editor) {
       changeCharacter(editor, object.characterId).catch((err) => console.error(err));
     }));
   };
-  editor.on('selection', refresh);
-  editor.on('change', refresh);
-  editor.on('page', refresh);
+  const offs = [editor.on('selection', refresh), editor.on('change', refresh), editor.on('page', refresh)];
+  return () => {
+    for (const off of offs) if (typeof off === 'function') off();
+    if (bar) bar.remove();
+  };
 }

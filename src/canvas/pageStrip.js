@@ -37,12 +37,16 @@ export class PageStrip {
     this.render();
   }
 
-  refreshCurrent(pageId) {
+  refreshCurrent(pageId, attempt = 0) {
     clearTimeout(this.timer);
     this.timer = setTimeout(() => {
       if (pageId !== this.editor.currentPageId) return;
       const url = this.view.thumbnail();
-      if (!url) { this.refreshCurrent(pageId); return; } // mid-drag: try again soon
+      if (!url) {
+        // Mid-drag: try again soon, but not for ever (the next change retries).
+        if (attempt < 20) this.refreshCurrent(pageId, attempt + 1);
+        return;
+      }
       this.thumbs.set(pageId, url);
       this.render();
     }, 300);

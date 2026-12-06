@@ -359,7 +359,11 @@ export function putCharacter(comic, character, label) {
       const at = comic.characters.findIndex((c) => c.id === character.id);
       if (at < 0) return; // never touch the wrong character
       if (before) comic.characters[at] = before;
-      else comic.characters.splice(at, 1);
+      else {
+        // A character still shown on a page must stay, or the comic would not open.
+        const inUse = comic.pages.some((p) => p.objects.some((o) => o.type === 'character' && o.characterId === character.id));
+        if (!inUse) comic.characters.splice(at, 1);
+      }
       touch(comic);
     },
   };
