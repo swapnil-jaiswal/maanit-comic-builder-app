@@ -6,7 +6,7 @@
  * and every tap stays one editor command (see src/core/edits.js). Choosing
  * "Meanwhile..." writes ~150 bytes on that object; choosing nothing writes
  * none. Only non-default values are written, and only the format-v4 look
- * fields plus the existing text fields are touched.
+ * fields, the bubble style and the existing text fields are touched.
  *
  * The patches are meant for ONE updateObject() command each:
  *
@@ -21,13 +21,15 @@
 /**
  * Every field a preset patch may write: the v4 look fields (bold, italic,
  * letter outline, box line, box shape) plus the text fields a caption or
- * bubble already has. Nothing else, so a preset can never change position,
- * size, page or type.
+ * bubble already has, and `style`, because a bubble preset that puts words on
+ * paper must turn the bubble into a story box in the same command (see
+ * "Spooky"). Nothing else, so a preset can never change position, size, page
+ * or type.
  * @type {ReadonlyArray<string>}
  */
 export const PRESET_LOOK_KEYS = Object.freeze([
   'bold', 'italic', 'outlineColor', 'outlineWidth', 'borderWidth', 'box',
-  'fill', 'stroke', 'color', 'font', 'fontSize', 'text',
+  'fill', 'stroke', 'color', 'font', 'fontSize', 'text', 'style',
 ]);
 
 /**
@@ -83,9 +85,10 @@ export const CAPTION_PRESETS = Object.freeze([
 
 /**
  * Speech bubbles (5 ready-made looks). A bubble's shape comes from its `style`
- * (piece 2/captions_ui), which is not a look field, so these patches only
- * change colours, letters and box. "Spooky" is a torn narrator box: the panel
- * pairs it with style 'narrator'.
+ * (piece 2/captions_ui), which is why "Spooky" writes `style: 'narrator'` with
+ * its torn box: a box shape belongs to a caption or a story box only, so on a
+ * speech bubble the box alone would be a comic the format refuses. One patch,
+ * one command, and the bubble really is the torn story box it promises.
  * @type {ReadonlyArray<object>}
  */
 export const BUBBLE_PRESETS = Object.freeze([
@@ -102,7 +105,7 @@ export const BUBBLE_PRESETS = Object.freeze([
     font: 'core/blocky', fill: '#1d2b1d', color: '#7dff8a', stroke: '#3f6b45', borderWidth: 4,
   }),
   preset('spooky', 'Spooky', '🦇', {
-    fill: '#4b2a72', color: '#f2e6ff', box: 'torn', borderWidth: 4, stroke: '#2b1450',
+    style: 'narrator', fill: '#4b2a72', color: '#f2e6ff', box: 'torn', borderWidth: 4, stroke: '#2b1450',
   }),
 ]);
 

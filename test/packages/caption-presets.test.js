@@ -7,12 +7,15 @@ import { createObject } from '../../src/format/comic.js';
 
 /**
  * Everything a preset may write: the format-v4 look fields plus the existing
- * text fields a caption or bubble already has. Kept here by hand (not imported
- * from the module under test) so the test really checks the module.
+ * text fields a caption or bubble already has. `style` is here because a
+ * preset that writes a box shape must switch a speech bubble to a story box
+ * (narrator) in the same command, or the comic fails validation.
+ * Kept here by hand (not imported from the module under test) so the test
+ * really checks the module.
  */
 const ALLOWED_KEYS = [
   'bold', 'italic', 'outlineColor', 'outlineWidth', 'borderWidth', 'box',
-  'fill', 'stroke', 'color', 'font', 'fontSize', 'text',
+  'fill', 'stroke', 'color', 'font', 'fontSize', 'text', 'style',
 ];
 
 const ALL = [...CAPTION_PRESETS, ...BUBBLE_PRESETS];
@@ -72,10 +75,31 @@ describe('the preset sets', () => {
 });
 
 describe('the patches', () => {
+  // A bare patch has no `type`, so validateLook would ignore it and pass every
+  // patch. Each patch is checked on the kind of object it is meant for: a
+  // caption, or a bubble whose style the patch may change.
   it('validates every patch with the format v4 look rules', () => {
-    ALL.forEach((p) => {
-      expect({ id: p.id, errors: lookErrors(p.patch) }).toEqual({ id: p.id, errors: [] });
+    CAPTION_PRESETS.forEach((p) => {
+      const errors = lookErrors({ ...createObject('caption'), ...p.patch });
+      expect({ id: p.id, errors }).toEqual({ id: p.id, errors: [] });
     });
+    BUBBLE_PRESETS.forEach((p) => {
+      const errors = lookErrors({ ...createObject('bubble'), ...p.patch });
+      expect({ id: p.id, errors }).toEqual({ id: p.id, errors: [] });
+    });
+  });
+
+  // The check above only means something if a bad patch really fails it: a
+  // box shape on a speech bubble, and a box line on a sound word, are refused.
+  it('would catch a patch the format refuses', () => {
+    expect(lookErrors({ ...createObject('bubble'), box: 'torn' })).not.toEqual([]);
+    expect(lookErrors({ ...createObject('bubble', { style: 'narrator' }), box: 'torn' })).toEqual([]);
+    expect(lookErrors({ ...createObject('sfx'), borderWidth: 4 })).not.toEqual([]);
+    // A bubble preset that writes a box shape must also switch the style,
+    // or it would have been caught above by its own object failing.
+    const spooky = BUBBLE_PRESETS.find((p) => p.id === 'spooky').patch;
+    expect(spooky.style).toBe('narrator');
+    expect(lookErrors({ ...createObject('bubble', { style: 'speech' }), ...spooky })).toEqual([]);
   });
 
   it('"meanwhile" is exactly the planned look', () => {
@@ -109,7 +133,7 @@ describe('the patches', () => {
     expect(byId('loud')).toMatchObject({ bold: true, stroke: '#e01b2b' });
     expect(byId('quiet')).toMatchObject({ italic: true, color: '#7a7a7a' });
     expect(byId('robot')).toMatchObject({ font: 'core/blocky', fill: '#1d2b1d', color: '#7dff8a' });
-    expect(byId('spooky')).toMatchObject({ box: 'torn', fill: '#4b2a72' });
+    expect(byId('spooky')).toMatchObject({ style: 'narrator', box: 'torn', fill: '#4b2a72' });
     // "Normal" is the plain look: it changes nothing and costs no bytes.
     expect(byId('normal')).toEqual({});
   });
@@ -156,6 +180,17 @@ describe('applyPreset', () => {
     expect(meanwhile.patch.fill).toBe('#ffe14d');
     expect(applyPreset(caption, meanwhile).fill).toBe('#ffe14d');
     expect(caption.text).toBe('');
+  });
+
+  it('turns a speech bubble into a story box with "Spooky"', () => {
+    const speech = createObject('bubble', { style: 'speech', text: 'Boo' });
+    const spooky = BUBBLE_PRESETS.find((p) => p.id === 'spooky');
+    const patch = applyPreset(speech, spooky);
+    expect(patch.style).toBe('narrator');
+    expect(patch.box).toBe('torn');
+    // One command, one patch: the result is a comic the format accepts.
+    expect(lookErrors({ ...speech, ...patch })).toEqual([]);
+    expect(speech.style).toBe('speech');
   });
 
   it('is a patch the format accepts after it is applied', () => {
