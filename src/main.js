@@ -40,6 +40,11 @@ async function main() {
 
   let activeTool = null;
   function setActive(tool) {
+    // A one-shot tool (like "add a bubble") runs each time and never stays pressed.
+    if (tool && tool.oneShot) {
+      if (tool.activate) tool.activate(editor);
+      return;
+    }
     if (tool === activeTool) return;
     if (activeTool && activeTool.deactivate) activeTool.deactivate(editor);
     activeTool = tool;

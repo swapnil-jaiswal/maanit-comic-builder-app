@@ -78,6 +78,10 @@ Code: `src/core/registry.js`.
 
 - A feature package lives in `src/packages/<name>/`. Its `index.js` is loaded automatically and calls `registry.register({ id, label, group, order?, icon?, shortcut?, activate(editor)?, deactivate(editor)? })`. `icon` is one emoji.
 - Choosing the active tool again does nothing. Escape deactivates the tool and clears the selection.
+- A tool with `oneShot: true` (such as "add a bubble") runs `activate(editor)` on every click or shortcut and never stays pressed. Popovers that follow the selection belong in the package's `setup(editor)`.
+- Page layers (`pageLayers.register({ id, order, build(page, ctx) })` in `src/core/renderers.js`) draw page-level parts under the objects: panel frames, the title bar, narration and dialogue.
+- Renderers draw an object at w x h with its top-left at (0, 0); the canvas core sets position, rotation and flips, and saves moves and resizes. Use a Fabric 7 `Group` with a fixed layout (`new LayoutManager(new FixedLayout())`) and `width: w, height: h`, so parts that stick out (a bubble's tail) do not change the object's size.
+- `src/core/textFit.js` has `fitText` and `canvasMeasure` for shrinking text to a box. The "✏️ Edit words" button is part of the core and works for any selected object with a `text` field.
 - Groups are `add`, `draw`, `arrange` and `page`. Shortcuts are single keys. Z, Y, C, V, Delete, Backspace and Escape are reserved for the app.
 - Packages do not edit shared files.
 
