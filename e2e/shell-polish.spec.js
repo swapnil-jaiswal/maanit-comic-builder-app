@@ -352,3 +352,60 @@ test('starting another tool puts the Panel colour popover away', async ({ page }
   await page.keyboard.press('Escape');
   await expect(page.locator('.panels-popover')).toHaveCount(0);
 });
+
+test('an arrow key under an open popover moves nothing', async ({ page }) => {
+  await page.goto('./');
+  await expect(page.locator('#stage canvas.lower-canvas')).toBeVisible();
+  await addBubble(page);
+  const x0 = lastOfType(await comicDoc(page), 'bubble', 1).x;
+
+  // The Panel colour popover is open: the keys belong to it.
+  await page.locator('#tools button[data-tool="panel-colour"]').click();
+  await expect(page.locator('.panels-colour-popover')).toBeVisible();
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('Shift+ArrowDown');
+  expect(lastOfType(await comicDoc(page), 'bubble', 1).x).toBe(x0);
+  await expect(page.locator('#undo')).not.toHaveAttribute('title', 'Undo nudge');
+});
+
+test('a locked object leaves the arrow keys to the stage', async ({ page }) => {
+  await page.goto('./');
+  await expect(page.locator('#stage canvas.lower-canvas')).toBeVisible();
+  await addBubble(page);
+  await page.locator('.objects-bar').getByRole('button', { name: '🔒 Lock' }).click();
+
+  // Zoom in so the stage has room to scroll, then point the keys at the page.
+  for (let i = 0; i < 3; i++) await page.locator('#zoom-in').click();
+  const canvas = await page.locator('#stage canvas.upper-canvas').boundingBox();
+  await page.mouse.click(canvas.x + canvas.width / 2, canvas.y + canvas.height / 2);
+  await page.locator('#stage').evaluate((el) => { el.scrollTop = 0; });
+
+  await page.keyboard.press('ArrowDown');
+  await expect.poll(() => page.locator('#stage').evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+  await expect(page.locator('#undo')).not.toHaveAttribute('title', 'Undo nudge');
+});
+
+test('two objects nudge together and one undo takes the whole gesture back', async ({ page }) => {
+  await page.goto('./');
+  await expect(page.locator('#stage canvas.lower-canvas')).toBeVisible();
+  await addBubble(page);
+  // A second bubble on the same page.
+  await page.keyboard.press('Escape');
+  await page.locator('#tools button[data-tool="bubble"]').click();
+  await expect(page.locator('#edit-words')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await page.locator('#tools button[data-tool="arrange"]').click();
+
+  const pageIndex = 1;
+  const bubbleXs = (doc) => doc.pages[pageIndex].objects.filter((o) => o.type === 'bubble').map((o) => o.x);
+  await expect.poll(async () => bubbleXs(await comicDoc(page)).length).toBe(2);
+  const before = bubbleXs(await comicDoc(page));
+
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('ArrowRight');
+  const moved = bubbleXs(await comicDoc(page));
+  expect(moved).toEqual(before.map((x) => x + 2));
+  // One Ctrl+Z, and both are back: the presses are one gesture, as with one object.
+  await page.keyboard.press('Control+z');
+  expect(bubbleXs(await comicDoc(page))).toEqual(before);
+});

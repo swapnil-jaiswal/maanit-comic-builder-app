@@ -186,36 +186,93 @@ async function main() {
     arrowleft: [-1, 0], arrowright: [1, 0], arrowup: [0, -1], arrowdown: [0, 1],
   });
 
+  /** True when two nudges move the same objects, in the same order. */
+  const sameMovers = (a, b) => a.length === b.length && a.every((id, i) => id === b[i]);
+
+  /**
+   * Nudge every object in one undo step.
+   *
+   * One object uses its own command, which merges with the press before it; a
+   * group of objects is one command that merges the same way, so a held arrow
+   * key is a single Undo whether one object is selected or three (review 20).
+   * @param {object} page
+   * @param {object[]} movers
+   * @param {number} dx
+   * @param {number} dy
+   */
+  function nudgeOnce(page, movers, dx, dy) {
+    const { stack } = editor;
+    const ids = movers.map((object) => object.id);
+    const commands = movers.map((object) => updateObject(
+      editor.comic, page.id, object.id,
+      { x: object.x + dx, y: object.y + dy },
+      'nudge',
+    ));
+    if (commands.length === 1) {
+      stack.execute(commands[0]);
+      return;
+    }
+    stack.execute({
+      label: 'nudge',
+      pageId: page.id,
+      ids,
+      commands,
+      do() { for (const command of commands) command.do(); },
+      undo() { for (let i = commands.length - 1; i >= 0; i -= 1) commands[i].undo(); },
+      /**
+       * The next press on the same objects: each part takes its new position,
+       * so Undo still takes the whole gesture back at once.
+       * @param {object} next
+       */
+      merge(next) {
+        if (!next || next.label !== 'nudge' || !Array.isArray(next.ids) || !sameMovers(next.ids, ids)) return false;
+        if (!Array.isArray(next.commands) || next.commands.length !== commands.length) return false;
+        let absorbed = true;
+        commands.forEach((command, i) => { absorbed = command.merge(next.commands[i]) === true && absorbed; });
+        return absorbed;
+      },
+    });
+  }
+
   function nudge(e) {
     const step = ARROWS[/** @type {keyof typeof ARROWS} */ (e.key.toLowerCase())];
     if (!step) return false;
-    // The pen owns the page while drawing, and a locked thing never moves.
+    // The pen owns the page while drawing.
     if (activeTool && activeTool.id === 'draw') return false;
     const ids = editor.selection;
     if (!ids.length) return false;
     const page = editor.currentPage;
     const movers = page.objects.filter((o) => ids.includes(o.id) && !o.locked);
+    // A locked selection cannot move: the key is not ours, so the stage keeps
+    // its own scrolling (a locked object must never freeze the page).
+    if (!movers.length) return false;
     // The stage would scroll on an arrow key; a nudge never scrolls the page.
     e.preventDefault();
-    if (!movers.length) return true;
     const size = e.shiftKey ? 10 : 1;
-    const move = (object) => editor.stack.execute(updateObject(
-      editor.comic, page.id, object.id,
-      { x: object.x + step[0] * size, y: object.y + step[1] * size },
-      'nudge',
-    ));
-    // One object: presses within 1.5 s merge, so one gesture is one undo step.
-    // Several objects: a transaction keeps the whole nudge in one step too.
-    if (movers.length === 1) move(movers[0]);
-    else editor.stack.transaction('nudge', () => { for (const object of movers) move(object); });
+    nudgeOnce(page, movers, step[0] * size, step[1] * size);
     return true;
   }
 
+  /**
+   * True when the keys belong to something that has the child's attention: a
+   * field, an open dialog, a package popover (Panel colour, the characters
+   * picker, the shapes chooser) or a toolbar such as the drawing bar.
+   * @param {EventTarget | null} target the focused element
+   */
+  function keysBelongElsewhere(target) {
+    if (target instanceof Element && target.closest(
+      'input, textarea, select, [contenteditable]:not([contenteditable="false"]), dialog, ' +
+      '[role="dialog"], [role="toolbar"], [role="menu"], [role="listbox"]',
+    )) return true;
+    if (document.querySelector('dialog[open]')) return true;
+    // A popover stays in the page when it closes, hidden; one that is on screen
+    // still owns the keys, wherever the focus was left.
+    return [...document.querySelectorAll('[role="dialog"]')]
+      .some((node) => !node.hidden && node.getClientRects().length > 0);
+  }
+
   document.addEventListener('keydown', (e) => {
-    const target = e.target;
-    if (target instanceof Element &&
-        target.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])')) return;
-    if (document.querySelector('dialog[open]')) return; // keys belong to the open dialog
+    if (keysBelongElsewhere(e.target)) return; // keys belong to the field, dialog or popover
     const key = e.key.toLowerCase();
     const mod = e.ctrlKey || e.metaKey;
     if (mod && key === 'z' && !e.shiftKey) { e.preventDefault(); editor.stack.undo(); return; }
