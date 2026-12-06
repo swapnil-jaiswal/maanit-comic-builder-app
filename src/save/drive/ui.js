@@ -47,11 +47,15 @@ const NOTICE_MS = 1500;
  * @param {HTMLDialogElement} options.dialog the "My comics" dialog
  * @param {(comic: object, message: string) => Promise<void>} options.switchTo
  *   the opener in src/save/ui.js (it saves the comic being left first)
+ * @param {object} [options.pin] a grown-up PIN box (tests)
+ * @param {object} [options.auth] the sign-in object (tests)
+ * @param {object} [options.drive] the Drive client (tests)
+ * @param {object} [options.sync] the sync rules (tests)
  * @returns {{ refresh: () => void, connected: () => boolean }}
  */
-export function setupDrive({ editor, store, saver, say, dialog, switchTo }) {
-  const pin = createGrownUpPin();
-  const auth = createAuth({ askPin: pin.askPin });
+export function setupDrive({ editor, store, saver, say, dialog, switchTo, pin: pinGiven, auth: authGiven, drive: driveGiven, sync: syncGiven }) {
+  const pin = pinGiven || createGrownUpPin();
+  const auth = authGiven || createAuth({ askPin: pin.askPin });
 
   /** @type {HTMLElement | null} */
   const block = document.querySelector('[data-drive]');
@@ -59,8 +63,8 @@ export function setupDrive({ editor, store, saver, say, dialog, switchTo }) {
   // ever leaves the machine.
   if (!block || !auth.available()) return { refresh() {}, connected: () => false };
 
-  const drive = createDriveApi({ getToken: () => auth.token() });
-  const sync = createSync({ drive, store, assets: editor.assets });
+  const drive = driveGiven || createDriveApi({ getToken: () => auth.token() });
+  const sync = syncGiven || createSync({ drive, store, assets: editor.assets });
 
   const statusEl = /** @type {HTMLElement} */ (block.querySelector('[data-drive-status]'));
   const connectBtn = /** @type {HTMLButtonElement} */ (block.querySelector('[data-drive-connect]'));
@@ -224,7 +228,7 @@ export function setupDrive({ editor, store, saver, say, dialog, switchTo }) {
   function askConflict(title, remote) {
     if (!conflictDialog) return Promise.resolve('cancel');
     const textEl = conflictDialog.querySelector('[data-text]');
-    if (textEl) textEl.textContent = conflictText(title, remote);
+    if (textEl) textEl.textContent = conflictText(title, remote, readDriveState().deviceId);
     conflictDialog.returnValue = '';
     try {
       conflictDialog.showModal();
@@ -398,10 +402,11 @@ export function setupDrive({ editor, store, saver, say, dialog, switchTo }) {
     clearNotice();
     render();
     try {
-      if (await auth.disconnect()) {
+      const result = await auth.disconnect();
+      if (result.ok) {
         sync.forget();
         newer = false;
-        setNotice('Drive is disconnected. Your comics stay here and in Drive.');
+        setNotice(result.message);
       }
     } finally {
       busy = false;
@@ -445,6 +450,13 @@ export function setupDrive({ editor, store, saver, say, dialog, switchTo }) {
   };
   window.addEventListener('online', onConnectivity);
   window.addEventListener('offline', onConnectivity);
+
+  // A comic opened or switched to while a token is live gets the same cheap
+  // "is Drive newer?" look as opening My comics. checkNewer() ignores a result
+  // for a comic that has since been switched away from.
+  editor.on('comic', () => {
+    if (auth.connected()) checkNewer();
+  });
 
   render();
 

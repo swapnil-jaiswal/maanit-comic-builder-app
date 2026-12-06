@@ -308,6 +308,10 @@ test('disconnect asks for the PIN, revokes and goes back to Connect', async ({ p
   const drive = stubDrive();
   page = await laptop(context, drive);
   await connect(page);
+  // A save gives this laptop a device id, which a disconnect must keep.
+  await saveToDrive(page);
+  await expect(driveBlock(page)).toContainText('Saved to Drive ✓');
+  const deviceId = await page.evaluate(() => JSON.parse(localStorage.getItem('comic-studio:drive')).deviceId);
   await driveBlock(page).getByRole('button', { name: /Disconnect Drive/ }).click();
   const pin = page.locator('dialog.grown-up-pin');
   await pin.locator('[data-pin]').fill('1234');
@@ -315,5 +319,10 @@ test('disconnect asks for the PIN, revokes and goes back to Connect', async ({ p
   await expect(driveBlock(page).getByRole('button', { name: /Connect Google Drive/ })).toBeVisible();
   await expect(driveBlock(page)).toContainText('Drive is disconnected');
   expect(await page.evaluate(() => window.__revoked)).toBe(1);
-  expect(await page.evaluate(() => localStorage.getItem('comic-studio:drive'))).toBe(null);
+  // The folder and records are gone, but the device id stays so a later save is
+  // recognised as an update of this laptop's own file.
+  const state = await page.evaluate(() => JSON.parse(localStorage.getItem('comic-studio:drive')));
+  expect(state.folderId).toBe('');
+  expect(state.records).toEqual({});
+  expect(state.deviceId).toBe(deviceId);
 });

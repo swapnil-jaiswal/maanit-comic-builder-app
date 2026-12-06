@@ -210,7 +210,7 @@ describe('connecting', () => {
   it('maps popup problems to plain words', async () => {
     const blocked = setup({ reply: (c) => c.error_callback({ type: 'popup_failed_to_open' }) });
     await blocked.auth.loadGis();
-    expect(await blocked.auth.connect()).toEqual({ ok: false, message: 'Allow pop-ups for this site, then try again.' });
+    expect(await blocked.auth.connect()).toEqual({ ok: false, message: 'Allow pop-ups for this site, then press Connect again.' });
     const closed = setup({ reply: (c) => c.error_callback({ type: 'popup_closed' }) });
     await closed.auth.loadGis();
     expect(await closed.auth.connect()).toEqual({ ok: false, message: '' });
@@ -219,8 +219,9 @@ describe('connecting', () => {
     const result = await denied.auth.connect();
     expect(result.ok).toBe(false);
     expect(result.message).toBe(popupMessage('access_denied'));
-    expect(popupMessage('popup_failed_to_open')).toBe('Allow pop-ups for this site, then try again.');
+    expect(popupMessage('popup_failed_to_open')).toBe('Allow pop-ups for this site, then press Connect again.');
     expect(popupMessage('popup_closed')).toBe('');
+    expect(popupMessage('timeout')).toBe('Google Drive did not answer. Press Connect again.');
     expect(popupMessage('something_else')).toBe('Google Drive could not connect. Please try again.');
   });
 
@@ -256,6 +257,76 @@ describe('connecting', () => {
     expect(gis.calls.request.length).toBe(2);
     release();
     expect(await third).toEqual({ ok: true, message: '' });
+  });
+
+  it('a requestAccessToken that throws settles instead of hanging, and Connect works again', async () => {
+    let throwNow = true;
+    const gis = {
+      accounts: {
+        oauth2: {
+          initTokenClient: (config) => ({
+            requestAccessToken: () => {
+              if (throwNow) throw new Error('the popup was refused');
+              config.callback({ access_token: 'tok-3', expires_in: 3600, scope: DRIVE_SCOPE });
+            },
+          }),
+          revoke: () => {},
+        },
+      },
+    };
+    const auth = createAuth({
+      clientId: 'x.apps.googleusercontent.com',
+      askPin: async () => true,
+      userAgent: CR131,
+      loadScript: async () => {},
+      getGoogle: () => gis,
+    });
+    await auth.loadGis();
+    const bad = await auth.connect();
+    expect(bad.ok).toBe(false);
+    throwNow = false;
+    const good = await auth.connect();
+    expect(good.ok).toBe(true);
+    expect(auth.token()).toBe('tok-3');
+  });
+
+  it('a popup that never answers frees Connect after the timeout', async () => {
+    let calls = 0;
+    const { auth, gis } = setup({
+      connectTimeoutMs: 20,
+      reply: (config) => {
+        calls += 1;
+        if (calls >= 2) config.callback({ access_token: 'tok-4', expires_in: 3600, scope: DRIVE_SCOPE });
+      },
+    });
+    await auth.loadGis();
+    expect(await auth.connect()).toEqual({ ok: false, message: 'Google Drive did not answer. Press Connect again.' });
+    expect(await auth.connect()).toEqual({ ok: true, message: '' });
+    expect(gis.calls.request.length).toBe(2);
+    expect(auth.token()).toBe('tok-4');
+  });
+
+  it('regaining focus drops a stuck connect, so Connect works again', async () => {
+    const bus = new EventTarget();
+    let calls = 0;
+    const { auth, gis } = setup({
+      events: bus,
+      connectTimeoutMs: 100000,
+      reply: (config) => {
+        calls += 1;
+        if (calls >= 2) config.callback({ access_token: 'tok-5', expires_in: 3600, scope: DRIVE_SCOPE });
+      },
+    });
+    await auth.loadGis();
+    auth.connect(); // never answered
+    await new Promise((done) => setTimeout(done, 0));
+    expect(gis.calls.request.length).toBe(1);
+    bus.dispatchEvent(new Event('focus'));
+    const retry = auth.connect();
+    await new Promise((done) => setTimeout(done, 0));
+    expect(gis.calls.request.length).toBe(2);
+    expect(await retry).toEqual({ ok: true, message: '' });
+    expect(auth.token()).toBe('tok-5');
   });
 });
 
@@ -294,10 +365,22 @@ describe('after connecting', () => {
     const { auth, gis, pins } = setup();
     await auth.loadGis();
     await auth.connect();
-    expect(await auth.disconnect()).toBe(true);
+    const result = await auth.disconnect();
+    expect(result.ok).toBe(true);
+    expect(result.message).toMatch(/disconnected/i);
     expect(pins.length).toBe(2);
     expect(gis.calls.revoke).toEqual(['tok-1']);
     expect(auth.token()).toBe(null);
+  });
+
+  it('disconnect with no live token points a grown-up at the Google account page', async () => {
+    const { auth, gis } = setup();
+    await auth.loadGis();
+    // Never connected, so there is no token to revoke.
+    const result = await auth.disconnect();
+    expect(result.ok).toBe(true);
+    expect(result.message).toContain('https://myaccount.google.com/connections');
+    expect(gis.calls.revoke).toEqual([]);
   });
 
   it('a cancelled PIN keeps the connection', async () => {
@@ -306,7 +389,7 @@ describe('after connecting', () => {
     await auth.loadGis();
     await auth.connect();
     answer = false;
-    expect(await auth.disconnect()).toBe(false);
+    expect((await auth.disconnect()).ok).toBe(false);
     expect(gis.calls.revoke).toEqual([]);
     expect(auth.token()).toBe('tok-1');
   });

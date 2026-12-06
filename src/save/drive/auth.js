@@ -26,6 +26,15 @@ import {
 /** Said when the script has not arrived yet. */
 export const NOT_READY_MESSAGE = 'Google sign-in is still loading. Try again in a moment.';
 
+/** Said after a disconnect when there was no live token to revoke. */
+export const NO_TOKEN_DISCONNECT = 'A grown-up can remove Comic Studio from the Google account at https://myaccount.google.com/connections.';
+
+/** Said after a normal disconnect. */
+export const DISCONNECTED_MESSAGE = 'Drive is disconnected. Your comics stay here and in Drive.';
+
+/** How long a popup may stay unanswered before Connect can be tried again. */
+const CONNECT_TIMEOUT_MS = 2 * 60 * 1000;
+
 /** The two buttons that may need the grown-up PIN. */
 export const CONNECT_TITLE = '☁️ Connect Google Drive';
 export const ACTION_TITLE = '☁️ Google Drive';
@@ -56,8 +65,9 @@ export function oldBrowser(userAgent) {
  * @returns {string}
  */
 export function popupMessage(type) {
-  if (type === 'popup_failed_to_open') return 'Allow pop-ups for this site, then try again.';
+  if (type === 'popup_failed_to_open') return 'Allow pop-ups for this site, then press Connect again.';
   if (type === 'popup_closed') return '';
+  if (type === 'timeout') return 'Google Drive did not answer. Press Connect again.';
   return 'Google Drive could not connect. Please try again.';
 }
 
@@ -113,6 +123,8 @@ export function createAuth(options = {}) {
     now = Date.now,
     loadScript = defaultLoadScript,
     getGoogle = () => globalThis.google,
+    connectTimeoutMs = CONNECT_TIMEOUT_MS,
+    events = globalThis,
   } = options;
 
   /** @type {string | null} */
@@ -127,6 +139,16 @@ export function createAuth(options = {}) {
   let pending = null;
   /** @type {Promise<AuthResult> | null} One connect in flight, shared by every caller. */
   let connecting = null;
+  /** @type {number} The timer that frees a popup that never answers. */
+  let connectTimer = 0;
+
+  /** Stop the "popup never answered" timer. */
+  function clearConnectTimer() {
+    if (connectTimer) {
+      clearTimeout(connectTimer);
+      connectTimer = 0;
+    }
+  }
 
   /** @returns {any} the oauth2 namespace, or undefined before the script loads */
   function oauth2() {
@@ -160,6 +182,7 @@ export function createAuth(options = {}) {
 
   /** @param {AuthResult} result */
   function settle(result) {
+    clearConnectTimer();
     const done = pending;
     pending = null;
     if (done) done(result);
@@ -212,6 +235,17 @@ export function createAuth(options = {}) {
     return loadPromise;
   }
 
+  /** Free Connect after a popup that never answered, so a retry is possible. */
+  function armConnectTimer() {
+    clearConnectTimer();
+    connectTimer = setTimeout(() => {
+      connectTimer = 0;
+      if (!pending) return;
+      if (connecting) connecting = null;
+      settle({ ok: false, message: popupMessage('timeout') });
+    }, connectTimeoutMs);
+  }
+
   /**
    * Ask for a token for the Drive scope. The grown-up PIN comes first, and
    * the popup is opened straight after the PIN's OK click, with no other
@@ -239,8 +273,17 @@ export function createAuth(options = {}) {
         });
       }
       return new Promise((resolve) => {
+        clearConnectTimer();
         pending = resolve;
-        tokenClient.requestAccessToken({ prompt: '' });
+        // A thrown request (a browser that refuses the popup outright) must
+        // settle rather than leave the caller waiting forever.
+        try {
+          tokenClient.requestAccessToken({ prompt: '' });
+        } catch (error) {
+          settle({ ok: false, message: popupMessage(error && error.type ? error.type : 'unknown') });
+          return;
+        }
+        armConnectTimer();
       });
     })();
     connecting = started;
@@ -276,16 +319,27 @@ export function createAuth(options = {}) {
    * Ask the grown-up, then revoke the token at Google and forget it. Comics
    * in the browser and in Drive are left alone; piece C's `sync.forget()`,
    * which piece D calls, clears the stored folder id and records.
-   * @returns {Promise<boolean>} true when the grown-up disconnected
+   * With no live token there is nothing to revoke, so the answer points the
+   * grown-up at the Google account page instead.
+   * @returns {Promise<{ ok: boolean, message: string }>}
    */
   async function disconnect() {
     const allowed = await askPin(DISCONNECT_TITLE);
-    if (!allowed) return false;
+    if (!allowed) return { ok: false, message: '' };
     const current = token();
     const api = oauth2();
     if (current && api && typeof api.revoke === 'function') api.revoke(current, () => {});
     dropToken();
-    return true;
+    return { ok: true, message: current ? DISCONNECTED_MESSAGE : NO_TOKEN_DISCONNECT };
+  }
+
+  // When the window comes back into focus the popup is gone. Drop the stored
+  // connect promise so Connect can be pressed again; a late GIS answer still
+  // settles the pending request and keeps its token.
+  if (events && typeof events.addEventListener === 'function') {
+    events.addEventListener('focus', () => {
+      if (connecting) connecting = null;
+    });
   }
 
   return {

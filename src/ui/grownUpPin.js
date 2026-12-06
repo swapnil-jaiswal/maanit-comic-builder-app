@@ -16,6 +16,10 @@
 
 /** The one localStorage key this file owns. */
 export const PIN_KEY = 'comic-studio:grown-up-pin';
+/** Where the old AI panel kept its PIN, before this dialog replaced it. */
+export const LEGACY_PIN_KEY = 'comic-studio:ai';
+/** Where the lockout end time lives, so a reload in the same tab keeps it. */
+export const LOCK_KEY = 'comic-studio:grown-up-pin-lock';
 
 /** A PIN is 4 to 6 digits. */
 export const MIN_PIN = 4;
@@ -75,6 +79,15 @@ function browserStore() {
   }
 }
 
+/** @returns {Storage | null} */
+function browserSession() {
+  try {
+    return globalThis.sessionStorage || null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * @param {Storage | null | undefined} storage
  * @returns {Storage | null} the caller's storage, or the browser's
@@ -84,7 +97,9 @@ function storeOf(storage) {
 }
 
 /**
- * The stored PIN hash, or '' when there is none (or it is broken).
+ * The stored PIN hash, or '' when there is none (or it is broken). If the
+ * grown-up set a PIN before the AI panel was removed, its hash under
+ * `comic-studio:ai` is used and copied here, so an existing PIN keeps working.
  * @param {Storage | null} [storage] for tests; localStorage otherwise
  * @returns {string} 64 lowercase hex characters, or ''
  */
@@ -97,6 +112,31 @@ export function readPinHash(storage) {
   } catch {
     return '';
   }
+  const own = parsePinHash(raw);
+  if (own) return own;
+  // Before the AI panel went away, the one grown-up PIN lived in its settings.
+  let legacyRaw;
+  try {
+    legacyRaw = store.getItem(LEGACY_PIN_KEY);
+  } catch {
+    return '';
+  }
+  const legacy = parsePinHash(legacyRaw);
+  if (!legacy) return '';
+  try {
+    store.setItem(PIN_KEY, JSON.stringify({ pinHash: legacy }));
+  } catch {
+    // A read-only store can still check the PIN; it just cannot copy it.
+  }
+  return legacy;
+}
+
+/**
+ * The hash inside a stored JSON value, or '' when it is missing or broken.
+ * @param {string | null} raw
+ * @returns {string}
+ */
+function parsePinHash(raw) {
   if (!raw) return '';
   let data;
   try {
@@ -200,14 +240,46 @@ export function lockMillis(failures) {
 }
 
 /**
- * Create a lockout that the caller drives with a clock.
+ * Create a lockout that the caller drives with a clock. The lock's end time is
+ * kept in sessionStorage (the same tab only), so reloading the page does not
+ * give a child a fresh set of free tries.
  * @param {() => number} [now] milliseconds since the epoch
+ * @param {Storage | null} [session] sessionStorage in the app; null in tests
+ * @param {string} [key]
  * @returns {{ attempts: () => number, blocked: () => boolean, remaining: () => number, fail: () => number, reset: () => void }}
  */
-export function createLockout(now) {
+export function createLockout(now, session = null, key = LOCK_KEY) {
   const clock = typeof now === 'function' ? now : () => Date.now();
   let failures = 0;
   let until = 0;
+
+  /** Read the lock a reload left behind. */
+  function loadLock() {
+    try {
+      const raw = session ? session.getItem(key) : null;
+      if (!raw) return;
+      const saved = JSON.parse(raw);
+      if (saved && typeof saved === 'object') {
+        if (typeof saved.failures === 'number' && Number.isFinite(saved.failures)) failures = saved.failures;
+        if (typeof saved.until === 'number' && Number.isFinite(saved.until)) until = saved.until;
+      }
+    } catch {
+      // A broken or blocked store just means no remembered lock.
+    }
+  }
+
+  /** Keep the lock for this tab's reload. */
+  function saveLock() {
+    try {
+      if (!session) return;
+      if (!until && !failures) session.removeItem(key);
+      else session.setItem(key, JSON.stringify({ until, failures }));
+    } catch {
+      // The in-memory lock still holds for this page.
+    }
+  }
+
+  loadLock();
 
   return {
     /** How many wrong tries so far. */
@@ -231,12 +303,14 @@ export function createLockout(now) {
       failures += 1;
       const wait = lockMillis(failures);
       if (wait > 0) until = clock() + wait;
+      saveLock();
       return wait;
     },
     /** Forget every wrong try (after a correct PIN). */
     reset() {
       failures = 0;
       until = 0;
+      saveLock();
     },
   };
 }
@@ -290,12 +364,13 @@ function pinField(doc, labelText, dataName) {
  * @param {object} options
  * @param {Document} [options.doc]
  * @param {Storage | null} [options.storage]
+ * @param {Storage | null} [options.session] sessionStorage, for the lockout
  * @param {() => number} [options.now]
  * @returns {{ askPin: (title: string) => Promise<boolean>, changePin: () => Promise<boolean>, hasPin: () => boolean }}
  */
-export function createGrownUpPin({ doc = document, storage, now = () => Date.now() } = {}) {
+export function createGrownUpPin({ doc = document, storage, session, now = () => Date.now() } = {}) {
   const store = storeOf(storage);
-  const lockout = createLockout(now);
+  const lockout = createLockout(now, session === undefined ? browserSession() : session);
 
   /** @type {((value: boolean) => void) | null} */
   let waiter = null;

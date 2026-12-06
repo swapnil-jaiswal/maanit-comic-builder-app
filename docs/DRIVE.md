@@ -50,8 +50,11 @@ In the browser, `localStorage` key `comic-studio:drive` holds:
 }
 ```
 
-A half-finished upload keeps its Drive session address and byte offset in
-`sessionStorage` under `comic-studio:drive-upload`, so a reload can continue it.
+A half-finished upload keeps its Drive session address, and the size of the zip
+it was sending, in `sessionStorage` under `comic-studio:drive-upload`, so a
+reload can continue it. The byte offset is not stored: it is asked from Drive
+again before the next chunk, and a size that no longer matches starts a fresh
+upload.
 
 No access token, email address or name is ever stored: not in these keys, not in
 IndexedDB. The token lives in a variable in memory and is dropped after about an
@@ -59,12 +62,17 @@ hour, when the tab is reloaded, or when the grown-up disconnects.
 
 ## The grown-up PIN
 
-The PIN is a speed bump for a child, not real security.
+The PIN is a speed bump for a child, not real security. Once the old AI panel
+is removed, this grown-up PIN is the only PIN in the app: there is one dialog,
+one stored hash and one lockout.
 
 - The first time anyone presses "☁️ Connect Google Drive" there is no PIN yet,
   so the dialog says "🔒 Set a grown-up PIN" and asks for 4 to 6 numbers twice.
   Whoever sets it counts as the grown-up for that action: the Google password
   and account chooser are the real gate.
+- If a PIN was already set for the old AI panel (its hash is under
+  `comic-studio:ai`), that PIN is used and copied to `comic-studio:grown-up-pin`,
+  so a grown-up does not have to invent a second one.
 - After that, the PIN is asked for "☁️ Connect Google Drive", "Disconnect" and
   "🔑 Change grown-up PIN". Each connect and disconnect asks again, even while
   the Google token is still valid.
@@ -73,9 +81,10 @@ The PIN is a speed bump for a child, not real security.
   logged or put in an error message.
 - Three wrong tries lock the box for 30 seconds. Every further wrong try doubles
   the wait, up to 30 minutes, and a correct PIN clears the count.
-- The lockout lives in memory only, so a page reload clears it. It is a speed
-  bump in front of a child, not a locked door: the real gate for Drive is the
-  Google password and account chooser.
+- The lockout's end time is kept in `sessionStorage` for the tab, so reloading
+  the page does not give a child a fresh set of free tries. Closing the tab
+  starts again. It is a speed bump in front of a child, not a locked door: the
+  real gate for Drive is the Google password and account chooser.
 - The dialog says, as it should: "The PIN only slows children down; it is not
   real security."
 

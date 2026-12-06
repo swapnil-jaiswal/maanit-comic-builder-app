@@ -7,6 +7,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { readFileSync } from 'node:fs';
 import {
   PIN_KEY,
+  LEGACY_PIN_KEY,
   PIN_NOTE,
   readPinHash,
   savePinHash,
@@ -35,16 +36,20 @@ function memoryStorage() {
 beforeEach(() => {
   document.body.textContent = '';
   document.head.textContent = '';
+  sessionStorage.clear();
 });
 
 describe('the module stands alone', () => {
-  it('does not import the AI package or use its storage key', () => {
+  it('does not import the AI package; it only reads the old key to keep a PIN working', () => {
     const rel = '../../src/ui/grownUpPin.js';
     const source = readFileSync(new URL(rel, import.meta.url), 'utf8');
     expect(source).not.toMatch(/packages\/ai/);
-    expect(source).not.toMatch(/comic-studio:ai/);
     expect(source).not.toMatch(/innerHTML/);
+    // The one exception: the old AI panel's hash is read (and copied) so an
+    // existing grown-up PIN keeps working once the AI panel is removed.
+    expect(source).toMatch(/comic-studio:ai/);
     expect(PIN_KEY).toBe('comic-studio:grown-up-pin');
+    expect(LEGACY_PIN_KEY).toBe('comic-studio:ai');
   });
 });
 
@@ -96,6 +101,24 @@ describe('stored hash', () => {
     const broken = { getItem: () => { throw new Error('blocked'); }, setItem: () => { throw new Error('full'); } };
     expect(readPinHash(broken)).toBe('');
     expect(savePinHash(HASH_1234, broken)).toBe(false);
+  });
+
+  it('uses the old AI panel PIN when there is no grown-up PIN yet, and copies it', () => {
+    const storage = memoryStorage();
+    storage.setItem(LEGACY_PIN_KEY, JSON.stringify({ enabled: true, pinHash: HASH_1234 }));
+    expect(readPinHash(storage)).toBe(HASH_1234);
+    expect(JSON.parse(storage.getItem(PIN_KEY))).toEqual({ pinHash: HASH_1234 });
+    // It keeps working even if the old key is removed afterwards.
+    storage.removeItem(LEGACY_PIN_KEY);
+    expect(readPinHash(storage)).toBe(HASH_1234);
+  });
+
+  it('prefers its own PIN over the old AI one', () => {
+    const other = 'f'.repeat(64);
+    const storage = memoryStorage();
+    storage.setItem(PIN_KEY, JSON.stringify({ pinHash: HASH_1234 }));
+    storage.setItem(LEGACY_PIN_KEY, JSON.stringify({ pinHash: other }));
+    expect(readPinHash(storage)).toBe(HASH_1234);
   });
 });
 
@@ -219,6 +242,31 @@ describe('after a PIN is set', () => {
     expect(q('h2').textContent).toBe('One');
     q('[data-cancel]').click();
     expect(await first).toBe(false);
+  });
+
+  it('the lock survives a reload in the same tab (sessionStorage)', async () => {
+    const storage = memoryStorage();
+    const session = memoryStorage();
+    const clock = { t: 1_000_000 };
+    savePinHash(HASH_1234, storage);
+    const first = createGrownUpPin({ doc: document, storage, session, now: () => clock.t });
+    const answer = first.askPin('☁️ Connect Google Drive');
+    for (let i = 0; i < 3; i += 1) {
+      type('[data-pin]', '0000');
+      ok();
+      await vi.waitFor(() => expect(q('[data-pin]').value).toBe(''));
+    }
+    q('[data-cancel]').click();
+    await answer;
+    expect(session.map.size).toBeGreaterThan(0);
+    // A page reload: a new dialog reads the same sessionStorage.
+    document.body.textContent = '';
+    const second = createGrownUpPin({ doc: document, storage, session, now: () => clock.t });
+    const again = second.askPin('☁️ Connect Google Drive');
+    expect(q('[data-ok]').disabled).toBe(true);
+    expect(message()).toMatch(/Too many tried PINs/);
+    q('[data-cancel]').click();
+    expect(await again).toBe(false);
   });
 
   it('changePin checks the old PIN, then saves the new one', async () => {
