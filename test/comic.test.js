@@ -149,3 +149,42 @@ describe('migrateComic', () => {
     expect(() => migrateComic({ hello: 1 })).toThrow(/not a comic/);
   });
 });
+
+describe('picture characters', () => {
+  const HASH = 'a'.repeat(64);
+  function withPictureCharacter(poses) {
+    const comic = createComic('Test');
+    comic.assets[HASH] = { hash: HASH, mime: 'image/png', width: 100, height: 200 };
+    comic.characters.push({ id: 'char_pic', name: 'Zip', style: 'picture', parts: {}, colors: {}, poses });
+    return comic;
+  }
+
+  it('accepts a picture character whose poses are stored pictures', () => {
+    expect(validateComic(withPictureCharacter([{ name: 'happy', hash: HASH }])).ok).toBe(true);
+  });
+
+  it('refuses no poses, a missing picture or poses on a pack character', () => {
+    expect(validateComic(withPictureCharacter([])).ok).toBe(false);
+    expect(validateComic(withPictureCharacter([{ name: 'happy', hash: 'b'.repeat(64) }])).ok).toBe(false);
+    const comic = createComic('Test');
+    comic.characters.push({ id: 'c1', name: 'JJ', style: 'blocky', parts: {}, colors: {}, poses: [] });
+    expect(validateComic(comic).ok).toBe(false);
+  });
+
+  it('holds pose names to the dialog\'s own rules', () => {
+    /** The errors a file with these pose names gets. */
+    const problems = (names) => validateComic(withPictureCharacter(names.map((name) => ({ name, hash: HASH })))).errors;
+    const at = 'characters[0].poses[0].name';
+    expect(problems(['standing'])).toEqual([]);
+    expect(problems([''])[0]).toContain(at);
+    expect(problems([''])[0]).toMatch(/blank/);
+    expect(problems(['   '])[0]).toMatch(/blank/);
+    expect(problems(['x'.repeat(25)])[0]).toMatch(/24 characters/);
+    expect(problems(['x'.repeat(24)])).toEqual([]);
+    expect(problems(['stan\u0007ding'])[0]).toMatch(/control/);
+    // Duplicates ignore case and the spaces around a name, as the dialog does.
+    expect(problems(['standing', ' Standing '])[0]).toMatch(/duplicate pose name/);
+    expect(problems(['standing', 'jumping'])).toEqual([]);
+    expect(problems(['standing', 'Standing'])[0]).toContain('characters[0].poses[1].name');
+  });
+});

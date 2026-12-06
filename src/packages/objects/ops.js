@@ -162,6 +162,9 @@ export function flipPatch(object) {
 /**
  * The characters and picture entries that copied objects need, so a paste
  * into another comic (or after an undo) can bring them back.
+ *
+ * A picture character is only usable with its poses, and every pose is a
+ * picture of its own, so those hashes come along too.
  * @param {object[]} objects
  * @param {object} comic
  * @returns {{ characters: object[], assets: object[] }}
@@ -169,10 +172,41 @@ export function flipPatch(object) {
 export function clipboardNeeds(objects, comic) {
   const characterIds = new Set(objects.filter((o) => o.type === 'character').map((o) => o.characterId));
   const hashes = new Set(objects.filter((o) => o.type === 'image').map((o) => o.assetHash));
+  const characters = comic.characters.filter((c) => characterIds.has(c.id));
+  for (const character of characters) collectPoseHashes(character, hashes);
   return JSON.parse(JSON.stringify({
-    characters: comic.characters.filter((c) => characterIds.has(c.id)),
+    characters,
     assets: [...hashes].map((h) => comic.assets[h]).filter(Boolean),
   }));
+}
+
+/**
+ * Add the picture hashes of a character's poses to a set.
+ * @param {{ poses?: { hash?: string }[] }} character
+ * @param {Set<string>} hashes
+ */
+export function collectPoseHashes(character, hashes) {
+  const poses = character && Array.isArray(character.poses) ? character.poses : [];
+  for (const pose of poses) {
+    if (pose && typeof pose.hash === 'string' && pose.hash) hashes.add(pose.hash);
+  }
+  return hashes;
+}
+
+/**
+ * Does anything a paste will add — an image object or a picture character —
+ * show this picture?
+ * @param {object[]} pasted the complete new objects the paste will add
+ * @param {{ id?: string, poses?: { hash: string }[] }[]} characters the
+ *   characters the paste brings with it
+ * @param {string} hash
+ * @returns {boolean}
+ */
+export function pastedUses(pasted, characters, hash) {
+  if (pasted.some((o) => o.type === 'image' && o.assetHash === hash)) return true;
+  const ids = new Set(pasted.filter((o) => o.type === 'character').map((o) => o.characterId));
+  return (characters || []).some((c) => ids.has(c.id)
+    && Array.isArray(c.poses) && c.poses.some((pose) => pose.hash === hash));
 }
 
 /**

@@ -15,6 +15,9 @@ import { LIMITS } from '../format/comic.js';
  * @returns {boolean}
  */
 export function assetInUse(comic, hash) {
+  for (const character of comic.characters || []) {
+    if (Array.isArray(character.poses) && character.poses.some((pose) => pose.hash === hash)) return true;
+  }
   for (const page of comic.pages) {
     for (const object of page.objects) {
       if (object.type === 'image' && object.assetHash === hash) return true;
@@ -51,6 +54,38 @@ export function addAssetCommand(comic, entry, label = 'add picture') {
       if (alreadyThere) return; // it was in the comic before this command
       if (assetInUse(comic, hash)) return; // something still shows it
       delete comic.assets[hash];
+      comic.updatedAt = new Date().toISOString();
+    },
+  };
+}
+
+/**
+ * The command that takes a picture entry out of `comic.assets` again — for a
+ * pose that was removed, whose picture nothing else shows. Its undo puts the
+ * very same entry back, so one Ctrl+Z restores the character and the bytes.
+ * @param {object} comic
+ * @param {string} hash
+ * @param {string} [label]
+ * @returns {{ label: string, kind: string, assetHash: string, do: () => void, undo: () => void }}
+ */
+export function removeAssetCommand(comic, hash, label = 'remove picture') {
+  if (typeof hash !== 'string' || !hash) throw new Error('A picture entry needs a hash.');
+  /** The entry as it was, kept for undo. */
+  let entry = null;
+  return {
+    label,
+    kind: 'removeAsset',
+    assetHash: hash,
+    do() {
+      entry = Object.prototype.hasOwnProperty.call(comic.assets, hash) ? comic.assets[hash] : null;
+      if (!entry) return;
+      delete comic.assets[hash];
+      comic.updatedAt = new Date().toISOString();
+    },
+    undo() {
+      if (!entry) return;
+      comic.assets[hash] = entry;
+      entry = null; // a redo reads the entry again
       comic.updatedAt = new Date().toISOString();
     },
   };

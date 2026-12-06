@@ -12,6 +12,8 @@ import {
   partBoxes, partRef, starterCharacters, blankCharacter, packFor, EXPRESSIONS, SLOT_COLOURS, STYLE_PACKS,
 } from './parts.js';
 import { openBuilder } from './builder.js';
+import { loadPicture } from '../images/index.js';
+import { PICTURE_STYLE, poseFor, libraryPlacement } from '../mychars/poses.js';
 const EXPRESSION_LABELS = { happy: '😀 Happy', sad: '😢 Sad', angry: '😠 Angry', surprised: '😮 Surprised' };
 
 /** A Fabric object for an SVG, scaled to fill box (page units, relative to the group's top-left). */
@@ -38,6 +40,66 @@ async function buildCharacter(object, ctx) {
   const { fabric, comic } = ctx;
   const character = comic.characters.find((c) => c.id === object.characterId);
   if (!character) throw new Error(`No character ${object.characterId}`);
+  // A character made outside the packs (style 'picture', package mychars): each
+  // pose is a stored picture, so there are no parts to load. The picture is
+  // fitted inside the object's box and stands on its floor, so a character's
+  // feet stay on the ground whatever shape its picture has.
+  if (character.style === 'picture') {
+    const w = Math.max(1, Math.round(object.w));
+    const h = Math.max(1, Math.round(object.h));
+    const pose = poseFor(character, object.expression);
+    /** @type {HTMLImageElement | null} */
+    let picture = null;
+    if (pose && ctx.assets) {
+      // The images package keeps the decoded pictures in a small bounded
+      // cache, so ten copies of one pose (and every redraw) read and decode
+      // the bytes once.
+      try {
+        picture = await loadPicture(ctx.assets, pose.hash);
+      } catch (e) {
+        console.warn(`Could not load pose ${pose.name}:`, e);
+      }
+    }
+    if (picture) {
+      // A FabricImage's width and height crop its pixels instead of scaling
+      // them, so the drawing keeps its own pixel size and is scaled inside the
+      // fixed group (the core resets the outer group's scale to 1).
+      const image = new fabric.FabricImage(picture, { left: 0, top: 0, objectCaching: false });
+      const naturalW = picture.naturalWidth || picture.width || w;
+      const naturalH = picture.naturalHeight || picture.height || h;
+      const scale = Math.min(w / naturalW, h / naturalH);
+      const drawnW = naturalW * scale;
+      const drawnH = naturalH * scale;
+      image.set({
+        width: naturalW,
+        height: naturalH,
+        cropX: 0,
+        cropY: 0,
+        scaleX: scale,
+        scaleY: scale,
+        // Centred across, with its feet on the floor of the box.
+        left: (w - drawnW) / 2,
+        top: h - drawnH,
+      });
+      return [image];
+    }
+    // No picture (its bytes went missing): a dashed box with the name, never a crash.
+    const box = new fabric.Rect({
+      left: 0, top: 0, width: w, height: h, fill: '#f7f7f7', stroke: '#9a9a9a', strokeWidth: 4, strokeDashArray: [16, 12],
+    });
+    const fontSize = Math.max(12, Math.min(34, Math.round(Math.min(w, h) / 6)));
+    const label = new fabric.Textbox(character.name || 'character', {
+      left: 10,
+      top: Math.max(6, Math.round(h / 2 - fontSize)),
+      width: Math.max(20, w - 20),
+      fontFamily: 'system-ui, sans-serif',
+      fontSize,
+      fill: '#7a7a7a',
+      textAlign: 'center',
+      objectCaching: false,
+    });
+    return [box, label];
+  }
   let pack;
   try {
     pack = await loadPack(packFor(character.style));
@@ -87,11 +149,48 @@ async function buildSticker(object, ctx) {
   return part ? [part] : [];
 }
 
+/**
+ * The picture a picture character's object shows, or null.
+ * @param {object} character
+ * @param {string} expression
+ * @returns {string | null}
+ */
+function pictureHash(character, expression) {
+  const pose = poseFor(character, expression);
+  return pose ? pose.hash : null;
+}
+
+/**
+ * Keep an existing character group in line with the model.
+ *
+ * A picture character keeps the pixels it already decoded: a move changes
+ * neither its pose nor its box, so nothing is read from the store and nothing
+ * is decoded again. A new pose or a new size needs new pixels, so the core
+ * rebuilds the group (and the images package's cache serves the same bytes
+ * without a second decode).
+ */
+function updateCharacter(view, object, ctx) {
+  const character = (ctx.comic.characters || []).find((c) => c.id === object.characterId);
+  if (!character || character.style !== PICTURE_STYLE) return 'rebuild';
+  const samePose = view.pictureHash === pictureHash(character, object.expression);
+  const sameBox = !!view.pictureBox && view.pictureBox.w === object.w && view.pictureBox.h === object.h;
+  return samePose && sameBox ? undefined : 'rebuild';
+}
+
 renderers.register({
   type: 'character',
   async create(object, ctx) {
-    return ctx.fixedGroup(await buildCharacter(object, ctx), object.w, object.h, { objectCaching: true });
+    const view = ctx.fixedGroup(await buildCharacter(object, ctx), object.w, object.h, { objectCaching: true });
+    const character = (ctx.comic.characters || []).find((c) => c.id === object.characterId);
+    if (character && character.style === PICTURE_STYLE) {
+      // What this group was drawn from, so update() can tell a move from a
+      // change that needs new pixels.
+      view.pictureHash = pictureHash(character, object.expression);
+      view.pictureBox = { w: object.w, h: object.h };
+    }
+    return view;
   },
+  update: updateCharacter,
 });
 
 renderers.register({
@@ -112,7 +211,9 @@ function addCharacterToPage(editor, character) {
   editor.stack.sealLast();
   editor.stack.transaction(`add ${character.name}`, () => {
     ensureCharacter(editor, character);
-    placeOnPage(editor, createObject('character', { characterId: character.id, w: 300, h: 600, expression: 'happy' }));
+    // A picture character starts in its first pose, in the picture's own shape.
+    const { expression, w, h } = libraryPlacement(character, editor.comic.assets, editor.comic.page);
+    placeOnPage(editor, createObject('character', { characterId: character.id, w, h, expression }));
   });
   editor.stack.sealLast();
 }
@@ -128,7 +229,8 @@ async function makeNewCharacter(editor) {
 /** Change a character's look; every panel that shows it changes too. */
 export async function changeCharacter(editor, characterId) {
   const character = editor.comic.characters.find((c) => c.id === characterId);
-  if (!character) return;
+  // A picture character is changed in 🧑‍🎨 My characters, never in the builder.
+  if (!character || character.style === 'picture') return;
   const changed = await openBuilder(character, { title: `✏️ Change ${character.name}`, saveLabel: '✅ Save' });
   if (!changed) return;
   editor.stack.sealLast();
@@ -227,7 +329,7 @@ registry.register({
           addCharacterToPage(editor, character);
           closePopover();
         }));
-        if (own.includes(character)) {
+        if (own.includes(character) && character.style !== 'picture') {
           const edit = button('✏️', () => {
             closePopover();
             changeCharacter(editor, character.id).catch((e) => console.error(e));
@@ -365,7 +467,12 @@ export function setup(editor) {
     const mine = ++token;
     const ids = editor.selection;
     const object = ids.length === 1 ? editor.currentPage.objects.find((o) => o.id === ids[0]) : null;
-    if (object && object.type === 'character') showCharacter(object);
+    // Picture characters have their own pose bar (package mychars); the pack
+    // expressions and the part builder do not apply to them.
+    const isPicture = object && object.type === 'character'
+      && editor.comic.characters.some((c) => c.id === object.characterId && c.style === 'picture');
+    if (isPicture) removeBar();
+    else if (object && object.type === 'character') showCharacter(object);
     else if (object && object.type === 'sticker') showSticker(object, mine).catch((e) => console.error(e));
     else removeBar();
   };

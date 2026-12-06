@@ -33,9 +33,9 @@ export function nextEpisodeTitle(title) {
 }
 
 /**
- * A deep copy of the characters, safe to move into another comic. Character
- * parts are pack art ("<pack>/<item>"), not stored pictures, so no image
- * bytes travel with them.
+ * A deep copy of the characters, safe to move into another comic. Pack
+ * characters use pack art ("<pack>/<item>"); picture characters name stored
+ * pictures, which nextEpisodeComic copies into the new asset table.
  * @param {object[]} [characters]
  * @returns {object[]}
  */
@@ -79,5 +79,11 @@ export function nextEpisodeComic(comic) {
   // Nothing is copied with the pages, but anything the cover keeps needs its
   // pictures, so ask rather than assume.
   out.assets = collectAssets(comic, out.pages.flatMap((p) => p.objects));
+  // Picture characters bring their pose pictures along.
+  for (const character of out.characters) {
+    for (const pose of character.poses || []) {
+      if (comic.assets && comic.assets[pose.hash]) out.assets[pose.hash] = { ...comic.assets[pose.hash] };
+    }
+  }
   return out;
 }
