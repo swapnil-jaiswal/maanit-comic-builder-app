@@ -16,9 +16,12 @@ import { addObject, removeObject, reorderObject, updateObject, putCharacter } fr
 import { addAssetCommand } from '../../core/assetEdits.js';
 import { registry } from '../../core/registry.js';
 import { duplicateObject, pasteObjects, snapToPanel, flipPatch, clipboardNeeds, pasteable, pastedUses } from './ops.js';
+import { APP_MARKER_PREFIX, clipboardPicture, hasAppMarker } from '../images/paste.js';
 
 /** Page units a copy is moved by when it is duplicated or pasted. */
 const OFFSET = 30;
+/** How long Ctrl+V waits for the browser's own 'paste' event. */
+const PASTE_WAIT = 100;
 
 /**
  * Objects kept by Ctrl+C, as plain copies. A module variable, so a copy
@@ -28,6 +31,8 @@ const OFFSET = 30;
 let clipboard = [];
 /** The characters and picture entries the clipboard's objects need. */
 let clipboardExtras = { characters: [], assets: [] };
+/** Goes up on every copy, so each marker on the clipboard is a new one. */
+let copyCount = 0;
 
 /** The bar and its buttons. Class names start with "objects-". */
 const STYLES = `
@@ -100,6 +105,10 @@ export function setup(editor) {
   let lockButton = null;
   /** @type {HTMLButtonElement | null} */
   let snapButton = null;
+  /** The Ctrl+V wait for the browser's 'paste' event (0 when none is running). */
+  let pasteTimer = 0;
+  /** True when that wait pasted, so a late 'paste' event does not paste twice. */
+  let pastedByFallback = false;
 
   /**
    * The selected objects of the current page, in stacking order, so the
@@ -387,22 +396,28 @@ export function setup(editor) {
 
   /** Ctrl+C, Ctrl+V and Ctrl+D, guarded like the shortcuts in src/main.js. */
   function onKeyDown(event) {
-    const target = event.target;
-    if (target instanceof Element &&
-        target.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])')) return;
-    if (document.querySelector('dialog[open]')) return; // keys belong to the open dialog
+    if (keysBlocked(event.target)) return;
     if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
     const key = event.key.toLowerCase();
     if (key === 'c') {
       if (editor.selection.length === 0) return;
-      event.preventDefault();
+      // No preventDefault: the browser still sends its 'copy' event, which
+      // is where the clipboard marker is written.
       copySelection();
       return;
     }
     if (key === 'v') {
+      // No preventDefault either: the 'paste' event decides whether a
+      // picture (the images package) or our objects go in. A browser that
+      // never sends it on a page with nothing to type in gets the objects
+      // after a short wait.
       if (clipboard.length === 0) return;
-      event.preventDefault();
-      pasteClipboard().catch((e) => console.error(e));
+      clearTimeout(pasteTimer);
+      pasteTimer = setTimeout(() => {
+        pasteTimer = 0;
+        pastedByFallback = true;
+        pasteClipboard().catch((e) => console.error(e));
+      }, PASTE_WAIT);
       return;
     }
     if (key === 'd') {
@@ -410,6 +425,54 @@ export function setup(editor) {
       event.preventDefault();
       duplicateSelection();
     }
+  }
+
+  /**
+   * A field being typed in, or an open dialog, keeps the keys and the
+   * clipboard, as in src/main.js.
+   * @param {EventTarget | null} target
+   */
+  function keysBlocked(target) {
+    if (target instanceof Element &&
+        target.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])')) return true;
+    return !!document.querySelector('dialog[open]'); // keys belong to the open dialog
+  }
+
+  /**
+   * Ctrl+C with a selection writes the app's marker on the clipboard, so a
+   * later paste can tell our own objects from a picture copied elsewhere.
+   * @param {ClipboardEvent} event
+   */
+  function onCopy(event) {
+    if (keysBlocked(event.target)) return;
+    if (editor.selection.length === 0) return;
+    const data = event.clipboardData;
+    if (!data) return;
+    copySelection();
+    copyCount += 1;
+    data.setData('text/plain', `${APP_MARKER_PREFIX}${copyCount}`);
+    event.preventDefault();
+  }
+
+  /**
+   * The browser's 'paste' event, from Ctrl+V or the menu. A real picture is
+   * left to the images package; our own objects (our marker, or a clipboard
+   * with no picture in it) are pasted here.
+   * @param {ClipboardEvent} event
+   */
+  function onPaste(event) {
+    clearTimeout(pasteTimer);
+    pasteTimer = 0;
+    if (keysBlocked(event.target)) return;
+    if (pastedByFallback) { // the 100 ms fallback already pasted it
+      pastedByFallback = false;
+      return;
+    }
+    if (clipboard.length === 0) return;
+    const data = event.clipboardData;
+    if (clipboardPicture(data) !== null && !hasAppMarker(data)) return; // a picture: the images package pastes it
+    event.preventDefault();
+    pasteClipboard().catch((e) => console.error(e));
   }
 
   const offs = [
@@ -427,11 +490,18 @@ export function setup(editor) {
     stageEl.addEventListener('zoom-changed', follow);
   }
   document.addEventListener('keydown', onKeyDown);
+  document.addEventListener('copy', onCopy);
+  document.addEventListener('paste', onPaste);
   refresh();
 
   return () => {
     for (const off of offs) off();
+    clearTimeout(pasteTimer);
+    pasteTimer = 0;
+    pastedByFallback = false;
     document.removeEventListener('keydown', onKeyDown);
+    document.removeEventListener('copy', onCopy);
+    document.removeEventListener('paste', onPaste);
     window.removeEventListener('resize', place);
     if (stageEl) {
       stageEl.removeEventListener('scroll', follow);
