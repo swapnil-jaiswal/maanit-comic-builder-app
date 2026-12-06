@@ -188,3 +188,39 @@ describe('picture characters', () => {
     expect(problems(['standing', 'Standing'])[0]).toContain('characters[0].poses[1].name');
   });
 });
+
+describe('🧺 My stuff fields on a picture entry (lead step L4)', () => {
+  /** A valid comic with one picture entry, shown on nothing. */
+  function withShelf(fields) {
+    const comic = createComic('Test');
+    comic.assets[HASH] = { hash: HASH, mime: 'image/png', width: 100, height: 200, ...fields };
+    return comic;
+  }
+
+  it('accepts an object and a background, named, with a time', () => {
+    expect(validateComic(withShelf({ shelf: 'object', label: 'red car', shelvedAt: '2026-12-06T10:00:00.000Z' })).ok).toBe(true);
+    expect(validateComic(withShelf({ shelf: 'background', label: '', shelvedAt: '2026-12-06T10:00:00.000Z' })).ok).toBe(true);
+    // The three fields are optional even when the tag is there: an app that
+    // only knows the hash still writes a comic this one can open.
+    expect(validateComic(withShelf({ shelf: 'object' })).ok).toBe(true);
+    expect(validateComic(withShelf({ shelf: 'object', label: 'x'.repeat(40) })).ok).toBe(true);
+  });
+
+  it('turns down an unknown shelf, a long or wrong name and a broken time', () => {
+    const at = `assets.${HASH.slice(0, 12)}`;
+    const errors = (fields) => validateComic(withShelf(fields)).errors;
+    expect(errors({ shelf: 'sofa' })[0]).toContain(`${at}.shelf`);
+    expect(errors({ shelf: 'character' })[0]).toContain(`${at}.shelf`);
+    expect(errors({ shelf: null })[0]).toContain(`${at}.shelf`);
+    expect(errors({ shelf: 'object', label: 'x'.repeat(41) })[0]).toContain(`${at}.label`);
+    expect(errors({ shelf: 'object', label: 7 })[0]).toContain(`${at}.label`);
+    expect(errors({ shelf: 'background', shelvedAt: 'yesterday' })[0]).toContain(`${at}.shelvedAt`);
+    expect(errors({ shelf: 'background', shelvedAt: 12 })[0]).toContain(`${at}.shelvedAt`);
+  });
+
+  it('still accepts an old comic whose pictures carry no shelf fields', () => {
+    expect(validateComic(withShelf({})).ok).toBe(true);
+    const old = JSON.parse(JSON.stringify(fullComic()));
+    expect(validateComic(old)).toEqual({ ok: true, errors: [] });
+  });
+});

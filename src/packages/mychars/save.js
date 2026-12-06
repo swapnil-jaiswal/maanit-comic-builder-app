@@ -13,6 +13,7 @@ import { addObject, putCharacter } from '../../core/edits.js';
 import { addAssetCommand, assetInUse, removeAssetCommand } from '../../core/assetEdits.js';
 import { createObject, newId } from '../../format/comic.js';
 import { cleanLabel, pictureCharacter, placeSize, withPose, withoutPose } from './poses.js';
+import { backgroundPlace, objectPlace, shelfCommand, shelfLabel, shelfOf } from './shelf.js';
 
 /**
  * Add a picture character and put it on the current page.
@@ -89,10 +90,102 @@ export function removeCharacterPose(editor, characterId, poseName) {
   editor.stack.transaction(`remove ${poseName} pose`, () => {
     // The character first: after that the picture is free to go.
     editor.stack.execute(putCharacter(comic, updated, `change ${updated.name}`));
+    // A picture that is on a shelf is still wanted, even when nothing on the
+    // page shows it: My stuff keeps it, and assetInUse knows (lead step L4).
     if (pose && pose.hash && !assetInUse(comic, pose.hash)) {
       editor.stack.execute(removeAssetCommand(comic, pose.hash, `remove ${poseName} picture`));
     }
   });
   editor.stack.sealLast();
   return updated;
+}
+
+/**
+ * Keep a picture in My stuff: the bytes go into `comic.assets` and the entry is
+ * tagged with its shelf, in one undo step. The same bytes again (the same
+ * hash) are not copied twice — the one entry is re-tagged.
+ * @param {import('../../core/editor.js').Editor} editor
+ * @param {{ shelf: 'object' | 'background', label: string, entry: { hash: string, mime: string, width: number, height: number } }} props
+ * @returns {object} the asset entry now on the shelf
+ */
+export function addShelfPicture(editor, { shelf, label, entry }) {
+  const comic = editor.comic;
+  editor.stack.sealLast();
+  editor.stack.transaction(`keep ${shelfLabel(label) || 'picture'}`, () => {
+    editor.stack.execute(addAssetCommand(comic, entry));
+    editor.stack.execute(shelfCommand(comic, entry.hash, { shelf, label }));
+  });
+  editor.stack.sealLast();
+  return comic.assets[entry.hash];
+}
+
+/**
+ * Put a picture that is already in the comic (one pasted with Ctrl+V, say) on
+ * a shelf, without storing its bytes again.
+ * @param {import('../../core/editor.js').Editor} editor
+ * @param {string} hash
+ * @param {{ shelf: 'object' | 'background' | null, label?: string }} props
+ * @returns {object} the asset entry
+ */
+export function shelveAsset(editor, hash, { shelf, label }) {
+  const comic = editor.comic;
+  editor.stack.sealLast();
+  editor.stack.transaction(`keep ${shelfLabel(label) || 'picture'}`, () => {
+    editor.stack.execute(shelfCommand(comic, hash, { shelf, label }));
+  });
+  editor.stack.sealLast();
+  return comic.assets[hash];
+}
+
+/**
+ * Take a picture off its shelf. When nothing shows it any more its bytes go
+ * too — in the same undo step, so one Ctrl+Z brings the item back.
+ * @param {import('../../core/editor.js').Editor} editor
+ * @param {string} hash
+ */
+export function removeShelfPicture(editor, hash) {
+  const comic = editor.comic;
+  editor.stack.sealLast();
+  editor.stack.transaction('remove picture', () => {
+    editor.stack.execute(shelfCommand(comic, hash, { shelf: null }));
+    if (!assetInUse(comic, hash)) {
+      editor.stack.execute(removeAssetCommand(comic, hash, 'remove picture'));
+    }
+  });
+  editor.stack.sealLast();
+}
+
+/**
+ * Put a picture from My stuff on the current page as an ordinary image object:
+ * an object inside the middle half of the target panel, a background over the
+ * whole panel. It moves, resizes and deletes like any picture.
+ * @param {import('../../core/editor.js').Editor} editor
+ * @param {string} hash
+ * @param {{ id: string, x: number, y: number, w: number, h: number } | null} panel
+ * @returns {object} the new image object on the page
+ */
+export function placeShelfPicture(editor, hash, panel) {
+  const comic = editor.comic;
+  const entry = comic.assets ? comic.assets[hash] : null;
+  if (!entry) throw new Error('That picture is not in this comic any more.');
+  const width = Number(entry.width) > 0 ? Number(entry.width) : 100;
+  const height = Number(entry.height) > 0 ? Number(entry.height) : 100;
+  const place = shelfOf(entry) === 'background'
+    ? backgroundPlace(width, height, comic.page, panel)
+    : objectPlace(width, height, comic.page, panel);
+  const object = createObject('image', {
+    assetHash: hash,
+    x: place.x,
+    y: place.y,
+    w: place.w,
+    h: place.h,
+    panelId: place.panelId,
+  });
+  editor.stack.sealLast();
+  editor.stack.transaction('put picture', () => {
+    editor.stack.execute(addObject(comic, editor.currentPageId, object));
+  });
+  editor.stack.sealLast();
+  editor.select([object.id]);
+  return object;
 }

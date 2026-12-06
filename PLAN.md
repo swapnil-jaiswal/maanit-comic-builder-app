@@ -93,7 +93,7 @@ The screen has a top bar, a left strip of tools, the page in the centre and page
 
 ### B5. Architecture and tech stack
 
-- **Static web app:** it runs on GitHub Pages. The only online parts are the optional AI service and one tiny free Cloudflare Worker that keeps the AI key secret.
+- **Static web app:** it runs on GitHub Pages. Nothing it does needs a server: pictures made with ChatGPT are pasted in by hand, so there is no AI key to hide and nothing to deploy for them.
 - **Language and build:** plain JavaScript (ES2020) with JSDoc. Vite with explicit targets `['firefox115', 'chrome112']` and `base` set to the repository path. Vite only translates syntax and adds no missing browser features, so `eslint-plugin-compat` flags any API the baseline lacks.
 - **Canvas:** Fabric.js, pinned to one tested major version. Fabric's text boxes wrap but do not shrink text to fit, so bubble fitting is custom code. Fonts are bundled locally and loaded with `document.fonts.load()` before rendering and export.
 - **Comic format v1 (defined in Wave 0):** a versioned JSON manifest in page coordinates, independent of Fabric. Images are stored as IndexedDB blobs keyed by hash, never as base64 inside the JSON. The `.comic` backup file is a zip of the manifest plus its images.
@@ -110,16 +110,16 @@ The screen has a top bar, a left strip of tools, the page in the centre and page
     - Playwright smoke tests, pinned to an older Playwright release that bundles Chromium 112 (exact version to confirm in Wave 0).
     - A manual check on the real Ubuntu laptop every milestone, starting in week 1.
 
-### B6. AI art (last milestone, optional)
+### B6. AI pictures through the family's own ChatGPT, no service
 
-- **Off by default:** a parent turns it on and stays with the child while using it. The PIN is a speed bump, not real security.
-- **Prompts:** built from pickers (character, place, mood) plus a short text field. Names, school details and photos of children cannot be sent.
-- **Provider:** every request goes through one free Cloudflare Worker. The Worker:
-    - accepts requests only from the app's own site;
-    - applies a daily cap and a server-side block-list.
-- **Models:** Cloudflare Workers AI (FLUX.1 schnell) is the main model. It is free for 10,000 neurons a day, which is about 170 images at 1024 x 1024 and 4 steps. Pollinations, using a publishable key, is the second option if its free terms are confirmed at build time.
-- **Adult review:** an adult sees each result before the child does, and every image is previewed before it is placed.
-- **Manual route:** images made in any AI tool can always be imported.
+- **One button, no switch and no PIN:** the toolbar has **"✨ Make with ChatGPT"**. The child uses it alone; nothing is turned on or off, and no grown-up gate stands in the way.
+- **What it does:** it builds the words of a request and copies them, then opens https://chatgpt.com in a new tab (a real link, `rel="noopener noreferrer"`). The child pastes the words into the chat, copies or downloads the picture, and comes back and presses **Ctrl+V** (or uses the 🖼️ Picture tool) to put it in the panel he picked. One Ctrl+Z takes it away again.
+- **Three kinds of request:** 🏞️ a scene — a place (background only) or a whole panel (with the comic's characters) — 🧑 a character (the My characters pickers: who, clothes, colours, pose, style) and 📦 an object (cave, house, tree, vehicle, animal, weapon, food, world item), asked for as a 3D-looking drawing on a plain white background.
+- **The words carry the comic's own facts:** the target panel's shape at up to 1600 px ("wide 16:9 picture, 1600 x 900, or the closest size you can"), the art style of the characters on the page, the page's story words and the names and looks of the characters. Every scene and panel request says "made-up characters (not real people)" and "friendly and right for children".
+- **The app sends nothing:** no key, no account, no request of its own. The child signs in to ChatGPT with a grown-up the first time. The tip line asks for made-up names and says never to type a real name, school or address.
+- **🕘 My past requests:** the last 20 requests of each comic, kept in this browser only (not in the comic, the `.comic` file, Drive or a published comic). "Copy again" and "Change it" work from the list; deleting the comic deletes its list.
+- **🧺 My stuff** (the old 🧑‍🎨 My characters) has three tabs — Characters, Objects, Backgrounds — and keeps a picture in the comic itself as an ordinary `assets` entry with the optional `shelf`, `label` and `shelvedAt` fields, so a kept picture is never pruned, saves with the comic and an old comic opens with empty shelves.
+- **Manual route:** pictures made in any AI tool, drawn on paper or drawn in the app still import the same way.
 
 ### B7. Export
 
@@ -150,7 +150,7 @@ The screen has a top bar, a left strip of tools, the page in the centre and page
 | 4 to 5 | M2 Make it his own | Character builder (blocky and cartoon), expressions, image import from file or webcam, photo clean-up, object tools (duplicate, flip, order, snap) | Makes a new character and uses it on 3 pages |
 | 6 | M3 Draw and storyboard | Drawing tools, storyboard list | Plans an episode in the storyboard |
 | 7 to 8 | M4 Share | PDF, web reader, publication zip, gallery Action, Print | A comic is live on GitHub Pages |
-| 9 | M5 AI (optional) | Cloudflare Worker, AI panel, parent controls | Parent and child make one AI background together |
+| 9 | M5 AI | ✨ Make with ChatGPT button, Ctrl+V paste, 🧺 My stuff | Child asks ChatGPT for one picture and pastes it into a panel alone |
 | 10 | Buffer | Child testing and fixes | Full episode made without help |
 
 ### B10. Work breakdown and how sub-agents are used
@@ -181,19 +181,19 @@ The screen has a top bar, a left strip of tools, the page in the centre and page
 | D1 | PDF export | M4 | A5 |
 | D2 | Web reader and publication zip | M4 | A5 |
 | D3 | Gallery GitHub Action | M4 | D2 |
-| E1 | Cloudflare Worker and AI panel | M5 | A4 |
+| E1 | ✨ Make with ChatGPT, Ctrl+V paste, 🧺 My stuff | M5 | A4 |
 
 ### B11. Risks and child safety
 
 | Risk | Plan |
 | --- | --- |
-| The Ubuntu laptop's browsers no longer get security fixes | Use it mainly for editing; do AI and publishing on the Windows laptop; check once whether a maintained browser package exists for it |
-| An unsuitable AI image | AI off by default, parent-operated, Worker block-list, adult preview |
+| The Ubuntu laptop's browsers no longer get security fixes | Use it mainly for editing; do publishing on the Windows laptop; check once whether a maintained browser package exists for it |
+| An unsuitable AI image | The child asks ChatGPT himself and a grown-up signs in there; every request says "made-up characters (not real people)", "friendly and right for children" and asks for no words in the picture |
 | Personal details become public | Neutral repository name, nickname credits, parent-approved publishing, no child photos |
 | Lost work | Auto-save, crash recovery, `.comic` backups, storage-error messages |
 | The old laptop runs out of memory | Image caps, one live canvas, page-by-page export, tests on that laptop every milestone |
 | Hermes cannot do coding work | Pilot in Wave 0; Claude sub-agents as fallback |
-| Free AI terms change | AI is optional, the manual import route stays, and the provider is checked at build time |
+| ChatGPT changes its sign-in or rules | The app only copies words and opens a chat tab, so it cannot break with the provider; a picture from any AI tool still imports the same way |
 
 ### B12. Open questions for the parent
 
@@ -217,8 +217,8 @@ The screen has a top bar, a left strip of tools, the page in the centre and page
 | 6 | Offline and performance checks must start in Milestone 1 | Yes | Yes | Adopted (B5, B9) |
 | 7 | Export can exhaust memory; export page by page, JPEG, drop the poster | Yes | Yes | Adopted (B7) |
 | 8 | The old laptop's browser security is a real risk now that the ESR date has passed | Yes | Noted | Adopted as a usage rule (B11) |
-| 9 | AI: off by default, parent-operated, the PIN is only a speed bump | Yes | Yes | Adopted (B6) |
-| 10 | Pollinations now needs a key; route AI through one Worker with an origin lock and a cap | Partly | Yes | Adopted; Pollinations docs checked: "All generation requests require an API key" |
+| 9 | AI: off by default, parent-operated; a shared PIN is only a speed bump | Yes | Yes | Adopted (B6), then replaced on 6 December 2026 by the ChatGPT words route: no switch, no PIN |
+| 10 | Pollinations now needs a key; hide it behind one small proxy with an origin lock and a cap | Partly | Yes | Adopted; Pollinations docs checked: "All generation requests require an API key". Replaced on 6 December 2026: no proxy and no key, the child pastes the words into ChatGPT himself (B6) |
 | 11 | Sanitise SVG, escape exported HTML, handle remote-image CORS | Yes | no | Adopted (B5) |
 | 12 | Bubble text fit and fonts need custom work | Yes | Yes | Adopted (B5) |
 | 13 | Missing fun features: remixable sample, read mode, duplicate, snap, shortcuts, crash recovery | Yes | Yes | Adopted (B3) |

@@ -2,6 +2,7 @@ import 'fake-indexeddb/auto';
 import { describe, it, expect } from 'vitest';
 import { AssetStore } from '../src/core/assets.js';
 import { ComicStore, autoSave, prepareImport } from '../src/save/projects.js';
+import { addToHistory, readHistory } from '../src/packages/aipicture/history.js';
 import { writeComicFile, readComicFile, comicFileName, MAX_JSON_BYTES } from '../src/save/comicFile.js';
 import { Editor } from '../src/core/editor.js';
 import { addPage, addObject } from '../src/core/edits.js';
@@ -30,6 +31,44 @@ describe('ComicStore', () => {
     expect(await store.load(a.id)).toEqual(a);
     await store.delete(a.id);
     expect(await store.load(a.id)).toBeNull();
+  });
+
+  it('deleting a comic forgets its AI requests, and only its own', async () => {
+    const assets = await AssetStore.open();
+    /** localStorage, as a Map. */
+    const map = new Map();
+    const requests = {
+      getItem: (k) => (map.has(k) ? map.get(k) : null),
+      setItem: (k, v) => { map.set(k, String(v)); },
+      removeItem: (k) => { map.delete(k); },
+    };
+    const store = new ComicStore(assets.db, { requests });
+    const a = createComic('A');
+    const b = createComic('B');
+    await store.save(a);
+    await store.save(b);
+    addToHistory(requests, a.id, { mode: 'scene', what: 'castle', text: 'A request' }, 1);
+    addToHistory(requests, b.id, { mode: 'object', what: 'cup', text: 'B request' }, 2);
+
+    await store.delete(a.id);
+
+    expect(await store.load(a.id)).toBeNull();
+    expect(readHistory(requests, a.id)).toEqual([]);
+    expect(readHistory(requests, b.id).map((entry) => entry.text)).toEqual(['B request']);
+  });
+
+  it('deleting a comic works when the request history cannot be written', async () => {
+    const assets = await AssetStore.open();
+    const blocked = {
+      getItem: () => { throw new Error('blocked'); },
+      setItem: () => { throw new Error('blocked'); },
+      removeItem: () => { throw new Error('blocked'); },
+    };
+    const store = new ComicStore(assets.db, { requests: blocked });
+    const c = createComic('C');
+    await store.save(c);
+    await store.delete(c.id);
+    expect(await store.load(c.id)).toBeNull();
   });
 
   it('auto-saves after changes', async () => {

@@ -7,10 +7,11 @@ import {
 /** How every prompt opens: the character is made up, not somebody real. */
 const START = "A made-up cartoon character for a kids' comic (not a real person)";
 
-/** The prompt the brief asks for, word for word. */
+/** The prompt the brief asks for, word for word (and the safety sentence every request ends with). */
 const EXAMPLE = `${START}: a friendly robot, wearing a red cape, `
   + 'main colours blue and silver. Full body, standing, facing the viewer. '
-  + 'Plain white background, no shadow, no text, no other objects. Bright flat colours, clear dark outline.';
+  + 'Plain white background, no shadow, no text, no other objects. Bright flat colours, clear dark outline. '
+  + 'All names are made-up comic characters, not real or famous people.';
 
 describe('buildPrompt', () => {
   it('writes the example sentence', () => {
@@ -30,9 +31,15 @@ describe('buildPrompt', () => {
   it('leaves every empty field out cleanly', () => {
     expect(buildPrompt({})).toBe(`${START}. `
       + 'Full body, facing the viewer. '
-      + 'Plain white background, no shadow, no text, no other objects. Bright flat colours, clear dark outline.');
+      + 'Plain white background, no shadow, no text, no other objects. Bright flat colours, clear dark outline. '
+      + 'All names are made-up comic characters, not real or famous people.');
     expect(buildPrompt()).toBe(buildPrompt({}));
     expect(buildPrompt({ who: '', clothes: '  ', colours: null, pose: undefined, style: '' })).toBe(buildPrompt({}));
+  });
+
+  it('always says the names are made up (review fix 3)', () => {
+    expect(buildPrompt({})).toContain('All names are made-up comic characters, not real or famous people.');
+    expect(buildPrompt({ who: 'Zed' })).toContain('All names are made-up comic characters, not real or famous people.');
   });
 
   it('never leaves a double space, an empty clause or "wearing ." behind', () => {

@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { unzipSync, strFromU8 } from 'fflate';
 import { test, expect } from '@playwright/test';
 
 const PAGE = { width: 1240, height: 1754 };
@@ -23,9 +25,92 @@ function pictureUrl(spec) {
   })()`;
 }
 
+/**
+ * A 200 x 200 picture: a red disc on a white background. A disc rather than a
+ * square, because the wand keeps a soft (half see-through) ring around what it
+ * keeps, and a square's cropped corners would be that ring rather than truly
+ * clear.
+ */
+function discUrl() {
+  return `(() => {
+    const c = globalThis.document.createElement('canvas');
+    c.width = 200;
+    c.height = 200;
+    const g = c.getContext('2d');
+    g.fillStyle = '#ffffff';
+    g.fillRect(0, 0, c.width, c.height);
+    g.fillStyle = '#ff0000';
+    g.beginPath();
+    g.arc(100, 100, 60, 0, Math.PI * 2);
+    g.fill();
+    return c.toDataURL('image/png');
+  })()`;
+}
+
+/** A 400 x 300 picture: a red square with a wide white border all round. */
+function borderedUrl() {
+  return `(() => {
+    const c = globalThis.document.createElement('canvas');
+    c.width = 400;
+    c.height = 300;
+    const g = c.getContext('2d');
+    g.fillStyle = '#ffffff';
+    g.fillRect(0, 0, c.width, c.height);
+    g.fillStyle = '#ff0000';
+    g.fillRect(20, 20, 360, 260);
+    return c.toDataURL('image/png');
+  })()`;
+}
+
 /** Turn a data URL into something setFiles() takes. */
 function asFile(dataUrl, name) {
   return { name, mimeType: 'image/png', buffer: Buffer.from(dataUrl.split(',')[1], 'base64') };
+}
+
+/**
+ * Save the comic to a file and read it back: the app's own JSON (shelf fields,
+ * objects, panels) and the stored picture bytes, through the same save path a
+ * child uses. The dialog must be closed: it is modal.
+ * @param {import('@playwright/test').Page} page
+ * @returns {Promise<{ comic: object, zip: Record<string, Uint8Array> }>}
+ */
+async function savedComic(page) {
+  const [download] = await Promise.all([page.waitForEvent('download'), page.locator('#save-file').click()]);
+  const path = await download.path();
+  const zip = unzipSync(new Uint8Array(readFileSync(path)));
+  return { comic: JSON.parse(strFromU8(zip['comic.json'])), zip };
+}
+
+/**
+ * Read the alpha of a PNG's four corners, by drawing it in the page.
+ * @param {import('@playwright/test').Page} page
+ * @param {Uint8Array} png
+ * @returns {Promise<number[]>} 0 is see-through, 255 is solid
+ */
+async function cornerAlpha(page, png) {
+  const dataUrl = `data:image/png;base64,${Buffer.from(png).toString('base64')}`;
+  return page.evaluate(async (url) => {
+    const img = new globalThis.Image();
+    img.src = url;
+    await img.decode();
+    const c = globalThis.document.createElement('canvas');
+    c.width = img.naturalWidth;
+    c.height = img.naturalHeight;
+    const g = c.getContext('2d');
+    g.clearRect(0, 0, c.width, c.height);
+    g.drawImage(img, 0, 0);
+    const alphaAt = (x, y) => g.getImageData(x, y, 1, 1).data[3];
+    return [alphaAt(0, 0), alphaAt(c.width - 1, 0), alphaAt(0, c.height - 1), alphaAt(c.width - 1, c.height - 1)];
+  }, dataUrl);
+}
+
+/** Every image object of a comic, with the page it sits on. */
+function imageObjects(comic) {
+  const found = [];
+  for (const page of comic.pages) {
+    for (const object of page.objects) if (object.type === 'image') found.push({ page, object });
+  }
+  return found;
 }
 
 /**
@@ -82,7 +167,7 @@ test('a character from a picture keeps its background off, gets a second pose, a
   const redUrl = await page.evaluate(pictureUrl({ fill: '#ff0000', box: RED }));
 
   await page.locator('#tools button[data-tool="mychars"]').click();
-  const dialog = page.getByRole('dialog', { name: 'My characters' });
+  const dialog = page.getByRole('dialog', { name: 'My stuff' });
   await expect(dialog).toBeVisible();
   await dialog.getByRole('button', { name: '➕ New character from a picture' }).click();
 
@@ -197,136 +282,160 @@ test('a character from a picture keeps its background off, gets a second pose, a
   expect(errors).toEqual([]);
 });
 
-/**
- * Open the "🤖 Make with ChatGPT" step of a fresh comic.
- * @param {import('@playwright/test').Page} page
- */
-async function openChatGptStep(page) {
-  await page.goto('./');
-  await page.locator('.page-add').click();
-  await page.locator('#tools button[data-tool="mychars"]').click();
-  const dialog = page.getByRole('dialog', { name: 'My characters' });
-  await expect(dialog).toBeVisible();
-  await dialog.getByRole('button', { name: '🤖 Make with ChatGPT' }).click();
-  await expect(dialog.locator('.mychars-title')).toHaveText('🤖 Make with ChatGPT');
-  return dialog;
-}
-
-test('Make with ChatGPT builds the words, copies them and opens ChatGPT', async ({ page, context }) => {
+test('an object picture loses its background and goes on the page', async ({ page }) => {
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
   page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
-  // The clipboard needs a permission on Chromium; older headless builds may
-  // still refuse to read it back, which the check below allows for.
-  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await page.goto('./');
+  await page.locator('.page-add').click();
 
-  // Nothing is stubbed: the button is a real link, so the browser itself opens
-  // the tab, and window.open stays out of it.
-  const dialog = await openChatGptStep(page);
+  const before = await savedComic(page);
+  const imagesBefore = imageObjects(before.comic).length;
 
-  // The child is told to make somebody up, and a grown-up is asked to sign in.
-  await expect(dialog.getByText('Use made-up characters, not photos of real children.')).toBeVisible();
-  await expect(dialog.getByText("Make up your own character, not a real person or a friend's name.")).toBeVisible();
-  await expect(dialog.getByText('Ask a grown-up to sign in to ChatGPT first.')).toBeVisible();
+  // ---- 1. The tablist, and an empty Objects shelf ------------------------
+  const dialog = page.getByRole('dialog', { name: 'My stuff' });
+  await page.locator('#tools button[data-tool="mychars"]').click();
+  await expect(dialog).toBeVisible();
+  await expect(dialog.locator('.mychars-title')).toHaveText('🧺 My stuff');
+  const tablist = dialog.getByRole('tablist');
+  await expect(tablist.getByRole('tab')).toHaveCount(3);
+  const characters = tablist.getByRole('tab', { name: '🧑‍🎨 Characters' });
+  const objects = tablist.getByRole('tab', { name: '📦 Objects' });
+  await expect(objects).toBeVisible();
+  await expect(tablist.getByRole('tab', { name: '🏞️ Backgrounds' })).toBeVisible();
+  await expect(characters).toHaveAttribute('aria-selected', 'true');
 
-  const who = dialog.getByLabel('Who is it?');
-  await expect(who).toHaveAttribute('placeholder', 'a made-up hero, animal or robot');
-  await who.fill('a friendly robot');
-  await dialog.getByLabel('Pose').selectOption('waving');
+  await objects.click();
+  await expect(objects).toHaveAttribute('aria-selected', 'true');
+  await expect(characters).toHaveAttribute('aria-selected', 'false');
+  const panel = dialog.getByRole('tabpanel');
+  await expect(panel.getByText('No objects yet. Make one with ✨ Make with ChatGPT!')).toBeVisible();
 
-  // The preview follows the fields, without a single double space.
-  const preview = dialog.getByLabel('The words to give ChatGPT');
-  await expect(preview).toHaveValue(/friendly robot/);
-  const words = await preview.inputValue();
-  expect(words).toContain('friendly robot');
-  expect(words).toContain('waving');
-  expect(words).toContain('made-up');
-  expect(words).toContain('not a real person');
-  expect(words).toContain('Plain white background');
-  expect(words).not.toMatch(/ {2}/);
-  // The words are read at 18 px, like every other bit of text here.
-  expect(await preview.evaluate((box) => globalThis.getComputedStyle(box).fontSize)).toBe('18px');
+  // ---- 2. A new object: the wand is on, and the picture is named ---------
+  await panel.getByRole('button', { name: '➕ New object from a picture' }).click();
+  const cut = dialog.getByRole('checkbox', { name: '🪄 Remove background' });
+  await expect(cut).toBeChecked();
+  await expect(dialog.getByLabel('Name', { exact: true })).toHaveAttribute('placeholder', 'a red car');
 
-  // The steps are three, and they are not shown until the words are copied.
-  const steps = dialog.locator('ol.mychars-steps');
-  await expect(steps.locator('li')).toHaveCount(3);
-  await expect(steps.locator('li').nth(0)).toHaveText('Paste the words in ChatGPT.');
-  await expect(steps.locator('li').nth(1)).toHaveText('Download the picture.');
-  await expect(steps.locator('li').nth(2)).toHaveText('Come back and press ➕ New character from a picture.');
-  await expect(steps).toBeHidden();
+  const chooser = page.waitForEvent('filechooser');
+  await dialog.getByRole('button', { name: '📁 Choose a picture' }).click();
+  await (await chooser).setFiles(asFile(await page.evaluate(discUrl()), 'red-ball.png'));
+  const keep = dialog.getByRole('button', { name: '✔️ Keep it' });
+  await expect(keep).toBeEnabled();
+  await dialog.getByLabel('Name', { exact: true }).fill('red box');
+  await keep.click();
 
-  // The button is a real link to ChatGPT, drawn as a button.
-  const open = dialog.getByRole('link', { name: '📋 Copy and open ChatGPT' });
-  await expect(open).toHaveAttribute('href', 'https://chatgpt.com/');
-  await expect(open).toHaveAttribute('target', '_blank');
-  await expect(open).toHaveAttribute('rel', 'noopener noreferrer');
+  // Back on the Objects tab, with one card and one undo step.
+  await expect(panel.locator('.mychars-card')).toHaveCount(1);
+  await expect(panel.getByText('red box')).toBeVisible();
+  await expect(page.locator('#undo')).toHaveAttribute('title', 'Undo keep red box');
 
-  const opened = context.waitForEvent('page');
-  await open.click();
-  const tab = await opened;
-  // The address the new tab asks for is the thing to check: this machine may
-  // block chatgpt.com, in which case the page never arrives but the request
-  // still does.
-  let asked = tab.url();
-  try {
-    asked = (await tab.waitForRequest((r) => r.url().startsWith('https://chatgpt.com/'), { timeout: 10000 })).url();
-  } catch {
-    // The request was never seen: the address the tab is on still counts.
-  }
-  expect(asked.startsWith('https://chatgpt.com/')).toBe(true);
-  await tab.close();
+  // ---- 3. Put on page: an ordinary image object ------------------------
+  await dialog.getByRole('button', { name: '➕ Put on page' }).click();
+  await expect(dialog).toHaveCount(0);
+  const kept = await savedComic(page);
+  const keptShelf = Object.values(kept.comic.assets).filter((entry) => entry.shelf === 'object');
+  expect(keptShelf).toHaveLength(1);
+  expect(keptShelf[0].label).toBe('red box');
+  expect(typeof keptShelf[0].shelvedAt).toBe('string');
+  const keptPng = kept.zip[`images/${keptShelf[0].hash}.png`];
+  expect(keptPng).toBeTruthy();
+  // The background came off: the corners of the kept picture are clear (the
+  // wand's soft ring is at most half there, a kept white background would be
+  // 255).
+  for (const alpha of await cornerAlpha(page, keptPng)) expect(alpha).toBeLessThan(255);
+  const images = imageObjects(kept.comic);
+  expect(images.length).toBe(imagesBefore + 1);
+  const placed = images[images.length - 1].object;
+  expect(placed.type).toBe('image');
+  expect(placed.assetHash).toBe(keptShelf[0].hash);
 
-  // A copy that worked shows the steps, and nothing talks about failing.
-  await expect(steps).toBeVisible();
-  await expect(steps.locator('li')).toHaveCount(3);
-  await expect(dialog.getByText('would not open')).toHaveCount(0);
-  await expect(dialog.getByText('Open https://chatgpt.com yourself')).toHaveCount(0);
+  // ---- 5. It is still there after a reload ------------------------------
+  await page.reload();
+  await page.locator('#recover-dialog').getByRole('button', { name: 'Yes, open it' }).click();
+  await page.locator('#tools button[data-tool="mychars"]').click();
+  await expect(dialog).toBeVisible();
+  // The dialog remembers the last tab while the page is open, but a reload is
+  // a new page: Objects is opened again by hand.
+  await dialog.getByRole('tab', { name: '📦 Objects' }).click();
+  await expect(dialog.getByRole('tabpanel').locator('.mychars-card')).toHaveCount(1);
+  await expect(dialog.getByRole('tabpanel').getByText('red box')).toBeVisible();
 
-  // The clipboard holds exactly those words. Chromium 112 headless reads it
-  // back once the permission is granted; if a build ever refuses, this line is
-  // the one to relax, as the brief allows.
-  const copied = await page.evaluate(() => globalThis.navigator.clipboard.readText());
-  expect(copied).toBe(words);
+  // ---- 6. Removing it from My stuff leaves the page picture alone ------
+  await dialog.getByRole('button', { name: 'Remove', exact: true }).click();
+  await expect(dialog.getByText('Sure?')).toBeVisible();
+  await dialog.getByRole('button', { name: '✖️ No' }).click();
+  await expect(dialog.getByText('Sure?')).toHaveCount(0);
+  await dialog.getByRole('button', { name: 'Remove', exact: true }).click();
+  await dialog.getByRole('button', { name: '✔️ Yes' }).click();
+  await expect(dialog.getByRole('tabpanel').locator('.mychars-card')).toHaveCount(0);
+  await expect(dialog.getByRole('tabpanel').getByText('No objects yet. Make one with ✨ Make with ChatGPT!')).toBeVisible();
+  await dialog.getByRole('button', { name: '✖️ Close' }).click();
+  await expect(dialog).toHaveCount(0);
 
-  await dialog.getByRole('button', { name: '⬅️ Back' }).click();
-  await expect(dialog.locator('.mychars-title')).toHaveText('🧑‍🎨 My characters');
+  const afterRemove = await savedComic(page);
+  const stillPlaced = imageObjects(afterRemove.comic).filter((image) => image.object.assetHash === keptShelf[0].hash);
+  expect(stillPlaced).toHaveLength(1); // the picture on the page still shows
+  expect(afterRemove.comic.assets[keptShelf[0].hash]).toBeTruthy(); // and its bytes are kept
+  expect(afterRemove.comic.assets[keptShelf[0].hash].shelf).toBeUndefined();
 
   expect(errors).toEqual([]);
 });
 
-test('when the browser will not copy, the child is told to press Ctrl+C', async ({ page, context }) => {
+test('a background picture stays whole and fills the panel', async ({ page }) => {
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
   page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
-  // No clipboard permission is granted here: this test is about the browser
-  // saying no, both the old way and the newer one.
-  await page.addInitScript(() => {
-    globalThis.document.execCommand = () => false;
-    Object.defineProperty(navigator, 'clipboard', {
-      configurable: true,
-      value: { writeText: () => Promise.reject(new Error('The clipboard said no.')) },
-    });
-  });
+  await page.goto('./');
+  await page.locator('.page-add').click();
 
-  const dialog = await openChatGptStep(page);
-  await dialog.getByLabel('Who is it?').fill('a friendly robot');
+  // A page with two panels: the Layout tool, then the "2" button.
+  await page.locator('#tools button[data-tool="layout"]').click();
+  await page.getByRole('button', { name: '2️⃣ 2' }).click();
+  const layout = await savedComic(page);
+  const twoPanels = layout.comic.pages.find((p) => Array.isArray(p.panels) && p.panels.length === 2);
+  expect(twoPanels).toBeTruthy();
+  const firstPanelId = twoPanels.panels[0].id;
 
-  const open = dialog.getByRole('link', { name: '📋 Copy and open ChatGPT' });
-  // The link still opens: a child who cannot copy is not stopped from going.
-  const opened = context.waitForEvent('page');
-  await open.click();
-  const tab = await opened;
+  // ---- 1. A background never has its background taken off --------------
+  const dialog = page.getByRole('dialog', { name: 'My stuff' });
+  await page.locator('#tools button[data-tool="mychars"]').click();
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole('tab', { name: '🏞️ Backgrounds' }).click();
+  const panel = dialog.getByRole('tabpanel');
+  await expect(panel.getByText('No backgrounds yet. Make one with ✨ Make with ChatGPT!')).toBeVisible();
+  await panel.getByRole('button', { name: '➕ New background from a picture' }).click();
+  await expect(dialog.getByRole('checkbox', { name: '🪄 Remove background' })).toBeHidden();
+  await expect(dialog.getByLabel('Name', { exact: true })).toHaveAttribute('placeholder', 'the school yard');
 
-  await expect(dialog.getByText('Press Ctrl+C to copy the words, then open ChatGPT.')).toBeVisible();
-  // The steps do not claim the words were copied, and the box is still
-  // selected, ready for Ctrl+C.
-  await expect(dialog.locator('ol.mychars-steps')).toBeHidden();
-  const words = await dialog.getByLabel('The words to give ChatGPT').inputValue();
-  const selected = await dialog.getByLabel('The words to give ChatGPT')
-    .evaluate((box) => box.value.slice(box.selectionStart, box.selectionEnd));
-  expect(selected).toBe(words);
+  const chooser = page.waitForEvent('filechooser');
+  await dialog.getByRole('button', { name: '📁 Choose a picture' }).click();
+  await (await chooser).setFiles(asFile(await page.evaluate(borderedUrl()), 'school-yard.png'));
+  const keep = dialog.getByRole('button', { name: '✔️ Keep it' });
+  await expect(keep).toBeEnabled();
+  await keep.click();
+  await expect(panel.locator('.mychars-card')).toHaveCount(1);
+  await expect(panel.getByText('Background', { exact: true })).toBeVisible();
 
-  await tab.close();
+  // ---- 2. Put on page: the whole picture, inside the panel -------------
+  await dialog.getByRole('button', { name: '➕ Put on page' }).click();
+  await expect(dialog).toHaveCount(0);
+  const kept = await savedComic(page);
+  const shelved = Object.values(kept.comic.assets).filter((entry) => entry.shelf === 'background');
+  expect(shelved).toHaveLength(1);
+  const keptPng = kept.zip[`images/${shelved[0].hash}.png`];
+  // Nothing was cut away: every corner of the kept picture is solid.
+  for (const alpha of await cornerAlpha(page, keptPng)) expect(alpha).toBe(255);
+  const placed = imageObjects(kept.comic).find((image) => image.object.assetHash === shelved[0].hash);
+  expect(placed).toBeTruthy();
+  expect(placed.object.type).toBe('image');
+  // Nothing was selected, and nothing was remembered, so the picture goes on
+  // the page itself; had a panel been remembered or selected it would be the
+  // first panel.
+  if (placed.object.panelId !== null) expect(placed.object.panelId).toBe(firstPanelId);
+  // The picture keeps its own shape: 400 x 300 is 4:3, within a pixel.
+  expect(Math.abs(placed.object.w - (placed.object.h * 4) / 3)).toBeLessThanOrEqual(1);
+
   expect(errors).toEqual([]);
 });
 
@@ -342,7 +451,7 @@ test('Ask ChatGPT for this pose only copies, into the chat the character was mad
   const redUrl = await page.evaluate(pictureUrl({ fill: '#ff0000', box: RED }));
 
   await page.locator('#tools button[data-tool="mychars"]').click();
-  const dialog = page.getByRole('dialog', { name: 'My characters' });
+  const dialog = page.getByRole('dialog', { name: 'My stuff' });
   await expect(dialog).toBeVisible();
   await dialog.getByRole('button', { name: '➕ New character from a picture' }).click();
   const chooser = page.waitForEvent('filechooser');

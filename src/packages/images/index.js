@@ -18,6 +18,7 @@ import { addAssetCommand } from '../../core/assetEdits.js';
 import { makePaperTransparent, paperToWhite } from './cleanup.js';
 import { checkPictureFile, pictureSize, sizeAllowed } from './files.js';
 import { fitInside, placeOnPage } from './resize.js';
+import { clipboardPicture, hasAppMarker, objectsFallbackPasted, panelForPaste, pastePlace, rememberedPanel } from './paste.js';
 
 /** How much the "Clean paper" button whitens the paper. */
 const CLEAN_STRENGTH = 0.8;
@@ -197,13 +198,17 @@ renderers.register(imageRenderer);
 
 /**
  * Put a re-encoded picture on the current page in one undo step, then select
- * it.
+ * it. Inside a panel (`panelId`) it is fitted in that panel; otherwise it
+ * lands where the picture tool puts a new picture.
  * @param {import('../../core/editor.js').Editor} editor
  * @param {Blob} blob PNG or JPEG bytes, already sized to `width` x `height`
  * @param {number} width
  * @param {number} height
+ * @param {() => boolean} [stillWanted] false to drop the picture (a paste that was cancelled)
+ * @param {{ panelId?: string | null, label?: string }} [place] the panel to go
+ *   into and the undo label; the defaults keep the picture tool unchanged
  */
-export async function addPicture(editor, blob, width, height, stillWanted = () => true) {
+export async function addPicture(editor, blob, width, height, stillWanted = () => true, { panelId = null, label = 'add picture' } = {}) {
   if (!editor.assets) throw new Error('Pictures cannot be saved yet. Please try again in a moment.');
   // Remember where the child asked for it: saving takes a moment, and the
   // picture must never land in another comic or on another page.
@@ -211,15 +216,23 @@ export async function addPicture(editor, blob, width, height, stillWanted = () =
   const page = editor.currentPage;
   const entry = await editor.assets.put(blob, { width, height });
   if (!stillWanted() || editor.comic !== comic || !comic.pages.includes(page)) return null;
-  const size = placeOnPage(width, height, comic.page.width, comic.page.height);
+  // A panel can be removed while the bytes were being saved, so it is looked
+  // up again here; a panel that is gone means the page, as before.
+  const panel = panelId && Array.isArray(page.panels)
+    ? page.panels.find((one) => one && one.id === panelId) || null
+    : null;
+  const size = panel
+    ? pastePlace(width, height, comic.page, panel)
+    : placeOnPage(width, height, comic.page.width, comic.page.height);
   const object = createObject('image', {
     assetHash: entry.hash,
     x: size.x,
     y: size.y,
     w: size.w,
     h: size.h,
+    panelId: size.panelId || null,
   });
-  editor.stack.transaction('add picture', () => {
+  editor.stack.transaction(label, () => {
     editor.stack.execute(addAssetCommand(comic, entry));
     editor.stack.execute(addObject(comic, page.id, object));
   });
@@ -750,14 +763,187 @@ function createUi(editor) {
 }
 
 /**
+ * Tell the child, in one short line (the message bar in src/main.js).
+ * @param {string} text
+ */
+function tell(text) {
+  document.dispatchEvent(new CustomEvent('app-message', { detail: text }));
+}
+
+/** The pixel size of a decoded picture: a bitmap or an <img>. */
+function sideOf(image) {
+  if (typeof ImageBitmap !== 'undefined' && image instanceof ImageBitmap) {
+    return { width: image.width, height: image.height };
+  }
+  return { width: image.naturalWidth || image.width || 0, height: image.naturalHeight || image.height || 0 };
+}
+
+/**
+ * Decode a picture file, dropping the object URL as soon as the bitmap is in
+ * memory (the old laptop keeps only one copy).
+ * @param {Blob} file
+ * @returns {Promise<HTMLImageElement>}
+ */
+async function fileImage(file) {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = document.createElement('img');
+    img.src = url;
+    if (typeof img.decode === 'function') {
+      await img.decode();
+      return img;
+    }
+    await loaded(img);
+    return img;
+  } finally {
+    setTimeout(() => URL.revokeObjectURL(url), 0);
+  }
+}
+
+/**
+ * Turn a canvas into PNG or JPEG bytes, as the picture tool does.
+ * @param {HTMLCanvasElement} canvas
+ * @param {string} mime
+ * @returns {Promise<Blob>}
+ */
+function canvasBlob(canvas, mime) {
+  return new Promise((resolve, reject) => {
+    canvas.toBlob(
+      (blob) => {
+        if (blob) resolve(blob);
+        else reject(new Error('The picture could not be saved.'));
+      },
+      mime,
+      mime === 'image/jpeg' ? JPEG_QUALITY : undefined,
+    );
+  });
+}
+
+/**
+ * Read a clipboard picture and re-encode it at most 1600 px on the long side
+ * (plan AI-CHATGPT section 6). PNG stays PNG so transparency survives, JPEG
+ * stays JPEG at the picture tool's quality. The canvas and the decoded
+ * bitmap are freed before returning.
+ * @param {File | Blob} file
+ * @param {'image/png' | 'image/jpeg'} mime
+ * @returns {Promise<{ blob: Blob, width: number, height: number }>}
+ */
+async function shrinkPastedPicture(file, mime) {
+  const drawn =
+    typeof createImageBitmap === 'function'
+      ? await createImageBitmap(file, { imageOrientation: 'from-image' })
+      : await fileImage(file);
+  try {
+    const side = sideOf(drawn);
+    if (!side.width || !side.height) throw new Error('That picture is empty.');
+    const size = fitInside(side.width, side.height);
+    const canvas = document.createElement('canvas');
+    canvas.width = size.width;
+    canvas.height = size.height;
+    const context = canvas.getContext('2d');
+    if (!context) throw new Error('This browser cannot show the picture.');
+    context.drawImage(drawn, 0, 0, size.width, size.height);
+    const blob = await canvasBlob(canvas, mime);
+    canvas.width = 0; // let the pixels go now, not when the canvas is collected
+    canvas.height = 0;
+    return { blob, width: size.width, height: size.height };
+  } finally {
+    if (typeof ImageBitmap !== 'undefined' && drawn instanceof ImageBitmap) drawn.close();
+  }
+}
+
+/**
+ * Put a picture from the clipboard on the page, in the panel the selection
+ * (or the AI dialog's last request) points at, as one undo step.
+ *
+ * The comic and the page are remembered before the slow part, and the paste
+ * is dropped if either changed meanwhile, like addPicture does. Every
+ * failure is one short message, never an uncaught error.
+ * @param {import('../../core/editor.js').Editor} editor
+ * @param {File} file
+ */
+async function pasteFromClipboard(editor, file) {
+  const comic = editor.comic;
+  const page = editor.currentPage;
+  const stillWanted = () => editor.comic === comic && comic.pages.includes(page);
+  /** The checked reason the picture was refused, shown instead of a general line. */
+  let reason = null;
+  try {
+    const checked = checkPictureFile(file);
+    if (!checked.ok) {
+      reason = checked.message;
+      throw new Error(reason);
+    }
+    const head = new Uint8Array(await file.slice(0, 65536).arrayBuffer());
+    if (!sizeAllowed(pictureSize(head))) {
+      reason = 'That picture has too many pixels for this laptop.';
+      throw new Error(reason);
+    }
+    // Where it goes is decided before the slow part, from what the child can
+    // see right now: one selected object, else the remembered panel.
+    const selected = page ? page.objects.filter((object) => editor.selection.includes(object.id)) : [];
+    const target = page ? panelForPaste(page, selected, rememberedPanel(editor.currentPageId)) : null;
+    if (!stillWanted()) return;
+    const made = await shrinkPastedPicture(file, checked.mime);
+    if (!stillWanted()) return;
+    await addPicture(editor, made.blob, made.width, made.height, stillWanted, {
+      panelId: target ? target.id : null,
+      label: 'paste picture',
+    });
+  } catch (e) {
+    console.warn('That picture could not be pasted:', e);
+    tell(reason || 'That picture could not be pasted.');
+  }
+}
+
+/**
  * @param {import('../../core/editor.js').Editor} editor
  * @returns {() => void} call to undo the setup
  */
 export function setup(editor) {
   injectStyle();
   ui = createUi(editor);
+
+  /**
+   * Keys belong to a field being typed in, and to an open dialog, as in
+   * src/main.js.
+   * @param {EventTarget | null} target
+   */
+  function isTyping(target) {
+    return target instanceof Element &&
+      !!target.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])');
+  }
+
+  /**
+   * Ctrl+V with a picture on the clipboard. The objects package leaves a
+   * picture paste alone (paste.js says what is a picture and what is the
+   * app's own copy), so this is the only handler that adds one.
+   * @param {ClipboardEvent} event
+   */
+  function onPaste(event) {
+    if (isTyping(event.target)) return;
+    if (document.querySelector('dialog[open]')) return; // keys belong to the open dialog
+    // The objects package's 100 ms fallback already answered this Ctrl+V:
+    // no picture goes on top of the objects it just pasted.
+    if (objectsFallbackPasted()) return;
+    const data = event.clipboardData;
+    const file = clipboardPicture(data);
+    if (!file || hasAppMarker(data)) return; // not a picture: the objects package or a field has it
+    event.preventDefault();
+    pasteFromClipboard(editor, file).catch((e) => {
+      console.warn('The pasted picture did not go in:', e);
+      tell(typeof e === 'object' && e && typeof e.message === 'string' && e.message
+        ? e.message
+        : 'That picture could not be pasted.');
+    });
+  }
+
+  document.addEventListener('paste', onPaste);
+
   return () => {
+    document.removeEventListener('paste', onPaste);
     if (ui) ui.destroy();
     ui = null;
   };
 }
+

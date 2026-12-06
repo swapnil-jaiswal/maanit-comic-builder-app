@@ -10,6 +10,7 @@ import { removeObject } from './core/edits.js';
 import { setupEditWords } from './ui/editWords.js';
 import { ComicStore } from './save/projects.js';
 import { setupSaving } from './save/ui.js';
+import { keepOnlyPinHash } from './save/aiKey.js';
 
 const status = /** @type {HTMLElement} */ (document.getElementById('status'));
 function say(message) {
@@ -40,6 +41,10 @@ function setupZoom(view) {
 }
 
 async function main() {
+  // PR 14 removed the online AI service: its old key keeps only the Drive PIN
+  // hash now (src/save/aiKey.js).
+  keepOnlyPinHash();
+
   let assets = null;
   try {
     assets = await AssetStore.open();
