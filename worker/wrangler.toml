@@ -1,0 +1,29 @@
+#:schema https://developers.cloudflare.com/workers/wrangler/configuration/
+name = "comic-studio-ai"
+main = "src/index.js"
+# A recent date. Bump it only when you want newer runtime behaviour.
+compatibility_date = "2026-09-01"
+
+# Workers AI: the FLUX.1 schnell text-to-image model. Free within the daily
+# allowance (10,000 neurons a day, about 170 small pictures).
+[ai]
+binding = "AI"
+
+[vars]
+# Comma-separated list of sites allowed to call this Worker, no trailing slash.
+# Add http://localhost:5173 here while trying the app on your own computer.
+ALLOWED_ORIGINS = "https://swapnil-jaiswal.github.io"
+DAILY_LIMIT = "40"
+
+# Optional daily cap storage. Without it the Worker still works, but nothing
+# stops a busy day from using up the free AI allowance.
+#
+# To turn the cap on:
+#   1. In the worker folder run:  npx wrangler kv namespace create CAP
+#   2. Copy the printed id (a hex string) into id below.
+#   3. Delete the "#" at the start of the three lines below.
+#   4. Deploy again:  npx wrangler deploy
+#
+# [[kv_namespaces]]
+# binding = "CAP"
+# id = "paste-the-id-here"
