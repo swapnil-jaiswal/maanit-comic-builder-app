@@ -12,6 +12,8 @@ import {
   paperSize,
   placeImage,
   buildPdf,
+  buildPdfChunks,
+  buildPdfBlob,
 } from '../../src/packages/pdf/writer.js';
 
 /**
@@ -175,5 +177,22 @@ describe('buildPdf', () => {
   it('refuses an empty comic or a page without a picture', () => {
     expect(() => buildPdf([], 'a4')).toThrow(/at least one page/);
     expect(() => buildPdf([{ bytes: new Uint8Array(0) }])).toThrow(/no picture/);
+  });
+});
+
+describe('buildPdfBlob', () => {
+  it('makes a PDF Blob without joining the chunks', async () => {
+    const pages = [picture(100, 50), picture(200, 300)];
+    const blob = buildPdfBlob(pages, 'a4', 'My comic');
+    expect(blob.type).toBe('application/pdf');
+    const joined = buildPdf(pages, 'a4', 'My comic');
+    expect(blob.size).toBe(joined.length);
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    expect(asText(bytes)).toBe(asText(joined));
+    expect(blob.size).toBe(buildPdfChunks(pages, 'a4', 'My comic').reduce((n, c) => n + c.length, 0));
+  });
+
+  it('refuses an empty comic the same way as buildPdf', () => {
+    expect(() => buildPdfBlob([], 'a4')).toThrow(/at least one page/);
   });
 });

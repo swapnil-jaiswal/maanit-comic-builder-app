@@ -4,23 +4,32 @@
  * A parent uploads a publication zip's files into `comics/<slug>/` on main. The
  * deploy workflow then builds the app into `dist/` and runs this script, which
  * copies each valid comic folder to `dist/comics/<slug>/` and writes
- * `dist/gallery/index.html`. Only the reader's own files are ever published, so
- * an uploaded script can never end up on the site.
+ * `dist/gallery/index.html`.
+ *
+ * The uploaded `index.html` is never published: this script writes its own
+ * reader page from the checked title, credit and page list, and copies only
+ * `cover.jpg`, `publication.json` and the page pictures. An uploaded file that
+ * carries a script therefore cannot end up on the site.
  *
  * Usage: node scripts/build-gallery.mjs [comicsDir] [distDir]
  * Node built-ins only. Pure helpers are exported for the unit tests.
  */
 /* global process, console */
 
-import { readdir, readFile, mkdir, writeFile, cp, rm, stat, lstat } from 'node:fs/promises';
+import { readdir, readFile, mkdir, writeFile, copyFile, rm, stat, lstat, open } from 'node:fs/promises';
 import { join, basename } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { pageFileNames } from '../src/packages/publish/names.js';
+import { readerHtml } from '../src/packages/publish/reader.js';
 
 /** Folder names we accept. Keeps paths and URLs simple and safe. */
 export const SLUG_RE = /^[a-z0-9-]{1,40}$/;
 
 /** No single file may be bigger than this (pages are compressed JPEGs). */
 export const MAX_FILE_BYTES = 12 * 1024 * 1024;
+
+/** No one comic folder may be bigger than this in total (plan B8). */
+export const MAX_FOLDER_BYTES = 150 * 1024 * 1024;
 
 /** The only files a published comic may contain, besides `pages/page-N.jpg`. */
 const ALLOWED_FILES = new Set(['index.html', 'publication.json', 'cover.jpg']);
@@ -46,6 +55,34 @@ export function escapeHtml(value) {
  */
 function warn(message) {
   console.warn(`build-gallery: ${message}`);
+}
+
+/**
+ * Does this file start like a JPEG picture? Every page and the cover must
+ * begin with the three bytes FF D8 FF (SOI and the first marker), so a
+ * renamed text file can never be published as a page.
+ * @param {Uint8Array | null | undefined} bytes the first bytes of the file
+ * @returns {boolean}
+ */
+export function isJpegStart(bytes) {
+  return Boolean(bytes) && bytes.length >= 3
+    && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+}
+
+/**
+ * Read the first three bytes of a file and check them.
+ * @param {string} full
+ * @returns {Promise<boolean>}
+ */
+async function readsAsJpeg(full) {
+  const handle = await open(full, 'r');
+  try {
+    const head = new Uint8Array(3);
+    const { bytesRead } = await handle.read(head, 0, 3, 0);
+    return bytesRead === 3 && isJpegStart(head);
+  } finally {
+    await handle.close();
+  }
 }
 
 /**
@@ -148,14 +185,18 @@ async function listFiles(dir) {
 }
 
 /**
- * Check that a comic folder carries nothing but its reader.
+ * Check that a comic folder carries exactly the pages it says it does and
+ * nothing else.
  *
- * A published comic must never ship scripts or other files, and a symlink could
- * point at something outside the folder, so both make the comic skipped.
+ * A published comic must never ship scripts or other files, a symlink could
+ * point at something outside the folder, and every picture must really be a
+ * JPEG, so any of those makes the comic skipped. The page list must match
+ * `pageFileNames(pages)` exactly: no page missing, no extra picture.
  * @param {string} dir Absolute path to `comics/<slug>`.
+ * @param {number} pages the page count from publication.json
  * @returns {Promise<{ok: boolean, problems: string[]}>}
  */
-export async function checkFiles(dir) {
+export async function checkFiles(dir, pages) {
   const problems = [];
   let files;
   try {
@@ -164,22 +205,48 @@ export async function checkFiles(dir) {
     return { ok: false, problems: ['the folder could not be read'] };
   }
 
+  const expected = new Set(pageFileNames(pages));
+  const foundPages = [];
+  let totalBytes = 0;
+
   for (const file of files) {
+    totalBytes += file.size;
+    const isPage = PAGE_FILE_RE.test(file.path);
+    const isPicture = isPage || file.path === 'cover.jpg';
     if (file.symlink) {
       problems.push(`${file.path} is a symlink`);
-    } else if (!ALLOWED_FILES.has(file.path) && !PAGE_FILE_RE.test(file.path)) {
+      continue;
+    }
+    if (!isPicture && !ALLOWED_FILES.has(file.path)) {
       problems.push(`${file.path} is not part of a publication`);
-    } else if (file.size > MAX_FILE_BYTES) {
+    }
+    if (file.size > MAX_FILE_BYTES) {
       problems.push(`${file.path} is bigger than ${MAX_FILE_BYTES / (1024 * 1024)} MB`);
+    }
+    if (isPage) foundPages.push(file.path);
+    if (isPicture && !(await readsAsJpeg(join(dir, file.path)))) {
+      problems.push(`${file.path} is not a JPEG picture (it must start with FF D8 FF)`);
     }
   }
 
   if (files.length === 0) problems.push('the folder is empty');
+  if (totalBytes > MAX_FOLDER_BYTES) {
+    problems.push(`the folder is bigger than ${MAX_FOLDER_BYTES / (1024 * 1024)} MB`);
+  }
+  for (const want of expected) {
+    if (!foundPages.includes(want)) problems.push(`${want} is missing`);
+  }
+  for (const got of foundPages) {
+    if (!expected.has(got)) problems.push(`${got} is not one of this comic's pages`);
+  }
+
   return { ok: problems.length === 0, problems };
 }
 
 /**
  * Order comics newest published date first; undated ones go last, by title.
+ * Times are compared as numbers, and a missing date is -Infinity, which is
+ * checked explicitly: subtracting two -Infinity values would give NaN.
  * @param {Array<{title: string, published: string}>} items
  */
 function newestFirst(items) {
@@ -188,8 +255,13 @@ function newestFirst(items) {
     return Number.isNaN(time) ? -Infinity : time;
   };
   return [...items].sort((a, b) => {
-    const diff = timeOf(b) - timeOf(a);
-    if (diff !== 0 && Number.isFinite(diff)) return diff;
+    const timeA = timeOf(a);
+    const timeB = timeOf(b);
+    if (timeA !== timeB) {
+      if (timeA === -Infinity) return 1;
+      if (timeB === -Infinity) return -1;
+      return timeB - timeA;
+    }
     return String(a.title).localeCompare(String(b.title));
   });
 }
@@ -225,6 +297,7 @@ export function galleryHtml(items, basePath = '../') {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'unsafe-inline'">
 <title>Comic gallery</title>
 <style>
   * { box-sizing: border-box; }
@@ -275,7 +348,31 @@ ${body}
 }
 
 /**
- * Find the comics in `comicsDir`, read them, copy the good ones to
+ * Publish one checked comic: cover, publication.json and the page pictures are
+ * copied, and the reader page is written from the checked values. The uploaded
+ * `index.html` is left behind on purpose.
+ * @param {{slug: string, title: string, credit: string, pages: number, dir: string}} item
+ * @param {string} distDir
+ */
+async function publishComic(item, distDir) {
+  const target = join(distDir, 'comics', item.slug);
+  await rm(target, { recursive: true, force: true });
+  await mkdir(join(target, 'pages'), { recursive: true });
+  await copyFile(join(item.dir, 'cover.jpg'), join(target, 'cover.jpg'));
+  await copyFile(join(item.dir, 'publication.json'), join(target, 'publication.json'));
+  const pageFiles = pageFileNames(item.pages);
+  for (const page of pageFiles) {
+    await copyFile(join(item.dir, page), join(target, page));
+  }
+  await writeFile(
+    join(target, 'index.html'),
+    readerHtml({ title: item.title, credit: item.credit, pageFiles }),
+    'utf8',
+  );
+}
+
+/**
+ * Find the comics in `comicsDir`, read them, publish the good ones to
  * `distDir/comics/` and write `distDir/gallery/index.html`.
  * @param {string} comicsDir Folder of `<slug>/` publication folders.
  * @param {string} distDir The built site.
@@ -301,7 +398,7 @@ export async function main(comicsDir, distDir) {
       skipped.push(name);
       continue;
     }
-    const files = await checkFiles(dir);
+    const files = await checkFiles(dir, publication.pages);
     if (!files.ok) {
       warn(`"${name}" is skipped: ${files.problems.join('; ')}.`);
       skipped.push(name);
@@ -311,9 +408,7 @@ export async function main(comicsDir, distDir) {
   }
 
   for (const item of items) {
-    const target = join(distDir, 'comics', item.slug);
-    await rm(target, { recursive: true, force: true });
-    await cp(item.dir, target, { recursive: true });
+    await publishComic(item, distDir);
   }
 
   await mkdir(join(distDir, 'gallery'), { recursive: true });

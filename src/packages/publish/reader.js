@@ -46,6 +46,12 @@ body {
 }
 .reader-top { padding: 10px 16px 6px; text-align: center; }
 .reader-title { margin: 0; font-size: 22px; line-height: 1.2; }
+.reader-home {
+  display: inline-block; margin: 0 0 6px; padding: 2px 6px;
+  color: #cfc6e8; font-size: 16px; text-decoration: underline;
+}
+.reader-home[hidden] { display: none; }
+.reader-home:hover, .reader-home:focus { color: #f6f2ff; }
 .reader-by { margin: 2px 0 0; font-size: 16px; color: #cfc6e8; }
 .reader-stage {
   flex: 1 1 auto; min-height: 0;
@@ -58,6 +64,8 @@ body {
   border-radius: 8px; background: #ffffff;
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
 }
+/* While a page is on its way the box keeps its shape, in a light colour. */
+.reader-page[data-loading="true"] { background: #e9e4f7; box-shadow: none; }
 .reader-bar {
   display: flex; flex-wrap: wrap; align-items: center; justify-content: center;
   gap: 10px; padding: 10px 16px 16px;
@@ -87,18 +95,32 @@ const SCRIPT = `
   var counter = document.getElementById('reader-count');
   var back = document.getElementById('reader-back');
   var next = document.getElementById('reader-next');
+  var home = document.getElementById('reader-home');
 
   function show(wanted) {
     if (total < 1) return;
     if (wanted < 0) wanted = 0;
     if (wanted > total - 1) wanted = total - 1;
     at = wanted;
+    // A light box while the picture is on its way, so the page never jumps.
+    img.setAttribute('data-loading', 'true');
     img.src = pages[at];
     img.alt = 'Page ' + (at + 1) + ' of ' + total;
     counter.textContent = 'Page ' + (at + 1) + ' of ' + total;
     back.disabled = at === 0;
     next.disabled = at === total - 1;
   }
+
+  img.addEventListener('load', function () {
+    img.removeAttribute('data-loading');
+    counter.textContent = 'Page ' + (at + 1) + ' of ' + total;
+  });
+
+  // A page file that is not there says so instead of showing a broken picture.
+  img.addEventListener('error', function () {
+    img.removeAttribute('data-loading');
+    counter.textContent = 'Page ' + (at + 1) + ' is missing';
+  });
 
   back.addEventListener('click', function () { show(at - 1); });
   next.addEventListener('click', function () { show(at + 1); });
@@ -135,6 +157,11 @@ const SCRIPT = `
   }, { passive: true });
 
   show(0);
+
+  // Served from the site (http or https): offer the way back to the gallery.
+  // Opened from a file on the computer there is no gallery, so the link stays
+  // hidden and nothing is ever fetched.
+  if (home && location.protocol.indexOf('http') === 0) home.hidden = false;
 })();
 `;
 
@@ -163,6 +190,7 @@ export function readerHtml({ title, credit, pageFiles } = {}) {
 </head>
 <body>
   <header class="reader-top">
+      <a id="reader-home" class="reader-home" href="../../gallery/" hidden>🏠 All comics</a>
       <h1 class="reader-title">${safeTitle}</h1>${by}
   </header>
   <main class="reader-stage">

@@ -5,7 +5,7 @@
  * (docs/FORMAT.md §2a, plan B7).
  */
 import { describe, it, expect } from 'vitest';
-import { slugify, cleanCredit, pageFileName, pageFileNames } from '../../src/packages/publish/names.js';
+import { slugify, cleanCredit, publishTitle, pageFileName, pageFileNames, zipEntryNames } from '../../src/packages/publish/names.js';
 import { publicationJson, isoDate } from '../../src/packages/publish/publication.js';
 import { readerHtml, escapeHtml, scriptJson } from '../../src/packages/publish/reader.js';
 
@@ -61,6 +61,51 @@ describe('cleanCredit', () => {
     expect(cleanCredit('')).toBe('');
     expect(cleanCredit(undefined)).toBe('');
     expect(cleanCredit('!!!')).toBe('');
+  });
+});
+
+describe('publishTitle', () => {
+  it('trims the name and never returns an empty title', () => {
+    expect(publishTitle('  My Comic  ')).toBe('My Comic');
+    expect(publishTitle('')).toBe('My comic');
+    expect(publishTitle('   ')).toBe('My comic');
+    expect(publishTitle(undefined)).toBe('My comic');
+    expect(publishTitle(null)).toBe('My comic');
+  });
+
+  it('keeps at most the 80 characters the gallery accepts', () => {
+    expect(publishTitle('x'.repeat(120))).toBe('x'.repeat(80));
+    expect(publishTitle(`  ${'y'.repeat(90)}  `)).toBe('y'.repeat(80));
+    // Cutting at 80 must not leave a blank at the end.
+    expect(publishTitle(`${'z'.repeat(79)} `)).toBe('z'.repeat(79));
+  });
+});
+
+describe('zipEntryNames', () => {
+  it('puts every entry inside one folder named after the slug', () => {
+    expect(zipEntryNames('moon-rocket', pageFileNames(2))).toEqual([
+      'moon-rocket/index.html',
+      'moon-rocket/cover.jpg',
+      'moon-rocket/publication.json',
+      'moon-rocket/pages/page-01.jpg',
+      'moon-rocket/pages/page-02.jpg',
+    ]);
+  });
+
+  it('keeps the pages in reading order and copes with no pages', () => {
+    const names = zipEntryNames('a-comic', pageFileNames(12));
+    expect(names).toHaveLength(15);
+    expect(names[names.length - 1]).toBe('a-comic/pages/page-12.jpg');
+    expect(zipEntryNames('a-comic', [])).toEqual([
+      'a-comic/index.html',
+      'a-comic/cover.jpg',
+      'a-comic/publication.json',
+    ]);
+  });
+
+  it('falls back to a folder name when the slug is empty', () => {
+    expect(zipEntryNames('', [])[0]).toBe('my-comic/index.html');
+    expect(zipEntryNames(undefined, [])[1]).toBe('my-comic/cover.jpg');
   });
 });
 
@@ -180,6 +225,28 @@ describe('readerHtml', () => {
   it('works when the page list is empty or missing', () => {
     expect(readerHtml({ title: 'T', credit: 'C' })).toContain('Page 1 of 0');
     expect(readerHtml()).toContain('My comic');
+  });
+
+  it('says a page is missing when its picture will not load', () => {
+    const html = readerHtml({ title: 'T', credit: 'C', pageFiles: pages });
+    expect(html).toContain("counter.textContent = 'Page ' + (at + 1) + ' is missing'");
+    expect(html).toContain("img.addEventListener('error'");
+  });
+
+  it('gives the page box a light background while a page loads', () => {
+    const html = readerHtml({ title: 'T', credit: 'C', pageFiles: pages });
+    expect(html).toContain('.reader-page[data-loading="true"]');
+    expect(html).toContain("img.setAttribute('data-loading', 'true')");
+    expect(html).toContain("img.removeAttribute('data-loading')");
+  });
+
+  it('offers the way back to the gallery only when served over http', () => {
+    const html = readerHtml({ title: 'T', credit: 'C', pageFiles: pages });
+    expect(html).toContain('<a id="reader-home" class="reader-home" href="../../gallery/" hidden>🏠 All comics</a>');
+    // The link is revealed by the page's own script, from location.protocol:
+    // under file:// it stays hidden, so nothing is ever fetched.
+    expect(html).toContain("location.protocol.indexOf('http') === 0");
+    expect(html).toContain('home.hidden = false');
   });
 });
 

@@ -16,6 +16,12 @@ const FALLBACK_SLUG = 'my-comic';
 /** Longest nickname kept in the publication. */
 const MAX_CREDIT = 30;
 
+/** Longest title the gallery accepts, in characters. */
+const MAX_TITLE = 80;
+
+/** The title used when the name box is empty. */
+const FALLBACK_TITLE = 'My comic';
+
 /**
  * A safe, lowercase folder name from a comic title.
  * "JJ & Mikey!" becomes "jj-mikey"; "!!!" becomes "my-comic".
@@ -45,6 +51,18 @@ export function cleanCredit(text) {
 }
 
 /**
+ * The title a publication really carries: trimmed, at most 80 characters (the
+ * gallery refuses anything longer) and never empty, because the name box may
+ * be left blank.
+ * @param {string} [text]
+ * @returns {string}
+ */
+export function publishTitle(text) {
+  const clean = String(text === undefined || text === null ? '' : text).trim().slice(0, MAX_TITLE).trim();
+  return clean || FALLBACK_TITLE;
+}
+
+/**
  * The name of one page inside the zip, for a zero-based page index:
  * "pages/page-01.jpg". Two digits, or three once there are more than 99
  * pages, so the files sort in reading order on every computer.
@@ -66,4 +84,26 @@ export function pageFileNames(total) {
   const out = [];
   for (let i = 0; i < count; i++) out.push(pageFileName(i, count));
   return out;
+}
+
+/**
+ * Every zip entry name, in the order they are written.
+ *
+ * Each entry sits inside one folder named after the slug, so unzipping gives a
+ * single `<slug>` folder the parent can drag onto `comics/` (GitHub's "Upload
+ * files" page keeps the folders of a dragged folder, and has no box for a
+ * folder name).
+ * @param {string} slug the folder name, from slugify()
+ * @param {string[]} pageFiles from pageFileNames()
+ * @returns {string[]}
+ */
+export function zipEntryNames(slug, pageFiles) {
+  const folder = String(slug === undefined || slug === null ? '' : slug) || FALLBACK_SLUG;
+  const pages = Array.isArray(pageFiles) ? pageFiles : [];
+  return [
+    `${folder}/index.html`,
+    `${folder}/cover.jpg`,
+    `${folder}/publication.json`,
+    ...pages.map((name) => `${folder}/${name}`),
+  ];
 }

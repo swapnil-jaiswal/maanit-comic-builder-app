@@ -15,10 +15,13 @@
 import { registry } from '../../core/registry.js';
 import { renderPageBlob } from '../export/pages.js';
 import { safeName } from '../export/names.js';
-import { buildPdf, PAPER } from './writer.js';
+import { buildPdfBlob, PAPER } from './writer.js';
 
 /** Export scale: 1.5 x the 1240 x 1754 page, so 1860 x 2631 pixels. */
 const SCALE = 1.5;
+
+/** Printing draws at the page's own size: the picture is scaled by the paper. */
+const PRINT_SCALE = 1;
 
 /** JPEG quality for a page: small enough for the old laptop, sharp enough to read. */
 const QUALITY = 0.85;
@@ -29,7 +32,7 @@ const PAPER_KEY = 'comic-studio:paper';
 const STYLE_ID = 'pdf-style';
 
 /** How long to wait for the printer box before tidying the hidden frame away. */
-const PRINT_CLEANUP_MS = 60000;
+const PRINT_CLEANUP_MS = 120000;
 
 const CSS = `
 .pdf-dialog {
@@ -164,6 +167,30 @@ function frameReady(frame) {
   });
 }
 
+/**
+ * Wait until one picture in the print page has really loaded, so the printer
+ * never sees a half-empty sheet. A picture that fails must not stop the job.
+ * @param {HTMLImageElement} img
+ * @returns {Promise<void>}
+ */
+function imageReady(img) {
+  return new Promise((resolve) => {
+    if (img.complete) {
+      resolve();
+      return;
+    }
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      resolve();
+    };
+    img.addEventListener('load', finish, { once: true });
+    img.addEventListener('error', finish, { once: true });
+    setTimeout(finish, 5000);
+  });
+}
+
 // ---------------------------------------------------------------------------
 // "📄 Save PDF": a small dialog with A4 or Letter, then one download.
 // ---------------------------------------------------------------------------
@@ -200,6 +227,8 @@ function openPdfDialog(editor) {
 
   /** @type {'a4' | 'letter'} */
   let paper = readPaper();
+  /** Set when the dialog is closed: the loop then stops between two pages. */
+  let cancelled = false;
   const showPaper = () => {
     a4Btn.setAttribute('aria-pressed', paper === 'a4' ? 'true' : 'false');
     letterBtn.setAttribute('aria-pressed', paper === 'letter' ? 'true' : 'false');
@@ -213,7 +242,7 @@ function openPdfDialog(editor) {
     a4Btn.disabled = busy;
     letterBtn.disabled = busy;
     makeBtn.disabled = busy;
-    closeBtn.disabled = busy;
+    // "Close" stays usable: closing stops the job after the page it is on.
   };
   /** @param {string} text @param {string} [kind] */
   const show = (text, kind = '') => {
@@ -231,6 +260,7 @@ function openPdfDialog(editor) {
   letterBtn.addEventListener('click', () => choose('letter'));
 
   const close = () => {
+    cancelled = true;
     if (dialog.open) dialog.close();
     dialog.remove();
     closeOpenDialog = null;
@@ -239,12 +269,12 @@ function openPdfDialog(editor) {
   closeBtn.addEventListener('click', close);
   dialog.addEventListener('cancel', (e) => {
     e.preventDefault();
-    if (makeBtn.disabled) return; // don't walk away in the middle of a file
     close();
   });
 
   makeBtn.addEventListener('click', async () => {
     if (makeBtn.disabled) return;
+    cancelled = false;
     setBusy(true);
     try {
       // Read the comic every time: it is never kept as a copy.
@@ -255,19 +285,25 @@ function openPdfDialog(editor) {
         show('This comic has no pages yet.', 'error');
         return;
       }
-      /** @type {{ bytes: Uint8Array }[]} */
-      const pictures = [];
+      /** @type {{ bytes: Uint8Array }[] | null} */
+      let pictures = [];
       for (let i = 0; i < total; i += 1) {
+        // Close was pressed: stop here, with nothing downloaded.
+        if (cancelled) return;
         show(`Making page ${i + 1} of ${total}…`);
         await breathe();
+        if (cancelled) return;
         const blob = await renderPageJpeg(comic, pages[i], { scale: SCALE, assets: editor.assets });
         pictures.push({ bytes: new Uint8Array(await blob.arrayBuffer()) });
         // `blob` is dropped here on purpose: one page in memory at a time.
       }
+      if (cancelled) return;
       show('Putting the pages together…');
       await breathe();
-      const file = buildPdf(pictures, paper, comic.title);
-      download(new Blob([file], { type: 'application/pdf' }), `${safeName(comic.title)}.pdf`);
+      const file = buildPdfBlob(pictures, paper, comic.title);
+      // The Blob holds the same bytes: let the pictures go before the download.
+      pictures = null;
+      download(file, `${safeName(comic.title)}.pdf`);
       show(`Saved ✓ ${total} ${total === 1 ? 'page is' : 'pages are'} in your downloads.`);
     } catch (e) {
       console.error(e);
@@ -342,42 +378,51 @@ async function printComic(editor) {
     if (!win || !doc || !doc.body) throw new Error('The print page did not open.');
     doc.title = comic.title || 'Comic';
 
-    // Build the paper by hand: a doc written with DOM methods only.
+    // Build the paper by hand: a doc written with DOM methods only. One block
+    // per comic page, exactly one sheet high, centred, and never split across
+    // two sheets (plan B7: Letter and A4 alike).
     const style = doc.createElement('style');
     style.textContent = [
       '@page { margin: 10mm; }',
       'html, body { margin: 0; padding: 0; background: #ffffff; }',
-      'img { display: block; width: 100%; height: auto;',
-      '  page-break-after: always; break-after: page; }',
-      'img:last-of-type { page-break-after: auto; break-after: auto; }',
+      '.print-page {',
+      '  height: 100vh;',
+      '  display: flex; align-items: center; justify-content: center;',
+      '  break-inside: avoid; page-break-inside: avoid;',
+      '}',
+      '.print-page img {',
+      '  max-width: 100%; max-height: 100%;',
+      '  width: auto; height: auto; display: block;',
+      '}',
     ].join('\n');
     (doc.head || doc.documentElement).append(style);
 
-    /** @type {HTMLImageElement[]} */
-    const images = [];
     for (let i = 0; i < total; i += 1) {
       say(`Making page ${i + 1} of ${total} for printing…`);
       await breathe();
-      const blob = await renderPageJpeg(comic, pages[i], { scale: SCALE, assets: editor.assets });
+      const blob = await renderPageJpeg(comic, pages[i], { scale: PRINT_SCALE, assets: editor.assets });
       const url = URL.createObjectURL(blob);
       urls.push(url);
+      const block = doc.createElement('div');
+      block.className = 'print-page';
       const img = doc.createElement('img');
       img.alt = `Page ${i + 1}`;
+      block.append(img);
+      doc.body.append(block);
       img.src = url;
-      doc.body.append(img);
-      images.push(img);
+      // Wait for this picture, one at a time: no decode() on every page.
+      await imageReady(img);
     }
 
     say('Getting ready to print…');
-    await Promise.all(
-      images.map((img) => (typeof img.decode === 'function' ? img.decode().catch(() => {}) : Promise.resolve())),
-    );
+    await breathe();
 
     win.addEventListener('afterprint', cleanUp);
-    // Some browsers never send "afterprint" when the box is cancelled.
-    fallback = setTimeout(cleanUp, PRINT_CLEANUP_MS);
     win.focus();
     win.print();
+    // The fallback starts only once print() has returned: some browsers keep
+    // the call open until the printer box is closed.
+    if (!cleaned) fallback = setTimeout(cleanUp, PRINT_CLEANUP_MS);
     say('The printer box should open.');
   } catch (e) {
     console.error(e);

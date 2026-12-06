@@ -12,7 +12,7 @@
  */
 import { zipSync, strToU8 } from 'fflate';
 import { registry } from '../../core/registry.js';
-import { cleanCredit, pageFileName, pageFileNames, slugify } from './names.js';
+import { cleanCredit, pageFileNames, publishTitle, slugify, zipEntryNames } from './names.js';
 import { publicationJson } from './publication.js';
 import { readerHtml } from './reader.js';
 import { breathe, DEFAULT_SCALE, renderPageJpeg } from './render.js';
@@ -48,6 +48,10 @@ const CSS = `
 }
 .publish-input:focus { outline: 3px solid #ffd43b; outline-offset: 2px; }
 .publish-hint { display: block; margin: 6px 0 0; font-size: 16px; color: #5a5470; }
+.publish-hint[hidden] { display: none; }
+.publish-need-name { color: #b3261e; font-weight: 700; }
+.publish-gallery { margin: 8px 0 0; overflow-wrap: anywhere; }
+.publish-gallery a { color: #1b4f9c; font-weight: 700; }
 .publish-buttons { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 4px; }
 .publish-go, .publish-close {
   font: inherit; cursor: pointer; border: 3px solid #2f2a3f; border-radius: 14px;
@@ -135,6 +139,9 @@ function download(blob, name) {
  * Draw every page, the cover and the two text files, and zip them.
  * Pages are drawn one at a time, and JPEGs are stored without deflating
  * (they are already compressed); the text files are deflated.
+ *
+ * Every entry sits inside one `<slug>/` folder, so unzipping gives a folder
+ * that can be dragged straight onto `comics/` on GitHub.
  * @param {import('../../core/editor.js').Editor} editor
  * @param {{ title: string, credit: string, onProgress: (text: string) => void }} options
  * @returns {Promise<{ blob: Blob, slug: string }>}
@@ -144,8 +151,12 @@ export async function buildPublication(editor, { title, credit, onProgress = () 
   const pages = comic.pages;
   const total = pages.length;
   if (total < 1) throw new Error('This comic has no pages yet.');
+  const pageNames = pageFileNames(total);
   const slug = slugify(title);
-  const files = {};
+  const names = zipEntryNames(slug, pageNames);
+  const [htmlName, coverName, jsonName] = names;
+  /** @type {Record<string, [Uint8Array, { level: number }]> | null} */
+  let files = {};
 
   // One page at a time: "Making page 3 of 12…" appears before each draw.
   for (let i = 0; i < total; i++) {
@@ -156,7 +167,7 @@ export async function buildPublication(editor, { title, credit, onProgress = () 
       assets: editor.assets,
       quality: PAGE_QUALITY,
     });
-    files[pageFileName(i, total)] = [new Uint8Array(await blob.arrayBuffer()), { level: 0 }];
+    files[names[3 + i]] = [new Uint8Array(await blob.arrayBuffer()), { level: 0 }];
   }
 
   onProgress('Making the cover…');
@@ -166,16 +177,20 @@ export async function buildPublication(editor, { title, credit, onProgress = () 
     assets: editor.assets,
     quality: PAGE_QUALITY,
   });
-  files['cover.jpg'] = [new Uint8Array(await cover.arrayBuffer()), { level: 0 }];
+  files[coverName] = [new Uint8Array(await cover.arrayBuffer()), { level: 0 }];
 
   onProgress('Writing the reader…');
-  files['index.html'] = [strToU8(readerHtml({ title, credit, pageFiles: pageFileNames(total) })), { level: 6 }];
-  files['publication.json'] = [
+  files[htmlName] = [strToU8(readerHtml({ title, credit, pageFiles: pageNames })), { level: 6 }];
+  files[jsonName] = [
     strToU8(publicationJson({ title, credit, pages: total, date: new Date() })),
     { level: 6 },
   ];
 
   const zipped = zipSync(files);
+  // The map holds a second copy of every page; let it go before the zip is
+  // wrapped in a Blob, so an old laptop never keeps both at once (plan B7).
+  // eslint-disable-next-line no-useless-assignment -- dropping the map is the point
+  files = null;
   return { blob: new Blob([zipped], { type: 'application/zip' }), slug };
 }
 
@@ -197,9 +212,11 @@ function createDialog() {
   const nameInput = document.createElement('input');
   nameInput.type = 'text';
   nameInput.className = 'publish-input';
-  nameInput.maxLength = 60;
+  // The gallery accepts 1 to 80 characters, so the box stops there.
+  nameInput.maxLength = 80;
   nameInput.autocomplete = 'off';
-  nameField.append(nameInput);
+  const needName = el('span', 'publish-hint publish-need-name', 'Give your comic a name first.');
+  nameField.append(nameInput, needName);
 
   const nickField = el('label', 'publish-field');
   nickField.append(el('span', 'publish-label', 'Your nickname'));
@@ -219,7 +236,16 @@ function createDialog() {
   const status = el('p', 'publish-status', '');
   status.setAttribute('aria-live', 'polite');
 
-  dialog.append(heading, text, nameField, nickField, buttons, status);
+  // Where the comics go once they are online (plan B8): the gallery page.
+  const galleryText = new URL('gallery/', location.origin + import.meta.env.BASE_URL).href;
+  const galleryLine = el('p', 'publish-hint publish-gallery', '');
+  const galleryLink = document.createElement('a');
+  galleryLink.href = galleryText;
+  galleryLink.textContent = galleryText;
+  galleryLine.append('See all comics at ', galleryLink);
+  galleryLine.hidden = true;
+
+  dialog.append(heading, text, nameField, nickField, buttons, status, galleryLine);
 
   /** @type {any} */
   let editor = null;
@@ -231,20 +257,31 @@ function createDialog() {
     status.dataset.kind = kind;
   };
 
+  /** A comic without a name cannot be made: the box has to say something. */
+  const refreshName = () => {
+    const empty = nameInput.value.trim() === '';
+    needName.hidden = !empty;
+    makeBtn.disabled = empty || busy;
+  };
+
   const setBusy = (value) => {
     busy = value;
-    makeBtn.disabled = value;
     closeBtn.disabled = value;
     nameInput.disabled = value;
     nickInput.disabled = value;
+    makeBtn.disabled = value || nameInput.value.trim() === '';
   };
+
+  nameInput.addEventListener('input', refreshName);
 
   makeBtn.addEventListener('click', async () => {
     if (busy || !editor) return;
-    const title = nameInput.value;
+    // The gallery needs 1 to 80 characters, so the title is trimmed and cut.
+    const title = publishTitle(nameInput.value);
     const credit = cleanCredit(nickInput.value);
     nickInput.value = credit;
     rememberNickname(credit);
+    galleryLine.hidden = true;
     setBusy(true);
     say('Getting your pages ready…');
     try {
@@ -255,6 +292,7 @@ function createDialog() {
       });
       download(blob, `${slug}.zip`);
       say(`Done! Give ${slug}.zip to a grown-up. They upload it to the comics folder on GitHub.`, 'done');
+      galleryLine.hidden = false;
     } catch (e) {
       console.error(e);
       say('Sorry, the zip did not work. Try again?', 'error');
@@ -283,9 +321,11 @@ function createDialog() {
     open(activeEditor) {
       editor = activeEditor;
       const comic = activeEditor.comic;
-      nameInput.value = comic.title || 'My comic';
+      nameInput.value = publishTitle(comic.title);
       nickInput.value = readNickname();
+      galleryLine.hidden = true;
       say('');
+      refreshName();
       if (!dialog.open) dialog.showModal();
       nameInput.focus();
       nameInput.select();

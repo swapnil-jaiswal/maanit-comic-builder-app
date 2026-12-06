@@ -139,16 +139,18 @@ export function placeImage(image, size) {
  * Build a PDF 1.4 file with one page per JPEG.
  *
  * Each page gets a JPEG drawn centred on the paper, scaled to fit inside an
- * 18 pt margin without changing its shape.
+ * 18 pt margin without changing its shape. The bytes are collected as chunks
+ * and returned as they are, so a caller can wrap them in a Blob without the
+ * file ever being copied once more (see buildPdfBlob).
  *
  * @param {{ bytes: Uint8Array, width?: number, height?: number }[]} pages
  *   one entry per page; width and height are read from the JPEG when missing
  * @param {string | { w: number, h: number }} [paper] "a4" (the default) or "letter"
  * @param {string} [title] the comic's title, for the PDF's /Info dictionary
- * @returns {Uint8Array} the finished file
+ * @returns {Uint8Array[]} the finished file, in order
  * @throws {Error} when there is no page, or a page is not a JPEG
  */
-export function buildPdf(pages, paper = 'a4', title = 'Comic') {
+export function buildPdfChunks(pages, paper = 'a4', title = 'Comic') {
   if (!Array.isArray(pages) || pages.length === 0) {
     throw new Error('A PDF needs at least one page.');
   }
@@ -248,7 +250,17 @@ export function buildPdf(pages, paper = 'a4', title = 'Comic') {
   put(`trailer\n<< /Size ${objectCount + 1} /Root 1 0 R /Info 3 0 R >>\n`);
   put(`startxref\n${startxref}\n%%EOF\n`);
 
-  const total = chunks.reduce((sum, chunk) => sum + chunk.length, 0);
+  return chunks;
+}
+
+/**
+ * Join the chunks of a PDF into one array of bytes.
+ * @param {Uint8Array[]} chunks
+ * @returns {Uint8Array}
+ */
+function joinChunks(chunks) {
+  let total = 0;
+  for (const chunk of chunks) total += chunk.length;
   const file = new Uint8Array(total);
   let at = 0;
   for (const chunk of chunks) {
@@ -256,4 +268,28 @@ export function buildPdf(pages, paper = 'a4', title = 'Comic') {
     at += chunk.length;
   }
   return file;
+}
+
+/**
+ * The PDF as one array of bytes, ready for a download or a test.
+ * This copies every picture once; the app uses buildPdfBlob instead.
+ * @param {{ bytes: Uint8Array, width?: number, height?: number }[]} pages
+ * @param {string | { w: number, h: number }} [paper]
+ * @param {string} [title]
+ * @returns {Uint8Array}
+ */
+export function buildPdf(pages, paper = 'a4', title = 'Comic') {
+  return joinChunks(buildPdfChunks(pages, paper, title));
+}
+
+/**
+ * The PDF as a Blob, without joining the chunks: the browser can take them
+ * as they are, so a 15-page comic is never held in memory twice (plan B7).
+ * @param {{ bytes: Uint8Array, width?: number, height?: number }[]} pages
+ * @param {string | { w: number, h: number }} [paper]
+ * @param {string} [title]
+ * @returns {Blob}
+ */
+export function buildPdfBlob(pages, paper = 'a4', title = 'Comic') {
+  return new Blob(buildPdfChunks(pages, paper, title), { type: 'application/pdf' });
 }

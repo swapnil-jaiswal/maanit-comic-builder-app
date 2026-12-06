@@ -1,26 +1,30 @@
 # Published comics
 
 Each folder here is one comic that anyone can read on the public site. The
-deploy workflow copies every folder here to the site and builds the gallery at
-`/gallery/` automatically, so you only ever upload files on this page.
+deploy workflow builds the gallery at `/gallery/` from these folders. It also
+writes its own reader page for every comic, from the title, the credit and the
+page list in `publication.json`: the `index.html` that arrives in a zip is
+never put online, so a script in an uploaded file can never run on the site.
 
 ## Publish a comic
 
-1. The app's **Publish** button gives you a publication zip. Check it first:
-   open `index.html` in it, and read every page.
-2. Unzip it on your computer. You should see `index.html`, `cover.jpg`,
-   `publication.json` and a `pages` folder full of `.jpg` files.
-3. Pick a short folder name: lowercase letters, numbers and dashes only, for
-   example `moon-rocket` or `sock-detective-2`.
-4. On GitHub, in the `comics` folder, click **Add file** then **Upload files**,
-   type the folder name and a slash in the file-name box (`moon-rocket/`), then
-   drag the files in. Keep `pages` as a folder: drag the whole `pages` folder
-   over, not just the pictures, otherwise every page lands in the wrong place.
-5. Commit to the `main` branch. The site updates in a few minutes; the new comic
-   appears first in the gallery at `<your-site>/gallery/`.
+1. In the app, press **Publish**, type a name, then press **📦 Make the zip**.
+2. Unzip the download on your computer. You should see exactly one folder,
+   named after your comic (for example `moon-rocket`). Inside it are
+   `index.html`, `cover.jpg`, `publication.json` and a `pages` folder full of
+   `.jpg` files. Open `index.html` first and read every page.
+3. On GitHub, open the **Code** tab, then open the **comics** folder.
+4. Click the **Add file** button, then choose **Upload files**.
+5. Drag the whole unzipped folder (for example `moon-rocket`) from your
+   computer onto the upload page. Drag the folder itself, not the files inside
+   it: this page has no file-name box, and dragging a folder keeps the folder
+   and its `pages` subfolder.
+6. Click **Commit changes** (on the **main** branch).
+7. Wait a few minutes. The site updates at `<your-site>/gallery/`, and the
+   new comic appears there, newest first.
 
 To remove a comic, delete its folder and commit. To fix a typo in the title,
-edit `publication.json` in its folder.
+edit `publication.json` in its folder and commit.
 
 ## Rules for a comic that goes here
 
@@ -29,8 +33,14 @@ edit `publication.json` in its folder.
 - **No photos of children**, and no photos of anyone's face without a parent's
   yes. Drawn characters only.
 - Only the files from the zip. The build skips a comic that carries anything
-  else (a stray `.js`, a `.png` page, a big file over 12 MB, a shortcut or
-  symlink), and the workflow log says which comic was skipped and why.
+  else (a stray `.js`, a `.png`, a shortcut or symlink, a file over 12 MB),
+  and the workflow log says which comic was skipped and why.
+- The pages must be exactly `pages/page-01.jpg` to `pages/page-<pages>.jpg`,
+  with the same number of pictures as `publication.json` says: one missing or
+  one extra picture and the comic is skipped.
+- Every `.jpg` must be a real JPEG picture (it starts with the bytes
+  `FF D8 FF`), including `cover.jpg`.
+- One comic folder may be up to 150 MB in total.
 - The folder name must be lowercase letters, numbers and dashes, 1 to 40
   characters. Names that don't match are skipped.
 - `publication.json` needs a title of 1 to 80 characters, a credit of at most
