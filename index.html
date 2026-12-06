@@ -21,17 +21,23 @@
           <button type="button" id="zoom-fit" aria-label="Fit the page" title="Fit the page">🔍 <span id="zoom-level">100%</span></button>
           <button type="button" id="zoom-in" aria-label="Zoom in" title="Zoom in">➕</button>
         </span>
-        <button type="button" id="undo" disabled>Undo</button>
-        <button type="button" id="redo" disabled>Redo</button>
+        <button type="button" id="undo" disabled>↩️ Undo</button>
+        <button type="button" id="redo" disabled>↪️ Redo</button>
         <button type="button" id="update" hidden>Update available</button>
       </div>
     </header>
-    <nav class="tools" id="tools" aria-label="Tools"></nav>
+    <div class="tools-wrap" id="tools-wrap">
+      <nav class="tools" id="tools" aria-label="Tools"></nav>
+      <button type="button" class="tools-more" id="tools-more" aria-label="More tools" hidden>▾</button>
+    </div>
     <main class="stage" id="stage" aria-label="Page">
       
     </main>
     <footer class="pages" id="pages" aria-label="Pages"></footer>
-    <p class="status" id="status" role="status" hidden></p>
+    <div class="status" id="status" role="status" hidden>
+      <span class="status-text" data-status-text></span>
+      <button type="button" class="status-close" data-status-close aria-label="Hide this message" hidden></button>
+    </div>
     <dialog id="recover-dialog" class="words-dialog">
       <form method="dialog">
         <p>Keep working on <strong data-title></strong>?</p>

@@ -1,4 +1,4 @@
-/* Layout from plan B4: top bar, tool strip on the left, page in the centre,
+/* Layout from plan B4: top bar, tool rail on the left, page in the centre,
    page thumbnails at the bottom. Controls are real HTML buttons. */
 :root {
   --ui-font-size: 18px; /* raised or lowered once the child's reading level is known */
@@ -6,13 +6,19 @@
   --bg: #f4f1ea;
   --panel: #ffffff;
   --ink: #1d1d1d;
-  --accent: #2f6fdf;
+  /* One look across the whole app (review 12). Panels, popovers and dialogs
+     can take their colours from these four instead of inventing their own. */
+  --surface: #ffffff;
+  --border: #1d1d1d;
+  --selected: #ffe9a8;
+  --primary: #2f6fdf;
+  --accent: var(--primary);
 }
 * { box-sizing: border-box; }
 html, body { height: 100%; margin: 0; }
 body {
   display: grid;
-  grid-template-columns: 9rem 1fr;
+  grid-template-columns: 10.5rem 1fr;
   grid-template-rows: auto 1fr 7rem;
   grid-template-areas: 'top top' 'tools stage' 'pages pages';
   font: var(--ui-font-size)/1.3 system-ui, sans-serif;
@@ -30,7 +36,12 @@ button {
   cursor: pointer;
 }
 button:disabled { opacity: 0.4; cursor: default; }
-button[aria-pressed='true'] { background: var(--accent); color: #fff; }
+/* Deliberately the least specific rule there can be: a package that gives a
+   selected button a pale background (Tall, Wide, Comic, Thin, Fit, None, Torn,
+   A4 ...) keeps these dark, readable words. White words are kept only where
+   the background is the solid primary colour (button.primary, and the two
+   packages that set their own white). */
+:where(button[aria-pressed='true']) { background: var(--selected); color: var(--ink); }
 button:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
 .topbar {
   grid-area: top;
@@ -45,17 +56,69 @@ button:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
 .topbar-actions { display: flex; gap: 0.5rem; }
 .zoom { display: flex; gap: 0.2rem; }
 .zoom button { min-width: 44px; }
-.tools {
+.tools-wrap {
   grid-area: tools;
+  position: relative;
   display: flex;
-  flex-direction: column;
-  gap: 0.5rem;
-  padding: 0.6rem;
-  overflow-y: auto;
-  border-right: 2px solid var(--ink);
+  min-height: 0;
+  border-right: 2px solid var(--border);
 }
-/* Buttons keep their full height; the column scrolls when there are many. */
-.tools button { flex: none; }
+/* Two columns of icon-over-label tiles, so all 21 tools fit at 1366x768
+   without scrolling (review 1). No group headings: they would cost about four
+   rows, and the tiles would no longer fit. */
+.tools {
+  flex: 1 1 auto;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-content: start;
+  gap: 0.2rem;
+  padding: 0.35rem;
+  min-width: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+.tools button {
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  gap: 1px;
+  min-height: var(--button-min);
+  padding: 3px 2px;
+  line-height: 1.05;
+  text-align: center;
+  background: var(--surface);
+}
+.tools button[aria-pressed='true'] {
+  box-shadow: inset 0 0 0 3px var(--primary);
+  font-weight: bold;
+}
+.tool-icon { font-size: 1.05em; }
+.tool-label { font-size: 0.72em; overflow-wrap: break-word; }
+/* Only while a tile is out of view: a fade at the bottom and a small arrow that
+   scrolls the rail, so a child can see there is more (review 1). */
+.tools-wrap.is-scrollable::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2.4rem;
+  background: linear-gradient(to bottom, rgba(244, 241, 234, 0), var(--bg) 70%);
+  pointer-events: none;
+}
+.tools-more {
+  position: absolute;
+  left: 50%;
+  bottom: 2px;
+  transform: translateX(-50%);
+  min-width: var(--button-min);
+  min-height: var(--button-min);
+  padding: 0;
+  border-radius: 999px;
+  background: var(--panel);
+  z-index: 1;
+}
+.tools-more[hidden] { display: none; }
 .stage {
   grid-area: stage;
   display: flex;
@@ -78,12 +141,33 @@ button:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
   left: 50%;
   bottom: 8rem;
   transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  max-width: min(40rem, 92vw);
   margin: 0;
-  padding: 0.5rem 1rem;
-  border: 2px solid var(--ink);
-  border-radius: 10px;
+  padding: 0.2rem 0.2rem 0.2rem 1rem;
+  border: 2px solid var(--border);
+  border-radius: 12px;
   background: #fff3c4;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.18);
 }
+.status[hidden] { display: none; }
+.status-text { padding: 0.3rem 0; }
+/* The ✖ is a glyph made by CSS, so the message's own text is unchanged. */
+.status-close {
+  flex: none;
+  border: none;
+  background: transparent;
+  padding: 0;
+  min-width: var(--button-min);
+  min-height: var(--button-min);
+  font-size: 1.1em;
+  line-height: 1;
+}
+.status-close::before { content: '✖'; }
+.status-close[hidden] { display: none; }
+.status-close:hover { background: rgba(0, 0, 0, 0.08); border-radius: 10px; }
 .stage canvas { box-shadow: 0 2px 10px rgba(0, 0, 0, 0.25); }
 .page-thumb {
   position: relative;
@@ -126,3 +210,65 @@ button.primary { background: var(--accent); color: #fff; }
 .comics-title { margin: 0 0 0.6rem; font-size: 1.3em; }
 .comics-name { width: 100%; font: inherit; font-size: 1.1em; padding: 0.4rem; min-height: 44px; box-sizing: border-box; }
 .comics-start { flex-wrap: wrap; justify-content: flex-start; }
+
+/* First-run help over the page (review 5). It sits in the stage's own grid
+   area, above the canvas, and is HTML only: nothing here is a comic object, so
+   nothing is saved, printed or exported. The box itself lets the mouse through
+   so the page underneath still works; only its buttons take a click. */
+.shell-hint {
+  grid-area: stage;
+  position: relative;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  padding: 1rem;
+  pointer-events: none;
+}
+.shell-hint[hidden] { display: none; }
+.shell-empty {
+  display: flex;
+  flex-direction: column;
+  gap: 0.8rem;
+  pointer-events: none;
+}
+.shell-empty[hidden] { display: none; }
+.shell-big {
+  pointer-events: auto;
+  min-width: 15rem;
+  min-height: 64px;
+  padding: 0.6rem 1.2rem;
+  font-size: 1.15em;
+  background: rgba(255, 255, 255, 0.94);
+  border: 3px dashed var(--border);
+  border-radius: 16px;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.14);
+}
+.shell-big:hover, .shell-big:focus-visible { background: var(--selected); }
+.shell-note {
+  position: absolute;
+  top: 0.8rem;
+  left: 0.8rem;
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
+  max-width: min(22rem, 92%);
+  padding: 0.2rem 0.2rem 0.2rem 1rem;
+  border: 2px solid var(--border);
+  border-radius: 12px;
+  background: var(--selected);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.16);
+  pointer-events: auto;
+}
+.shell-note[hidden] { display: none; }
+.shell-note p { margin: 0; }
+.shell-note-close {
+  flex: none;
+  border: none;
+  background: transparent;
+  padding: 0;
+  min-width: var(--button-min);
+  min-height: var(--button-min);
+  font-size: 1.05em;
+  line-height: 1;
+}
+.shell-note-close:hover { background: rgba(0, 0, 0, 0.08); border-radius: 10px; }

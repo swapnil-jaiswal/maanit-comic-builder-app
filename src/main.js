@@ -6,8 +6,10 @@ import { loadPackages } from './core/packages.js';
 import { registerServiceWorker } from './sw/register.js';
 import { CanvasView, ZOOM_LEVELS } from './canvas/view.js';
 import { PageStrip } from './canvas/pageStrip.js';
-import { removeObject } from './core/edits.js';
+import { removeObject, updateObject } from './core/edits.js';
 import { setupEditWords } from './ui/editWords.js';
+import { renderToolRail, watchRailScroll } from './ui/toolRail.js';
+import { setupShellHint } from './ui/shellHint.js';
 import { ComicStore } from './save/projects.js';
 import { setupSaving } from './save/ui.js';
 import { keepOnlyPinHash } from './save/aiKey.js';
@@ -20,10 +22,42 @@ import { registerFont } from './core/fonts.js';
 registerLookFonts(registerFont);
 
 const status = /** @type {HTMLElement} */ (document.getElementById('status'));
-function say(message) {
-  status.textContent = message;
-  status.hidden = !message;
+// Fall back to detached nodes, so a page without the status markup still runs.
+const statusText = /** @type {HTMLElement} */ (status.querySelector('[data-status-text]') || document.createElement('span'));
+const statusClose = /** @type {HTMLButtonElement} */ (status.querySelector('[data-status-close]') || document.createElement('button'));
+/** How long a normal message stays before it goes away by itself. */
+const STATUS_MS = 6000;
+/** @type {number | ReturnType<typeof setTimeout>} */
+let statusTimer = 0;
+
+function hideStatus() {
+  clearTimeout(statusTimer);
+  statusTimer = 0;
+  status.hidden = true;
+  statusClose.hidden = true;
 }
+
+/**
+ * Show a message over the page.
+ *
+ * Normal messages hide after about six seconds. A sticky one (a startup or a
+ * saving problem) stays until the child presses ✖, so an error cannot vanish
+ * unread. Nothing hides a message on a click: the page is where the child
+ * works, and their clicks must not eat the message (review 3).
+ * @param {string} message empty text hides the message
+ * @param {{ sticky?: boolean }} [options]
+ */
+function say(message, { sticky = false } = {}) {
+  clearTimeout(statusTimer);
+  statusTimer = 0;
+  const text = message == null ? '' : String(message);
+  statusText.textContent = text;
+  status.hidden = !text;
+  statusClose.hidden = !(text && sticky);
+  if (!text) return;
+  if (!sticky) statusTimer = setTimeout(hideStatus, STATUS_MS);
+}
+statusClose.addEventListener('click', hideStatus);
 
 /** The zoom buttons in the top bar; Ctrl and + or - work too. */
 function setupZoom(view) {
@@ -57,11 +91,13 @@ async function main() {
     assets = await AssetStore.open();
   } catch (e) {
     console.error(e);
-    say('Pictures cannot be saved in this browser window. Check that private browsing is off.');
+    say('Pictures cannot be saved in this browser window. Check that private browsing is off.', { sticky: true });
   }
 
-  // A first visit opens the ready-made adventure to remix (plan B2).
-  const editor = new Editor({ comic: sampleComic(), assets });
+  // A first visit opens the ready-made adventure to remix (plan B2). The id is
+  // kept so the one-time "this is a sample" note only shows on this comic.
+  const sample = sampleComic();
+  const editor = new Editor({ comic: sample, assets });
 
   const undoBtn = /** @type {HTMLButtonElement} */ (document.getElementById('undo'));
   const redoBtn = /** @type {HTMLButtonElement} */ (document.getElementById('redo'));
@@ -76,12 +112,16 @@ async function main() {
   });
 
   let activeTool = null;
+  /** The first-run help over the stage; made a little further down. */
+  /** @type {{ refresh: () => boolean } | null} */
+  let hint = null;
   function setActive(tool) {
     // A one-shot tool (like "add a bubble") runs each time and never stays pressed.
     if (tool && tool.oneShot) {
       // Leave a mode such as drawing first, so the new bubble or picture can be picked up.
       if (activeTool) setActive(null);
       if (tool.activate) tool.activate(editor);
+      if (hint) hint.refresh(); // a one-shot tool may have left a mode such as drawing
       return;
     }
     if (tool === activeTool) return;
@@ -91,26 +131,55 @@ async function main() {
       b.setAttribute('aria-pressed', String(!!tool && b.dataset.tool === tool.id));
     }
     if (tool && tool.activate) tool.activate(editor);
+    if (hint) hint.refresh();
   }
 
   /** Packages leave their tool this way (for example the draw bar's Done). */
   editor.leaveTool = () => setActive(null);
 
+  const railWrap = /** @type {HTMLElement} */ (document.getElementById('tools-wrap'));
+  const rail = /** @type {HTMLElement} */ (document.getElementById('tools'));
+  const railMore = /** @type {HTMLButtonElement} */ (document.getElementById('tools-more'));
+  const railScroll = watchRailScroll(railWrap, rail, railMore);
+
   function renderTools() {
-    const nav = /** @type {HTMLElement} */ (document.getElementById('tools'));
-    nav.textContent = '';
-    for (const tool of registry.list()) {
-      const b = document.createElement('button');
-      b.type = 'button';
-      b.dataset.tool = tool.id;
-      b.textContent = tool.icon ? `${tool.icon} ${tool.label}` : tool.label;
-      if (tool.shortcut) b.title = `Shortcut: ${tool.shortcut.toUpperCase()}`;
-      b.setAttribute('aria-pressed', String(activeTool === tool));
-      b.addEventListener('click', () => setActive(tool));
-      nav.append(b);
-    }
+    renderToolRail(rail, registry.list(), {
+      activeId: activeTool ? activeTool.id : null,
+      onPick: (tool) => setActive(tool),
+    });
+    railScroll.update();
   }
   registry.onRegister(renderTools);
+
+  /** Arrow keys: one page unit, ten with Shift. @returns {boolean} true when the key was a nudge */
+  const ARROWS = Object.freeze({
+    arrowleft: [-1, 0], arrowright: [1, 0], arrowup: [0, -1], arrowdown: [0, 1],
+  });
+
+  function nudge(e) {
+    const step = ARROWS[/** @type {keyof typeof ARROWS} */ (e.key.toLowerCase())];
+    if (!step) return false;
+    // The pen owns the page while drawing, and a locked thing never moves.
+    if (activeTool && activeTool.id === 'draw') return false;
+    const ids = editor.selection;
+    if (!ids.length) return false;
+    const page = editor.currentPage;
+    const movers = page.objects.filter((o) => ids.includes(o.id) && !o.locked);
+    // The stage would scroll on an arrow key; a nudge never scrolls the page.
+    e.preventDefault();
+    if (!movers.length) return true;
+    const size = e.shiftKey ? 10 : 1;
+    const move = (object) => editor.stack.execute(updateObject(
+      editor.comic, page.id, object.id,
+      { x: object.x + step[0] * size, y: object.y + step[1] * size },
+      'nudge',
+    ));
+    // One object: presses within 1.5 s merge, so one gesture is one undo step.
+    // Several objects: a transaction keeps the whole nudge in one step too.
+    if (movers.length === 1) move(movers[0]);
+    else editor.stack.transaction('nudge', () => { for (const object of movers) move(object); });
+    return true;
+  }
 
   document.addEventListener('keydown', (e) => {
     const target = e.target;
@@ -122,6 +191,7 @@ async function main() {
     if (mod && key === 'z' && !e.shiftKey) { e.preventDefault(); editor.stack.undo(); return; }
     if (mod && (key === 'y' || (key === 'z' && e.shiftKey))) { e.preventDefault(); editor.stack.redo(); return; }
     if (key === 'escape') { setActive(null); editor.select([]); return; }
+    if (!mod && !e.altKey && nudge(e)) return;
     if ((key === 'delete' || key === 'backspace') && editor.selection.length) {
       e.preventDefault();
       const pageId = editor.currentPageId;
@@ -140,7 +210,7 @@ async function main() {
   // Packages first, so their renderers exist before the page is drawn.
   const { failed } = await loadPackages(import.meta.glob('./packages/*/index.js'), editor);
   renderTools();
-  if (failed.length) say(`Some tools could not start: ${failed.map((f) => f.name).join(', ')}.`);
+  if (failed.length) say(`Some tools could not start: ${failed.map((f) => f.name).join(', ')}.`, { sticky: true });
 
   if (assets) {
     await setupSaving(editor, new ComicStore(assets.db), { say });
@@ -152,7 +222,28 @@ async function main() {
   const view = new CanvasView(editor, /** @type {HTMLElement} */ (document.getElementById('stage')));
   new PageStrip(editor, view, /** @type {HTMLElement} */ (document.getElementById('pages')));
   setupZoom(view);
-  document.addEventListener('app-message', (e) => say(/** @type {CustomEvent} */ (e).detail));
+
+  // The empty-page buttons and the one-time sample note (review 5). The buttons
+  // open their tool exactly as a click on the rail does.
+  hint = setupShellHint(editor, {
+    openTool: (id) => {
+      const tool = registry.get(id);
+      if (tool) setActive(tool);
+    },
+    isDrawing: () => Boolean(activeTool && activeTool.id === 'draw'),
+    sampleId: sample.id,
+  });
+  editor.on('comic', () => hint && hint.refresh());
+  editor.on('page', () => hint && hint.refresh());
+  editor.on('change', () => hint && hint.refresh());
+  hint.refresh();
+
+  // A package may add `sticky: true` to keep a problem on screen until ✖.
+  document.addEventListener('app-message', (e) => {
+    const detail = /** @type {CustomEvent} */ (e).detail;
+    if (detail && typeof detail === 'object') say(detail.message || '', { sticky: detail.sticky === true });
+    else say(detail);
+  });
   const words = setupEditWords(
     editor,
     /** @type {HTMLButtonElement} */ (document.getElementById('edit-words')),
@@ -169,5 +260,5 @@ async function main() {
 
 main().catch((e) => {
   console.error(e);
-  say('Something went wrong while starting. Please reload the page.');
+  say('Something went wrong while starting. Please reload the page.', { sticky: true });
 });

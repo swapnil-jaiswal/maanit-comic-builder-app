@@ -1,0 +1,215 @@
+import { test, expect } from '@playwright/test';
+import { readFileSync } from 'node:fs';
+import { unzipSync, strFromU8 } from 'fflate';
+
+// The laptop the app is for: 1366x768. The rail must fit here.
+test.use({ viewport: { width: 1366, height: 768 } });
+
+/**
+ * Save the open comic through 💾 Save file and read its comic.json back, so a
+ * movement can be measured in page units rather than guessed from pixels.
+ * @param {import('@playwright/test').Page} page
+ * @returns {Promise<object>}
+ */
+async function comicDoc(page) {
+  const [download] = await Promise.all([
+    page.waitForEvent('download'),
+    page.locator('#save-file').click(),
+  ]);
+  const path = await download.path();
+  if (!path) throw new Error('the comic was not written to a file');
+  const files = unzipSync(new Uint8Array(readFileSync(path)));
+  return JSON.parse(strFromU8(files['comic.json']));
+}
+
+/** The last object of one type on a page: a tool adds its object at the end. */
+function lastOfType(doc, type, pageIndex = 0) {
+  const objects = doc.pages[pageIndex].objects;
+  for (let i = objects.length - 1; i >= 0; i--) if (objects[i].type === type) return objects[i];
+  throw new Error(`no ${type} on page ${pageIndex + 1}`);
+}
+
+/** Add a bubble to the current page; it is selected when it lands. */
+async function addBubble(page) {
+  await page.locator('.page-add').click();
+  await expect(page.locator('.page-thumb')).toHaveCount(4);
+  await page.keyboard.press('b');
+  await expect(page.locator('#edit-words')).toBeVisible();
+}
+
+test('every tool fits the rail at 1366x768, two tiles to a row', async ({ page }) => {
+  await page.goto('./');
+  await expect(page.locator('#stage canvas.lower-canvas')).toBeVisible();
+
+  await expect(page.locator('#tools button[data-tool]')).toHaveCount(21);
+  // Nothing is left below the rail, and the "there is more" arrow stays away.
+  const rail = await page.locator('#tools').evaluate((nav) => ({
+    overflow: nav.scrollHeight - nav.clientHeight,
+    bottom: nav.getBoundingClientRect().bottom,
+    lastBottom: [...nav.querySelectorAll('button[data-tool]')].at(-1).getBoundingClientRect().bottom,
+  }));
+  expect(rail.overflow).toBeLessThanOrEqual(1);
+  expect(rail.lastBottom).toBeLessThanOrEqual(rail.bottom);
+  await expect(page.locator('#tools-more')).toBeHidden();
+
+  // Two columns: the first two tiles share a row, the third starts the next.
+  const cols = await page.locator('#tools button[data-tool]').evaluateAll((buttons) => buttons.slice(0, 3).map((b) => {
+    const r = b.getBoundingClientRect();
+    return { x: Math.round(r.x), y: Math.round(r.y) };
+  }));
+  expect(cols[0].y).toBe(cols[1].y);
+  expect(cols[1].x).toBeGreaterThan(cols[0].x);
+  expect(cols[2].y).toBeGreaterThan(cols[0].y);
+  expect(cols[2].x).toBe(cols[0].x);
+
+  // The icon sits above the words, and the button still reads "✨ Make with ChatGPT".
+  const chatgpt = page.locator('#tools button[data-tool="ai-picture"]');
+  await expect(chatgpt).toHaveText('✨ Make with ChatGPT');
+  const stack = await chatgpt.evaluate((b) => ({
+    icon: b.querySelector('.tool-icon').getBoundingClientRect(),
+    label: b.querySelector('.tool-label').getBoundingClientRect(),
+  }));
+  expect(stack.label.top).toBeGreaterThanOrEqual(stack.icon.bottom - 1);
+});
+
+test('an empty page shows the three next steps, and they open their tools', async ({ page }) => {
+  await page.goto('./');
+  await expect(page.locator('#stage canvas.lower-canvas')).toBeVisible();
+  // The sample comic has things on it, so the buttons are away.
+  await expect(page.locator('[data-shell-empty]')).toBeHidden();
+
+  await page.locator('.page-add').click();
+  // The three buttons live in [data-shell-empty] inside the overlay box.
+  const empty = page.locator('[data-shell-empty]');
+  await expect(empty).toBeVisible();
+  await expect(empty.getByRole('button', { name: '🔲 Pick panels' })).toBeVisible();
+  await expect(empty.getByRole('button', { name: '🧍 Add a character' })).toBeVisible();
+  await expect(empty.getByRole('button', { name: '💬 Add a bubble' })).toBeVisible();
+
+  // A click on the page itself goes through the overlay: away from the buttons
+  // nothing is swallowed, and the buttons stay put.
+  const box = await page.locator('#stage canvas.upper-canvas').boundingBox();
+  await page.mouse.click(box.x + 40, box.y + 40);
+  await expect(empty).toBeVisible();
+
+  // Picking a bubble from the overlay is the same as clicking the rail: a
+  // bubble lands and the buttons go away.
+  await empty.getByRole('button', { name: '💬 Add a bubble' }).click();
+  await expect(page.locator('#edit-words')).toBeVisible();
+  await expect(empty).toBeHidden();
+});
+
+test('the buttons wait while the pen is down and while a dialog is open', async ({ page }) => {
+  await page.goto('./');
+  await expect(page.locator('#stage canvas.lower-canvas')).toBeVisible();
+  await page.locator('.page-add').click();
+  const empty = page.locator('[data-shell-empty]');
+  await expect(empty).toBeVisible();
+
+  await page.locator('#tools button[data-tool="draw"]').click();
+  await expect(empty).toBeHidden();
+  await page.getByRole('button', { name: /Done/ }).click();
+  await expect(empty).toBeVisible();
+
+  await page.locator('#my-comics').click();
+  await expect(page.locator('#comics-dialog')).toBeVisible();
+  await expect(empty).toBeHidden();
+  await page.locator('#comics-dialog').getByRole('button', { name: 'Close' }).click();
+  await expect(empty).toBeVisible();
+});
+
+test('the sample note is shown once and put away for good', async ({ page }) => {
+  await page.goto('./');
+  await expect(page.locator('#stage canvas.lower-canvas')).toBeVisible();
+  const note = page.locator('[data-shell-note]');
+  await expect(note).toBeVisible();
+  await expect(note).toContainText('This is a sample comic. Change anything, or start your own.');
+
+  await note.getByRole('button', { name: 'Hide this note' }).click();
+  await expect(note).toBeHidden();
+  expect(await page.evaluate(() => localStorage.getItem('comic-studio.sample-note-seen'))).toBe('1');
+
+  // A reload remembers the answer (the comic it re-opens may be the saved one).
+  await page.reload();
+  await expect(page.locator('#stage canvas.lower-canvas')).toBeVisible();
+  if (await page.locator('#recover-dialog').isVisible()) {
+    await page.locator('#recover-dialog').getByRole('button', { name: 'Yes, open it' }).click();
+  }
+  await expect(page.locator('[data-shell-note]')).toBeHidden();
+});
+
+test('arrow keys move by one page unit, Shift by ten, and one undo takes the step back', async ({ page }) => {
+  await page.goto('./');
+  await expect(page.locator('#stage canvas.lower-canvas')).toBeVisible();
+  await addBubble(page);
+
+  const pageIndex = 1; // ➕ Page inserts the new page after the first one
+  const x0 = lastOfType(await comicDoc(page), 'bubble', pageIndex).x;
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('ArrowRight');
+  await expect(page.locator('#undo')).toHaveAttribute('title', 'Undo nudge');
+  expect(lastOfType(await comicDoc(page), 'bubble', pageIndex).x).toBe(x0 + 3);
+  // Presses within the merge window are one gesture: one undo takes all three back.
+  await page.keyboard.press('Control+z');
+  expect(lastOfType(await comicDoc(page), 'bubble', pageIndex).x).toBe(x0);
+
+  await page.keyboard.press('Shift+ArrowRight');
+  expect(lastOfType(await comicDoc(page), 'bubble', pageIndex).x).toBe(x0 + 10);
+  await page.keyboard.press('ArrowDown');
+  const moved = lastOfType(await comicDoc(page), 'bubble', pageIndex);
+  expect(moved.x).toBe(x0 + 10);
+  await expect(page.locator('#undo')).toHaveAttribute('title', 'Undo nudge');
+
+  // The stage must not scroll while an arrow key nudges.
+  expect(await page.locator('#stage').evaluate((el) => el.scrollTop)).toBe(0);
+});
+
+test('an arrow key leaves a locked object, and any object, alone mid-dialog', async ({ page }) => {
+  await page.goto('./');
+  await expect(page.locator('#stage canvas.lower-canvas')).toBeVisible();
+  await addBubble(page);
+
+  await page.locator('.objects-bar').getByRole('button', { name: '🔒 Lock' }).click();
+  const before = await page.locator('#undo').getAttribute('title');
+  await page.keyboard.press('ArrowRight');
+  await expect(page.locator('#undo')).toHaveAttribute('title', before);
+  await expect(page.locator('#undo')).not.toHaveAttribute('title', 'Undo nudge');
+
+  // Keys belong to an open dialog.
+  await page.locator('#my-comics').click();
+  await expect(page.locator('#comics-dialog')).toBeVisible();
+  await page.keyboard.press('ArrowRight');
+  await page.locator('#comics-dialog').getByRole('button', { name: 'Close' }).click();
+  await expect(page.locator('#undo')).not.toHaveAttribute('title', 'Undo nudge');
+});
+
+test('a normal message hides after a while; a sticky one waits for the ✖', async ({ page }) => {
+  await page.goto('./');
+  await expect(page.locator('#stage canvas.lower-canvas')).toBeVisible();
+  const status = page.locator('#status');
+  const closer = status.getByRole('button', { name: 'Hide this message' });
+
+  await page.evaluate(() => document.dispatchEvent(new CustomEvent('app-message', {
+    detail: 'New comic started. Add more pages at the bottom.',
+  })));
+  await expect(status).toHaveText('New comic started. Add more pages at the bottom.');
+  await expect(closer).toBeHidden();
+
+  // A click on the page must not eat the message.
+  const box = await page.locator('#stage canvas.upper-canvas').boundingBox();
+  await page.mouse.click(box.x + 20, box.y + 20);
+  await expect(status).toBeVisible();
+  await page.waitForTimeout(6400);
+  await expect(status).toBeHidden();
+
+  await page.evaluate(() => document.dispatchEvent(new CustomEvent('app-message', {
+    detail: { message: 'Your comic could not be saved in this browser.', sticky: true },
+  })));
+  await expect(status).toHaveText('Your comic could not be saved in this browser.');
+  await expect(closer).toBeVisible();
+  await page.waitForTimeout(6400);
+  await expect(status).toBeVisible();
+  await closer.click();
+  await expect(status).toBeHidden();
+});

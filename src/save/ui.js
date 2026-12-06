@@ -16,7 +16,7 @@ const REMINDER_MS = 20 * 60 * 1000;
  * when setupSaving finishes, so a child who clicks "📂 Open file" on the first
  * second the page is up still gets the file chooser (fix 8). The chosen file is
  * held until setupSaving has the store and the saver.
- * @type {{ editor: import('../core/editor.js').Editor, store: import('./projects.js').ComicStore, saver: { flush: () => Promise<void> }, say: (msg: string) => void } | null}
+ * @type {{ editor: import('../core/editor.js').Editor, store: import('./projects.js').ComicStore, saver: { flush: () => Promise<void> }, say: (msg: string, options?: { sticky?: boolean }) => void } | null}
  */
 let savers = null;
 /** @type {(value: NonNullable<typeof savers>) => void} */
@@ -47,14 +47,14 @@ openInput.addEventListener('change', async () => {
     await ready.store.save(comic);
     ready.say(copied ? 'This file is older than the comic saved here, so it was opened as a copy. Nothing was lost.' : '');
   } catch (e) {
-    ready.say(e.message);
+    ready.say(e.message, { sticky: true });
   }
 });
 
 /**
  * @param {import('../core/editor.js').Editor} editor
  * @param {import('./projects.js').ComicStore} store
- * @param {{ say: (msg: string) => void }} ui
+ * @param {{ say: (msg: string, options?: { sticky?: boolean }) => void }} ui
  */
 export async function setupSaving(editor, store, { say }) {
   if (navigator.storage && navigator.storage.persist) {
@@ -85,7 +85,7 @@ export async function setupSaving(editor, store, { say }) {
     onSaved: () => { savedLabel.textContent = 'Saved ✓'; },
     onError: (e) => {
       console.error(e);
-      say('Your comic could not be saved in this browser. Please use "Save file" now.');
+      say('Your comic could not be saved in this browser. Please use "Save file" now.', { sticky: true });
     },
   });
   editor.on('change', () => { savedLabel.textContent = 'Saving…'; });
@@ -114,7 +114,7 @@ export async function setupSaving(editor, store, { say }) {
       lastDownload = Date.now();
       say('');
     } catch (e) {
-      say(e.message);
+      say(e.message, { sticky: true });
     }
   });
 
@@ -202,7 +202,7 @@ async function offerRecovery(editor, store, say) {
     if (comic) editor.loadComic(comic);
   } catch (e) {
     console.error(e);
-    say('That comic could not be opened. Starting a new one.');
+    say('That comic could not be opened. Starting a new one.', { sticky: true });
   }
 }
 
@@ -213,7 +213,7 @@ async function offerRecovery(editor, store, say) {
  * @param {import('../core/editor.js').Editor} editor
  * @param {import('./projects.js').ComicStore} store
  * @param {{ flush: () => Promise<void> }} saver
- * @param {(msg: string) => void} say
+ * @param {(msg: string, options?: { sticky?: boolean }) => void} say
  */
 function setupMyComics(editor, store, saver, say) {
   const button = document.getElementById('my-comics');
@@ -240,7 +240,7 @@ function setupMyComics(editor, store, saver, say) {
       say(message);
     } catch (e) {
       console.error(e);
-      say('That did not work. Please try again.');
+      say('That did not work. Please try again.', { sticky: true });
     }
   }
 
@@ -283,7 +283,7 @@ function setupMyComics(editor, store, saver, say) {
           if (comic) await switchTo(comic, '');
         } catch (e) {
           console.error(e);
-          say('That comic could not be opened.');
+          say('That comic could not be opened.', { sticky: true });
         }
       });
       list.append(open);
