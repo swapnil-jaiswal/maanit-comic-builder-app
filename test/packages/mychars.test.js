@@ -6,7 +6,8 @@ import {
 } from '../../src/packages/mychars/poses.js';
 import { MAX_POSES, PAGE_SIZE, createComic, createObject, validateComic } from '../../src/format/comic.js';
 import { Editor } from '../../src/core/editor.js';
-import { addCharacterPose, addPictureCharacter } from '../../src/packages/mychars/save.js';
+import { addObject } from '../../src/core/edits.js';
+import { addCharacterPose, addPictureCharacter, removeCharacterPose } from '../../src/packages/mychars/save.js';
 
 /** A width x height picture filled with one colour. */
 function filled(width, height, [r, g, b, a = 255]) {
@@ -304,6 +305,43 @@ describe('saving a picture character', () => {
     // No stray undo step was made: one undo still takes the whole character away.
     editor.stack.undo();
     expect(editor.comic.characters).toHaveLength(0);
+  });
+
+  it('takes the removed pose\'s picture away, and undo brings both back', () => {
+    const { editor, entry } = fresh();
+    addPictureCharacter(editor, { name: 'Mia', poseName: 'standing', entry });
+    const id = editor.comic.characters[0].id;
+    const second = { hash: 'b'.repeat(64), mime: 'image/png', width: 300, height: 600 };
+    addCharacterPose(editor, id, { poseName: 'jumping', entry: second });
+    removeCharacterPose(editor, id, 'jumping');
+    expect(editor.comic.characters[0].poses.map((p) => p.name)).toEqual(['standing']);
+    expect(editor.comic.assets[second.hash]).toBeUndefined();
+    expect(editor.comic.assets[entry.hash]).toBeTruthy();
+    expect(validateComic(editor.comic)).toEqual({ ok: true, errors: [] });
+    // One Ctrl+Z puts the pose and its picture back.
+    editor.stack.undo();
+    expect(editor.comic.characters[0].poses.map((p) => p.name)).toEqual(['standing', 'jumping']);
+    expect(editor.comic.assets[second.hash]).toBeTruthy();
+    expect(validateComic(editor.comic)).toEqual({ ok: true, errors: [] });
+    // And redo takes them away again.
+    editor.stack.redo();
+    expect(editor.comic.characters[0].poses.map((p) => p.name)).toEqual(['standing']);
+    expect(editor.comic.assets[second.hash]).toBeUndefined();
+  });
+
+  it('keeps a picture another pose or object still shows', () => {
+    const { editor, entry } = fresh();
+    addPictureCharacter(editor, { name: 'Mia', poseName: 'standing', entry });
+    const id = editor.comic.characters[0].id;
+    // A second pose that reuses the first pose's picture.
+    addCharacterPose(editor, id, { poseName: 'copy', entry });
+    // And a picture object showing it on the page.
+    const object = createObject('image', { assetHash: entry.hash, w: 100, h: 100 });
+    addObject(editor.comic, editor.currentPageId, object).do();
+    removeCharacterPose(editor, id, 'copy');
+    expect(editor.comic.characters[0].poses.map((p) => p.name)).toEqual(['standing']);
+    expect(editor.comic.assets[entry.hash]).toBeTruthy();
+    expect(validateComic(editor.comic)).toEqual({ ok: true, errors: [] });
   });
 });
 

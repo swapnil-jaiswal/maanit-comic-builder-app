@@ -14,16 +14,16 @@
  */
 import * as fabric from 'fabric';
 import { registry } from '../../core/registry.js';
-import { addObject, putCharacter, updateObject } from '../../core/edits.js';
+import { addObject, updateObject } from '../../core/edits.js';
 import { createObject, MAX_POSES } from '../../format/comic.js';
 import { buildObject, renderContext } from '../../canvas/page.js';
 import { checkPictureFile, pictureSize, sizeAllowed } from '../images/files.js';
 import { fitInside } from '../images/resize.js';
 import { removeBackground, trimTransparent, backgroundProblem } from './background.js';
 import {
-  DEFAULT_POSE, MAX_NAME, MAX_POSE_NAME, PICTURE_STYLE, characterNameProblem, placeSize, poseNameProblem, withoutPose,
+  DEFAULT_POSE, MAX_NAME, MAX_POSE_NAME, PICTURE_STYLE, characterNameProblem, placeSize, poseNameProblem,
 } from './poses.js';
-import { addCharacterPose, addPictureCharacter } from './save.js';
+import { addCharacterPose, addPictureCharacter, removeCharacterPose } from './save.js';
 
 /** The tip line that makes background removal work well. */
 const TIP = 'Tip: in any AI tool, ask for \'full body, plain white background\' so the background comes off cleanly.';
@@ -421,20 +421,12 @@ function showRemovePose(character) {
 function removePose(character, poseName) {
   if (!current) return;
   const { editor } = current;
-  const fresh = editor.comic.characters.find((c) => c.id === character.id);
-  if (!fresh) { showLibrary(); return; }
-  let updated;
   try {
-    updated = withoutPose(fresh, poseName);
+    removeCharacterPose(editor, character.id, poseName);
   } catch (e) {
     say(e.message);
     return;
   }
-  editor.stack.sealLast();
-  editor.stack.transaction(`remove ${poseName} pose`, () => {
-    editor.stack.execute(putCharacter(editor.comic, updated, `change ${updated.name}`));
-  });
-  editor.stack.sealLast();
   showLibrary();
 }
 

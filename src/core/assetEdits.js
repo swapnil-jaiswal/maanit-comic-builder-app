@@ -58,3 +58,35 @@ export function addAssetCommand(comic, entry, label = 'add picture') {
     },
   };
 }
+
+/**
+ * The command that takes a picture entry out of `comic.assets` again — for a
+ * pose that was removed, whose picture nothing else shows. Its undo puts the
+ * very same entry back, so one Ctrl+Z restores the character and the bytes.
+ * @param {object} comic
+ * @param {string} hash
+ * @param {string} [label]
+ * @returns {{ label: string, kind: string, assetHash: string, do: () => void, undo: () => void }}
+ */
+export function removeAssetCommand(comic, hash, label = 'remove picture') {
+  if (typeof hash !== 'string' || !hash) throw new Error('A picture entry needs a hash.');
+  /** The entry as it was, kept for undo. */
+  let entry = null;
+  return {
+    label,
+    kind: 'removeAsset',
+    assetHash: hash,
+    do() {
+      entry = Object.prototype.hasOwnProperty.call(comic.assets, hash) ? comic.assets[hash] : null;
+      if (!entry) return;
+      delete comic.assets[hash];
+      comic.updatedAt = new Date().toISOString();
+    },
+    undo() {
+      if (!entry) return;
+      comic.assets[hash] = entry;
+      entry = null; // a redo reads the entry again
+      comic.updatedAt = new Date().toISOString();
+    },
+  };
+}

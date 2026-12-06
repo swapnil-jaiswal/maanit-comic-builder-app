@@ -10,9 +10,9 @@
  * No DOM here, so the undo behaviour is unit-tested in a node environment.
  */
 import { addObject, putCharacter } from '../../core/edits.js';
-import { addAssetCommand } from '../../core/assetEdits.js';
+import { addAssetCommand, assetInUse, removeAssetCommand } from '../../core/assetEdits.js';
 import { createObject, newId } from '../../format/comic.js';
-import { cleanLabel, pictureCharacter, placeSize, withPose } from './poses.js';
+import { cleanLabel, pictureCharacter, placeSize, withPose, withoutPose } from './poses.js';
 
 /**
  * Add a picture character and put it on the current page.
@@ -65,6 +65,33 @@ export function addCharacterPose(editor, characterId, { poseName, entry }) {
   editor.stack.transaction(`add ${cleanLabel(poseName)} pose`, () => {
     editor.stack.execute(addAssetCommand(comic, entry));
     editor.stack.execute(putCharacter(comic, updated, `change ${updated.name}`));
+  });
+  editor.stack.sealLast();
+  return updated;
+}
+
+/**
+ * Take one pose off a picture character, and take its picture out of
+ * `comic.assets` with it when nothing else shows that picture — all in one
+ * undo step, so Ctrl+Z brings the pose and its bytes back together.
+ * @param {import('../../core/editor.js').Editor} editor
+ * @param {string} characterId
+ * @param {string} poseName
+ * @returns {object} the changed character
+ */
+export function removeCharacterPose(editor, characterId, poseName) {
+  const comic = editor.comic;
+  const fresh = comic.characters.find((c) => c.id === characterId);
+  if (!fresh) throw new Error('That character is not in this comic any more.');
+  const pose = (Array.isArray(fresh.poses) ? fresh.poses : []).find((p) => p.name === poseName) || null;
+  const updated = withoutPose(fresh, poseName);
+  editor.stack.sealLast();
+  editor.stack.transaction(`remove ${poseName} pose`, () => {
+    // The character first: after that the picture is free to go.
+    editor.stack.execute(putCharacter(comic, updated, `change ${updated.name}`));
+    if (pose && pose.hash && !assetInUse(comic, pose.hash)) {
+      editor.stack.execute(removeAssetCommand(comic, pose.hash, `remove ${poseName} picture`));
+    }
   });
   editor.stack.sealLast();
   return updated;
