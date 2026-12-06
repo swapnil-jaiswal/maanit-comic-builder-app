@@ -1,0 +1,331 @@
+/**
+ * Plane geometry of changing a comic's page shape (page shapes piece 4).
+ *
+ * planConversion(comic, toShape) answers one question: if this comic became
+ * Wide (or Square, or Tall), where would every panel and every object go? It
+ * changes nothing and touches no DOM — the command of piece 6 applies the
+ * plan, Undo reverses it, and the dialog of piece 14 previews it. That is why
+ * the result is a list of small patches (the fields that really change) rather
+ * than whole objects: the size budget is charged for the difference.
+ *
+ * The rules are plan v2 section 4, rules 1 to 5:
+ *
+ * 1. Frames are effectivePanels. Saved panels keep their ids, are mapped by
+ *    count to the new shape's template, and a set that is not a template keeps
+ *    its own arrangement, contain-fitted into the new content area as one
+ *    piece (not snapped to a grid). Implicit frames stay implicit: the page
+ *    keeps `panels: []` and only its layout changes.
+ * 2. An object follows the panel it belongs to (its panelId, or else the frame
+ *    that holds it, plan C3), and a background or a picture across the page
+ *    follows the page content area. Each move is a uniform, centred
+ *    contain-fit, so nothing is stretched.
+ * 3. Text is what a child notices: fontSize and the bubble tail are scaled by
+ *    the same factor, and the font is clamped to 8..400. `null` (shrink to fit)
+ *    stays null.
+ * 4. An object bigger than the whole new page is scaled down until it fits,
+ *    font and tail by the same extra factor, and every object keeps at least
+ *    min(40, w, h) units of its turned box on the page. Turned boxes are
+ *    measured about the top-left corner with the bubble tail included.
+ * 5. Boxes are rounded to one decimal, never smaller than 0.1, and a rounding
+ *    that would spoil the proportions by more than 1% re-derives the height.
+ *
+ * Warnings are piece 5's work (shapes/overflow.js): this file only calls the
+ * checker it is given.
+ */
+
+import { PAGE_SIZES, SHAPES, shapeOf } from '../../format/shapes.js';
+import { effectivePanels, frameOf } from '../panels/effective.js';
+import {
+  contentArea, layoutFor, panelsForLayout, reservesStoryText,
+} from '../panels/layouts.js';
+import { rotatedBounds, roundBox, visibleShift } from './bounds.js';
+
+/** The font range a converted text object stays in (format limits). */
+const MIN_FONT_SIZE = 8;
+const MAX_FONT_SIZE = 400;
+/** How far, in page units, saved panels may sit from a template and still be that template. */
+const TEMPLATE_SLACK = 1;
+
+/** @typedef {{ x: number, y: number, w: number, h: number }} Box */
+/** @typedef {{ id: string | null, x: number, y: number, w: number, h: number }} Frame */
+/**
+ * @typedef {{ pageId: string, pageNumber: number, kind: string, objectId?: string }} Warning
+ */
+/**
+ * What the checker of piece 5 is told: the whole plan, so it can measure the
+ * new story box, the new fonts and the new page.
+ * @typedef {{ comic: object, fromShape: string, toShape: string, pageSize: { width: number, height: number }, pages: object[] }} CheckContext
+ */
+
+/**
+ * Plan a change of page shape. Pure: the comic is only read.
+ *
+ * @param {object} comic a format v3 comic
+ * @param {'tall'|'wide'|'square'} toShape
+ * @param {(context: CheckContext) => Warning[]} [check] filled in by piece 5;
+ *   by default a conversion makes no warnings
+ * @returns {{ pageSize: { width: number, height: number }, pages: object[], warnings: Warning[] } | null}
+ *   null when the comic already has that shape (plan C4: choosing the current
+ *   shape is a no-op)
+ */
+export function planConversion(comic, toShape, check = () => []) {
+  if (!SHAPES.includes(toShape)) throw new Error(`Unknown page shape "${toShape}"`);
+  const fromShape = shapeOf(comic && comic.page);
+  if (toShape === fromShape) return null;
+  const pageSize = { ...PAGE_SIZES[toShape] };
+  const pages = (comic.pages || []).map((page) => convertPage(comic, page, toShape, pageSize));
+  const warnings = check({ comic, fromShape, toShape, pageSize, pages });
+  return { pageSize, pages, warnings: Array.isArray(warnings) ? warnings : [] };
+}
+
+/**
+ * One page of the plan.
+ * @param {object} comic
+ * @param {object} page
+ * @param {'tall'|'wide'|'square'} toShape
+ * @param {{ width: number, height: number }} pageSize the new page size
+ * @returns {{ pageId: string, layout: string, panels: Frame[], objects: Array<{ id: string, patch: object }> }}
+ */
+function convertPage(comic, page, toShape, pageSize) {
+  const titleBar = Boolean(page && page.titleBar);
+  const oldLayout = page && typeof page.layout === 'string' ? page.layout : '1';
+  const layout = layoutForShape(oldLayout, toShape);
+  const saved = page && Array.isArray(page.panels) ? page.panels : [];
+  const sourceFrames = effectivePanels(comic, page);
+  const template = panelsForLayout(layout, pageSize, {
+    titleBar,
+    storyText: reservesStoryText(layout),
+  });
+  const custom = saved.length > 0 && !matchesTemplate(saved, comic.page, oldLayout, titleBar);
+  const panels = custom
+    ? customPanels(saved, contentArea(pageSize, { titleBar, storyText: reservesStoryText(layout) }))
+    : saved.length
+      ? template.map((frame, i) => ({ id: saved[i].id, ...roundBox(frame) }))
+      : [];
+  // Objects are placed against the template itself (not its rounded copy) so
+  // a whole page of objects keeps one consistent transform.
+  const destinationFrames = custom ? panels : template;
+  const pageTransform = containFit(
+    contentArea(comic.page, { titleBar, storyText: reservesStoryText(oldLayout) }),
+    contentArea(pageSize, { titleBar, storyText: reservesStoryText(layout) }),
+  );
+  const objects = (page && Array.isArray(page.objects) ? page.objects : []).map((object) => {
+    const index = frameIndexOf(object, sourceFrames);
+    const frame = index >= 0 && destinationFrames[index] ? destinationFrames[index] : null;
+    const transform = frame ? containFit(sourceFrames[index], frame) : pageTransform;
+    return { id: object.id, patch: convertObject(object, transform, pageSize) };
+  });
+  return { pageId: page.id, layout, panels, objects };
+}
+
+/**
+ * The layout of the new shape with the same number of panels. A layout this
+ * version does not know (only a hand-edited file) becomes the one-panel page
+ * rather than throwing at a child.
+ * @param {string} layout
+ * @param {'tall'|'wide'|'square'} toShape
+ * @returns {string}
+ */
+function layoutForShape(layout, toShape) {
+  try {
+    return layoutFor(layout, toShape);
+  } catch {
+    return '1';
+  }
+}
+
+/**
+ * @param {Boxed} object
+ * @param {Frame[]} frames
+ * @returns {number} the index of the frame the object belongs to, or -1
+ */
+function frameIndexOf(object, frames) {
+  if (!Array.isArray(frames) || frames.length === 0) return -1;
+  if (object && typeof object.panelId === 'string') {
+    const index = frames.findIndex((frame) => frame.id === object.panelId);
+    if (index >= 0) return index;
+  }
+  return frameOf(object, frames);
+}
+
+/**
+ * A uniform, centred contain-fit of one rectangle into another.
+ * `{ s, ox, oy }` maps a point with x' = ox + x * s and y' = oy + y * s.
+ * @param {Box} src
+ * @param {Box} dst
+ * @returns {{ s: number, ox: number, oy: number }}
+ */
+function containFit(src, dst) {
+  const sw = Math.abs(Number(src.w)) || 1e-6;
+  const sh = Math.abs(Number(src.h)) || 1e-6;
+  const s = Math.min(dst.w / sw, dst.h / sh);
+  if (!Number.isFinite(s) || s <= 0) {
+    return { s: 1, ox: Number(dst.x) - Number(src.x), oy: Number(dst.y) - Number(src.y) };
+  }
+  return {
+    s,
+    ox: dst.x + (dst.w - sw * s) / 2 - src.x * s,
+    oy: dst.y + (dst.h - sh * s) / 2 - src.y * s,
+  };
+}
+
+/**
+ * Do these saved panels sit where the page's own layout would put them?
+ * @param {Array<Box & { id?: string }>} panels
+ * @param {{ width: number, height: number }} pageSize the page's current size
+ * @param {string} layout
+ * @param {boolean} titleBar
+ * @returns {boolean}
+ */
+function matchesTemplate(panels, pageSize, layout, titleBar) {
+  let template;
+  try {
+    template = panelsForLayout(layout, pageSize, { titleBar, storyText: reservesStoryText(layout) });
+  } catch {
+    return false;
+  }
+  if (template.length !== panels.length) return false;
+  return panels.every((panel, i) => {
+    const frame = template[i];
+    return Math.abs(panel.x - frame.x) <= TEMPLATE_SLACK &&
+      Math.abs(panel.y - frame.y) <= TEMPLATE_SLACK &&
+      Math.abs(panel.w - frame.w) <= TEMPLATE_SLACK &&
+      Math.abs(panel.h - frame.h) <= TEMPLATE_SLACK;
+  });
+}
+
+/**
+ * Panels a child arranged by hand keep their arrangement: the whole set is
+ * contain-fitted into the new content area as one piece, so a tall panel stays
+ * tall and the order the child drew in stays the reading order.
+ * @param {Array<Box & { id?: string }>} panels
+ * @param {Box} dst  the new content area
+ * @returns {Frame[]}
+ */
+function customPanels(panels, dst) {
+  const bounds = unionOf(panels);
+  const transform = containFit(bounds, dst);
+  return panels.map((panel) => ({
+    id: typeof panel.id === 'string' ? panel.id : null,
+    ...roundBox({
+      x: transform.ox + panel.x * transform.s,
+      y: transform.oy + panel.y * transform.s,
+      w: panel.w * transform.s,
+      h: panel.h * transform.s,
+    }),
+  }));
+}
+
+/**
+ * @param {Array<Box & { id?: string }>} panels
+ * @returns {Box} the box that holds every panel
+ */
+function unionOf(panels) {
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const panel of panels) {
+    const x = Number(panel.x) || 0;
+    const y = Number(panel.y) || 0;
+    const w = Number(panel.w) || 0;
+    const h = Number(panel.h) || 0;
+    minX = Math.min(minX, x);
+    minY = Math.min(minY, y);
+    maxX = Math.max(maxX, x + w);
+    maxY = Math.max(maxY, y + h);
+  }
+  if (!Number.isFinite(minX) || !Number.isFinite(minY)) return { x: 0, y: 0, w: 1, h: 1 };
+  return { x: minX, y: minY, w: Math.max(maxX - minX, 1), h: Math.max(maxY - minY, 1) };
+}
+
+/**
+ * Where one object goes: its box scaled, fitted to the page if it is bigger
+ * than the page, pulled back on the page when too little of it would show, and
+ * rounded. Font and tail follow every scale factor, so the bubble still holds
+ * its words.
+ * @param {object} object
+ * @param {{ s: number, ox: number, oy: number }} transform
+ * @param {{ width: number, height: number }} pageSize
+ * @returns {object} the fields that change (always x, y, w and h)
+ */
+function convertObject(object, transform, pageSize) {
+  const rotation = Number(object.rotation) || 0;
+  const tail = object.type === 'bubble' && object.tail && typeof object.tail === 'object'
+    ? { x: (Number(object.tail.x) || 0) * transform.s, y: (Number(object.tail.y) || 0) * transform.s }
+    : null;
+  const hadFont = typeof object.fontSize === 'number' && Number.isFinite(object.fontSize);
+  let fontSize = hadFont ? clampFont(object.fontSize * transform.s) : null;
+  let x = transform.ox + (Number(object.x) || 0) * transform.s;
+  let y = transform.oy + (Number(object.y) || 0) * transform.s;
+  let w = Math.abs(Number(object.w) || 0) * transform.s;
+  let h = Math.abs(Number(object.h) || 0) * transform.s;
+
+  // Rule 4a: an object bigger than the page is scaled down until it fits, and
+  // the words inside it shrink by the same extra factor.
+  const grown = rotatedBounds({ x, y, w, h, rotation, tail });
+  if (grown.w > pageSize.width || grown.h > pageSize.height) {
+    const extra = Math.min(pageSize.width / grown.w, pageSize.height / grown.h);
+    if (Number.isFinite(extra) && extra > 0 && extra < 1) {
+      w *= extra;
+      h *= extra;
+      if (fontSize !== null) fontSize = clampFont(fontSize * extra);
+      if (tail) {
+        tail.x *= extra;
+        tail.y *= extra;
+      }
+      const fitted = rotatedBounds({ x, y, w, h, rotation, tail });
+      if (fitted.x < 0) x -= fitted.x;
+      if (fitted.y < 0) y -= fitted.y;
+      if (fitted.x + fitted.w > pageSize.width) x -= fitted.x + fitted.w - pageSize.width;
+      if (fitted.y + fitted.h > pageSize.height) y -= fitted.y + fitted.h - pageSize.height;
+    }
+  }
+
+  // Rule 5: rounding, then rule 4b on the rounded box, so rounding can never
+  // shave the last units off the page.
+  const box = roundBox({ x, y, w, h });
+  if (fontSize !== null) fontSize = round1(fontSize);
+  const roundedTail = tail ? { x: round1(tail.x), y: round1(tail.y) } : null;
+  const shift = visibleShift({ ...box, rotation, tail: roundedTail }, pageSize);
+  if (shift.dx) box.x = inward(box.x + shift.dx, shift.dx);
+  if (shift.dy) box.y = inward(box.y + shift.dy, shift.dy);
+
+  const patch = { x: box.x, y: box.y, w: box.w, h: box.h };
+  if (hadFont && object.fontSize !== fontSize) patch.fontSize = fontSize;
+  if (roundedTail && (roundedTail.x !== (Number(object.tail.x) || 0) ||
+      roundedTail.y !== (Number(object.tail.y) || 0))) {
+    patch.tail = roundedTail;
+  }
+  return patch;
+}
+
+/**
+ * @param {number} size
+ * @returns {number} the size inside the format's 8..400 range
+ */
+function clampFont(size) {
+  if (!Number.isFinite(size)) return MIN_FONT_SIZE;
+  return Math.min(MAX_FONT_SIZE, Math.max(MIN_FONT_SIZE, size));
+}
+
+/**
+ * Move a coordinate by a shift and keep one decimal, rounding away from the
+ * page edge so the object never ends up less visible than the shift made it.
+ * @param {number} value
+ * @param {number} direction the shift that was applied
+ * @returns {number}
+ */
+function inward(value, direction) {
+  const scaled = value * 10;
+  if (direction > 0) return Math.ceil(scaled - 1e-6) / 10;
+  return Math.floor(scaled + 1e-6) / 10;
+}
+
+/**
+ * @param {number} v
+ * @returns {number} v rounded to one decimal
+ */
+function round1(v) {
+  return Math.round(v * 10) / 10;
+}
