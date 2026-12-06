@@ -9,7 +9,7 @@ test('AI is off until a grown-up turns it on', async ({ page }) => {
   await page.goto('./');
   await page.locator('#tools button[data-tool="ai-art"]').click();
   await expect(page.getByText('AI pictures are off')).toBeVisible();
-  await expect(page.getByRole('button', { name: /Grown-up settings/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: /Grown-up settings \(ask a grown-up\)/ })).toBeVisible();
 });
 
 test('a picture is checked by a grown-up before it is placed', async ({ page }) => {
