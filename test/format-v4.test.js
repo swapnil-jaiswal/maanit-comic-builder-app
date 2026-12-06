@@ -10,11 +10,12 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  FORMAT_VERSION, BUBBLE_STYLES, createComic, createObject, validateComic, migrateComic,
+  FORMAT_VERSION, CHARACTER_STYLES, BUBBLE_STYLES, createComic, createObject, validateComic, migrateComic,
 } from '../src/format/comic.js';
 import {
   SOUND_IDS, SFX_ARTS, BOX_SHAPES, NEW_BUBBLE_STYLES,
 } from '../src/format/look.js';
+import { blockworldPresets } from '../src/packages/characters/blockworld.js';
 import { Editor } from '../src/core/editor.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -57,6 +58,27 @@ describe('format 4: version and migration', () => {
       expect(after).toEqual(before);
       expect(validateComic(doc)).toEqual({ ok: true, errors: [] });
     }
+  });
+
+  // The block-world style landed on main as format 3; format 4 must keep it
+  // (its style name, its 14 parts and its feet-anchored box) while it raises
+  // the version.
+  it('keeps a version 3 block-world comic on the way to 4', () => {
+    const tavi = blockworldPresets()[0];
+    const c = createComic('Block world');
+    c.characters.push(tavi);
+    c.pages[0].objects.push(createObject('character', { characterId: tavi.id, w: 326, h: 978 }));
+    c.version = 3;
+
+    const before = JSON.parse(JSON.stringify(c));
+    delete before.version;
+    expect(migrateComic(c)).toBe(c);
+    expect(c.version).toBe(4);
+    const after = JSON.parse(JSON.stringify(c));
+    delete after.version;
+    expect(after).toEqual(before);
+    expect(CHARACTER_STYLES).toContain('blockworld');
+    expect(validateComic(c)).toEqual({ ok: true, errors: [] });
   });
 });
 
