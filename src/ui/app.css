@@ -139,15 +139,18 @@ button:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
   background: var(--panel);
   border-top: 2px solid var(--ink);
 }
+/* The message sits in the page-strip row at the bottom of the window, not over
+   the page: at 1366x768 a line this long would otherwise cover the lower panel
+   row of the comic (review 20). It is narrow and to the right, beside the page
+   thumbnails, and the ✖ keeps its 44 px. */
 .status {
   position: fixed;
-  left: 50%;
-  bottom: 8rem;
-  transform: translateX(-50%);
+  right: 0.5rem;
+  bottom: 0.5rem;
   display: flex;
   align-items: center;
   gap: 0.5rem;
-  max-width: min(40rem, 92vw);
+  max-width: min(26rem, 60vw);
   margin: 0;
   padding: 0.2rem 0.2rem 0.2rem 1rem;
   border: 2px solid var(--border);
@@ -155,6 +158,9 @@ button:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
   background: #fff3c4;
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.18);
 }
+/* While drawing, the page strip is closed up and the drawing bar takes the
+   bottom of the window (drawing/bar.js), so the message rides above the bar. */
+body.drawing-on .status { bottom: 11rem; }
 .status[hidden] { display: none; }
 .status-text { padding: 0.3rem 0; }
 /* The ✖ is a glyph made by CSS, so the message's own text is unchanged. */

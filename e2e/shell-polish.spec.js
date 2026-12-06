@@ -443,3 +443,28 @@ test('the first-step buttons move off the page once it has a panel colour', asyn
     expect(covers).toBe(false);
   }
 });
+
+test('a sticky message sits clear of the page at 1366x768, and its ✖ is 44 px', async ({ page }) => {
+  await page.goto('./');
+  await expect(page.locator('#stage canvas.lower-canvas')).toBeVisible();
+  const status = page.locator('#status');
+  const closer = status.getByRole('button', { name: 'Hide this message' });
+  await page.evaluate(() => document.dispatchEvent(new CustomEvent('app-message', {
+    detail: { message: 'Your comic could not be saved in this browser. Please use "Save file" now.', sticky: true },
+  })));
+  await expect(status).toBeVisible();
+
+  // The message used to sit 8rem up the window, over the lower panel row.
+  const box = await status.boundingBox();
+  const canvas = await page.locator('#stage canvas.upper-canvas').boundingBox();
+  const covers = box.x < canvas.x + canvas.width && canvas.x < box.x + box.width
+    && box.y < canvas.y + canvas.height && canvas.y < box.y + box.height;
+  expect(covers).toBe(false);
+  // Down in the page-strip row, still on screen.
+  expect(box.y + box.height).toBeLessThanOrEqual(768);
+  expect(box.y).toBeGreaterThanOrEqual(canvas.y + canvas.height);
+  // The ✖ is still a 44 px tap target.
+  const close = await closer.boundingBox();
+  expect(close.width).toBeGreaterThanOrEqual(44);
+  expect(close.height).toBeGreaterThanOrEqual(44);
+});
