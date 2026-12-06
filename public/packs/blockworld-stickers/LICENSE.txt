@@ -1,0 +1,11 @@
+Block stickers — pack "blockworld-stickers"
+Licence: CC0-1.0 (https://creativecommons.org/publicdomain/zero/1.0/)
+Author: Comic Studio contributors, 2026-12
+
+The 48 stickers in this folder are original artwork drawn by the scripts in
+scripts/bw-stickers/ (voxel.mjs plus the block, ore, tool, food, critter and
+effect modules). They are not copied from, traced from or based on another
+game's art, names, characters or designs.
+
+Dedicated to the public domain under CC0 1.0 Universal. You may use, change
+and share these pictures for any purpose, with no credit needed.
