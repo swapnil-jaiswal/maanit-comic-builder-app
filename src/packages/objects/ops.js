@@ -40,9 +40,14 @@ function keepOnPage(value, max) {
  * The copy gets a fresh id (undo and saved files find objects by id), sits
  * `offset` page units down and to the right of the original, and is nudged
  * back inside the page so it cannot be dropped out of reach.
+ *
+ * `page` must be the comic's live page size (`comic.page`), not a built-in
+ * one: a Wide page is 1760 x 990 and a Square page 1240 x 1240, so a Tall box
+ * would let the copy hang off either of them. The Tall default is only for
+ * old callers.
  * @param {object} object a format v1 object
  * @param {number} [offset] page units, default 30
- * @param {{ width: number, height: number }} [page] page size, default A4 v1
+ * @param {{ width: number, height: number }} [page] the comic's page size, default the Tall page
  * @returns {object} a complete new object
  */
 export function duplicateObject(object, offset = DUPLICATE_OFFSET, page = PAGE_SIZE) {
@@ -130,9 +135,11 @@ export function snapToPanel(object, panels) {
  * id, moved by 30 page units and no longer tied to a panel (the panel it was
  * snapped to is on the page it came from, so keeping the id would name a panel
  * this page does not have).
+ *
+ * `page` must be the live `comic.page` (see duplicateObject).
  * @param {object[]} clipboard objects to paste, as kept by Ctrl+C
  * @param {string} pageId the page they are pasted onto (needed by the caller)
- * @param {{ width: number, height: number }} [page] page size, default A4 v1
+ * @param {{ width: number, height: number }} [page] the comic's page size, default the Tall page
  * @returns {object[]} complete new objects
  */
 export function pasteObjects(clipboard, pageId, page = PAGE_SIZE) {

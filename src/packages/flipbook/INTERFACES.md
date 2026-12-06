@@ -41,7 +41,10 @@ encodeFlipbook(flipbook, { width, height, render, onProgress, isCancelled }) -> 
 saveGif(flipbook, { title, paint, makeWorker }) -> Promise<boolean | null>
 
 ## index.js, place.js, studio.js, stage.js, strip.js, controls.js (flip-6)
-canEdit(object); newFlipbookBox(page, panelId)
+canEdit(object); newFlipbookBox(page, panelId, pageSize)
+  newFlipbookBox measures the comic's own page (`editor.comic.page`, passed by index.js), never a
+  built-in Tall size: with a panel selected the box fits that panel; otherwise it is centred in the
+  page's content area, 600 x 450 (4:3) scaled down to fit. A caller that omits pageSize gets Tall.
 keyAction(event); speedStep(fps, dir)
 STAGE_TOOLS; toStagePoint(clientX, clientY, rect); shapeStroke(tool, a, b, color); freehandStroke(raw, tool, color); eraserHits(frame, points, radius)
 thumbsToRedraw(change, objectId, frames) -> frameIds | 'all'
