@@ -1,78 +1,93 @@
 import { createComic } from './format/comic.js';
-import { CommandStack } from './core/commands.js';
+import { Editor } from './core/editor.js';
+import { AssetStore } from './core/assets.js';
 import { registry } from './core/registry.js';
+import { loadPackages } from './core/packages.js';
 import { registerServiceWorker } from './sw/register.js';
 
-// Load every feature package. Each one registers its own tools.
-import.meta.glob('./packages/*/index.js', { eager: true });
-
-const comic = createComic();
-const stack = new CommandStack();
-let currentPageId = comic.pages[0].id;
-
-const ctx = {
-  comic,
-  stack,
-  currentPageId: () => currentPageId,
-  stage: /** @type {HTMLElement} */ (document.getElementById('stage')),
-};
-
-const undoBtn = /** @type {HTMLButtonElement} */ (document.getElementById('undo'));
-const redoBtn = /** @type {HTMLButtonElement} */ (document.getElementById('redo'));
-undoBtn.addEventListener('click', () => stack.undo());
-redoBtn.addEventListener('click', () => stack.redo());
-stack.subscribe(() => {
-  undoBtn.disabled = !stack.canUndo;
-  redoBtn.disabled = !stack.canRedo;
-  undoBtn.title = stack.undoLabel ? `Undo ${stack.undoLabel}` : '';
-  redoBtn.title = stack.redoLabel ? `Redo ${stack.redoLabel}` : '';
-});
-
-let activeTool = null;
-function activate(tool) {
-  if (activeTool && activeTool.deactivate) activeTool.deactivate(ctx);
-  activeTool = tool;
-  for (const b of document.querySelectorAll('#tools button')) {
-    b.setAttribute('aria-pressed', String(b.dataset.tool === tool.id));
-  }
-  if (tool.activate) tool.activate(ctx);
+const status = /** @type {HTMLElement} */ (document.getElementById('status'));
+function say(message) {
+  status.textContent = message;
+  status.hidden = !message;
 }
 
-function renderTools() {
-  const nav = /** @type {HTMLElement} */ (document.getElementById('tools'));
-  nav.textContent = '';
-  for (const tool of registry.list()) {
-    const b = document.createElement('button');
-    b.type = 'button';
-    b.dataset.tool = tool.id;
-    b.textContent = tool.icon && !tool.icon.includes('/') ? `${tool.icon} ${tool.label}` : tool.label;
-    if (tool.shortcut) b.title = `Shortcut: ${tool.shortcut.toUpperCase()}`;
-    b.setAttribute('aria-pressed', 'false');
-    b.addEventListener('click', () => activate(tool));
-    nav.append(b);
+async function main() {
+  let assets = null;
+  try {
+    assets = await AssetStore.open();
+  } catch (e) {
+    console.error(e);
+    say('Pictures cannot be saved in this browser window. Check that private browsing is off.');
   }
+
+  const editor = new Editor({ comic: createComic(), assets });
+
+  const undoBtn = /** @type {HTMLButtonElement} */ (document.getElementById('undo'));
+  const redoBtn = /** @type {HTMLButtonElement} */ (document.getElementById('redo'));
+  undoBtn.addEventListener('click', () => editor.stack.undo());
+  redoBtn.addEventListener('click', () => editor.stack.redo());
+  editor.on('change', () => {
+    const { stack } = editor;
+    undoBtn.disabled = !stack.canUndo;
+    redoBtn.disabled = !stack.canRedo;
+    undoBtn.title = stack.undoLabel ? `Undo ${stack.undoLabel}` : '';
+    redoBtn.title = stack.redoLabel ? `Redo ${stack.redoLabel}` : '';
+  });
+
+  let activeTool = null;
+  function setActive(tool) {
+    if (tool === activeTool) return;
+    if (activeTool && activeTool.deactivate) activeTool.deactivate(editor);
+    activeTool = tool;
+    for (const b of document.querySelectorAll('#tools button')) {
+      b.setAttribute('aria-pressed', String(!!tool && b.dataset.tool === tool.id));
+    }
+    if (tool && tool.activate) tool.activate(editor);
+  }
+
+  function renderTools() {
+    const nav = /** @type {HTMLElement} */ (document.getElementById('tools'));
+    nav.textContent = '';
+    for (const tool of registry.list()) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.dataset.tool = tool.id;
+      b.textContent = tool.icon ? `${tool.icon} ${tool.label}` : tool.label;
+      if (tool.shortcut) b.title = `Shortcut: ${tool.shortcut.toUpperCase()}`;
+      b.setAttribute('aria-pressed', String(activeTool === tool));
+      b.addEventListener('click', () => setActive(tool));
+      nav.append(b);
+    }
+  }
+  registry.onRegister(renderTools);
+
+  document.addEventListener('keydown', (e) => {
+    const target = e.target;
+    if (target instanceof Element &&
+        target.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])')) return;
+    const key = e.key.toLowerCase();
+    const mod = e.ctrlKey || e.metaKey;
+    if (mod && key === 'z' && !e.shiftKey) { e.preventDefault(); editor.stack.undo(); return; }
+    if (mod && (key === 'y' || (key === 'z' && e.shiftKey))) { e.preventDefault(); editor.stack.redo(); return; }
+    if (key === 'escape') { setActive(null); editor.select([]); return; }
+    if (!mod && !e.altKey) {
+      const tool = registry.byShortcut(e.key);
+      if (tool) setActive(tool);
+    }
+  });
+
+  const { failed } = await loadPackages(import.meta.glob('./packages/*/index.js'), editor);
+  renderTools();
+  if (failed.length) say(`Some tools could not start: ${failed.map((f) => f.name).join(', ')}.`);
+
+  const updateBtn = /** @type {HTMLButtonElement} */ (document.getElementById('update'));
+  registerServiceWorker((applyUpdate) => {
+    updateBtn.hidden = false;
+    updateBtn.onclick = applyUpdate;
+  });
 }
-renderTools();
-registry.onRegister(renderTools);
 
-document.addEventListener('keydown', (e) => {
-  const target = /** @type {HTMLElement} */ (e.target);
-  if (target.closest('input, textarea, [contenteditable="true"]')) return;
-  const mod = e.ctrlKey || e.metaKey;
-  if (mod && e.key.toLowerCase() === 'z' && !e.shiftKey) { e.preventDefault(); stack.undo(); return; }
-  if (mod && (e.key.toLowerCase() === 'y' || (e.key.toLowerCase() === 'z' && e.shiftKey))) {
-    e.preventDefault();
-    stack.redo();
-    return;
-  }
-  if (!mod && !e.altKey) {
-    const tool = registry.byShortcut(e.key);
-    if (tool) activate(tool);
-  }
-});
-
-const updateBtn = /** @type {HTMLButtonElement} */ (document.getElementById('update'));
-registerServiceWorker((applyUpdate) => {
-  updateBtn.hidden = false;
-  updateBtn.onclick = applyUpdate;
+main().catch((e) => {
+  console.error(e);
+  say('Something went wrong while starting. Please reload the page.');
 });

@@ -68,3 +68,14 @@ button:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
   background: var(--panel);
   border-top: 2px solid var(--ink);
 }
+.status {
+  position: fixed;
+  left: 50%;
+  bottom: 8rem;
+  transform: translateX(-50%);
+  margin: 0;
+  padding: 0.5rem 1rem;
+  border: 2px solid var(--ink);
+  border-radius: 10px;
+  background: #fff3c4;
+}

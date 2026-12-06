@@ -3,23 +3,19 @@
  *
  * Each feature package lives in its own folder under src/packages/ and
  * registers itself here from its index.js. The app loads every package
- * automatically (see src/main.js), so packages never edit shared files.
+ * automatically (see src/core/packages.js), so packages never edit shared files.
  *
- * @typedef {object} ToolContext
- * @property {object} comic              The comic being edited (format v1).
- * @property {import('./commands.js').CommandStack} stack  Undo stack; every change goes through it.
- * @property {() => string} currentPageId
- * @property {HTMLElement} stage         Element that holds the page canvas.
+ * A tool's activate() and deactivate() get the Editor (src/core/editor.js).
  *
  * @typedef {object} Tool
  * @property {string} id                 Unique, like "bubble" or "pencil".
  * @property {string} label              Short button text a child can read.
  * @property {string} group              "add", "draw", "arrange" or "page".
  * @property {number} [order]            Position inside its group (low first).
- * @property {string} [icon]             Emoji or URL of a small image.
+ * @property {string} [icon]             One emoji shown before the label.
  * @property {string} [shortcut]         One key, like "b"; no modifiers.
- * @property {(ctx: ToolContext) => void} [activate]
- * @property {(ctx: ToolContext) => void} [deactivate]
+ * @property {(editor: import('./editor.js').Editor) => void} [activate]
+ * @property {(editor: import('./editor.js').Editor) => void} [deactivate]
  */
 
 export const TOOL_GROUPS = Object.freeze(['add', 'draw', 'arrange', 'page']);
@@ -52,7 +48,9 @@ export class ToolRegistry {
         }
       }
     }
-    const frozen = Object.freeze({ order: 100, ...tool });
+    const order = tool.order === undefined ? 100 : tool.order;
+    if (!Number.isFinite(order)) throw new Error(`Tool "${tool.id}" has a bad order.`);
+    const frozen = Object.freeze({ ...tool, order });
     this.tools.set(tool.id, frozen);
     for (const fn of this.listeners) fn(frozen);
     return frozen;

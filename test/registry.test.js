@@ -24,6 +24,15 @@ describe('ToolRegistry', () => {
     expect(() => r.register({ id: 'x', label: 'X', group: 'add', shortcut: 'B' })).toThrow(/already used/);
   });
 
+  it('treats an undefined order as the default', () => {
+    const r = new ToolRegistry();
+    r.register({ id: 'a', label: 'A', group: 'add', order: 50 });
+    r.register({ id: 'b', label: 'B', group: 'add', order: undefined });
+    r.register({ id: 'c', label: 'C', group: 'add', order: 10 });
+    expect(r.list().map((t) => t.id)).toEqual(['c', 'a', 'b']);
+    expect(() => r.register({ id: 'd', label: 'D', group: 'add', order: NaN })).toThrow(/order/);
+  });
+
   it('tells listeners about new tools', () => {
     const r = new ToolRegistry();
     const fn = vi.fn();

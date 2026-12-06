@@ -27,16 +27,31 @@ export const OBJECT_TYPES = Object.freeze([
   'drawing',
 ]);
 
+export const TEXT_ALIGNS = Object.freeze(['left', 'center', 'right']);
+export const PART_SLOTS = Object.freeze(['head', 'eyes', 'mouth', 'body', 'legs', 'accessory']);
+
+/** The bundled font used when a text object does not name one. */
+export const DEFAULT_FONT = 'core/comic-body';
+
 /** Limits that protect the 32-bit laptop's memory. */
 export const LIMITS = Object.freeze({
   maxPages: 60,
   maxObjectsPerPage: 200,
+  maxPanelsPerPage: 12,
+  maxDialogueLines: 40,
+  maxCharacters: 50,
+  maxStrokesPerDrawing: 500,
+  maxPointsPerDrawing: 20000,
   maxTextLength: 2000,
   maxImageSide: 1600,
+  minFontSize: 8,
+  maxFontSize: 400,
 });
 
 const HASH_RE = /^[0-9a-f]{64}$/;
 const COLOR_RE = /^#[0-9a-fA-F]{6}$/;
+/** An asset reference is "<pack-id>/<item-id>", so two packs can reuse an item id. */
+const ASSET_REF_RE = /^[a-z0-9-]+\/[a-z0-9-]+$/;
 
 /**
  * Make a short random id. Uses crypto.getRandomValues, which both baseline
@@ -91,6 +106,44 @@ export function createPage(kind = 'story', layout = '1') {
   };
 }
 
+const TEXT_DEFAULTS = Object.freeze({ font: DEFAULT_FONT, fontSize: null, color: '#000000', align: 'center' });
+
+const TYPE_DEFAULTS = Object.freeze({
+  bubble: { style: 'speech', text: '', tail: { x: 0, y: 0 }, fill: '#ffffff', stroke: '#000000', ...TEXT_DEFAULTS },
+  caption: { text: '', fill: '#fff6c8', stroke: '#000000', ...TEXT_DEFAULTS, align: 'left' },
+  sfx: { text: 'BANG!', fill: '#ffdd00', stroke: '#000000', ...TEXT_DEFAULTS },
+  image: { assetHash: '' },
+  character: { characterId: '', expression: 'happy' },
+  sticker: { assetRef: '', tint: null },
+  drawing: { strokes: [] },
+});
+
+/**
+ * Make a complete object of one type with every field set to its default.
+ * Packages should build objects with this, then override what they need.
+ * @param {string} type one of OBJECT_TYPES
+ * @param {object} [props] fields to set
+ * @returns {object}
+ */
+export function createObject(type, props = {}) {
+  if (!OBJECT_TYPES.includes(type)) throw new Error(`Unknown object type "${type}"`);
+  return {
+    id: newId('obj'),
+    type,
+    x: 0,
+    y: 0,
+    w: 200,
+    h: 120,
+    rotation: 0,
+    flipX: false,
+    flipY: false,
+    locked: false,
+    panelId: null,
+    ...JSON.parse(JSON.stringify(TYPE_DEFAULTS[type])),
+    ...props,
+  };
+}
+
 /**
  * Check a comic object against format v1.
  * Returns every problem found, not just the first, so a broken file can be
@@ -107,8 +160,11 @@ export function validateComic(doc) {
   if (doc.version !== FORMAT_VERSION) err('version', `expected ${FORMAT_VERSION}`);
   checkStr(doc.id, 'id', err);
   checkStr(doc.title, 'title', err, true);
-  if (!isObj(doc.page) || !isPosNum(doc.page.width) || !isPosNum(doc.page.height)) {
-    err('page', 'needs positive width and height');
+  checkTime(doc.createdAt, 'createdAt', err);
+  checkTime(doc.updatedAt, 'updatedAt', err);
+  // v1 has one fixed page size, which keeps canvas and export memory predictable.
+  if (!isObj(doc.page) || doc.page.width !== PAGE_SIZE.width || doc.page.height !== PAGE_SIZE.height) {
+    err('page', `must be ${PAGE_SIZE.width} x ${PAGE_SIZE.height}`);
   }
   if (!Array.isArray(doc.credits)) err('credits', 'must be an array');
   else doc.credits.forEach((c, i) => checkStr(c, `credits[${i}]`, err, true));
@@ -116,6 +172,7 @@ export function validateComic(doc) {
   const characterIds = new Set();
   if (!Array.isArray(doc.characters)) err('characters', 'must be an array');
   else {
+    if (doc.characters.length > LIMITS.maxCharacters) err('characters', `more than ${LIMITS.maxCharacters}`);
     doc.characters.forEach((c, i) => {
       const p = `characters[${i}]`;
       if (!isObj(c)) return err(p, 'not an object');
@@ -124,11 +181,13 @@ export function validateComic(doc) {
       characterIds.add(c.id);
       checkStr(c.name, `${p}.name`, err, true);
       if (!CHARACTER_STYLES.includes(c.style)) err(`${p}.style`, 'unknown style');
-      if (!isObj(c.parts)) err(`${p}.parts`, 'must be an object of slot to asset id');
-      if (!isObj(c.colors)) err(`${p}.colors`, 'must be an object');
-      else for (const [k, v] of Object.entries(c.colors)) {
-        if (!COLOR_RE.test(v)) err(`${p}.colors.${k}`, 'must be #rrggbb');
+      if (!isObj(c.parts)) err(`${p}.parts`, 'must be an object of slot to asset reference');
+      else for (const [slot, ref] of Object.entries(c.parts)) {
+        if (!PART_SLOTS.includes(slot)) err(`${p}.parts.${slot}`, 'unknown slot');
+        checkRef(ref, `${p}.parts.${slot}`, err);
       }
+      if (!isObj(c.colors)) err(`${p}.colors`, 'must be an object');
+      else for (const [k, v] of Object.entries(c.colors)) checkColor(v, `${p}.colors.${k}`, err);
     });
   }
 
@@ -140,7 +199,7 @@ export function validateComic(doc) {
       if (!isObj(a)) { err(p, 'not an object'); continue; }
       if (a.hash !== hash) err(`${p}.hash`, 'must match its key');
       if (a.mime !== 'image/png' && a.mime !== 'image/jpeg') err(`${p}.mime`, 'must be image/png or image/jpeg');
-      if (!isPosNum(a.width) || !isPosNum(a.height)) err(p, 'needs positive width and height');
+      if (!isPosInt(a.width) || !isPosInt(a.height)) err(p, 'needs positive whole-number width and height');
       else if (Math.max(a.width, a.height) > LIMITS.maxImageSide) err(p, `longest side over ${LIMITS.maxImageSide} px`);
     }
   }
@@ -167,11 +226,12 @@ function validatePage(pg, p, ids, characterIds, doc, err) {
     if (!isObj(pg.titleBar)) err(`${p}.titleBar`, 'must be null or an object');
     else {
       checkStr(pg.titleBar.text, `${p}.titleBar.text`, err, true);
-      if (!COLOR_RE.test(pg.titleBar.color)) err(`${p}.titleBar.color`, 'must be #rrggbb');
+      checkColor(pg.titleBar.color, `${p}.titleBar.color`, err);
     }
   }
   checkStr(pg.narration, `${p}.narration`, err, true);
   if (!Array.isArray(pg.dialogue)) err(`${p}.dialogue`, 'must be an array');
+  else if (pg.dialogue.length > LIMITS.maxDialogueLines) err(`${p}.dialogue`, `more than ${LIMITS.maxDialogueLines} lines`);
   else pg.dialogue.forEach((d, j) => {
     if (!isObj(d)) return err(`${p}.dialogue[${j}]`, 'not an object');
     checkStr(d.speaker, `${p}.dialogue[${j}].speaker`, err, true);
@@ -180,10 +240,12 @@ function validatePage(pg, p, ids, characterIds, doc, err) {
 
   const panelIds = new Set();
   if (!Array.isArray(pg.panels)) err(`${p}.panels`, 'must be an array');
+  else if (pg.panels.length > LIMITS.maxPanelsPerPage) err(`${p}.panels`, `more than ${LIMITS.maxPanelsPerPage} panels`);
   else pg.panels.forEach((pn, j) => {
     const q = `${p}.panels[${j}]`;
     if (!isObj(pn)) return err(q, 'not an object');
     checkStr(pn.id, `${q}.id`, err);
+    if (panelIds.has(pn.id)) err(`${q}.id`, 'duplicate id');
     panelIds.add(pn.id);
     checkBox(pn, q, err);
   });
@@ -201,24 +263,22 @@ function validatePage(pg, p, ids, characterIds, doc, err) {
     checkBox(o, q, err);
     if (typeof o.rotation !== 'number' || !Number.isFinite(o.rotation)) err(`${q}.rotation`, 'must be a number');
     if (typeof o.flipX !== 'boolean') err(`${q}.flipX`, 'must be true or false');
+    if (typeof o.flipY !== 'boolean') err(`${q}.flipY`, 'must be true or false');
     if (typeof o.locked !== 'boolean') err(`${q}.locked`, 'must be true or false');
     if (o.panelId !== null && !panelIds.has(o.panelId)) err(`${q}.panelId`, 'must be null or a panel on this page');
     switch (o.type) {
       case 'bubble':
         if (!BUBBLE_STYLES.includes(o.style)) err(`${q}.style`, 'unknown bubble style');
-        checkStr(o.text, `${q}.text`, err, true);
         if (!isObj(o.tail) || !isNum(o.tail.x) || !isNum(o.tail.y)) err(`${q}.tail`, 'needs x and y');
+        checkText(o, q, err);
         break;
       case 'caption':
-        checkStr(o.text, `${q}.text`, err, true);
-        break;
       case 'sfx':
-        checkStr(o.text, `${q}.text`, err, true);
-        if (!COLOR_RE.test(o.fill)) err(`${q}.fill`, 'must be #rrggbb');
-        if (!COLOR_RE.test(o.stroke)) err(`${q}.stroke`, 'must be #rrggbb');
+        checkText(o, q, err);
         break;
       case 'image':
-        if (!HASH_RE.test(o.assetHash) || !isObj(doc.assets) || !doc.assets[o.assetHash]) {
+        if (typeof o.assetHash !== 'string' || !HASH_RE.test(o.assetHash) || !isObj(doc.assets) ||
+            !Object.prototype.hasOwnProperty.call(doc.assets, o.assetHash)) {
           err(`${q}.assetHash`, 'must name an entry in assets');
         }
         break;
@@ -227,21 +287,26 @@ function validatePage(pg, p, ids, characterIds, doc, err) {
         checkStr(o.expression, `${q}.expression`, err);
         break;
       case 'sticker':
-        checkStr(o.assetId, `${q}.assetId`, err);
-        if (o.tint !== null && !COLOR_RE.test(o.tint)) err(`${q}.tint`, 'must be null or #rrggbb');
+        checkRef(o.assetRef, `${q}.assetRef`, err);
+        if (o.tint !== null) checkColor(o.tint, `${q}.tint`, err);
         break;
-      case 'drawing':
-        if (!Array.isArray(o.strokes)) err(`${q}.strokes`, 'must be an array');
-        else o.strokes.forEach((s, k) => {
+      case 'drawing': {
+        if (!Array.isArray(o.strokes)) { err(`${q}.strokes`, 'must be an array'); break; }
+        if (o.strokes.length > LIMITS.maxStrokesPerDrawing) err(`${q}.strokes`, `more than ${LIMITS.maxStrokesPerDrawing}`);
+        let points = 0;
+        o.strokes.forEach((s, k) => {
           const r = `${q}.strokes[${k}]`;
           if (!isObj(s)) return err(r, 'not an object');
-          if (!COLOR_RE.test(s.color)) err(`${r}.color`, 'must be #rrggbb');
+          if (Array.isArray(s.points)) points += s.points.length / 2;
+          checkColor(s.color, `${r}.color`, err);
           if (!isPosNum(s.width)) err(`${r}.width`, 'must be positive');
           if (!Array.isArray(s.points) || s.points.length % 2 !== 0 || !s.points.every(isNum)) {
             err(`${r}.points`, 'must be a flat array of x, y numbers');
           }
         });
+        if (points > LIMITS.maxPointsPerDrawing) err(`${q}.strokes`, `more than ${LIMITS.maxPointsPerDrawing} points`);
         break;
+      }
     }
   });
 }
@@ -254,7 +319,7 @@ function validatePage(pg, p, ids, characterIds, doc, err) {
  */
 export function migrateComic(doc) {
   if (!isObj(doc) || doc.format !== FORMAT_NAME) throw new Error('This is not a comic file.');
-  if (typeof doc.version !== 'number') throw new Error('This comic file has no version.');
+  if (!Number.isInteger(doc.version) || doc.version < 1) throw new Error('This comic file has no valid version.');
   if (doc.version > FORMAT_VERSION) {
     throw new Error('This comic was made with a newer version of the app. Please update the app.');
   }
@@ -269,6 +334,30 @@ function isNum(v) {
 }
 function isPosNum(v) {
   return isNum(v) && v > 0;
+}
+function isPosInt(v) {
+  return Number.isInteger(v) && v > 0;
+}
+function checkColor(v, path, err) {
+  if (typeof v !== 'string' || !COLOR_RE.test(v)) err(path, 'must be #rrggbb');
+}
+function checkRef(v, path, err) {
+  if (typeof v !== 'string' || !ASSET_REF_RE.test(v)) err(path, 'must be "<pack-id>/<item-id>"');
+}
+function checkTime(v, path, err) {
+  if (typeof v !== 'string' || Number.isNaN(Date.parse(v))) err(path, 'must be an ISO date and time');
+}
+/** Shared fields of bubble, caption and sfx. fontSize null means "shrink to fit". */
+function checkText(o, q, err) {
+  checkStr(o.text, `${q}.text`, err, true);
+  checkRef(o.font, `${q}.font`, err);
+  if (o.fontSize !== null && !(isNum(o.fontSize) && o.fontSize >= LIMITS.minFontSize && o.fontSize <= LIMITS.maxFontSize)) {
+    err(`${q}.fontSize`, `must be null (fit) or ${LIMITS.minFontSize} to ${LIMITS.maxFontSize}`);
+  }
+  checkColor(o.color, `${q}.color`, err);
+  if (!TEXT_ALIGNS.includes(o.align)) err(`${q}.align`, 'must be left, center or right');
+  checkColor(o.fill, `${q}.fill`, err);
+  checkColor(o.stroke, `${q}.stroke`, err);
 }
 function checkStr(v, path, err, allowEmpty = false) {
   if (typeof v !== 'string') return err(path, 'must be text');

@@ -4,11 +4,14 @@ These are the shared rules every feature package builds on (plan B5, B9 and B10)
 
 ## 1. Comic format v1
 
-Code: `src/format/comic.js` (`createComic`, `createPage`, `validateComic`, `migrateComic`).
+Code: `src/format/comic.js` (`createComic`, `createPage`, `createObject`, `validateComic`, `migrateComic`).
 
 - The comic is plain JSON. It does not depend on Fabric.js, so the canvas library can change without changing saved files.
-- Every position and size is in **page units**. A page is 1240 x 1754 units (A4 at 150 dpi). The canvas view scales these units to the screen.
-- `format` is `"comic-studio"` and `version` is `1`. A file from a newer version is refused with a friendly message.
+- Every position and size is in **page units**. A page is 1240 x 1754 units (A4 at 150 dpi), and v1 allows only this size. The canvas view scales these units to the screen.
+- `format` is `"comic-studio"` and `version` is the whole number `1`. A file from a newer version is refused with a friendly message.
+- `createdAt` and `updatedAt` are ISO date-time strings.
+- Art from a pack is referenced as `"<pack-id>/<item-id>"` (for example `"blocky-basic/head-01"`), because item ids are only unique inside one pack. Fonts are pack items too.
+- Build new objects with `createObject(type, props)`, which fills in every field with its default.
 - Image bytes are never stored in the JSON. An `image` object names an entry in `assets` by its lowercase SHA-256 hex hash, and the bytes are kept in IndexedDB (and in the `.comic` backup zip). Imported images are capped at 1600 px on the long side.
 - The order of `page.objects` is the stacking order: the first object is at the back.
 
@@ -17,7 +20,7 @@ comic
 ├── format, version, id, title, createdAt, updatedAt
 ├── page: { width, height }
 ├── credits: [nickname, ...]
-├── characters: [{ id, name, style: blocky|cartoon, parts: { slot: assetId }, colors: { name: #rrggbb } }]
+├── characters: [{ id, name, style: blocky|cartoon, parts: { slot: "<pack>/<item>" }, colors: { name: #rrggbb } }]
 ├── assets: { <sha256>: { hash, mime: image/png|image/jpeg, width, height } }
 └── pages: [{
       id, kind: cover|credits|story|recap, layout: splash|1|2|3|4,
@@ -28,35 +31,53 @@ comic
     }]
 ```
 
-Every object has `id`, `type`, `x`, `y`, `w`, `h`, `rotation` (degrees), `flipX`, `locked` and `panelId` (`null` or a panel on the same page). Extra fields by type:
+Every object has `id`, `type`, `x`, `y`, `w`, `h`, `rotation` (degrees), `flipX`, `flipY`, `locked` and `panelId` (`null` or a panel on the same page). Extra fields by type:
 
 | type | fields |
 | --- | --- |
-| `bubble` | `style` (speech, thought or shout), `text`, `tail: { x, y }` |
-| `caption` | `text` |
-| `sfx` | `text`, `fill`, `stroke` |
+| `bubble` | `style` (speech, thought or shout), `tail: { x, y }`, plus the text fields |
+| `caption` | the text fields |
+| `sfx` | the text fields |
 | `image` | `assetHash` |
 | `character` | `characterId`, `expression` |
-| `sticker` | `assetId` (from an asset pack), `tint` (`null` or a colour) |
+| `sticker` | `assetRef` (`"<pack>/<item>"`), `tint` (`null` or a colour) |
 | `drawing` | `strokes: [{ color, width, points: [x1, y1, x2, y2, ...] }]` |
 
-Limits: 60 pages, 200 objects a page and 2000 characters a text field.
+The text fields are `text`, `font` (`"<pack>/<item>"`, default `core/comic-body`), `fontSize` (`null` means "shrink to fit the box", otherwise 8 to 400), `color`, `align` (left, center or right), `fill` and `stroke`. Colours are `#rrggbb` strings.
+
+Limits: 60 pages, 200 objects, 12 panels and 40 dialogue lines a page, 50 characters, 500 strokes and 20,000 points a drawing and 2000 characters a text field.
 
 ## 2. Commands and undo
 
 Code: `src/core/commands.js` and `src/core/edits.js`.
 
-- A tool never changes the comic directly. It builds a command (`{ label, do(), undo(), merge? }`) and calls `stack.execute(cmd)`.
-- `edits.js` has ready-made commands: `addObject`, `removeObject`, `updateObject`, `reorderObject`, `addPage`, `removePage`, `movePage` and `updatePage`.
-- `updateObject` merges repeated changes to the same keys of one object, so a whole drag is one undo step. Call `stack.sealLast()` when the gesture ends.
-- `stack.transaction(label, fn)` groups several commands into one undo step, and rolls them back if `fn` throws.
-- The canvas view redraws from the model when `stack.subscribe()` fires.
+- A tool never changes the comic directly. It builds a command (`{ label, do(), undo(), merge?, pageId?, objectId? }`) and calls `editor.stack.execute(cmd)`.
+- `edits.js` has ready-made commands: `addObject`, `removeObject`, `updateObject`, `reorderObject`, `addPage`, `removePage`, `movePage` and `updatePage`. They copy what they are given, refuse to change an `id`, refuse to go past the limits and never remove the wrong item when an id is missing.
+- In a patch, a key set to `undefined` removes that field. Undo puts back exactly what was there, including removing fields that the patch added.
+- `updateObject` and `updatePage` merge repeated changes to the same keys, so a whole drag or a typed sentence is one undo step. Call `stack.sealLast()` when the gesture ends. Steps more than 1.5 seconds apart never merge, in case a tool forgets.
+- A custom `merge(next)` must return false for any command it does not recognise. If it throws, the new command is kept as its own step.
+- `stack.transaction(label, fn)` groups several commands into one undo step and rolls them back if `fn` throws. A nested transaction that throws rolls back only its own part.
+- If a command's `undo()` or `do()` throws during undo or redo, the history stays as it was.
+- Subscribers get `(stack, { type, command })`, where `type` is execute, undo, redo or clear, so the view can redraw only `command.pageId`.
+
+## 2a. Editor, images and renderers
+
+Code: `src/core/editor.js`, `src/core/assets.js`, `src/core/renderers.js` and `src/core/packages.js`.
+
+- Every package gets one `Editor`. It holds `comic`, `stack`, `assets`, `currentPageId`, `currentPage`, `selection` and `view`.
+- Read `editor.comic` each time and never keep a copy: `editor.loadComic()` replaces it (opening a file or crash recovery) and clears the undo history.
+- `setCurrentPage(id)` and `select(ids)` change the page and the selection. Events: `comic`, `page`, `selection` and `change` (`editor.on(name, fn)` returns an unsubscribe function).
+- `editor.view` is set by the canvas core in M1. It offers `pageToScreen`, `screenToPage` and `requestRender`.
+- `editor.assets` is the image store: `put(blob, { width, height })` returns the `comic.assets` entry, and `get`, `has`, `delete`, `keys`, `url` and `release` work by hash. Release object URLs that are no longer shown.
+- A package that adds an object type registers a renderer with `renderers.register({ type, create, update, toPatch? })`. The canvas core and the exporters both use it, so no package edits the canvas code.
+- A package's `index.js` may export `setup(editor)`. Packages load one at a time, and a broken package is reported on screen without stopping the others.
 
 ## 3. Tool registry
 
 Code: `src/core/registry.js`.
 
-- A feature package lives in `src/packages/<name>/`. Its `index.js` is loaded automatically and calls `registry.register({ id, label, group, order?, icon?, shortcut?, activate?, deactivate? })`.
+- A feature package lives in `src/packages/<name>/`. Its `index.js` is loaded automatically and calls `registry.register({ id, label, group, order?, icon?, shortcut?, activate(editor)?, deactivate(editor)? })`. `icon` is one emoji.
+- Choosing the active tool again does nothing. Escape deactivates the tool and clears the selection.
 - Groups are `add`, `draw`, `arrange` and `page`. Shortcuts are single keys. Z, Y, C, V, Delete, Backspace and Escape are reserved for the app.
 - Packages do not edit shared files.
 
@@ -83,9 +104,11 @@ Rules:
 - `style` is `blocky`, `cartoon` or `any`.
 - `licence.id` is an SPDX id from an allow-list: `CC0-1.0`, `CC-BY-4.0`, `OFL-1.1` or `MIT`. `licence.author` is required. `CC-BY-4.0` items need credit in the app's credits screen.
 - `kind` is `part`, `sticker`, `background` or `font`. `slot` is required for `part` (one of `head`, `eyes`, `mouth`, `body`, `legs` or `accessory`) and must be absent or `null` otherwise.
-- `file` is a plain file name inside the pack folder (no `/`, `\` or `..`), ending in `.svg`, `.png`, `.jpg`, `.woff2` or `.woff`. Fonts use `.woff2` or `.woff`; other kinds use images.
+- `file` is a plain file name inside the pack folder: letters, digits, `_`, `-` and dots between parts only (so no `/`, `\`, `..`, `%`, `?`, `#` or spaces), ending in `.svg`, `.png`, `.jpg`, `.woff2` or `.woff`. Fonts use `.woff2` or `.woff`; other kinds use images.
 - `width` and `height` are positive and at most 1600 (not needed for fonts).
-- `name` is optional display text and must not be blank when present.
+- `name` is optional display text of up to 80 characters and must not be blank when present.
+- `licence.url` is optional and must be an `https://` link.
+- A pack has at most 500 items.
 - `tags` is an array (it may be empty) of lowercase words of up to 24 characters. `recolourable` is true or false (default false).
 - File extensions are compared without regard to case. Only `.jpg` is accepted for JPEG, not `.jpeg`.
 - SVG files are sanitised when loaded (no scripts, event handlers or external references).
@@ -95,7 +118,11 @@ Code: `src/assets/packIndex.js` (`validatePackIndex`).
 ## 5. Build, deploy and browser checks
 
 - Vite targets `firefox115` and `chrome112`. Vite rewrites syntax only, so `eslint-plugin-compat` flags browser APIs that the baseline lacks. It catches only some missing APIs (for example `URLPattern`, but not `Array.prototype.toSorted`), so the Chromium 112 smoke test and checks on the real laptop are still needed.
-- The base path comes from `BASE_PATH`. CI sets it to `/<repository-name>/`, so renaming the repository needs no code change.
-- `.github/workflows/ci.yml` runs lint, unit tests, the build and a Chromium 112 smoke test (Playwright 1.32.3, the last release that bundles Chromium 112.0.5615.29) on every pull request.
+- The base path comes from `BASE_PATH`. The deploy takes it from `actions/configure-pages`, so a renamed repository, a user site or a custom domain all work with no code change. Pull request CI uses `/<repository-name>/`.
+- `.github/workflows/ci.yml` runs lint, unit tests, the build and Chromium 112 smoke tests (Playwright 1.32.3, the last release that bundles Chromium 112.0.5615.29) on every pull request. Playwright 1.32 bundles Firefox 111, which is older than the Firefox 115 baseline, so Firefox is checked by hand on the real laptop each milestone.
 - `.github/workflows/deploy.yml` builds and deploys to GitHub Pages on every push to `main`. Pages must be set to "GitHub Actions" in the repository settings.
-- The service worker (`src/sw/`) is generated at build time with the list of built files. It caches them for offline use and shows "Update available" instead of switching versions mid-edit.
+- The service worker (`src/sw/`) is generated at build time. Its build id is a hash of every built and public file's content, so any change gives a new worker.
+  - It pre-caches the app page, the built files and everything in `public/` (including future packs), bypassing the browser's HTTP cache.
+  - It caches only the app's own files (`assets/`, `packs/` and the pre-cache list). Published comics under `comics/` always come from the network.
+  - Cache names include the base path, so two copies of the app on one origin never delete each other's files.
+  - The page never reloads on a first visit. It shows "Update available" and reloads only when that button is pressed. Open editors check for updates every 30 minutes and when the tab comes back into view.

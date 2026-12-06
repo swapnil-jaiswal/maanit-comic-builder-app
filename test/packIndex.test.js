@@ -193,3 +193,38 @@ describe('itemsBySlot', () => {
     for (const slot of PART_SLOTS) expect(bySlot[slot]).toEqual([]);
   });
 });
+
+describe('validatePackIndex hardening', () => {
+  const pack = () => ({
+    formatVersion: 1,
+    id: 'p',
+    style: 'any',
+    licence: { id: 'CC0-1.0', author: 'A' },
+    items: [{ id: 'a', kind: 'sticker', file: 'a.svg', width: 10, height: 10, tags: [] }],
+  });
+
+  it('rejects encoded or unusual characters in file names', () => {
+    for (const file of ['%2e%2e%2fx.svg', 'x?.svg', 'a#b.png', 'my pic.png', 'x.svg/']) {
+      const p = pack();
+      p.items[0].file = file;
+      expect(validatePackIndex(p).errors.join('\n')).toContain('file');
+    }
+  });
+
+  it('only allows https licence links', () => {
+    const p = pack();
+    p.licence.url = 'https://creativecommons.org/publicdomain/zero/1.0/';
+    expect(validatePackIndex(p).ok).toBe(true);
+    for (const url of ['javascript:alert(1)', 'http://example.com', 'not a url', 5]) {
+      p.licence.url = url;
+      expect(validatePackIndex(p).errors.join('\n')).toContain('licence.url');
+    }
+  });
+
+  it('limits the number of items', () => {
+    const p = pack();
+    p.items = Array.from({ length: 501 }, (_, i) => ({ ...p.items[0], id: `i${i}` }));
+    expect(validatePackIndex(p).errors.join('\n')).toContain('more than 500');
+  });
+});
+

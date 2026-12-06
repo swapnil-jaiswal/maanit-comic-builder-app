@@ -24,3 +24,22 @@ test('the service worker registers under the base path', async ({ page }) => {
   });
   expect(new URL(scope).pathname).toBe(process.env.BASE_PATH || '/');
 });
+
+test('the first visit does not reload the page', async ({ page }) => {
+  let navigations = 0;
+  page.on('framenavigated', (f) => { if (f === page.mainFrame()) navigations += 1; });
+  await page.goto('./');
+  await page.evaluate(() => navigator.serviceWorker.ready);
+  await page.waitForTimeout(1000);
+  expect(navigations).toBe(1);
+});
+
+test('the app opens offline after the first visit', async ({ page, context }) => {
+  await page.goto('./');
+  await page.evaluate(() => navigator.serviceWorker.ready);
+  await page.reload(); // now controlled by the worker
+  await context.setOffline(true);
+  await page.reload();
+  await expect(page.locator('h1')).toHaveText('Comic Studio');
+  await context.setOffline(false);
+});

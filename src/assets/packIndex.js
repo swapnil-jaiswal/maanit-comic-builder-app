@@ -21,7 +21,12 @@ const FONT_EXTENSIONS = Object.freeze(['.woff2', '.woff']);
 const LIMITS = Object.freeze({
   maxSide: 1600,
   maxTagLength: 24,
+  maxItems: 500,
+  maxNameLength: 80,
 });
+
+/** A plain file name: no folders, no "%", "?", "#" or spaces, one or more dots only between parts. */
+const FILE_RE = /^[a-z0-9][a-z0-9_-]*(\.[a-z0-9_-]+)*$/i;
 
 const ID_RE = /^[a-z0-9-]+$/;
 const TAG_RE = /^[a-z0-9-]+$/;
@@ -45,11 +50,17 @@ export function validatePackIndex(pack) {
   checkId(pack.id, 'id', err);
   // The display name has no rule of its own in the format doc; when it is
   // present it must be text, so the UI never shows "undefined".
-  if (pack.name !== undefined) checkStr(pack.name, 'name', err);
+  if (pack.name !== undefined) {
+    checkStr(pack.name, 'name', err);
+    if (typeof pack.name === 'string' && pack.name.length > LIMITS.maxNameLength) {
+      err('name', `longer than ${LIMITS.maxNameLength} characters`);
+    }
+  }
   if (!PACK_STYLES.includes(pack.style)) err('style', 'unknown style');
   validateLicence(pack.licence, err);
 
   if (!Array.isArray(pack.items)) err('items', 'must be an array');
+  else if (pack.items.length > LIMITS.maxItems) err('items', `more than ${LIMITS.maxItems} items`);
   else {
     const ids = new Set();
     pack.items.forEach((item, i) => validateItem(item, `items[${i}]`, ids, err));
@@ -82,6 +93,17 @@ function validateLicence(licence, err) {
     err('licence.id', `must be one of ${ALLOWED_LICENCES.join(', ')}`);
   }
   checkStr(licence.author, 'licence.author', err);
+  // The credits screen shows this as a link, so only https links are allowed.
+  if (licence.url !== undefined && !isHttpsUrl(licence.url)) err('licence.url', 'must be an https:// link');
+}
+
+function isHttpsUrl(v) {
+  if (typeof v !== 'string') return false;
+  try {
+    return new URL(v).protocol === 'https:';
+  } catch {
+    return false;
+  }
 }
 
 function validateItem(item, p, ids, err) {
@@ -121,7 +143,7 @@ function validateItem(item, p, ids, err) {
 function checkFileName(file, path, kind, err) {
   if (typeof file !== 'string') return err(path, 'must be text');
   if (file.length === 0) return err(path, 'must not be empty');
-  if (file.includes('/') || file.includes('\\') || file.includes('..') || file.startsWith('.')) {
+  if (!FILE_RE.test(file)) {
     return err(path, 'must be a plain file name');
   }
   // An unknown kind is already reported; the extension rule would only repeat it.
