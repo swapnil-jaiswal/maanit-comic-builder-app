@@ -9,6 +9,46 @@ import { autoSave, prepareImport } from './projects.js';
 const REMINDER_MS = 20 * 60 * 1000;
 
 /**
+ * The hidden file input and its listeners are made when this module loads, not
+ * when setupSaving finishes, so a child who clicks "📂 Open file" on the first
+ * second the page is up still gets the file chooser (fix 8). The chosen file is
+ * held until setupSaving has the store and the saver.
+ * @type {{ editor: import('../core/editor.js').Editor, store: import('./projects.js').ComicStore, saver: { flush: () => Promise<void> }, say: (msg: string) => void } | null}
+ */
+let savers = null;
+/** @type {(value: NonNullable<typeof savers>) => void} */
+let announceSavers = () => {};
+const saversReady = new Promise((resolve) => {
+  announceSavers = resolve;
+});
+
+const openInput = document.createElement('input');
+openInput.type = 'file';
+openInput.accept = '.comic,application/zip';
+openInput.hidden = true;
+document.body.append(openInput);
+
+/** @type {HTMLButtonElement | null} */
+const openButton = /** @type {HTMLButtonElement | null} */ (document.getElementById('open-file'));
+if (openButton) openButton.addEventListener('click', () => openInput.click());
+
+openInput.addEventListener('change', async () => {
+  const file = openInput.files && openInput.files[0];
+  openInput.value = '';
+  if (!file) return;
+  const ready = await saversReady;
+  try {
+    await ready.saver.flush();
+    const { comic, copied } = await prepareImport(await readComicFile(file, ready.editor.assets), ready.store);
+    ready.editor.loadComic(comic);
+    await ready.store.save(comic);
+    ready.say(copied ? 'This file is older than the comic saved here, so it was opened as a copy. Nothing was lost.' : '');
+  } catch (e) {
+    ready.say(e.message);
+  }
+});
+
+/**
  * @param {import('../core/editor.js').Editor} editor
  * @param {import('./projects.js').ComicStore} store
  * @param {{ say: (msg: string) => void }} ui
@@ -33,6 +73,9 @@ export async function setupSaving(editor, store, { say }) {
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') saver.flush();
   });
+  // An early Open click is waiting on this: now the store and saver are here.
+  savers = { editor, store, saver, say };
+  announceSavers(savers);
 
   // Download a .comic file.
   const saveBtn = /** @type {HTMLButtonElement} */ (document.getElementById('save-file'));
@@ -55,28 +98,8 @@ export async function setupSaving(editor, store, { say }) {
     }
   });
 
-  // Open a .comic file.
-  const openBtn = /** @type {HTMLButtonElement} */ (document.getElementById('open-file'));
-  const input = document.createElement('input');
-  input.type = 'file';
-  input.accept = '.comic,application/zip';
-  input.hidden = true;
-  document.body.append(input);
-  openBtn.addEventListener('click', () => input.click());
-  input.addEventListener('change', async () => {
-    const file = input.files && input.files[0];
-    input.value = '';
-    if (!file) return;
-    try {
-      await saver.flush();
-      const { comic, copied } = await prepareImport(await readComicFile(file, editor.assets), store);
-      editor.loadComic(comic);
-      await store.save(comic);
-      say(copied ? 'This file is older than the comic saved here, so it was opened as a copy. Nothing was lost.' : '');
-    } catch (e) {
-      say(e.message);
-    }
-  });
+  // Open a .comic file. The input and its listeners live at module level (see
+  // the top of this file), so they work from the first moment the page is up.
 
   setupMyComics(editor, store, saver, say);
 

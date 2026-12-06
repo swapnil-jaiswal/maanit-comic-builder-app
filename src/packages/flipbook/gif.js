@@ -98,6 +98,21 @@ function createProgressDialog(total) {
   dialog.append(row);
   document.body.append(dialog);
 
+  /** @type {Array<() => void>} */
+  const cancelHandlers = [];
+  /** Do exactly what the Cancel button does. */
+  const cancel = () => {
+    for (const handler of cancelHandlers.slice()) handler();
+  };
+  cancelButton.addEventListener('click', cancel);
+  // Escape is Cancel too, and must not reach the studio's own Escape handler
+  // (fix 5).
+  dialog.addEventListener('cancel', (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    cancel();
+  });
+
   return {
     open() {
       if (dialog.open) return;
@@ -115,7 +130,7 @@ function createProgressDialog(total) {
     },
     /** @param {() => void} handler */
     onCancel(handler) {
-      cancelButton.addEventListener('click', handler);
+      cancelHandlers.push(handler);
     },
     close() {
       if (!dialog.isConnected) return;
@@ -156,12 +171,15 @@ function holdOf(frame) {
 }
 
 /**
- * A message port that answers one message at a time, in order.
+ * A message port that answers one message at a time, in order. A worker that
+ * dies (an 'error' or 'messageerror') answers null, so the caller can fall back
+ * to the page thread at once instead of waiting for a reply that never comes
+ * (fix 4).
  * @param {Worker} worker
  */
 function createGifWorkerSession(worker) {
   const queue = [];
-  /** @type {((value: object) => void)|null} */
+  /** @type {((value: object|null) => void)|null} */
   let waiter = null;
   /** @param {MessageEvent} event */
   const onMessage = (event) => {
@@ -172,7 +190,17 @@ function createGifWorkerSession(worker) {
       next(data);
     } else queue.push(data);
   };
+  /** The worker is gone: answer null rather than leave the wait hanging. */
+  const onFailure = () => {
+    if (waiter) {
+      const next = waiter;
+      waiter = null;
+      next(null);
+    } else queue.push(null);
+  };
   worker.addEventListener('message', onMessage);
+  worker.addEventListener('error', onFailure);
+  worker.addEventListener('messageerror', onFailure);
   return {
     /**
      * @param {object} message
@@ -181,7 +209,7 @@ function createGifWorkerSession(worker) {
     send(message, transfer) {
       worker.postMessage(message, transfer || []);
     },
-    /** @returns {Promise<object>} the worker's next message */
+    /** @returns {Promise<object|null>} the worker's next message, or null when it failed */
     next() {
       return new Promise((resolve) => {
         if (queue.length) resolve(queue.shift());
@@ -190,6 +218,8 @@ function createGifWorkerSession(worker) {
     },
     close() {
       worker.removeEventListener('message', onMessage);
+      worker.removeEventListener('error', onFailure);
+      worker.removeEventListener('messageerror', onFailure);
     },
   };
 }
@@ -299,7 +329,7 @@ export async function saveGif(flipbook, options = {}) {
   const {
     title = '',
     paint,
-    makeWorker = () => new Worker(new URL('./gifWorker.js', import.meta.url), { type: 'module' }),
+    makeWorker = () => new Worker(new URL('./gifWorker.js', import.meta.url)),
   } = options;
   if (typeof paint !== 'function') throw new Error('saveGif needs a paint function.');
   const frames = flipbook && Array.isArray(flipbook.frames) ? flipbook.frames : [];
@@ -368,7 +398,8 @@ export async function saveGif(flipbook, options = {}) {
   try {
     try {
       worker = typeof makeWorker === 'function' ? makeWorker() : null;
-    } catch {
+    } catch (e) {
+      console.warn(e);
       worker = null; // no worker here: the page thread does the work
     }
 
@@ -418,7 +449,8 @@ export async function saveGif(flipbook, options = {}) {
     dialog.close();
     freeCanvas(canvas);
     return true;
-  } catch {
+  } catch (e) {
+    console.warn(e);
     dialog.close();
     freeCanvas(canvas);
     return false;

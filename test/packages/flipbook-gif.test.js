@@ -242,4 +242,23 @@ describe('GIF encoding (decoded back)', () => {
     expect(out).toBeNull();
     expect(calls).toBe(2);
   });
+
+  it('keeps two pen colours a few units apart apart (fix 6)', () => {
+    const palette = buildPalette(['#123456', '#123457']);
+    const data = new Uint8ClampedArray(4 * 4).fill(255);
+    const put = (x, c) => {
+      const [r, g, b] = rgb(c);
+      const i = x * 4;
+      data[i] = r; data[i + 1] = g; data[i + 2] = b;
+    };
+    put(0, '#123456');
+    put(3, '#123457');
+    const writer = createGifWriter({ width: 4, height: 1, palette, repeat: 0 });
+    writer.addFrame(data, 80);
+    const gif = readGif(writer.finish());
+    const colourAt = (x) => hex(gif.frames[0].palette[gif.frames[0].indexes[x]]);
+    expect(colourAt(0)).toBe('#123456');
+    expect(colourAt(3)).toBe('#123457'); // exact, not the pen one unit away
+    expect(colourAt(1)).toBe('#ffffff');
+  });
 });

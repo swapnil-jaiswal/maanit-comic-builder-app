@@ -18,11 +18,14 @@
  */
 
 import {
-  FPS_STEPS, flipbookProblem, inkProblem, nextFrameId,
+  FLIP_LIMITS, FPS_STEPS, STAGE, flipbookProblem, inkProblem, nextFrameId,
 } from '../../format/flipbook.js';
 import {
   chargeGrowth, guardGrowth, insertDelta, jsonBytes, patchDelta, removeDelta,
 } from '../../core/sizeBudget.js';
+
+/** A stroke colour, the same rule the comic format checks. */
+const STROKE_COLOR_RE = /^#[0-9a-f]{6}$/;
 
 /** @typedef {{ id: string, hold: number, strokes: object[] }} Frame */
 
@@ -114,6 +117,50 @@ function checkLimits(comic, object, framesAfter) {
 }
 
 /**
+ * The first plain-words reason a frame id cannot be used, or null. Two frames
+ * with the same id would make every later lookup ambiguous, so a command whose
+ * id was taken while it waited is refused (fix 3).
+ * @param {Frame[]} frames
+ * @param {string} frameId
+ * @returns {string|null}
+ */
+function takenIdProblem(frames, frameId) {
+  return frameIndexIn(frames, frameId) >= 0 ? 'That frame is already here.' : null;
+}
+
+/**
+ * The first plain-words reason a stroke does not follow the format's stroke
+ * rules, or null: a #rrggbb colour (the studio offers eight pens, and the format
+ * accepts any hex colour a saved comic may hold), a whole width from 1 to
+ * FLIP_LIMITS.maxStrokeWidth, and an even list of whole x, y points inside the
+ * stage (fix 2).
+ * @param {object} stroke
+ * @returns {string|null}
+ */
+function strokeProblem(stroke) {
+  if (!stroke || typeof stroke !== 'object' || Array.isArray(stroke)) {
+    return 'A stroke needs a colour, a width and some points.';
+  }
+  const color = typeof stroke.color === 'string' ? stroke.color.toLowerCase() : '';
+  if (!STROKE_COLOR_RE.test(color)) return 'A stroke must use a colour like #e53935.';
+  if (!Number.isInteger(stroke.width) || stroke.width < 1 || stroke.width > FLIP_LIMITS.maxStrokeWidth) {
+    return `A stroke line must be a whole number from 1 to ${FLIP_LIMITS.maxStrokeWidth}.`;
+  }
+  const { points } = stroke;
+  if (!Array.isArray(points) || points.length < 2 || points.length % 2 !== 0) {
+    return 'A stroke needs its points in pairs (x then y).';
+  }
+  for (let i = 0; i < points.length; i += 2) {
+    const x = points[i];
+    const y = points[i + 1];
+    if (!Number.isInteger(x) || !Number.isInteger(y) || x < 0 || x > STAGE.width || y < 0 || y > STAGE.height) {
+      return `Stroke points must be whole numbers inside ${STAGE.width} x ${STAGE.height}.`;
+    }
+  }
+  return null;
+}
+
+/**
  * Build a command whose do() returns the exact byte delta and whose undo()
  * reverses the change. The delta is charged to the comic's running size after
  * the change lands, and taken back on undo.
@@ -170,6 +217,8 @@ export function addFrame(comic, pageId, objectId, afterFrameId) {
     newFrameId: frame.id,
     apply() {
       const object = findFlipbook(comic, pageId, objectId);
+      const taken = takenIdProblem(object.frames, frame.id);
+      if (taken) throw new Error(taken);
       const at = frameIndexOrThrow(object, afterFrameId);
       const framesAfter = object.frames.slice(0, at + 1).concat([frame], object.frames.slice(at + 1));
       checkLimits(comic, object, framesAfter);
@@ -208,6 +257,8 @@ export function copyFrame(comic, pageId, objectId, frameId) {
     newFrameId,
     apply() {
       const object = findFlipbook(comic, pageId, objectId);
+      const taken = takenIdProblem(object.frames, newFrameId);
+      if (taken) throw new Error(taken);
       const at = frameIndexOrThrow(object, frameId);
       if (copyFrameBody === null) {
         copyFrameBody = /** @type {Frame} */ (copy(object.frames[at]));
@@ -386,6 +437,8 @@ export function addStroke(comic, pageId, objectId, frameId, stroke) {
     frameIds: [frameId],
     noRedraw: at > 0,
     apply() {
+      const problem = strokeProblem(added);
+      if (problem) throw new Error(problem);
       const object = findFlipbook(comic, pageId, objectId);
       const index = frameIndexOrThrow(object, frameId);
       const frame = object.frames[index];
@@ -551,6 +604,8 @@ export function replaceFrames(comic, pageId, objectId, frames) {
     noRedraw: sameFrame(current[0], next[0]),
     apply() {
       const object = findFlipbook(comic, pageId, objectId);
+      // The frames the starter would leave must pass every limit first.
+      checkLimits(comic, object, next);
       previous = object.frames;
       const delta = jsonBytes(next) - jsonBytes(previous);
       guardGrowth(comic, delta);

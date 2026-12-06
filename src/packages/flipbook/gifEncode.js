@@ -6,12 +6,63 @@
  * pure apart from one `setTimeout` between frames: it runs in node (the
  * tests), in the worker and on the page (the fallback).
  */
-import { GIFEncoder, applyPalette } from 'gifenc';
+import { GIFEncoder, nearestColorIndexWithDistance } from 'gifenc';
 import { usedColors, buildPalette } from './palette.js';
 import { frameDelays, gifRepeat } from './gifTiming.js';
 
 /** How long the page thread may breathe between frames. */
 const PAUSE_MS = 0;
+
+/**
+ * A map from each palette entry's exact 0xRRGGBB value to its index. gifenc's
+ * own palette mapping buckets colours in 5-6-5 bits, so two pens a few units
+ * apart can collapse onto one entry; exact matches are looked up here first and
+ * only the other pixels (the anti-aliased edges) take its nearest-colour
+ * search (fix 6).
+ * @param {number[][]} palette
+ * @returns {Map<number, number>}
+ */
+function exactIndexes(palette) {
+  const map = new Map();
+  for (let i = 0; i < palette.length; i += 1) {
+    const [r, g, b] = palette[i];
+    const key = (r << 16) | (g << 8) | b;
+    if (!map.has(key)) map.set(key, i);
+  }
+  return map;
+}
+
+/**
+ * Turn one RGBA frame into palette indexes: exact colours first, nearest
+ * colour for the rest (remembered per colour, so a frame costs one search per
+ * distinct shade).
+ * @param {Uint8Array|Uint8ClampedArray} rgba
+ * @param {number[][]} palette
+ * @param {Map<number, number>} exact
+ * @param {Map<number, number>} nearest
+ * @returns {Uint8Array}
+ */
+function indexFrame(rgba, palette, exact, nearest) {
+  const count = Math.floor(rgba.length / 4);
+  const indexes = new Uint8Array(count);
+  for (let i = 0; i < count; i += 1) {
+    const at = i * 4;
+    const r = rgba[at];
+    const g = rgba[at + 1];
+    const b = rgba[at + 2];
+    const key = (r << 16) | (g << 8) | b;
+    let index = exact.get(key);
+    if (index === undefined) {
+      index = nearest.get(key);
+      if (index === undefined) {
+        index = nearestColorIndexWithDistance(palette, [r, g, b])[0];
+        nearest.set(key, index);
+      }
+    }
+    indexes[i] = index;
+  }
+  return indexes;
+}
 
 /**
  * One GIF stream that frames are added to in order.
@@ -20,6 +71,9 @@ const PAUSE_MS = 0;
  */
 export function createGifWriter({ width, height, palette, repeat }) {
   const encoder = GIFEncoder();
+  const exact = exactIndexes(palette);
+  /** @type {Map<number, number>} nearest index found for a colour not in the palette */
+  const nearest = new Map();
   let finished = false;
   return {
     /**
@@ -29,7 +83,7 @@ export function createGifWriter({ width, height, palette, repeat }) {
      */
     addFrame(rgba, delayMs) {
       if (finished) throw new Error('This GIF is already finished.');
-      const index = applyPalette(rgba, palette);
+      const index = indexFrame(rgba, palette, exact, nearest);
       encoder.writeFrame(index, width, height, { palette, delay: delayMs, repeat });
     },
     /**

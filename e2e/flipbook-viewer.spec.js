@@ -23,7 +23,6 @@ function flipbookComic() {
 
 async function openComic(page) {
   await page.goto('./');
-  await page.waitForSelector('.page-add');
   const chooser = page.waitForEvent('filechooser');
   await page.locator('#open-file').click();
   await (await chooser).setFiles(flipbookComic());
