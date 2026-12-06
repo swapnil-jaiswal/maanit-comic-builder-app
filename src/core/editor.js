@@ -20,6 +20,7 @@
 
 import { CommandStack } from './commands.js';
 import { migrateComic, validateComic } from '../format/comic.js';
+import { recount } from './sizeBudget.js';
 
 export class Editor {
   /**
@@ -29,6 +30,8 @@ export class Editor {
     this._comic = comic;
     this.stack = stack;
     this.assets = assets;
+    // The byte budget starts exact, so the first edit is measured fairly.
+    recount(comic);
     /** @type {EditorView | null} */
     this.view = null;
     this._pageId = comic.pages[0].id;
@@ -55,6 +58,7 @@ export class Editor {
     migrateComic(comic);
     const result = validateComic(comic);
     if (!result.ok) throw new Error(`This comic file is damaged:\n${result.errors.slice(0, 5).join('\n')}`);
+    recount(comic);
     this._comic = comic;
     this._pageId = comic.pages[0].id;
     this._selection = [];

@@ -147,6 +147,7 @@ export class CanvasView {
     const cmd = change.command;
     const pageId = this.editor.currentPageId;
     if (change.type === 'clear') return;
+    if (cmd && cmd.noRedraw === true) return;
     if (cmd && cmd.pageId && cmd.pageId !== pageId) {
       this.stage.dispatchEvent(new CustomEvent('page-changed', { detail: { pageId: cmd.pageId } }));
       return;

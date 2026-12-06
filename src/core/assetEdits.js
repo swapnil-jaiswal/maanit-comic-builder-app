@@ -7,6 +7,7 @@
  * undone.
  */
 import { LIMITS } from '../format/comic.js';
+import { keyInsertDelta, guardGrowth, chargeGrowth } from '../core/sizeBudget.js';
 
 /**
  * Is any object on any page showing this picture?
@@ -37,6 +38,8 @@ export function addAssetCommand(comic, entry, label = 'add picture') {
   if (typeof hash !== 'string' || !hash) throw new Error('A picture entry needs a hash.');
   /** true when the comic already knew this picture before the command ran */
   let alreadyThere = false;
+  /** The exact compact-JSON bytes this command's last do() added. */
+  let delta = 0;
   return {
     label,
     kind: 'addAsset',
@@ -47,13 +50,18 @@ export function addAssetCommand(comic, entry, label = 'add picture') {
       if (Object.keys(comic.assets).length >= LIMITS.maxAssets) {
         throw new Error(`A comic can hold up to ${LIMITS.maxAssets} pictures.`);
       }
-      comic.assets[hash] = { hash, mime: entry.mime, width: entry.width, height: entry.height };
+      const stored = { hash, mime: entry.mime, width: entry.width, height: entry.height };
+      delta = keyInsertDelta(comic.assets, hash, stored);
+      guardGrowth(comic, delta);
+      comic.assets[hash] = stored;
+      chargeGrowth(comic, delta);
       comic.updatedAt = new Date().toISOString();
     },
     undo() {
       if (alreadyThere) return; // it was in the comic before this command
       if (assetInUse(comic, hash)) return; // something still shows it
       delete comic.assets[hash];
+      chargeGrowth(comic, -delta);
       comic.updatedAt = new Date().toISOString();
     },
   };
