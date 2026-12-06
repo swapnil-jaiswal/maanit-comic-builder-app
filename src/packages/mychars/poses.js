@@ -11,7 +11,7 @@ import { MAX_POSES, PAGE_SIZE } from '../../format/comic.js';
 export const PICTURE_STYLE = 'picture';
 /** The pose name offered first, so a child can press Save straight away. */
 export const DEFAULT_POSE = 'standing';
-/** The box a new character is given on the page, in page units. */
+/** The box a new picture character is given on the page, in page units. */
 export const PLACE_W = 300;
 export const PLACE_H = 600;
 /** The longest name, and the longest pose name, in characters. */
@@ -121,6 +121,28 @@ export function placeSize(width, height, page = PAGE_SIZE) {
     w: size.width,
     h: size.height,
   };
+}
+
+/**
+ * What a character looks like when it is placed from the library: the pose it
+ * starts in and the box it starts in. A picture character starts in its first
+ * pose (never in a pack expression it does not have) and keeps the picture's
+ * own shape, so it does not arrive stretched.
+ * @param {object} character
+ * @param {Record<string, { width?: number, height?: number }>} [assets] the
+ *   comic's picture entries, for the first pose's size
+ * @param {{ width: number, height: number }} [page]
+ * @returns {{ expression: string, w: number, h: number }}
+ */
+export function libraryPlacement(character, assets = {}, page = PAGE_SIZE) {
+  const poses = character && Array.isArray(character.poses) ? character.poses : [];
+  if (poses.length) {
+    const pose = poses[0];
+    const entry = assets && pose ? assets[pose.hash] : null;
+    const size = placeSize(entry ? entry.width : 0, entry ? entry.height : 0, page);
+    return { expression: pose.name, w: size.w, h: size.h };
+  }
+  return { expression: 'happy', w: PLACE_W, h: PLACE_H };
 }
 
 /**

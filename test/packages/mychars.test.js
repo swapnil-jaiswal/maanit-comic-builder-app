@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { removeBackground, trimTransparent, backgroundProblem, SOFT_ALPHA, TRIM_ALPHA, NO_BACKGROUND_MESSAGE, PHOTO_MESSAGE } from '../../src/packages/mychars/background.js';
 import {
   DEFAULT_POSE, MAX_NAME, MAX_POSE_NAME, cleanLabel, characterNameProblem, fitInBox, pictureCharacter,
-  placeSize, poseFor, poseNameProblem, withPose, withoutPose,
+  placeSize, libraryPlacement, poseFor, poseNameProblem, withPose, withoutPose,
 } from '../../src/packages/mychars/poses.js';
 import { MAX_POSES, PAGE_SIZE, createComic, createObject, validateComic } from '../../src/format/comic.js';
 import { Editor } from '../../src/core/editor.js';
@@ -391,5 +391,19 @@ describe('poses', () => {
     expect(wide.h).toBe(150);
     expect(wide.x).toBe((PAGE_SIZE.width - 300) / 2);
     expect(wide.y).toBe((PAGE_SIZE.height - 150) / 2);
+  });
+
+  it('places a library character in its first pose, in the picture\'s own shape', () => {
+    const two = withPose(hero, { name: 'jumping', hash: 'b'.repeat(64) });
+    const assets = {
+      [hero.poses[0].hash]: { hash: hero.poses[0].hash, mime: 'image/png', width: 1200, height: 600 },
+    };
+    // Not 'happy': a picture character has no such pose.
+    expect(libraryPlacement(two, assets, PAGE_SIZE)).toEqual({ expression: 'standing', w: 300, h: 150 });
+    // A picture whose entry is missing still gets a full box.
+    expect(libraryPlacement(hero, {}, PAGE_SIZE)).toEqual({ expression: 'standing', w: 300, h: 600 });
+    // A pack character keeps its happy pose and its box.
+    expect(libraryPlacement({ id: 'c', name: 'Sam', style: 'blocky', parts: {}, colors: {} }, {}, PAGE_SIZE))
+      .toEqual({ expression: 'happy', w: 300, h: 600 });
   });
 });

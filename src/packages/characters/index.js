@@ -13,7 +13,7 @@ import {
 } from './parts.js';
 import { openBuilder } from './builder.js';
 import { loadPicture } from '../images/index.js';
-import { PICTURE_STYLE, poseFor } from '../mychars/poses.js';
+import { PICTURE_STYLE, poseFor, libraryPlacement } from '../mychars/poses.js';
 const EXPRESSION_LABELS = { happy: '😀 Happy', sad: '😢 Sad', angry: '😠 Angry', surprised: '😮 Surprised' };
 
 /** A Fabric object for an SVG, scaled to fill box (page units, relative to the group's top-left). */
@@ -211,7 +211,9 @@ function addCharacterToPage(editor, character) {
   editor.stack.sealLast();
   editor.stack.transaction(`add ${character.name}`, () => {
     ensureCharacter(editor, character);
-    placeOnPage(editor, createObject('character', { characterId: character.id, w: 300, h: 600, expression: 'happy' }));
+    // A picture character starts in its first pose, in the picture's own shape.
+    const { expression, w, h } = libraryPlacement(character, editor.comic.assets, editor.comic.page);
+    placeOnPage(editor, createObject('character', { characterId: character.id, w, h, expression }));
   });
   editor.stack.sealLast();
 }
