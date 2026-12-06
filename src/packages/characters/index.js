@@ -199,7 +199,8 @@ async function makeNewCharacter(editor) {
 /** Change a character's look; every panel that shows it changes too. */
 export async function changeCharacter(editor, characterId) {
   const character = editor.comic.characters.find((c) => c.id === characterId);
-  if (!character) return;
+  // A picture character is changed in 🧑‍🎨 My characters, never in the builder.
+  if (!character || character.style === 'picture') return;
   const changed = await openBuilder(character, { title: `✏️ Change ${character.name}`, saveLabel: '✅ Save' });
   if (!changed) return;
   editor.stack.sealLast();
@@ -298,7 +299,7 @@ registry.register({
           addCharacterToPage(editor, character);
           closePopover();
         }));
-        if (own.includes(character)) {
+        if (own.includes(character) && character.style !== 'picture') {
           const edit = button('✏️', () => {
             closePopover();
             changeCharacter(editor, character.id).catch((e) => console.error(e));
@@ -436,7 +437,12 @@ export function setup(editor) {
     const mine = ++token;
     const ids = editor.selection;
     const object = ids.length === 1 ? editor.currentPage.objects.find((o) => o.id === ids[0]) : null;
-    if (object && object.type === 'character') showCharacter(object);
+    // Picture characters have their own pose bar (package mychars); the pack
+    // expressions and the part builder do not apply to them.
+    const isPicture = object && object.type === 'character'
+      && editor.comic.characters.some((c) => c.id === object.characterId && c.style === 'picture');
+    if (isPicture) removeBar();
+    else if (object && object.type === 'character') showCharacter(object);
     else if (object && object.type === 'sticker') showSticker(object, mine).catch((e) => console.error(e));
     else removeBar();
   };
