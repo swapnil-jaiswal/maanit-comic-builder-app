@@ -175,6 +175,53 @@ describe('comic edits', () => {
     expect(validateComic(comic).ok).toBe(true);
   });
 
+  it('drops a join that deleting a bubble would leave alone, and undo puts it back', () => {
+    const { comic, pageId, page, s } = setup();
+    const one = createObject('bubble', { id: 'j1', joinId: 'pair-1' });
+    const two = createObject('bubble', { id: 'j2', joinId: 'pair-1' });
+    s.execute(addObject(comic, pageId, one));
+    s.execute(addObject(comic, pageId, two));
+    s.execute(removeObject(comic, pageId, 'j1'));
+    expect(page.objects.map((o) => o.id)).toEqual(['j2']);
+    expect(page.objects[0].joinId).toBeUndefined();
+    expect(validateComic(comic).ok).toBe(true);
+
+    s.undo();
+    expect(page.objects.map((o) => o.id)).toEqual(['j1', 'j2']);
+    expect(page.objects[1].joinId).toBe('pair-1');
+    expect(validateComic(comic).ok).toBe(true);
+
+    s.undo();
+    expect(page.objects.map((o) => o.id)).toEqual(['j1']);
+    expect(page.objects[0].joinId).toBe('pair-1');
+    expect(validateComic(comic).ok).toBe(true);
+  });
+
+  it('keeps a join that still has two bubbles when one is deleted', () => {
+    const { comic, pageId, page, s } = setup();
+    for (const id of ['j1', 'j2', 'j3']) {
+      s.execute(addObject(comic, pageId, createObject('bubble', { id, joinId: 'trio' })));
+    }
+    s.execute(removeObject(comic, pageId, 'j2'));
+    expect(page.objects.map((o) => o.joinId)).toEqual(['trio', 'trio']);
+    s.undo();
+    expect(page.objects.map((o) => o.joinId)).toEqual(['trio', 'trio', 'trio']);
+  });
+
+  it('leaves deleting the last two bubbles of a join clean at every step', () => {
+    const { comic, pageId, page, s } = setup();
+    s.execute(addObject(comic, pageId, createObject('bubble', { id: 'j1', joinId: 'pair-1' })));
+    s.execute(addObject(comic, pageId, createObject('bubble', { id: 'j2', joinId: 'pair-1' })));
+    s.execute(removeObject(comic, pageId, 'j1'));
+    s.execute(removeObject(comic, pageId, 'j2'));
+    expect(page.objects).toEqual([]);
+    expect(validateComic(comic).ok).toBe(true);
+    s.undo();
+    s.undo();
+    expect(page.objects.map((o) => o.joinId)).toEqual(['pair-1', 'pair-1']);
+    expect(validateComic(comic).ok).toBe(true);
+  });
+
   it('merges a drag into one undo step until sealed', () => {
     const { comic, pageId, page, s } = setup();
     s.execute(addObject(comic, pageId, caption('a', 0)));

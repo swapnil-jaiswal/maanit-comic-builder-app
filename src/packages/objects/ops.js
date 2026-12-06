@@ -7,6 +7,7 @@
  * src/core/edits.js; nothing in this file changes a comic by itself.
  */
 import { PAGE_SIZE, newId } from '../../format/comic.js';
+import { LOOK_LIMITS } from '../../format/look.js';
 
 /** How far a copy lands from its original, in page units. */
 export const DUPLICATE_OFFSET = 30;
@@ -41,6 +42,10 @@ function keepOnPage(value, max) {
  * `offset` page units down and to the right of the original, and is nudged
  * back inside the page so it cannot be dropped out of reach.
  *
+ * A join id is never copied: one bubble on its own is not a join, and a lone
+ * joinId would leave the page with a group of one. To copy a whole joined
+ * group with a join of its own, use duplicateObjects.
+ *
  * `page` must be the comic's live page size (`comic.page`), not a built-in
  * one: a Wide page is 1760 x 990 and a Square page 1240 x 1240, so a Tall box
  * would let the copy hang off either of them. The Tall default is only for
@@ -56,7 +61,48 @@ export function duplicateObject(object, offset = DUPLICATE_OFFSET, page = PAGE_S
   copy.id = newId('obj');
   copy.x = keepOnPage(copy.x + offset, page.width - copy.w);
   copy.y = keepOnPage(copy.y + offset, page.height - copy.h);
+  delete copy.joinId;
   return copy;
+}
+
+/**
+ * Copies of a list of objects, keeping the joins among them.
+ *
+ * A group that is copied whole gets one fresh joinId shared by its copies, so
+ * duplicating a pair makes a second pair rather than a group of four. An
+ * object whose partners are not in the list is copied unjoined, because a
+ * join of one is not a join.
+ * @param {object[]} objects the objects being copied, as they are on the page
+ * @param {number} [offset] page units, default 30
+ * @param {{ width: number, height: number }} [page] the comic's page size
+ * @returns {object[]} complete new objects, in the same order
+ */
+export function duplicateObjects(objects, offset = DUPLICATE_OFFSET, page = PAGE_SIZE) {
+  if (!Array.isArray(objects)) throw new TypeError('duplicateObjects needs a list of objects.');
+  const copies = objects.map((object) => duplicateObject(object, offset, page));
+  rejoinCopies(objects, copies);
+  return copies;
+}
+
+/**
+ * Give a list of copies joins of their own: each join that is copied whole
+ * gets one fresh id, shared only by its copies. A lone bubble stays unjoined.
+ * @param {object[]} originals the objects that were copied
+ * @param {object[]} copies the copies, same order
+ */
+export function rejoinCopies(originals, copies) {
+  const sizes = new Map();
+  for (const object of originals) {
+    if (object && object.joinId !== undefined) sizes.set(object.joinId, (sizes.get(object.joinId) || 0) + 1);
+  }
+  const fresh = new Map();
+  copies.forEach((copy, i) => {
+    const from = originals[i] && originals[i].joinId;
+    if (from === undefined || sizes.get(from) < 2) return;
+    if (!fresh.has(from)) fresh.set(from, newId('join').slice(0, LOOK_LIMITS.maxJoinId));
+    copy.joinId = fresh.get(from);
+  });
+  return copies;
 }
 
 /**
@@ -136,6 +182,9 @@ export function snapToPanel(object, panels) {
  * snapped to is on the page it came from, so keeping the id would name a panel
  * this page does not have).
  *
+ * A joined group pasted whole gets a fresh join of its own; a single pasted
+ * bubble is pasted unjoined, so it can never leave a group of one behind.
+ *
  * `page` must be the live `comic.page` (see duplicateObject).
  * @param {object[]} clipboard objects to paste, as kept by Ctrl+C
  * @param {string} pageId the page they are pasted onto (needed by the caller)
@@ -145,7 +194,8 @@ export function snapToPanel(object, panels) {
 export function pasteObjects(clipboard, pageId, page = PAGE_SIZE) {
   if (typeof pageId !== 'string' || !pageId) throw new TypeError('pasteObjects needs the page to paste onto.');
   if (!Array.isArray(clipboard)) throw new TypeError('pasteObjects needs a list of objects.');
-  return clipboard.map((object) => ({ ...duplicateObject(object, DUPLICATE_OFFSET, page), panelId: null }));
+  const pasted = clipboard.map((object) => ({ ...duplicateObject(object, DUPLICATE_OFFSET, page), panelId: null }));
+  return rejoinCopies(clipboard, pasted);
 }
 
 /** Types whose words must never be mirrored. */

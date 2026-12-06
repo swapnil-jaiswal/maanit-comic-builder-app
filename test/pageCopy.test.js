@@ -21,4 +21,23 @@ describe('duplicatePage', () => {
     comic.pages.push(page, copy);
     expect(validateComic(comic).ok).toBe(true);
   });
+
+  it('gives the copied page its own joins and drops a join left alone', () => {
+    const page = createPage('story', '2');
+    page.objects = [
+      createObject('bubble', { text: 'A', joinId: 'pair-1' }),
+      createObject('bubble', { text: 'B', joinId: 'pair-1' }),
+      createObject('bubble', { text: 'C', joinId: 'alone' }),
+    ];
+    const copy = duplicatePage(page);
+    expect(copy.objects[0].joinId).toBeTruthy();
+    expect(copy.objects[0].joinId).not.toBe('pair-1');
+    expect(copy.objects[1].joinId).toBe(copy.objects[0].joinId);
+    expect(copy.objects[2].joinId).toBeUndefined();
+    // The page it came from keeps its own join ids.
+    expect(page.objects.map((o) => o.joinId)).toEqual(['pair-1', 'pair-1', 'alone']);
+    const comic = createComic();
+    comic.pages.push(page, copy);
+    expect(validateComic(comic).ok).toBe(true);
+  });
 });

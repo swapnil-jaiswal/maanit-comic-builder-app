@@ -15,7 +15,7 @@
 import { addObject, removeObject, reorderObject, updateObject, putCharacter } from '../../core/edits.js';
 import { addAssetCommand } from '../../core/assetEdits.js';
 import { registry } from '../../core/registry.js';
-import { duplicateObject, pasteObjects, snapToPanel, flipPatch, clipboardNeeds, pasteable, pastedUses } from './ops.js';
+import { duplicateObjects, pasteObjects, snapToPanel, flipPatch, clipboardNeeds, pasteable, pastedUses } from './ops.js';
 import { APP_MARKER_PREFIX, clipboardPicture, hasAppMarker, noteObjectsFallbackPasted } from '../images/paste.js';
 
 /** Page units a copy is moved by when it is duplicated or pasted. */
@@ -161,9 +161,10 @@ export function setup(editor) {
     const size = editor.comic.page;
     const copies = [];
     act('duplicate', () => {
+      // A joined group copied whole becomes a second group, not a bigger one.
+      const made = duplicateObjects(chosen, OFFSET, size);
       editor.stack.transaction('duplicate', () => {
-        for (const object of chosen) {
-          const copy = duplicateObject(object, OFFSET, size);
+        for (const copy of made) {
           editor.stack.execute(addObject(editor.comic, page.id, copy));
           copies.push(copy.id);
         }

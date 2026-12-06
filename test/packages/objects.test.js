@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  DUPLICATE_OFFSET, SNAP_MARGIN, duplicateObject, pasteObjects, snapToPanel, flipPatch,
+  DUPLICATE_OFFSET, SNAP_MARGIN, duplicateObject, duplicateObjects, pasteObjects, snapToPanel, flipPatch,
   clipboardNeeds, pasteable, pastedUses,
 } from '../../src/packages/objects/ops.js';
 import { createComic, createObject, createPage, validateComic } from '../../src/format/comic.js';
@@ -177,6 +177,50 @@ describe('pasteObjects', () => {
   });
 });
 
+describe('joined bubbles in a copy', () => {
+  const pair = () => [bubble({ joinId: 'pair-1' }), bubble({ joinId: 'pair-1' })];
+
+  it('gives a duplicated pair one fresh join of its own', () => {
+    const copies = duplicateObjects(pair());
+    expect(copies[0].joinId).toBeTruthy();
+    expect(copies[0].joinId).not.toBe('pair-1');
+    expect(copies[1].joinId).toBe(copies[0].joinId);
+    expect(copies[0].id).not.toBe(copies[1].id);
+  });
+
+  it('drops the join from a single duplicated bubble: one bubble is no join', () => {
+    expect(duplicateObject(bubble({ joinId: 'pair-1' })).joinId).toBeUndefined();
+    expect(duplicateObjects([bubble({ joinId: 'pair-1' })])[0].joinId).toBeUndefined();
+  });
+
+  it('pastes one bubble of a pair without its join', () => {
+    const pasted = pasteObjects([bubble({ joinId: 'pair-1' })], 'page_2');
+    expect(pasted[0].joinId).toBeUndefined();
+  });
+
+  it('pastes both bubbles of a pair as a fresh join, not the old one', () => {
+    const pasted = pasteObjects(pair(), 'page_2');
+    expect(pasted[0].joinId).toBeTruthy();
+    expect(pasted[0].joinId).not.toBe('pair-1');
+    expect(pasted[1].joinId).toBe(pasted[0].joinId);
+  });
+
+  it('pastes two pairs as two joins', () => {
+    const three = [...pair(), ...pair().map((o) => ({ ...o, joinId: 'pair-2' }))];
+    const pasted = pasteObjects(three, 'page_2');
+    expect(pasted[0].joinId).toBe(pasted[1].joinId);
+    expect(pasted[2].joinId).toBe(pasted[3].joinId);
+    expect(pasted[0].joinId).not.toBe(pasted[2].joinId);
+  });
+
+  it('never copies a join id from the original', () => {
+    const original = pair();
+    duplicateObjects(original);
+    pasteObjects(original, 'page_2');
+    expect(original.map((o) => o.joinId)).toEqual(['pair-1', 'pair-1']);
+  });
+});
+
 describe('copies keep the comic valid', () => {
   const panel = { id: 'pnl_1', x: 40, y: 40, w: 560, h: 700 };
 
@@ -205,6 +249,40 @@ describe('copies keep the comic valid', () => {
     expect(other.objects[0].panelId).toBeNull();
     expect(validateComic(comic).errors).toEqual([]);
     expect(page.objects).toHaveLength(1);
+  });
+
+  it('duplicating a whole joined pair makes a second pair, not a group of four', () => {
+    const comic = createComic();
+    const page = createPage('story', '1');
+    comic.pages.push(page);
+    const pair = [bubble({ joinId: 'pair-1' }), bubble({ joinId: 'pair-1' })];
+    for (const object of pair) addObject(comic, page.id, object).do();
+    expect(validateComic(comic).errors).toEqual([]);
+    for (const copy of duplicateObjects(pair)) addObject(comic, page.id, copy).do();
+    expect(validateComic(comic).errors).toEqual([]);
+    expect(page.objects.filter((o) => o.joinId === 'pair-1')).toHaveLength(2);
+  });
+
+  it('duplicating a full group of four stays valid', () => {
+    const comic = createComic();
+    const page = createPage('story', '1');
+    comic.pages.push(page);
+    const four = [];
+    for (let i = 0; i < 4; i++) four.push(bubble({ joinId: 'group-1' }));
+    for (const object of four) addObject(comic, page.id, object).do();
+    for (const copy of duplicateObjects(four)) addObject(comic, page.id, copy).do();
+    expect(validateComic(comic).errors).toEqual([]);
+    expect(new Set(page.objects.map((o) => o.joinId)).size).toBe(2);
+  });
+
+  it('pasting one bubble of a pair onto its own page keeps the comic valid', () => {
+    const comic = createComic();
+    const page = createPage('story', '1');
+    comic.pages.push(page);
+    const pair = [bubble({ joinId: 'pair-1' }), bubble({ joinId: 'pair-1' })];
+    for (const object of pair) addObject(comic, page.id, object).do();
+    for (const copy of pasteObjects([pair[0]], page.id)) addObject(comic, page.id, copy).do();
+    expect(validateComic(comic).errors).toEqual([]);
   });
 });
 
