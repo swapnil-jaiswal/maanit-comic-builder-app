@@ -243,11 +243,21 @@ describe('readingStops: real-world page shapes', () => {
     page.titleBar = { text: 'Mia lands', color: '#1e88e5' };
     const stops = readingStops(comic, page);
     expect(stops.map((s) => s.kind)).toEqual(['title', 'panel']);
-    expect(stops[0]).toEqual({ x: 0.017, y: 0.0303, w: 0.9659, h: 0.0909, kind: 'title' });
+    // The title band is drawn edge to edge from the page's top-left corner,
+    // so the stop starts there too: measuring from the margin cut the tops
+    // off the title letters (review fix 2).
+    expect(stops[0]).toEqual({ x: 0, y: 0, w: 1, h: 0.0909, kind: 'title' });
 
     page.titleBar = { text: '   ', color: '#1e88e5' };
     const noTitle = readingStops(comic, page);
     expect(noTitle.map((s) => s.kind)).toEqual(['panel']);
+  });
+
+  it('starts a Tall page\'s title stop at the corner and reaches the band height', () => {
+    const comic = comicWith(null, { layout: '4', titleBar: { text: 'My Tall Adventure', color: '#7fd3ff' } });
+    const [title] = readingStops(comic, comic.pages[0]);
+    // Tall's title bar is 110 units of a 1754-unit page.
+    expect(title).toEqual({ x: 0, y: 0, w: 1, h: round4(110 / 1754), kind: 'title' });
   });
 
   it('adds no story stop when there is nothing to read', () => {

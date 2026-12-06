@@ -66,6 +66,12 @@ function num(value) {
 /**
  * The title bar, when it has words in it. A bar with no text is not worth a
  * stop of its own.
+ *
+ * The bar is drawn edge to edge from the page's top-left corner (panels/
+ * index.js: a rect at 0, 0 of the page width and the shape's title bar
+ * height), and its words are centred in that band. The stop has to be the same
+ * rectangle: measuring from the margin left the tops of the letters out of the
+ * phone reader's crop (review fix 2).
  * @param {object} page
  * @param {{ width: number, height: number }} pageSize
  * @returns {Rect | null}
@@ -76,9 +82,9 @@ function titleRect(page, pageSize) {
   if (!text) return null;
   const metrics = metricsFor(pageSize);
   return {
-    x: metrics.margin,
-    y: metrics.margin,
-    w: pageSize.width - metrics.margin * 2,
+    x: 0,
+    y: 0,
+    w: pageSize.width,
     h: metrics.titleBar,
   };
 }
