@@ -42,8 +42,20 @@ export const MODERN_SWATCHES = Object.freeze({
   shoes: Object.freeze(['#e84a5f', '#4a90e2', '#ffd23f', '#3f8f5a', '#ffffff', '#212121']),
 });
 
-/** Default size of a modern character placed on a page (1 : 3, like the frame). */
-export const MODERN_PLACE = Object.freeze({ w: 200, h: 600 });
+/**
+ * How much of the 300 x 900 art frame the drawn figure covers, top to toe.
+ * The figure stands in the middle of the frame with room above and below it,
+ * so the frame is a lot taller than the kid in it.
+ */
+export const MODERN_INK_HEIGHT = 695;
+
+/**
+ * Default size of a modern character placed on a page (1 : 3, like the frame).
+ * The box is bigger than a blocky kid's (300 x 600) so that the *figure*
+ * inside the frame ends up as tall as a blocky kid: 695 / 900 of 750 is 579
+ * page units, about the 588 a blocky kid's art covers of its 600-high box.
+ */
+export const MODERN_PLACE = Object.freeze({ w: 250, h: 750 });
 
 /**
  * The one box every layer is drawn in: the 300 x 900 frame scaled to fit
@@ -93,7 +105,9 @@ export function modernLayers(pack, character, expression) {
     const ref = modernPartRef(pack, character, slot, expression);
     if (!ref) continue;
     const key = MODERN_SLOT_COLOURS[slot];
-    out.push({ slot, ref, colour: key ? (character.colors[key] || null) : null });
+    // A character saved without colours still draws: the art's own keys stay.
+    const colours = character.colors || {};
+    out.push({ slot, ref, colour: key ? (colours[key] || null) : null });
   }
   return out;
 }

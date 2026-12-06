@@ -119,9 +119,10 @@ async function buildCharacter(object, ctx) {
       // The 13 texts and their parses all start at once; Promise.all keeps
       // the paint order (hair-back first, glasses last).
       const layers = modernLayers(modernPack, character, object.expression);
+      const skin = (character.colors || {}).skin || null;
       const pictured = await Promise.all(layers.map(async (layer) => {
         try {
-          const svg = recolourModern(await svgText(layer.ref), layer.colour, character.colors.skin || null);
+          const svg = recolourModern(await svgText(layer.ref), layer.colour, skin);
           return await svgInBox(fabric, svg, box);
         } catch (e) {
           console.warn(`Could not draw ${layer.ref}:`, e);

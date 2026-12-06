@@ -1,9 +1,11 @@
 import { describe, it, expect } from 'vitest';
 import {
-  MODERN_SLOTS, MODERN_PACK, MODERN_SLOT_COLOURS, MODERN_SWATCHES, MODERN_PLACE, MAIN_KEY, SKIN_KEY,
+  MODERN_SLOTS, MODERN_PACK, MODERN_SLOT_COLOURS, MODERN_SWATCHES, MODERN_PLACE, MODERN_INK_HEIGHT, MODERN_FRAME,
+  MAIN_KEY, SKIN_KEY,
   modernBox, modernPartRef, modernLayers, recolourModern, blankModern, modernDefaultParts,
 } from '../../src/packages/characters/modern.js';
 import { packFor, withStyle, STYLE_PACKS, starterCharacters } from '../../src/packages/characters/parts.js';
+import { PLACE_H } from '../../src/packages/mychars/poses.js';
 
 const HAIR = ['straight', 'wavy', 'curly', 'coily', 'braids', 'crop'];
 const BASE_IDS = [
@@ -39,6 +41,19 @@ describe('modern layout', () => {
     expect(modernBox(300, 600)).toEqual({ x: 50, y: 0, w: 200, h: 600 });
     expect(modernBox(300, 1200)).toEqual({ x: 0, y: 300, w: 300, h: 900 });
     expect(MODERN_PLACE.h / MODERN_PLACE.w).toBe(3);
+  });
+
+  it('places a new modern kid as tall as a blocky kid', () => {
+    // The art leaves room above and below the figure inside its 900-tall
+    // frame, so the box is bigger than a blocky kid's (PLACE_W x PLACE_H) and
+    // the figure still ends up the same height on the page.
+    const figure = (MODERN_INK_HEIGHT / MODERN_FRAME.h) * MODERN_PLACE.h;
+    expect(figure / PLACE_H).toBeGreaterThan(0.9);
+    expect(figure / PLACE_H).toBeLessThan(1.1);
+    expect(Number.isInteger(MODERN_PLACE.w)).toBe(true);
+    expect(Number.isInteger(MODERN_PLACE.h)).toBe(true);
+    // The whole frame fits the box exactly, so every layer lines up.
+    expect(modernBox(MODERN_PLACE.w, MODERN_PLACE.h)).toEqual({ x: 0, y: 0, w: MODERN_PLACE.w, h: MODERN_PLACE.h });
   });
 });
 
@@ -92,6 +107,17 @@ describe('modern colours', () => {
       for (const c of list) expect(c).toMatch(/^#[0-9a-f]{6}$/);
     }
     expect(Object.values(MODERN_SLOT_COLOURS).every((k) => k in MODERN_SWATCHES)).toBe(true);
+  });
+
+  it('draws a character saved without colours', () => {
+    // Old or hand-edited saves can have no colours at all: the art's own
+    // colour keys stay, rather than the renderer throwing.
+    for (const colors of [undefined, null, {}]) {
+      const bare = { ...blankModern('char_bare'), colors };
+      const layers = modernLayers(pack, bare, 'happy');
+      expect(layers.map((l) => l.slot)).toEqual([...MODERN_SLOTS]);
+      expect(layers.every((l) => l.colour === null)).toBe(true);
+    }
   });
 
   it('a blank modern character uses default parts and swatch colours', () => {
