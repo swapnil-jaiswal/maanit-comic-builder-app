@@ -29,10 +29,13 @@ const statusClose = /** @type {HTMLButtonElement} */ (status.querySelector('[dat
 const STATUS_MS = 6000;
 /** @type {number | ReturnType<typeof setTimeout>} */
 let statusTimer = 0;
+/** True while a message that waits for ✖ is on screen. */
+let statusSticky = false;
 
 function hideStatus() {
   clearTimeout(statusTimer);
   statusTimer = 0;
+  statusSticky = false;
   status.hidden = true;
   statusClose.hidden = true;
 }
@@ -42,18 +45,25 @@ function hideStatus() {
  *
  * Normal messages hide after about six seconds. A sticky one (a startup or a
  * saving problem) stays until the child presses ✖, so an error cannot vanish
- * unread. Nothing hides a message on a click: the page is where the child
- * works, and their clicks must not eat the message (review 3).
+ * unread. While one is up, a routine line is ignored: it would otherwise push
+ * the error away and then hide itself six seconds later, and the child would
+ * never have seen the error at all. Only ✖, say('') or another sticky message
+ * takes a sticky message away (review 20).
+ *
+ * Nothing hides a message on a click: the page is where the child works, and
+ * their clicks must not eat the message (review 3).
  * @param {string} message empty text hides the message
  * @param {{ sticky?: boolean }} [options]
  */
 function say(message, { sticky = false } = {}) {
+  const text = message == null ? '' : String(message);
+  if (statusSticky && text && !sticky) return;
   clearTimeout(statusTimer);
   statusTimer = 0;
-  const text = message == null ? '' : String(message);
   statusText.textContent = text;
   status.hidden = !text;
   statusClose.hidden = !(text && sticky);
+  statusSticky = Boolean(text && sticky);
   if (!text) return;
   if (!sticky) statusTimer = setTimeout(hideStatus, STATUS_MS);
 }

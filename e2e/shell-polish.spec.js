@@ -246,3 +246,35 @@ test('a normal message hides after a while; a sticky one waits for the ✖', asy
   await closer.click();
   await expect(status).toBeHidden();
 });
+
+test('a sticky message is not pushed away by a routine line', async ({ page }) => {
+  await page.goto('./');
+  await expect(page.locator('#stage canvas.lower-canvas')).toBeVisible();
+  const status = page.locator('#status');
+  const closer = status.getByRole('button', { name: 'Hide this message' });
+
+  await page.evaluate(() => document.dispatchEvent(new CustomEvent('app-message', {
+    detail: { message: 'Your comic could not be saved in this browser.', sticky: true },
+  })));
+  await expect(status).toHaveText('Your comic could not be saved in this browser.');
+
+  // A routine line must not replace the error, or the error goes unseen.
+  await page.evaluate(() => document.dispatchEvent(new CustomEvent('app-message', {
+    detail: 'New comic started. Add more pages at the bottom.',
+  })));
+  await expect(status).toHaveText('Your comic could not be saved in this browser.');
+  // Another sticky message does replace it.
+  await page.evaluate(() => document.dispatchEvent(new CustomEvent('app-message', {
+    detail: { message: 'Some tools could not start: Flipbook.', sticky: true },
+  })));
+  await expect(status).toHaveText('Some tools could not start: Flipbook.');
+  // And it still waits after the six seconds a normal line would take.
+  await page.waitForTimeout(6400);
+  await expect(status).toBeVisible();
+
+  // ✖ takes it away, and a routine line shows again afterwards.
+  await closer.click();
+  await expect(status).toBeHidden();
+  await page.evaluate(() => document.dispatchEvent(new CustomEvent('app-message', { detail: 'Saved!' })));
+  await expect(status).toHaveText('Saved!');
+});
