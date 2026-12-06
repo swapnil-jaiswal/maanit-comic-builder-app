@@ -125,7 +125,7 @@ The screen has a top bar, a left strip of tools, the page in the centre and page
 
 - **Order:** pages are exported one at a time, and each temporary canvas is freed before the next.
 - **PNG:** one image per page, at 1.5x to 2x.
-- **PDF:** jsPDF with JPEG pages at about 0.85 quality, A4 or Letter chosen explicitly. Text in the PDF is part of the image, so it cannot be selected.
+- **PDF:** a small hand-written PDF writer (`src/packages/pdf/writer.js`) with JPEG pages at about 0.85 quality, A4 or Letter chosen explicitly. Text in the PDF is part of the image, so it cannot be selected. (Changed from jsPDF in M4: no new dependency and less memory, since every page is one JPEG.)
 - **Web reader:** a "publication zip" containing `index.html`, page images and a small flip-through reader. Project files are never included.
 - **Test target:** a full 15-page comic must export on the old laptop by Milestone 4.
 

@@ -1,0 +1,431 @@
+/**
+ * Build the public gallery of published comics (plan B8 and item D3).
+ *
+ * A parent uploads a publication zip's files into `comics/<slug>/` on main. The
+ * deploy workflow then builds the app into `dist/` and runs this script, which
+ * copies each valid comic folder to `dist/comics/<slug>/` and writes
+ * `dist/gallery/index.html`.
+ *
+ * The uploaded `index.html` is never published: this script writes its own
+ * reader page from the checked title, credit and page list, and copies only
+ * `cover.jpg`, `publication.json` and the page pictures. An uploaded file that
+ * carries a script therefore cannot end up on the site.
+ *
+ * Usage: node scripts/build-gallery.mjs [comicsDir] [distDir]
+ * Node built-ins only. Pure helpers are exported for the unit tests.
+ */
+/* global process, console */
+
+import { readdir, readFile, mkdir, writeFile, copyFile, rm, stat, lstat, open } from 'node:fs/promises';
+import { join, basename } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { pageFileNames } from '../src/packages/publish/names.js';
+import { readerHtml } from '../src/packages/publish/reader.js';
+
+/** Folder names we accept. Keeps paths and URLs simple and safe. */
+export const SLUG_RE = /^[a-z0-9-]{1,40}$/;
+
+/** No single file may be bigger than this (pages are compressed JPEGs). */
+export const MAX_FILE_BYTES = 12 * 1024 * 1024;
+
+/** No one comic folder may be bigger than this in total (plan B8). */
+export const MAX_FOLDER_BYTES = 150 * 1024 * 1024;
+
+/** The only files a published comic may contain, besides `pages/page-N.jpg`. */
+const ALLOWED_FILES = new Set(['index.html', 'publication.json', 'cover.jpg']);
+const PAGE_FILE_RE = /^pages\/page-\d{1,4}\.jpg$/;
+
+const PUBLICATION_FORMAT = 'comic-studio-publication';
+
+const ESCAPES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+
+/**
+ * Escape text for HTML. Everything that came from publication.json goes
+ * through this, even when a check already limits its shape.
+ * @param {unknown} value
+ * @returns {string}
+ */
+export function escapeHtml(value) {
+  return String(value).replace(/[&<>"']/g, (c) => ESCAPES[c]);
+}
+
+/**
+ * Tell the parent (in the Action log) why a folder was left out.
+ * @param {string} message
+ */
+function warn(message) {
+  console.warn(`build-gallery: ${message}`);
+}
+
+/**
+ * Does this file start like a JPEG picture? Every page and the cover must
+ * begin with the three bytes FF D8 FF (SOI and the first marker), so a
+ * renamed text file can never be published as a page.
+ * @param {Uint8Array | null | undefined} bytes the first bytes of the file
+ * @returns {boolean}
+ */
+export function isJpegStart(bytes) {
+  return Boolean(bytes) && bytes.length >= 3
+    && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+}
+
+/**
+ * Read the first three bytes of a file and check them.
+ * @param {string} full
+ * @returns {Promise<boolean>}
+ */
+async function readsAsJpeg(full) {
+  const handle = await open(full, 'r');
+  try {
+    const head = new Uint8Array(3);
+    const { bytesRead } = await handle.read(head, 0, 3, 0);
+    return bytesRead === 3 && isJpegStart(head);
+  } finally {
+    await handle.close();
+  }
+}
+
+/**
+ * Read and check one comic folder's publication.json.
+ *
+ * Returns null (after a warning) unless the folder name, the JSON and the two
+ * files the gallery needs are all present and sane.
+ * @param {string} dir Absolute path to `comics/<slug>`.
+ * @returns {Promise<null | {slug: string, title: string, credit: string, pages: number, published: string, dir: string}>}
+ */
+export async function readPublication(dir) {
+  const slug = basename(dir);
+  if (!SLUG_RE.test(slug)) {
+    warn(`"${slug}" is skipped: the folder name must match /^[a-z0-9-]{1,40}$/.`);
+    return null;
+  }
+
+  let raw;
+  try {
+    raw = await readFile(join(dir, 'publication.json'), 'utf8');
+  } catch {
+    warn(`"${slug}" is skipped: publication.json is missing.`);
+    return null;
+  }
+
+  let data;
+  try {
+    data = JSON.parse(raw);
+  } catch {
+    warn(`"${slug}" is skipped: publication.json is not valid JSON.`);
+    return null;
+  }
+
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
+    warn(`"${slug}" is skipped: publication.json must be an object.`);
+    return null;
+  }
+  if (data.format !== PUBLICATION_FORMAT) {
+    warn(`"${slug}" is skipped: format must be "${PUBLICATION_FORMAT}".`);
+    return null;
+  }
+  if (data.version !== 1) {
+    warn(`"${slug}" is skipped: version must be 1.`);
+    return null;
+  }
+  if (typeof data.title !== 'string' || data.title.length < 1 || data.title.length > 80) {
+    warn(`"${slug}" is skipped: title must be text of 1 to 80 characters.`);
+    return null;
+  }
+  if (typeof data.credit !== 'string' || data.credit.length > 30) {
+    warn(`"${slug}" is skipped: credit must be text of at most 30 characters.`);
+    return null;
+  }
+  if (!Number.isInteger(data.pages) || data.pages < 1 || data.pages > 200) {
+    warn(`"${slug}" is skipped: pages must be a whole number from 1 to 200.`);
+    return null;
+  }
+
+  for (const name of ['index.html', 'cover.jpg']) {
+    try {
+      const info = await stat(join(dir, name));
+      if (!info.isFile()) throw new Error('not a file');
+    } catch {
+      warn(`"${slug}" is skipped: ${name} is missing.`);
+      return null;
+    }
+  }
+
+  // Optional, and only used to sort the gallery: a bad date sorts last.
+  const published = typeof data.published === 'string' && !Number.isNaN(Date.parse(data.published))
+    ? data.published
+    : '';
+
+  return { slug, title: data.title, credit: data.credit, pages: data.pages, published, dir };
+}
+
+/**
+ * List every file in a comic folder, relative to it, with forward slashes.
+ * Symlinked folders are listed as entries too, so they can be refused.
+ * @param {string} dir
+ * @returns {Promise<Array<{path: string, size: number, symlink: boolean}>>}
+ */
+async function listFiles(dir) {
+  const out = [];
+  const walk = async (current, prefix) => {
+    const entries = await readdir(current, { withFileTypes: true });
+    for (const entry of entries) {
+      const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+      const full = join(current, entry.name);
+      if (entry.isDirectory()) {
+        await walk(full, rel);
+        continue;
+      }
+      const info = await lstat(full);
+      out.push({ path: rel, size: info.size, symlink: info.isSymbolicLink() });
+    }
+  };
+  await walk(dir, '');
+  return out;
+}
+
+/**
+ * Check that a comic folder carries exactly the pages it says it does and
+ * nothing else.
+ *
+ * A published comic must never ship scripts or other files, a symlink could
+ * point at something outside the folder, and every picture must really be a
+ * JPEG, so any of those makes the comic skipped. The page list must match
+ * `pageFileNames(pages)` exactly: no page missing, no extra picture.
+ * @param {string} dir Absolute path to `comics/<slug>`.
+ * @param {number} pages the page count from publication.json
+ * @returns {Promise<{ok: boolean, problems: string[]}>}
+ */
+export async function checkFiles(dir, pages) {
+  const problems = [];
+  let files;
+  try {
+    files = await listFiles(dir);
+  } catch {
+    return { ok: false, problems: ['the folder could not be read'] };
+  }
+
+  const expected = new Set(pageFileNames(pages));
+  const foundPages = [];
+  let totalBytes = 0;
+
+  for (const file of files) {
+    totalBytes += file.size;
+    const isPage = PAGE_FILE_RE.test(file.path);
+    const isPicture = isPage || file.path === 'cover.jpg';
+    if (file.symlink) {
+      problems.push(`${file.path} is a symlink`);
+      continue;
+    }
+    if (!isPicture && !ALLOWED_FILES.has(file.path)) {
+      problems.push(`${file.path} is not part of a publication`);
+    }
+    if (file.size > MAX_FILE_BYTES) {
+      problems.push(`${file.path} is bigger than ${MAX_FILE_BYTES / (1024 * 1024)} MB`);
+    }
+    if (isPage) foundPages.push(file.path);
+    if (isPicture && !(await readsAsJpeg(join(dir, file.path)))) {
+      problems.push(`${file.path} is not a JPEG picture (it must start with FF D8 FF)`);
+    }
+  }
+
+  if (files.length === 0) problems.push('the folder is empty');
+  if (totalBytes > MAX_FOLDER_BYTES) {
+    problems.push(`the folder is bigger than ${MAX_FOLDER_BYTES / (1024 * 1024)} MB`);
+  }
+  for (const want of expected) {
+    if (!foundPages.includes(want)) problems.push(`${want} is missing`);
+  }
+  for (const got of foundPages) {
+    if (!expected.has(got)) problems.push(`${got} is not one of this comic's pages`);
+  }
+
+  return { ok: problems.length === 0, problems };
+}
+
+/**
+ * Order comics newest published date first; undated ones go last, by title.
+ * Times are compared as numbers, and a missing date is -Infinity, which is
+ * checked explicitly: subtracting two -Infinity values would give NaN.
+ * @param {Array<{title: string, published: string}>} items
+ */
+function newestFirst(items) {
+  const timeOf = (item) => {
+    const time = Date.parse(item.published || '');
+    return Number.isNaN(time) ? -Infinity : time;
+  };
+  return [...items].sort((a, b) => {
+    const timeA = timeOf(a);
+    const timeB = timeOf(b);
+    if (timeA !== timeB) {
+      if (timeA === -Infinity) return 1;
+      if (timeB === -Infinity) return -1;
+      return timeB - timeA;
+    }
+    return String(a.title).localeCompare(String(b.title));
+  });
+}
+
+/**
+ * The gallery index page: one self-contained HTML file, no JavaScript.
+ * @param {Array<{slug: string, title: string, credit: string, published: string}>} items
+ * @param {string} basePath Prefix for links, e.g. `../` from `dist/gallery/`.
+ * @returns {string} HTML
+ */
+export function galleryHtml(items, basePath = '../') {
+  const cards = newestFirst(items).map((item) => {
+    const href = `${basePath}comics/${encodeURIComponent(item.slug)}/`;
+    const cover = `${basePath}comics/${encodeURIComponent(item.slug)}/cover.jpg`;
+    const credit = item.credit ? `<p class="credit">by ${escapeHtml(item.credit)}</p>` : '';
+    return [
+      `      <li class="card">`,
+      `        <a href="${escapeHtml(href)}">`,
+      `          <img src="${escapeHtml(cover)}" alt="" loading="lazy" decoding="async">`,
+      `          <h2>${escapeHtml(item.title)}</h2>`,
+      `          ${credit}`,
+      `        </a>`,
+      `      </li>`,
+    ].join('\n');
+  }).join('\n');
+
+  const body = items.length === 0
+    ? '      <p class="empty">No comics yet.</p>'
+    : `      <ul class="grid">\n${cards}\n      </ul>`;
+
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'unsafe-inline'">
+<title>Comic gallery</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 24px;
+    background: #fdf6e8;
+    color: #2b2118;
+    font: 18px/1.4 system-ui, sans-serif;
+  }
+  h1 { font-size: 30px; margin: 0 0 20px; }
+  .grid, .card { margin: 0; padding: 0; list-style: none; }
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+    gap: 20px;
+  }
+  .card a {
+    display: block;
+    height: 100%;
+    padding: 12px;
+    border: 3px solid #2b2118;
+    border-radius: 12px;
+    background: #fff;
+    color: inherit;
+    text-decoration: none;
+  }
+  .card a:hover, .card a:focus { border-color: #d4553b; }
+  .card img {
+    display: block;
+    width: 100%;
+    aspect-ratio: 3 / 4;
+    object-fit: cover;
+    border-radius: 8px;
+    background: #eee;
+  }
+  .card h2 { font-size: 20px; margin: 10px 0 4px; }
+  .credit { margin: 0; font-size: 18px; color: #5a4a3c; }
+  .empty { font-size: 18px; }
+</style>
+</head>
+<body>
+  <h1>Comic gallery</h1>
+${body}
+</body>
+</html>
+`;
+}
+
+/**
+ * Publish one checked comic: cover, publication.json and the page pictures are
+ * copied, and the reader page is written from the checked values. The uploaded
+ * `index.html` is left behind on purpose.
+ * @param {{slug: string, title: string, credit: string, pages: number, dir: string}} item
+ * @param {string} distDir
+ */
+async function publishComic(item, distDir) {
+  const target = join(distDir, 'comics', item.slug);
+  await rm(target, { recursive: true, force: true });
+  await mkdir(join(target, 'pages'), { recursive: true });
+  await copyFile(join(item.dir, 'cover.jpg'), join(target, 'cover.jpg'));
+  await copyFile(join(item.dir, 'publication.json'), join(target, 'publication.json'));
+  const pageFiles = pageFileNames(item.pages);
+  for (const page of pageFiles) {
+    await copyFile(join(item.dir, page), join(target, page));
+  }
+  await writeFile(
+    join(target, 'index.html'),
+    readerHtml({ title: item.title, credit: item.credit, pageFiles }),
+    'utf8',
+  );
+}
+
+/**
+ * Find the comics in `comicsDir`, read them, publish the good ones to
+ * `distDir/comics/` and write `distDir/gallery/index.html`.
+ * @param {string} comicsDir Folder of `<slug>/` publication folders.
+ * @param {string} distDir The built site.
+ * @returns {Promise<{built: string[], skipped: string[]}>}
+ */
+export async function main(comicsDir, distDir) {
+  let entries = [];
+  try {
+    entries = await readdir(comicsDir, { withFileTypes: true });
+  } catch (error) {
+    if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error;
+    warn(`no ${comicsDir} folder, so the gallery will be empty.`);
+  }
+
+  const items = [];
+  const skipped = [];
+  const names = entries.filter((e) => e.isDirectory()).map((e) => e.name).sort();
+
+  for (const name of names) {
+    const dir = join(comicsDir, name);
+    const publication = await readPublication(dir);
+    if (!publication) {
+      skipped.push(name);
+      continue;
+    }
+    const files = await checkFiles(dir, publication.pages);
+    if (!files.ok) {
+      warn(`"${name}" is skipped: ${files.problems.join('; ')}.`);
+      skipped.push(name);
+      continue;
+    }
+    items.push(publication);
+  }
+
+  for (const item of items) {
+    await publishComic(item, distDir);
+  }
+
+  await mkdir(join(distDir, 'gallery'), { recursive: true });
+  await writeFile(join(distDir, 'gallery', 'index.html'), galleryHtml(items, '../'), 'utf8');
+
+  console.log(`build-gallery: ${items.length} comic(s) in the gallery, ${skipped.length} skipped.`);
+  return { built: items.map((item) => item.slug), skipped };
+}
+
+/** Run only when this file is executed directly, not when a test imports it. */
+const runDirectly = process.argv[1] !== undefined
+  && import.meta.url === pathToFileURL(process.argv[1]).href;
+
+if (runDirectly) {
+  const [comicsDir = 'comics', distDir = 'dist'] = process.argv.slice(2);
+  main(comicsDir, distDir).catch((error) => {
+    console.error(`build-gallery: ${error && error.message ? error.message : error}`);
+    process.exitCode = 1;
+  });
+}

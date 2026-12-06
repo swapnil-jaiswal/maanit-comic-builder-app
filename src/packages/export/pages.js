@@ -24,7 +24,20 @@ export const DEFAULT_SCALE = 1.5;
  * @param {{ scale?: number, assets?: object | null }} [options]
  * @returns {Promise<Blob>}
  */
-export async function renderPagePng(comic, page, { scale = DEFAULT_SCALE, assets = null } = {}) {
+export function renderPagePng(comic, page, { scale = DEFAULT_SCALE, assets = null } = {}) {
+  return renderPageBlob(comic, page, { scale, assets, format: 'png' });
+}
+
+/**
+ * Draw one page off-screen and return it as a PNG or JPEG Blob (PDF and
+ * the web reader use JPEG at about 0.85, plan B7). A JPEG gets a white
+ * background, since it has no see-through parts.
+ * @param {object} comic
+ * @param {object} page a page of that comic
+ * @param {{ scale?: number, assets?: object | null, format?: 'png' | 'jpeg', quality?: number }} [options]
+ * @returns {Promise<Blob>}
+ */
+export async function renderPageBlob(comic, page, { scale = DEFAULT_SCALE, assets = null, format = 'png', quality = 0.85 } = {}) {
   const safeScale = Number.isFinite(scale) && scale > 0 ? scale : DEFAULT_SCALE;
   const el = document.createElement('canvas');
   const canvas = new fabric.StaticCanvas(el, {
@@ -32,6 +45,7 @@ export async function renderPagePng(comic, page, { scale = DEFAULT_SCALE, assets
     height: Math.round(comic.page.height * safeScale),
     enableRetinaScaling: false,
     renderOnAddRemove: false,
+    backgroundColor: format === 'jpeg' ? '#ffffff' : '',
   });
   try {
     canvas.setZoom(safeScale);
@@ -40,12 +54,15 @@ export async function renderPagePng(comic, page, { scale = DEFAULT_SCALE, assets
     canvas.add(...buildDecorations(comic, page, ctx));
     for (const object of page.objects) canvas.add(await buildObject(object, ctx));
     canvas.renderAll();
-    const blob = await canvas.toBlob({ format: 'png', multiplier: 1 });
+    const blob = await canvas.toBlob(format === 'jpeg' ? { format: 'jpeg', quality, multiplier: 1 } : { format: 'png', multiplier: 1 });
     if (!blob) throw new Error('The picture came out empty.');
     return blob;
   } finally {
     // Free this page's canvas before the next page is drawn (plan B7).
     await canvas.dispose().catch(() => false);
+    // Let go of the pixels at once, even before garbage collection runs.
+    el.width = 0;
+    el.height = 0;
   }
 }
 
