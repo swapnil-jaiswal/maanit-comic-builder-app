@@ -29,17 +29,21 @@ const FLAT_STYLE = 'Bright flat colours, clear dark outline.';
 /** Where the child pastes the words. */
 export const CHATGPT_URL = 'https://chatgpt.com/';
 
-/** What to tell the child when the browser will not copy. */
-export const COPY_MESSAGE = 'Copy the words in the box yourself.';
+/** What to tell the child when the browser would not copy, even the old way. */
+export const COPY_MESSAGE = 'Press Ctrl+C to copy the words, then open ChatGPT.';
 
-/** What to tell the child after the words were copied and the tab opened. */
-export const STEPS_LINE = '1. Paste the words in ChatGPT. 2. Download the picture. '
-  + '3. Come back and press ➕ New character from a picture.';
+/** What the child does after the words were copied, one line each. */
+export const STEPS = [
+  'Paste the words in ChatGPT.',
+  'Download the picture.',
+  'Come back and press ➕ New character from a picture.',
+];
 
 /**
  * One field, made safe to put in a sentence: control characters (newlines,
  * tabs, the odd invisible one) become single spaces, runs of spaces collapse,
- * the ends are trimmed, and the result is capped at MAX_PROMPT_FIELD.
+ * the ends are trimmed, a stop at the end is dropped (the sentence supplies
+ * its own), and the result is capped at MAX_PROMPT_FIELD.
  * @param {unknown} value
  * @returns {string}
  */
@@ -53,9 +57,13 @@ function field(value) {
     if (code < 32 || (code >= 127 && code < 160)) text += ' ';
     else text += character;
   }
-  const clean = text.replace(/\s+/g, ' ').trim();
-  // The cap is on what is shown, so trim again after cutting a trailing space.
-  return clean.slice(0, MAX_PROMPT_FIELD).trim();
+  // Format characters (a zero-width space, a soft hyphen, an invisible
+  // direction mark) are not whitespace to \s, so they are turned into spaces
+  // first: in the words they would look like a broken or joined-up word.
+  const spaced = text.replace(/\p{Cf}/gu, ' ');
+  const clean = spaced.replace(/\s+/g, ' ').trim().replace(/[\s.,;:!?]+$/, '');
+  // The cap is on what is shown, so take off anything the cut left at the end.
+  return clean.slice(0, MAX_PROMPT_FIELD).replace(/[\s.,;:!?]+$/, '');
 }
 
 /** One of the listed values, matched loosely, else ''. @param {string[]} list @param {unknown} value */
@@ -79,7 +87,7 @@ export function buildPrompt({ who, clothes, colours, pose, style } = {}) {
   const cleanPose = field(pose);
   const cleanStyle = listed(STYLES, style) || DEFAULT_STYLE;
 
-  let head = `A ${cleanStyle} character for a kids' comic`;
+  let head = `A made-up ${cleanStyle} character for a kids' comic (not a real person)`;
   if (cleanWho) head += `: ${cleanWho}`;
   const extras = [];
   if (cleanClothes) extras.push(`wearing ${cleanClothes}`);
@@ -97,7 +105,22 @@ export function buildPrompt({ who, clothes, colours, pose, style } = {}) {
  * @returns {string}
  */
 export function buildPosePrompt(pose) {
-  const cleanPose = field(pose) || DEFAULT_PROMPT_POSE;
+  // "standing 2" is a name the dialog made up so two poses can both be
+  // standing; the number means nothing to ChatGPT, so it comes off.
+  const named = field(pose).replace(/(^|\s)\d+$/, '').trim();
+  const cleanPose = named || DEFAULT_PROMPT_POSE;
   return `Same character as before, same look and colours, now ${cleanPose}. `
     + 'Full body, plain white background, no shadow, no text.';
+}
+
+/**
+ * Where a copied pose prompt goes: the chat the character was made in, so the
+ * picture ChatGPT draws keeps the same look.
+ * @param {string} name the character's name
+ * @returns {string}
+ */
+export function buildPoseNotice(name) {
+  const cleanName = field(name) || 'your character';
+  return `Paste this in the same ChatGPT chat where you made ${cleanName}. `
+    + `If you can't find it, start a new chat and attach the picture of ${cleanName} first.`;
 }

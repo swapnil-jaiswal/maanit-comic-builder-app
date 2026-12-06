@@ -1,11 +1,14 @@
 import { describe, it, expect } from 'vitest';
 import {
-  POSES, STYLES, MAX_PROMPT_FIELD, DEFAULT_STYLE, DEFAULT_PROMPT_POSE, CHATGPT_URL, COPY_MESSAGE, STEPS_LINE,
-  buildPrompt, buildPosePrompt,
+  POSES, STYLES, MAX_PROMPT_FIELD, DEFAULT_STYLE, DEFAULT_PROMPT_POSE, CHATGPT_URL, COPY_MESSAGE, STEPS,
+  buildPrompt, buildPosePrompt, buildPoseNotice,
 } from '../../src/packages/mychars/prompt.js';
 
+/** How every prompt opens: the character is made up, not somebody real. */
+const START = "A made-up cartoon character for a kids' comic (not a real person)";
+
 /** The prompt the brief asks for, word for word. */
-const EXAMPLE = "A cartoon character for a kids' comic: a friendly robot, wearing a red cape, "
+const EXAMPLE = `${START}: a friendly robot, wearing a red cape, `
   + 'main colours blue and silver. Full body, standing, facing the viewer. '
   + 'Plain white background, no shadow, no text, no other objects. Bright flat colours, clear dark outline.';
 
@@ -16,8 +19,16 @@ describe('buildPrompt', () => {
     })).toBe(EXAMPLE);
   });
 
+  it('asks for a made-up character, not a real person', () => {
+    const text = buildPrompt({ who: 'a friendly robot' });
+    expect(text.startsWith(`${START}: a friendly robot.`)).toBe(true);
+    expect(text).toContain('not a real person');
+    // The old wording, which a model may read as a portrait request, is gone.
+    expect(text).not.toMatch(/^A cartoon character for a kids' comic/);
+  });
+
   it('leaves every empty field out cleanly', () => {
-    expect(buildPrompt({})).toBe("A cartoon character for a kids' comic. "
+    expect(buildPrompt({})).toBe(`${START}. `
       + 'Full body, facing the viewer. '
       + 'Plain white background, no shadow, no text, no other objects. Bright flat colours, clear dark outline.');
     expect(buildPrompt()).toBe(buildPrompt({}));
@@ -47,7 +58,7 @@ describe('buildPrompt', () => {
 
   it('adds clothes and colours in the right words', () => {
     const text = buildPrompt({ who: 'a robot', clothes: 'a red cape', colours: 'blue and silver' });
-    expect(text).toContain("A cartoon character for a kids' comic: a robot, wearing a red cape, main colours blue and silver.");
+    expect(text).toContain(`${START}: a robot, wearing a red cape, main colours blue and silver.`);
   });
 
   it('caps a long field at 60 characters, without a trailing space', () => {
@@ -68,11 +79,34 @@ describe('buildPrompt', () => {
     expect(text.split('\n')).toHaveLength(1);
   });
 
+  it('turns invisible format characters into spaces', () => {
+    // A zero-width space, a soft hyphen, a left-to-right mark and a byte-order
+    // mark are all \p{Cf}: invisible, and not whitespace to \s.
+    const text = buildPrompt({ who: 'a\u200Bfriendly\u00ADrobot\u200E waving\uFEFF' });
+    expect(text).toContain(': a friendly robot waving.');
+    expect(text).not.toMatch(/\p{Cf}/u);
+    // A field of nothing but invisible characters adds no clause at all.
+    expect(buildPrompt({ who: '\u200B\uFEFF\u200E' })).toBe(buildPrompt({}));
+    expect(buildPrompt({ clothes: '\u00AD' })).toBe(buildPrompt({}));
+  });
+
+  it('drops a full stop or other punctuation at the end of a field', () => {
+    expect(buildPrompt({ who: 'a robot.' })).toContain(': a robot. Full body');
+    expect(buildPrompt({ who: 'a robot...' })).toContain(': a robot. Full body');
+    expect(buildPrompt({ who: 'a robot!' })).toContain(': a robot. Full body');
+    expect(buildPrompt({ who: 'a robot, waving?' })).toContain(': a robot, waving. Full body');
+    expect(buildPrompt({ who: 'a robot . ' })).toContain(': a robot. Full body');
+    // Punctuation inside the field stays where the child put it.
+    expect(buildPrompt({ who: 'a robot, tall' })).toContain(': a robot, tall. Full body');
+    expect(buildPrompt({ clothes: 'a red cape!', colours: 'blue; silver' }))
+      .toContain(', wearing a red cape, main colours blue; silver.');
+  });
+
   it('takes only a listed style, and falls back to cartoon', () => {
-    expect(buildPrompt({ style: 'pixel art' })).toMatch(/^A pixel art character for a kids' comic\./);
-    expect(buildPrompt({ style: 'Comic Book' })).toMatch(/^A comic book character for a kids' comic\./);
-    expect(buildPrompt({ style: 'robot-style' })).toMatch(new RegExp(`^A ${DEFAULT_STYLE} character`));
-    expect(buildPrompt({ style: 'oil painting' })).toMatch(new RegExp(`^A ${DEFAULT_STYLE} character`));
+    expect(buildPrompt({ style: 'pixel art' })).toMatch(/^A made-up pixel art character for a kids' comic \(not a real person\)\./);
+    expect(buildPrompt({ style: 'Comic Book' })).toMatch(/^A made-up comic book character for a kids' comic \(not a real person\)\./);
+    expect(buildPrompt({ style: 'robot-style' })).toMatch(new RegExp(`^A made-up ${DEFAULT_STYLE} character`));
+    expect(buildPrompt({ style: 'oil painting' })).toMatch(new RegExp(`^A made-up ${DEFAULT_STYLE} character`));
   });
 
   it('puts the pose in the body line', () => {
@@ -100,6 +134,32 @@ describe('buildPosePrompt', () => {
     expect(long).not.toContain('z'.repeat(MAX_PROMPT_FIELD + 1));
     expect(long).not.toMatch(/ {2}/);
   });
+
+  it('drops the number that only kept two pose names apart', () => {
+    expect(buildPosePrompt('standing 2')).toBe('Same character as before, same look and colours, now standing. '
+      + 'Full body, plain white background, no shadow, no text.');
+    expect(buildPosePrompt('standing 2.')).toContain('now standing.');
+    expect(buildPosePrompt('  standing   12 ')).toContain('now standing.');
+    // A number at the end always comes off: it is the dialog's way of keeping
+    // two pose names apart, and a bare number means nothing to ChatGPT.
+    expect(buildPosePrompt('turning 180')).toContain('now turning.');
+    // A number inside the words is part of the pose, so it stays.
+    expect(buildPosePrompt('6 arms up')).toContain('now 6 arms up.');
+    // A name that is only a number leaves nothing to ask for.
+    expect(buildPosePrompt('2')).toContain(`now ${DEFAULT_PROMPT_POSE}.`);
+  });
+});
+
+describe('buildPoseNotice', () => {
+  it('sends the child back to the chat the character was made in', () => {
+    expect(buildPoseNotice('Robo')).toBe('Paste this in the same ChatGPT chat where you made Robo. '
+      + "If you can't find it, start a new chat and attach the picture of Robo first.");
+  });
+
+  it('still reads when the name is empty', () => {
+    expect(buildPoseNotice('')).toContain('where you made your character.');
+    expect(buildPoseNotice()).toContain('the picture of your character first');
+  });
 });
 
 describe('the lists and the words the dialog shows', () => {
@@ -114,8 +174,12 @@ describe('the lists and the words the dialog shows', () => {
 
   it('points at the real site and keeps the copy and step wording', () => {
     expect(CHATGPT_URL).toBe('https://chatgpt.com/');
-    expect(COPY_MESSAGE).toBe('Copy the words in the box yourself.');
-    expect(STEPS_LINE).toBe('1. Paste the words in ChatGPT. 2. Download the picture. '
-      + '3. Come back and press ➕ New character from a picture.');
+    expect(COPY_MESSAGE).toBe('Press Ctrl+C to copy the words, then open ChatGPT.');
+    // The steps are a list of three, shown only once the words are copied.
+    expect(STEPS).toEqual([
+      'Paste the words in ChatGPT.',
+      'Download the picture.',
+      'Come back and press ➕ New character from a picture.',
+    ]);
   });
 });

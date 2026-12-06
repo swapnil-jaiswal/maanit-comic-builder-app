@@ -197,6 +197,21 @@ test('a character from a picture keeps its background off, gets a second pose, a
   expect(errors).toEqual([]);
 });
 
+/**
+ * Open the "🤖 Make with ChatGPT" step of a fresh comic.
+ * @param {import('@playwright/test').Page} page
+ */
+async function openChatGptStep(page) {
+  await page.goto('./');
+  await page.locator('.page-add').click();
+  await page.locator('#tools button[data-tool="mychars"]').click();
+  const dialog = page.getByRole('dialog', { name: 'My characters' });
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole('button', { name: '🤖 Make with ChatGPT' }).click();
+  await expect(dialog.locator('.mychars-title')).toHaveText('🤖 Make with ChatGPT');
+  return dialog;
+}
+
 test('Make with ChatGPT builds the words, copies them and opens ChatGPT', async ({ page, context }) => {
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
@@ -204,20 +219,19 @@ test('Make with ChatGPT builds the words, copies them and opens ChatGPT', async 
   // The clipboard needs a permission on Chromium; older headless builds may
   // still refuse to read it back, which the check below allows for.
   await context.grantPermissions(['clipboard-read', 'clipboard-write']);
-  await page.goto('./');
-  await page.locator('.page-add').click();
 
-  await page.locator('#tools button[data-tool="mychars"]').click();
-  const dialog = page.getByRole('dialog', { name: 'My characters' });
-  await expect(dialog).toBeVisible();
+  // Nothing is stubbed: the button is a real link, so the browser itself opens
+  // the tab, and window.open stays out of it.
+  const dialog = await openChatGptStep(page);
 
-  // The helper sits next to "New character from a picture".
-  await dialog.getByRole('button', { name: '🤖 Make with ChatGPT' }).click();
-  await expect(dialog.locator('.mychars-title')).toHaveText('🤖 Make with ChatGPT');
-  // The safety tip stays in front of the child.
+  // The child is told to make somebody up, and a grown-up is asked to sign in.
   await expect(dialog.getByText('Use made-up characters, not photos of real children.')).toBeVisible();
+  await expect(dialog.getByText("Make up your own character, not a real person or a friend's name.")).toBeVisible();
+  await expect(dialog.getByText('Ask a grown-up to sign in to ChatGPT first.')).toBeVisible();
 
-  await dialog.getByLabel('Who is it?').fill('a friendly robot');
+  const who = dialog.getByLabel('Who is it?');
+  await expect(who).toHaveAttribute('placeholder', 'a made-up hero, animal or robot');
+  await who.fill('a friendly robot');
   await dialog.getByLabel('Pose').selectOption('waving');
 
   // The preview follows the fields, without a single double space.
@@ -226,19 +240,47 @@ test('Make with ChatGPT builds the words, copies them and opens ChatGPT', async 
   const words = await preview.inputValue();
   expect(words).toContain('friendly robot');
   expect(words).toContain('waving');
+  expect(words).toContain('made-up');
+  expect(words).toContain('not a real person');
   expect(words).toContain('Plain white background');
   expect(words).not.toMatch(/ {2}/);
+  // The words are read at 18 px, like every other bit of text here.
+  expect(await preview.evaluate((box) => globalThis.getComputedStyle(box).fontSize)).toBe('18px');
 
-  // A new tab is opened by the app, and its address is recorded here.
-  await page.evaluate(() => {
-    globalThis.__opened = [];
-    globalThis.window.open = (...args) => { globalThis.__opened.push(args); return {}; };
-  });
-  await dialog.getByRole('button', { name: '📋 Copy and open ChatGPT' }).click();
-  await expect(dialog.getByText('1. Paste the words in ChatGPT.')).toBeVisible();
+  // The steps are three, and they are not shown until the words are copied.
+  const steps = dialog.locator('ol.mychars-steps');
+  await expect(steps.locator('li')).toHaveCount(3);
+  await expect(steps.locator('li').nth(0)).toHaveText('Paste the words in ChatGPT.');
+  await expect(steps.locator('li').nth(1)).toHaveText('Download the picture.');
+  await expect(steps.locator('li').nth(2)).toHaveText('Come back and press ➕ New character from a picture.');
+  await expect(steps).toBeHidden();
 
-  const opened = await page.evaluate(() => globalThis.__opened.map((args) => args.slice(0, 3)));
-  expect(opened).toEqual([['https://chatgpt.com/', '_blank', 'noopener']]);
+  // The button is a real link to ChatGPT, drawn as a button.
+  const open = dialog.getByRole('link', { name: '📋 Copy and open ChatGPT' });
+  await expect(open).toHaveAttribute('href', 'https://chatgpt.com/');
+  await expect(open).toHaveAttribute('target', '_blank');
+  await expect(open).toHaveAttribute('rel', 'noopener noreferrer');
+
+  const opened = context.waitForEvent('page');
+  await open.click();
+  const tab = await opened;
+  // The address the new tab asks for is the thing to check: this machine may
+  // block chatgpt.com, in which case the page never arrives but the request
+  // still does.
+  let asked = tab.url();
+  try {
+    asked = (await tab.waitForRequest((r) => r.url().startsWith('https://chatgpt.com/'), { timeout: 10000 })).url();
+  } catch {
+    // The request was never seen: the address the tab is on still counts.
+  }
+  expect(asked.startsWith('https://chatgpt.com/')).toBe(true);
+  await tab.close();
+
+  // A copy that worked shows the steps, and nothing talks about failing.
+  await expect(steps).toBeVisible();
+  await expect(steps.locator('li')).toHaveCount(3);
+  await expect(dialog.getByText('would not open')).toHaveCount(0);
+  await expect(dialog.getByText('Open https://chatgpt.com yourself')).toHaveCount(0);
 
   // The clipboard holds exactly those words. Chromium 112 headless reads it
   // back once the permission is granted; if a build ever refuses, this line is
@@ -248,6 +290,98 @@ test('Make with ChatGPT builds the words, copies them and opens ChatGPT', async 
 
   await dialog.getByRole('button', { name: '⬅️ Back' }).click();
   await expect(dialog.locator('.mychars-title')).toHaveText('🧑‍🎨 My characters');
+
+  expect(errors).toEqual([]);
+});
+
+test('when the browser will not copy, the child is told to press Ctrl+C', async ({ page, context }) => {
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
+  // No clipboard permission is granted here: this test is about the browser
+  // saying no, both the old way and the newer one.
+  await page.addInitScript(() => {
+    globalThis.document.execCommand = () => false;
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: () => Promise.reject(new Error('The clipboard said no.')) },
+    });
+  });
+
+  const dialog = await openChatGptStep(page);
+  await dialog.getByLabel('Who is it?').fill('a friendly robot');
+
+  const open = dialog.getByRole('link', { name: '📋 Copy and open ChatGPT' });
+  // The link still opens: a child who cannot copy is not stopped from going.
+  const opened = context.waitForEvent('page');
+  await open.click();
+  const tab = await opened;
+
+  await expect(dialog.getByText('Press Ctrl+C to copy the words, then open ChatGPT.')).toBeVisible();
+  // The steps do not claim the words were copied, and the box is still
+  // selected, ready for Ctrl+C.
+  await expect(dialog.locator('ol.mychars-steps')).toBeHidden();
+  const words = await dialog.getByLabel('The words to give ChatGPT').inputValue();
+  const selected = await dialog.getByLabel('The words to give ChatGPT')
+    .evaluate((box) => box.value.slice(box.selectionStart, box.selectionEnd));
+  expect(selected).toBe(words);
+
+  await tab.close();
+  expect(errors).toEqual([]);
+});
+
+test('Ask ChatGPT for this pose only copies, into the chat the character was made in', async ({ page, context }) => {
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+
+  // ---- 1. Robo, made from a picture -------------------------------------
+  await page.goto('./');
+  await page.locator('.page-add').click();
+  const redUrl = await page.evaluate(pictureUrl({ fill: '#ff0000', box: RED }));
+
+  await page.locator('#tools button[data-tool="mychars"]').click();
+  const dialog = page.getByRole('dialog', { name: 'My characters' });
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole('button', { name: '➕ New character from a picture' }).click();
+  const chooser = page.waitForEvent('filechooser');
+  await dialog.getByRole('button', { name: '📁 Choose a picture' }).click();
+  await (await chooser).setFiles(asFile(redUrl, 'robo.png'));
+  const save = dialog.getByRole('button', { name: '✅ Save character' });
+  await expect(save).toBeEnabled();
+  await dialog.getByLabel('Name', { exact: true }).fill('Robo');
+  await save.click();
+  await expect(dialog).toHaveCount(0);
+
+  // ---- 2. A pose: the words are copied, and nothing is opened ------------
+  let tabs = 0;
+  context.on('page', () => { tabs += 1; });
+
+  await page.locator('#tools button[data-tool="mychars"]').click();
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole('button', { name: '➕ Add a pose' }).click();
+  await expect(dialog.locator('.mychars-title')).toHaveText('➕ Add a pose to Robo');
+  // A pose needs no new name for the character, so the Name field is hidden
+  // (a class rule must not outrank the browser's own [hidden]).
+  await expect(dialog.getByLabel('Name', { exact: true })).toBeHidden();
+  // The name it offers keeps the poses apart; the number is not for ChatGPT.
+  await expect(dialog.getByLabel('Pose name', { exact: true })).toHaveValue('standing 2');
+
+  await dialog.getByRole('button', { name: '🤖 Ask ChatGPT for this pose' }).click();
+
+  const poseWords = dialog.getByLabel('The words to give ChatGPT for this pose');
+  await expect(poseWords).toBeVisible();
+  await expect(poseWords).toHaveValue(/same look and colours/);
+  const words = await poseWords.inputValue();
+  expect(words).toContain('now standing.');
+  expect(words).not.toContain('standing 2');
+  await expect(dialog.getByText('Paste this in the same ChatGPT chat where you made Robo. '
+    + "If you can't find it, start a new chat and attach the picture of Robo first.")).toBeVisible();
+  expect(tabs).toBe(0);
+
+  const copied = await page.evaluate(() => globalThis.navigator.clipboard.readText());
+  expect(copied).toBe(words);
 
   expect(errors).toEqual([]);
 });
