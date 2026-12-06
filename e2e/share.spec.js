@@ -58,20 +58,34 @@ test('print puts every page in a print frame', async ({ page }) => {
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
   page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
-  page.on('console', (m) => console.log(`[page ${m.type()}] ${m.text()}`));
+  // The frame can be gone as soon as printing ends, so count its pictures as
+  // they are added instead of looking at it afterwards.
   await page.addInitScript(() => {
     globalThis.__messages = [];
-    globalThis.document.addEventListener('app-message', (e) => globalThis.__messages.push(e.detail));
+    globalThis.__printImages = 0;
+    const doc = globalThis.document;
+    doc.addEventListener('app-message', (e) => globalThis.__messages.push(e.detail));
+    new globalThis.MutationObserver((changes) => {
+      for (const change of changes) {
+        for (const node of change.addedNodes) {
+          if (node.tagName !== 'IFRAME') continue;
+          const watch = () => {
+            const inner = node.contentDocument;
+            if (!inner) return;
+            new globalThis.MutationObserver(() => {
+              globalThis.__printImages = Math.max(globalThis.__printImages, inner.images.length);
+            }).observe(inner, { childList: true, subtree: true });
+          };
+          watch();
+        }
+      }
+    }).observe(doc, { childList: true, subtree: true });
   });
   await page.goto('./');
   await page.locator('#tools button[data-tool="print"]').click();
-  const frame = page.locator('iframe');
-  await expect(frame).toHaveCount(1, { timeout: 20000 });
+  await expect.poll(() => page.evaluate(() => globalThis.__messages.slice(-1)[0]), { timeout: 30000 })
+    .toBe('The printer box should open.');
   const pages = await page.locator('.page-thumb').count();
-  try {
-    await expect.poll(async () => frame.evaluate((f) => (f.contentDocument ? f.contentDocument.images.length : 0)), { timeout: 30000 }).toBe(pages);
-  } finally {
-    console.log('app messages:', JSON.stringify(await page.evaluate(() => globalThis.__messages)));
-  }
+  expect(await page.evaluate(() => globalThis.__printImages)).toBe(pages);
   expect(errors).toEqual([]);
 });
