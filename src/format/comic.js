@@ -66,9 +66,9 @@ const COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 /** An asset reference is "<pack-id>/<item-id>", so two packs can reuse an item id. */
 const ASSET_REF_RE = /^[a-z0-9-]+\/[a-z0-9-]+$/;
 /** The two shelves of 🧺 My stuff: an optional `shelf` tag on a picture entry. */
-const SHELF_TAGS = ['object', 'background'];
+export const SHELF_TAGS = Object.freeze(['object', 'background']);
 /** The longest name a shelf item can have, in letters. */
-const MAX_SHELF_LABEL = 40;
+export const MAX_SHELF_LABEL = 40;
 
 /**
  * Make a short random id. Uses crypto.getRandomValues, which both baseline
@@ -242,13 +242,14 @@ export function validateComic(doc) {
       // 🧺 My stuff (plan section 3a, lead step L4): three optional fields on a
       // picture entry. None of them is ever required, so a comic saved before
       // the shelf existed still validates, and an old app keeps them untouched.
-      if (a.shelf !== undefined) {
-        if (!SHELF_TAGS.includes(a.shelf)) err(`${p}.shelf`, `must be ${SHELF_TAGS.join(' or ')}`);
-        if (a.label !== undefined && (typeof a.label !== 'string' || a.label.length > MAX_SHELF_LABEL)) {
-          err(`${p}.label`, `must be a name of at most ${MAX_SHELF_LABEL} letters`);
-        }
-        if (a.shelvedAt !== undefined) checkTime(a.shelvedAt, `${p}.shelvedAt`, err);
+      // Each field is checked whenever it is present, even without the others.
+      if (a.shelf !== undefined && !SHELF_TAGS.includes(a.shelf)) {
+        err(`${p}.shelf`, `must be ${SHELF_TAGS.join(' or ')}`);
       }
+      if (a.label !== undefined && (typeof a.label !== 'string' || a.label.length > MAX_SHELF_LABEL)) {
+        err(`${p}.label`, `must be a name of at most ${MAX_SHELF_LABEL} letters`);
+      }
+      if (a.shelvedAt !== undefined) checkTime(a.shelvedAt, `${p}.shelvedAt`, err);
     }
   }
 

@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { createComic, createObject, validateComic } from '../../src/format/comic.js';
+import { FLIP_LIMITS } from '../../src/format/flipbook.js';
+import { comicBytes, jsonBytes, recount, ComicFullError } from '../../src/core/sizeBudget.js';
 import { Editor } from '../../src/core/editor.js';
 import { addObject } from '../../src/core/edits.js';
 import {
@@ -56,6 +58,71 @@ describe('shelfCommand', () => {
     expect(() => shelfCommand(comic, H('a'), { shelf: 'sofa' }).do()).toThrow();
     shelfCommand(comic, H('a'), { shelf: null }).do();
     expect(comic.assets[H('a')]).toEqual(entry('a'));
+  });
+});
+
+describe('shelf changes count their bytes (review fix 4)', () => {
+  it('counts the entry exactly through do, undo and redo', () => {
+    const comic = createComic('t');
+    const plain = entry('a');
+    comic.assets[H('a')] = plain;
+    recount(comic);
+    const before = comicBytes(comic);
+    const cmd = shelfCommand(comic, H('a'), { shelf: 'object', label: 'tree' }, () => '2026-12-06T10:00:00.000Z');
+    cmd.do();
+    expect(comicBytes(comic)).toBe(jsonBytes(comic));
+    expect(comicBytes(comic) - before).toBe(jsonBytes(comic.assets[H('a')]) - jsonBytes(plain));
+    cmd.undo();
+    expect(comic.assets[H('a')]).toBe(plain);
+    expect(comicBytes(comic)).toBe(jsonBytes(comic));
+    cmd.do(); // redo
+    expect(comicBytes(comic)).toBe(jsonBytes(comic));
+    expect(comic.assets[H('a')]).toMatchObject({ shelf: 'object', label: 'tree' });
+  });
+
+  it('refuses an add or a longer name at the byte ceiling, but never a shrink', () => {
+    const comic = createComic('t');
+    comic.assets[H('a')] = { ...entry('a'), shelf: 'object', label: 'x', shelvedAt: '2026-12-06T10:00:00.000Z' };
+    comic.assets[H('b')] = entry('b');
+    // An inert field fills the comic to the edit ceiling (a real comic can get there too).
+    comic.spare = 'x'.repeat(FLIP_LIMITS.maxComicBytes);
+    recount(comic);
+    expect(comicBytes(comic)).toBeGreaterThan(FLIP_LIMITS.maxComicBytes);
+    const before = JSON.stringify(comic.assets[H('a')]);
+
+    expect(() => shelfCommand(comic, H('a'), { shelf: 'object', label: 'a much longer name' }).do()).toThrow(ComicFullError);
+    expect(JSON.stringify(comic.assets[H('a')])).toBe(before);
+    expect(comicBytes(comic)).toBe(jsonBytes(comic));
+
+    // A shorter name is a shrink: allowed even over the ceiling.
+    shelfCommand(comic, H('a'), { shelf: 'object', label: '' }).do();
+    expect(comicBytes(comic)).toBe(jsonBytes(comic));
+
+    // Tagging the plain picture would grow it: refused.
+    expect(() => shelfCommand(comic, H('b'), { shelf: 'object', label: 'y' }).do()).toThrow(ComicFullError);
+    expect(comic.assets[H('b')]).toEqual(entry('b'));
+
+    // Taking the tag off is a shrink again: allowed.
+    shelfCommand(comic, H('a'), { shelf: null }).do();
+    expect(comicBytes(comic)).toBe(jsonBytes(comic));
+  });
+});
+
+describe('the shelf words are checked wherever they appear (review fix 10)', () => {
+  it('checks label and shelvedAt even without a shelf tag', () => {
+    const comic = createComic('t');
+    comic.assets[H('a')] = { ...entry('a'), label: 'x'.repeat(41) };
+    const badLabel = validateComic(comic);
+    expect(badLabel.ok).toBe(false);
+    expect(badLabel.errors.join(' ')).toMatch(/label/);
+
+    comic.assets[H('a')] = { ...entry('a'), shelvedAt: 'not a time' };
+    const badTime = validateComic(comic);
+    expect(badTime.ok).toBe(false);
+    expect(badTime.errors.join(' ')).toMatch(/shelvedAt/);
+
+    comic.assets[H('a')] = { ...entry('a'), label: 'a car', shelvedAt: '2026-12-06T10:00:00.000Z' };
+    expect(validateComic(comic).ok).toBe(true);
   });
 });
 

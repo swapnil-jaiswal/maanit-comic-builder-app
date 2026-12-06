@@ -6,11 +6,8 @@
  * a collage of copies of one photo cannot lose its bytes when one copy is
  * undone.
  */
-import { LIMITS } from '../format/comic.js';
+import { LIMITS, SHELF_TAGS } from '../format/comic.js';
 import { keyInsertDelta, guardGrowth, chargeGrowth, jsonBytes } from '../core/sizeBudget.js';
-
-/** The two tags a picture kept in 🧺 My stuff carries (docs/FORMAT.md 3a). */
-const SHELF_TAGS = ['object', 'background'];
 
 /**
  * Is this picture wanted? Either an object on a page shows it, a character

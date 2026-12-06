@@ -13,11 +13,12 @@
  * (test/packages/mychars-shelf.test.js).
  */
 import { fitInBox, pastePlace } from '../images/paste.js';
+import { MAX_SHELF_LABEL, SHELF_TAGS } from '../../format/comic.js';
+import { chargeGrowth, guardGrowth, jsonBytes } from '../../core/sizeBudget.js';
 
-/** The two shelves, in the order the dialog shows them. */
-export const SHELVES = Object.freeze(['object', 'background']);
-/** The longest name a shelf item can have, in letters. */
-export const MAX_SHELF_LABEL = 40;
+/** The two shelves, in the order the dialog shows them (defined once in the format). */
+export const SHELVES = SHELF_TAGS;
+export { MAX_SHELF_LABEL };
 /** How many pictures one shelf can hold. */
 export const MAX_SHELF_ITEMS = 100;
 
@@ -88,6 +89,8 @@ export function shelfCommand(comic, hash, props, now = () => new Date().toISOStr
   const label = props ? props.label : '';
   /** The entry as it was before `do`, kept for undo. */
   let previous = null;
+  /** The exact compact-JSON bytes this command's last do() added (or took away). */
+  let delta = 0;
   return {
     label: 'keep picture',
     kind: 'shelf',
@@ -100,26 +103,34 @@ export function shelfCommand(comic, hash, props, now = () => new Date().toISOStr
       if (shelf !== null && !SHELVES.includes(shelf)) {
         throw new Error('That is not a kind of My stuff.');
       }
-      previous = assets[hash];
+      const before = assets[hash];
       let next;
       if (shelf === null) {
-        next = { ...previous };
+        next = { ...before };
         delete next.shelf;
         delete next.label;
         delete next.shelvedAt;
       } else {
-        const alreadyOnIt = shelfOf(previous) === shelf;
+        const alreadyOnIt = shelfOf(before) === shelf;
         if (!alreadyOnIt && shelfItems(comic, shelf).length >= MAX_SHELF_ITEMS) {
           throw new Error(`My stuff can hold up to ${MAX_SHELF_ITEMS} ${shelf}s.`);
         }
-        next = { ...previous, shelf, label: shelfLabel(label), shelvedAt: now() };
+        next = { ...before, shelf, label: shelfLabel(label), shelvedAt: now() };
       }
+      // The shelf fields are bytes too: a comic near the ceiling must refuse
+      // the growth, and a shrink is always allowed (sizeBudget.js).
+      const change = jsonBytes(next) - jsonBytes(before);
+      guardGrowth(comic, change);
+      previous = before;
+      delta = change;
       assets[hash] = next;
+      chargeGrowth(comic, delta);
       comic.updatedAt = new Date().toISOString();
     },
     undo() {
       if (!previous) return;
       comic.assets[hash] = previous;
+      chargeGrowth(comic, -delta);
       previous = null;
       comic.updatedAt = new Date().toISOString();
     },
