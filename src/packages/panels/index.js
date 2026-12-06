@@ -12,22 +12,34 @@
  * start-up, which would light up Undo before the child did anything.
  */
 import { DEFAULT_FONT } from '../../format/comic.js';
+import { shapeOf } from '../../format/shapes.js';
 import { pageLayers } from '../../core/renderers.js';
 import { registry } from '../../core/registry.js';
 import { applyLayout, defaultTitleText } from './apply.js';
-import { MARGIN, TITLE_BAR_HEIGHT, panelsForLayout, previewFrames, reservesStoryText } from './layouts.js';
+import { effectivePanels } from './effective.js';
+import { LAYOUTS_BY_SHAPE, metricsFor, previewFrames } from './layouts.js';
 
 /** The colours a child can pick for the title bar. */
 const TITLE_BAR_COLORS = Object.freeze(['#ffcc00', '#7fd3ff', '#ff8a80', '#b9f6ca']);
 
-/** The five buttons of the popover, with a short label a child can read. */
-const LAYOUT_CHOICES = Object.freeze([
-  { layout: 'splash', icon: '🌟' },
-  { layout: '1', icon: '1️⃣' },
-  { layout: '2', icon: '2️⃣' },
-  { layout: '3', icon: '3️⃣' },
-  { layout: '4', icon: '4️⃣' },
-]);
+/**
+ * The short label and icon of each layout, so the buttons a page is offered
+ * stay readable whatever its shape (a Wide page has two kinds of three).
+ */
+const LAYOUT_LOOK = Object.freeze({
+  splash: { icon: '🌟', label: 'Splash' },
+  1: { icon: '1️⃣', label: '1' },
+  2: { icon: '2️⃣', label: '2' },
+  w2: { icon: '2️⃣', label: '2 across' },
+  s2: { icon: '2️⃣', label: '2 across' },
+  3: { icon: '3️⃣', label: '3' },
+  w3: { icon: '3️⃣', label: '3' },
+  w3b: { icon: '3️⃣', label: '1 + 2' },
+  4: { icon: '4️⃣', label: '4' },
+});
+
+/** Width of a layout preview in the popover, in pixels. */
+const PREVIEW_WIDTH = 40;
 
 /**
  * The title bar as a coloured band with its text, or nothing.
@@ -39,11 +51,12 @@ function buildTitleBar(page, ctx) {
   if (!page.titleBar) return [];
   const { fabric } = ctx;
   const { width } = ctx.comic.page;
+  const metrics = metricsFor(ctx.comic.page);
   return [
-    new fabric.Rect({ left: 0, top: 0, width, height: TITLE_BAR_HEIGHT, fill: page.titleBar.color }),
+    new fabric.Rect({ left: 0, top: 0, width, height: metrics.titleBar, fill: page.titleBar.color }),
     new fabric.FabricText(page.titleBar.text, {
-      left: MARGIN,
-      top: TITLE_BAR_HEIGHT / 2,
+      left: metrics.margin,
+      top: metrics.titleBar / 2,
       originX: 'left',
       originY: 'center',
       fontFamily: ctx.fontFamily(DEFAULT_FONT),
@@ -63,13 +76,7 @@ function buildTitleBar(page, ctx) {
  */
 function buildPanelFrames(page, ctx) {
   const { fabric } = ctx;
-  const rects = page.panels && page.panels.length
-    ? page.panels
-    : panelsForLayout(page.layout, ctx.comic.page, {
-      titleBar: Boolean(page.titleBar),
-      storyText: reservesStoryText(page.layout),
-    });
-  return rects.map((r) => new fabric.Rect({
+  return effectivePanels(ctx.comic, page).map((r) => new fabric.Rect({
     left: r.x,
     top: r.y,
     width: r.w,
@@ -194,20 +201,29 @@ function injectStyles() {
 }
 
 /**
- * A tiny drawing of a layout, made of divs, for its button.
+ * A tiny drawing of a layout, made of divs, for its button. The box is as wide
+ * or as tall as the page's shape, and the frames are placed at the same scale
+ * on both axes, so a Wide preview looks wide and a Square one looks square.
  * @param {string} layout
+ * @param {'tall'|'wide'|'square'} shape
  * @returns {HTMLElement}
  */
-function buildPreview(layout) {
+function buildPreview(layout, shape) {
   const box = document.createElement('span');
   box.className = 'panels-preview';
-  for (const r of previewFrames(layout)) {
+  const frames = previewFrames(layout, shape);
+  const boxW = Math.max(...frames.map((r) => r.x + r.w));
+  const boxH = Math.max(...frames.map((r) => r.y + r.h));
+  const px = PREVIEW_WIDTH / 100;
+  box.style.width = `${Math.round(boxW * px)}px`;
+  box.style.height = `${Math.round(boxH * px)}px`;
+  for (const r of frames) {
     const part = document.createElement('span');
     part.className = 'panels-preview-panel';
-    part.style.left = `${r.x}%`;
-    part.style.top = `${r.y}%`;
-    part.style.width = `${r.w}%`;
-    part.style.height = `${r.h}%`;
+    part.style.left = `${r.x * px}px`;
+    part.style.top = `${r.y * px}px`;
+    part.style.width = `${r.w * px}px`;
+    part.style.height = `${r.h * px}px`;
     box.append(part);
   }
   return box;
@@ -234,16 +250,20 @@ function showPopover(editor) {
   choices.className = 'panels-choices';
   /** @type {Map<string, HTMLButtonElement>} */
   const buttons = new Map();
-  for (const choice of LAYOUT_CHOICES) {
+  const shape = shapeOf(editor.comic.page);
+  // Only the layouts this page's shape has: a Wide page is offered w2, w3 and
+  // w3b instead of 2 and 3, so every button fits the page it draws.
+  for (const layout of LAYOUTS_BY_SHAPE[shape]) {
+    const look = LAYOUT_LOOK[layout];
     const button = document.createElement('button');
     button.type = 'button';
     button.className = 'panels-choice';
-    button.append(buildPreview(choice.layout));
+    button.append(buildPreview(layout, shape));
     const text = document.createElement('span');
-    text.textContent = `${choice.icon} ${choice.layout === 'splash' ? 'Splash' : choice.layout}`;
+    text.textContent = `${look.icon} ${look.label}`;
     button.append(text);
-    button.addEventListener('click', () => run(choice.layout));
-    buttons.set(choice.layout, button);
+    button.addEventListener('click', () => run(layout));
+    buttons.set(layout, button);
     choices.append(button);
   }
   popover.append(choices);

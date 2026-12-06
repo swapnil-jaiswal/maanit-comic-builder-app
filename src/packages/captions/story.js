@@ -5,16 +5,20 @@
  * tested (plan item A3). The story text is drawn by the "story-text" page
  * layer and typed into the "Story text" panel; both use these functions.
  *
+ * The story box itself belongs to the panels package (it has to line up with
+ * the panels), so it is imported from there rather than worked out twice.
+ *
  * @typedef {object} StoryText
  * @property {string} narration      the narration paragraph, or "" when empty
  * @property {string[]} dialogue     display strings such as "JJ: Run!"
  */
+import { MARGIN, STORY_TEXT_HEIGHT, storyTextBox } from '../panels/layouts.js';
 
-/** Space between the story text and the page edge, in page units. */
-export const STORY_MARGIN = 40;
+/** Space between the story text and the page edge, in page units (tall page). */
+export const STORY_MARGIN = MARGIN;
 
-/** Height of the story text area at the foot of a normal page, in page units. */
-export const STORY_TEXT_HEIGHT = 420;
+/** Height of the story text area at the foot of a page, in page units (tall). */
+export { STORY_TEXT_HEIGHT };
 
 /** Font size range the story text may use (page units). */
 export const STORY_MIN_FONT = 16;
@@ -53,18 +57,10 @@ export function hasStoryText(page) {
 
 /**
  * The area the story text is drawn in, or null for a page that has no story
- * box (a splash page fills the whole page with art).
- * The numbers match the panels package: MARGIN 40 and STORY_TEXT_HEIGHT 420.
+ * box (a splash page fills the whole page with art). The numbers are the
+ * shape's own (a Wide page has a 200-unit story box), from the panels package.
  * @param {{ width: number, height: number }} pageSize
  * @param {string} layout one of LAYOUTS in src/format/comic.js
  * @returns {{ x: number, y: number, w: number, h: number } | null}
  */
-export function storyTextBox(pageSize, layout) {
-  if (layout === 'splash') return null;
-  return {
-    x: STORY_MARGIN,
-    y: pageSize.height - STORY_MARGIN - STORY_TEXT_HEIGHT,
-    w: pageSize.width - STORY_MARGIN * 2,
-    h: STORY_TEXT_HEIGHT,
-  };
-}
+export { storyTextBox };
