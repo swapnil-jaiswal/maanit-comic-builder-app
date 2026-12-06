@@ -150,4 +150,51 @@ describe('loadPackages', () => {
     expect(result.failed.map((f) => f.name)).toEqual(['broken']);
     expect(setup).toHaveBeenCalledWith(editor);
   });
+
+  it('starts every import before the first setup, then sets up in sorted order', async () => {
+    const editor = new Editor({ comic: createComic() });
+    const started = [];
+    const events = [];
+    /** @type {Record<string, { resolve: (m: any) => void, reject: (e: Error) => void }>} */
+    const waits = {};
+    const loader = (name) => () => {
+      started.push(name);
+      return new Promise((resolve, reject) => { waits[name] = { resolve, reject }; });
+    };
+    const pending = loadPackages({
+      './packages/c/index.js': loader('c'),
+      './packages/a/index.js': loader('a'),
+      './packages/b/index.js': loader('b'),
+    }, editor);
+    // Every package is asked for straight away, not one per finished setup.
+    expect(started.sort()).toEqual(['a', 'b', 'c']);
+    // Resolve out of order: setup must still run a, b, c.
+    waits.c.resolve({ setup: () => events.push('setup c') });
+    await Promise.resolve();
+    waits.a.resolve({ setup: () => events.push('setup a') });
+    waits.b.resolve({ setup: () => events.push('setup b') });
+    const result = await pending;
+    expect(events).toEqual(['setup a', 'setup b', 'setup c']);
+    expect(result.loaded).toEqual(['a', 'b', 'c']);
+    expect(result.failed).toEqual([]);
+  });
+
+  it('keeps the same error message and stops nothing when an import fails', async () => {
+    const editor = new Editor({ comic: createComic() });
+    const events = [];
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const result = await loadPackages({
+      './packages/one/index.js': async () => ({ setup: () => events.push('one') }),
+      './packages/gone/index.js': async () => { throw new Error('chunk 404'); },
+      './packages/three/index.js': async () => ({ setup: () => { throw new Error('setup broke'); } }),
+      './packages/four/index.js': async () => ({ setup: () => events.push('four') }),
+    }, editor);
+    expect(spy.mock.calls.map((c) => c[0])).toEqual([
+      'Package "gone" failed to load:',
+      'Package "three" failed to load:',
+    ]);
+    spy.mockRestore();
+    expect(events).toEqual(['four', 'one']);
+    expect(result.failed.map((f) => f.name)).toEqual(['gone', 'three']);
+  });
 });
