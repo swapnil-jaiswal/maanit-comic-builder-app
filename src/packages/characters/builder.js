@@ -132,6 +132,7 @@ export async function openBuilder(start, { title, saveLabel }) {
       Object.assign(div.style, {
         left: `${arm.x}px`, top: `${arm.y}px`, width: `${arm.w}px`, height: `${arm.h}px`,
         background: skin, border: '2px solid #1d1d1d', boxSizing: 'border-box',
+        borderRadius: draft.style === 'cartoon' ? `${arm.w / 2}px` : '0',
       });
       layers.push(div);
     }

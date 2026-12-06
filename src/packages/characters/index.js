@@ -51,6 +51,9 @@ async function buildCharacter(object, ctx) {
   for (const arm of [boxes.armLeft, boxes.armRight]) {
     children.push(new fabric.Rect({
       left: arm.x, top: arm.y, width: arm.w, height: arm.h, fill: skin, stroke: '#1d1d1d', strokeWidth: 4, strokeUniform: true,
+      // Cartoon arms are rounded; blocky ones stay square.
+      rx: character.style === 'cartoon' ? arm.w / 2 : 0,
+      ry: character.style === 'cartoon' ? arm.w / 2 : 0,
     }));
   }
   for (const slot of ['legs', 'body', 'head', 'eyes', 'mouth', 'accessory']) {
