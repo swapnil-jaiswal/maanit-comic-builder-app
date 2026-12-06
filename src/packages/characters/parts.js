@@ -1,7 +1,11 @@
 /**
- * Pure helpers for blocky characters: where each part goes and which art
- * an expression uses.
+ * Pure helpers for the pack characters: where each part goes and which art
+ * an expression uses. Blocky and cartoon share item ids; the modern style
+ * has its own 13-slot layout and its own defaults (modern.js).
  */
+
+import { MODERN_STYLE, MODERN_PACK, MODERN_PLACE, blankModern, modernDefaultParts } from './modern.js';
+import { PLACE_W, PLACE_H } from '../mychars/poses.js';
 
 export const EXPRESSIONS = Object.freeze(['happy', 'sad', 'angry', 'surprised']);
 
@@ -87,7 +91,9 @@ export function starterCharacters() {
 }
 
 /** The art pack for each character style. */
-export const STYLE_PACKS = Object.freeze({ blocky: 'blocky-basic', cartoon: 'cartoon-basic' });
+export const STYLE_PACKS = Object.freeze({
+  blocky: 'blocky-basic', cartoon: 'cartoon-basic', [MODERN_STYLE]: MODERN_PACK,
+});
 
 /** @param {string} style @returns {string} pack id */
 export function packFor(style) {
@@ -129,15 +135,102 @@ export function blankCharacter(id, style = 'blocky') {
 
 /**
  * Change a character's style, keeping every choice (the packs share item ids).
+ *
+ * The modern style has its own slots and item ids, so the ids are not mapped
+ * across the boundary: going modern keeps skin, shirt and pants colours and
+ * takes modern defaults for the rest; coming back from modern starts from the
+ * old pack's defaults and keeps skin, shirt and pants (+ a hat colour).
  * @param {object} character
  * @param {string} style
  * @returns {object} a new character object
  */
 export function withStyle(character, style) {
+  if (style === MODERN_STYLE || character.style === MODERN_STYLE) {
+    const colors = character.colors || {};
+    if (style === MODERN_STYLE) {
+      const fresh = blankModern(character.id);
+      const kept = {};
+      for (const key of ['skin', 'shirt', 'pants']) kept[key] = colors[key] || fresh.colors[key];
+      return {
+        ...character,
+        style,
+        parts: modernDefaultParts(),
+        colors: { ...fresh.colors, ...kept },
+      };
+    }
+    return {
+      ...character,
+      style,
+      parts: blankCharacter('x', style).parts,
+      colors: {
+        skin: colors.skin || SWATCHES.skin[1],
+        shirt: colors.shirt || SWATCHES.shirt[4],
+        pants: colors.pants || SWATCHES.pants[0],
+        hat: SWATCHES.hat[0],
+      },
+    };
+  }
   const pack = packFor(style);
   const parts = {};
   for (const [slot, ref] of Object.entries(character.parts)) parts[slot] = `${pack}/${String(ref).split('/')[1]}`;
   return { ...character, style, parts };
+}
+
+/**
+ * Switch a draft to a style, keeping what the child chose in every style.
+ *
+ * The builder remembers the draft it had in each style (memory), so coming
+ * back to a style restores every part and colour exactly; a style the child
+ * has not been in yet is reached with withStyle. Choosing the style that is
+ * already selected changes nothing at all.
+ * @param {object} memory drafts by style (never mutated)
+ * @param {object} draft
+ * @param {string} style
+ * @returns {{ draft: object, memory: object }}
+ */
+export function chooseStyle(memory, draft, style) {
+  if (!style || style === draft.style) return { draft, memory };
+  const copy = (c) => JSON.parse(JSON.stringify(c));
+  const next = { ...memory, [draft.style]: copy(draft) };
+  return { draft: memory[style] ? copy(memory[style]) : withStyle(draft, style), memory: next };
+}
+
+/**
+ * The box a character of this style is placed in, by default: a modern kid is
+ * a 1 : 3 figure (MODERN_PLACE, 250 x 750) so its *figure* is as tall as a
+ * blocky kid's in its 300 x 600 box.
+ * @param {string} style
+ */
+export function placedSize(style) {
+  return style === MODERN_STYLE ? { w: MODERN_PLACE.w, h: MODERN_PLACE.h } : { w: PLACE_W, h: PLACE_H };
+}
+
+/** @param {string} a @param {string} b */
+export function crossesModern(a, b) {
+  return (a === MODERN_STYLE) !== (b === MODERN_STYLE);
+}
+
+/**
+ * A placed character's new box after a style change across the modern
+ * boundary: the object keeps its share of the default box, and its
+ * bottom-centre point stays exactly where it was (the feet stay on the floor).
+ * @param {object} object the placed character object
+ * @param {string} fromStyle
+ * @param {string} toStyle
+ * @returns {{ w: number, h: number, x: number, y: number } | null} null when nothing changes
+ */
+export function resizedAcrossStyles(object, fromStyle, toStyle) {
+  const from = placedSize(fromStyle);
+  const to = placedSize(toStyle);
+  const w = Math.max(1, Math.round((object.w * to.w) / from.w));
+  const h = Math.max(1, Math.round((object.h * to.h) / from.h));
+  if (w === object.w && h === object.h) return null;
+  return {
+    w,
+    h,
+    x: Math.round(object.x + (object.w - w) / 2),
+    y: Math.round(object.y + (object.h - h)),
+  };
 }
 
 /**

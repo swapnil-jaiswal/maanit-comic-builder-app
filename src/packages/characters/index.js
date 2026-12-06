@@ -10,30 +10,73 @@ import { createObject, newId } from '../../format/comic.js';
 import { loadPack, svgText, recolour, findItem } from '../../assets/packs.js';
 import {
   partBoxes, partRef, starterCharacters, blankCharacter, packFor, EXPRESSIONS, SLOT_COLOURS, STYLE_PACKS,
+  crossesModern, resizedAcrossStyles,
 } from './parts.js';
+import {
+  MODERN_STYLE, MODERN_PLACE, modernBox, modernLayers, modernColours, modernSignature, isEmptyLayer, recolourModern,
+} from './modern.js';
+import { makeLayerCache, LAYER_CACHE_LIMIT } from './layerCache.js';
 import { openBuilder } from './builder.js';
 import { loadPicture } from '../images/index.js';
 import { PICTURE_STYLE, poseFor, libraryPlacement } from '../mychars/poses.js';
 const EXPRESSION_LABELS = { happy: '😀 Happy', sad: '😢 Sad', angry: '😠 Angry', surprised: '😮 Surprised' };
 
-/** A Fabric object for an SVG, scaled to fill box (page units, relative to the group's top-left). */
-async function svgInBox(fabric, svg, box) {
+/** The parsed modern layers, by ref | colour | skin (a move reuses them). */
+const layerCache = makeLayerCache(LAYER_CACHE_LIMIT);
+
+/**
+ * Parse an SVG into one Fabric group, in the SVG's own units.
+ * @returns {Promise<{ obj: object, vbW: number, vbH: number, minX: number, minY: number } | null>}
+ */
+async function parseSvg(fabric, svg) {
   const { objects, options } = await fabric.loadSVGFromString(svg);
   const parts = objects.filter(Boolean);
   if (!parts.length) return null;
   const obj = fabric.util.groupSVGElements(parts, options);
-  const vbW = options.viewBoxWidth || options.width || obj.width;
-  const vbH = options.viewBoxHeight || options.height || obj.height;
-  const sx = box.w / vbW;
-  const sy = box.h / vbH;
+  return {
+    obj,
+    vbW: options.viewBoxWidth || options.width || obj.width,
+    vbH: options.viewBoxHeight || options.height || obj.height,
+    minX: options.minX || 0,
+    minY: options.minY || 0,
+  };
+}
+
+/** Scale a parsed group into a box (page units, relative to the group's top-left). */
+function fitInBox(obj, parsed, box) {
+  const sx = box.w / parsed.vbW;
+  const sy = box.h / parsed.vbH;
   // The drawing keeps its place inside the viewBox: scale that place too.
   obj.set({
-    left: box.x + (obj.left - (options.minX || 0)) * sx,
-    top: box.y + (obj.top - (options.minY || 0)) * sy,
-    scaleX: (obj.scaleX || 1) * sx,
-    scaleY: (obj.scaleY || 1) * sy,
+    left: box.x + (parsed.obj.left - parsed.minX) * sx,
+    top: box.y + (parsed.obj.top - parsed.minY) * sy,
+    scaleX: (parsed.obj.scaleX || 1) * sx,
+    scaleY: (parsed.obj.scaleY || 1) * sy,
   });
   return obj;
+}
+
+/** A Fabric object for an SVG, scaled to fill box (page units, relative to the group's top-left). */
+async function svgInBox(fabric, svg, box) {
+  const parsed = await parseSvg(fabric, svg);
+  return parsed ? fitInBox(parsed.obj, parsed, box) : null;
+}
+
+/**
+ * One modern layer in the object's box: the parse comes from the cache, and
+ * every use gets a clone, so two characters never share one Fabric object.
+ * An empty layer (glasses-none, an empty hair-back) draws nothing at all.
+ * @param {{ ref: string, colour: string | null }} layer
+ * @param {string} skin
+ * @param {{ x: number, y: number, w: number, h: number }} box
+ */
+async function modernLayerObject(fabric, layer, skin, box) {
+  const parsed = await layerCache.get(`${layer.ref}|${layer.colour || ''}|${skin || ''}`, async () => {
+    const svg = recolourModern(await svgText(layer.ref), layer.colour, skin);
+    return isEmptyLayer(svg) ? null : parseSvg(fabric, svg);
+  });
+  if (!parsed) return null;
+  return fitInBox(await parsed.obj.clone(), parsed, box);
 }
 
 async function buildCharacter(object, ctx) {
@@ -99,6 +142,32 @@ async function buildCharacter(object, ctx) {
       objectCaching: false,
     });
     return [box, label];
+  }
+  // The modern style: 13 full-figure layers, all drawn in one box, so the
+  // figure lines up by construction. A missing pack falls back to the old
+  // blocky drawing below (its defaults still make a kid).
+  if (character.style === MODERN_STYLE) {
+    /** @type {object | null} */
+    let modernPack = null;
+    try {
+      modernPack = await loadPack(packFor(MODERN_STYLE));
+    } catch (e) {
+      console.warn(e);
+    }
+    if (modernPack) {
+      const box = modernBox(object.w, object.h);
+      const colours = modernColours(character);
+      const layers = modernLayers(modernPack, character, object.expression);
+      const pictured = await Promise.all(layers.map(async (layer) => {
+        try {
+          return await modernLayerObject(fabric, layer, colours.skin, box);
+        } catch (e) {
+          console.warn(`Could not draw ${layer.ref}:`, e);
+          return null;
+        }
+      }));
+      return pictured.filter(Boolean);
+    }
   }
   let pack;
   try {
@@ -171,7 +240,13 @@ function pictureHash(character, expression) {
  */
 function updateCharacter(view, object, ctx) {
   const character = (ctx.comic.characters || []).find((c) => c.id === object.characterId);
-  if (!character || character.style !== PICTURE_STYLE) return 'rebuild';
+  if (!character || (!character.style || character.style === 'blocky' || character.style === 'cartoon')) return 'rebuild';
+  if (character.style === MODERN_STYLE) {
+    // The 13 layers depend on the expression, the parts and the colours only:
+    // a move or a resize keeps the group (the core scales it).
+    return view.modernSignature === modernSignature(character, object.expression) ? undefined : 'rebuild';
+  }
+  if (character.style !== PICTURE_STYLE) return 'rebuild';
   const samePose = view.pictureHash === pictureHash(character, object.expression);
   const sameBox = !!view.pictureBox && view.pictureBox.w === object.w && view.pictureBox.h === object.h;
   return samePose && sameBox ? undefined : 'rebuild';
@@ -182,6 +257,11 @@ renderers.register({
   async create(object, ctx) {
     const view = ctx.fixedGroup(await buildCharacter(object, ctx), object.w, object.h, { objectCaching: true });
     const character = (ctx.comic.characters || []).find((c) => c.id === object.characterId);
+    if (character && character.style === MODERN_STYLE) {
+      // What this group was drawn from, so update() can tell a move from a
+      // change that needs new layers.
+      view.modernSignature = modernSignature(character, object.expression);
+    }
     if (character && character.style === PICTURE_STYLE) {
       // What this group was drawn from, so update() can tell a move from a
       // change that needs new pixels.
@@ -211,9 +291,14 @@ function addCharacterToPage(editor, character) {
   editor.stack.sealLast();
   editor.stack.transaction(`add ${character.name}`, () => {
     ensureCharacter(editor, character);
-    // A picture character starts in its first pose, in the picture's own shape.
-    const { expression, w, h } = libraryPlacement(character, editor.comic.assets, editor.comic.page);
-    placeOnPage(editor, createObject('character', { characterId: character.id, w, h, expression }));
+    // A picture character starts in its first pose, in the picture's own shape;
+    // a modern kid is a tall 1 : 3 figure (MODERN_PLACE), standing happy.
+    const placement = character.style === MODERN_STYLE
+      ? { expression: 'happy', w: MODERN_PLACE.w, h: MODERN_PLACE.h }
+      : libraryPlacement(character, editor.comic.assets, editor.comic.page);
+    placeOnPage(editor, createObject('character', {
+      characterId: character.id, w: placement.w, h: placement.h, expression: placement.expression,
+    }));
   });
   editor.stack.sealLast();
 }
@@ -233,8 +318,22 @@ export async function changeCharacter(editor, characterId) {
   if (!character || character.style === 'picture') return;
   const changed = await openBuilder(character, { title: `✏️ Change ${character.name}`, saveLabel: '✅ Save' });
   if (!changed) return;
+  const from = character.style;
+  const to = changed.style;
   editor.stack.sealLast();
-  editor.stack.execute(putCharacter(editor.comic, changed, `change ${changed.name}`));
+  editor.stack.transaction(`change ${changed.name}`, () => {
+    editor.stack.execute(putCharacter(editor.comic, changed, `change ${changed.name}`));
+    // Crossing the modern boundary changes the shape of the placed kid, so
+    // every object of this character is resized in the same undo step.
+    if (!crossesModern(from, to)) return;
+    for (const page of editor.comic.pages || []) {
+      for (const object of page.objects || []) {
+        if (object.type !== 'character' || object.characterId !== changed.id) continue;
+        const patch = resizedAcrossStyles(object, from, to);
+        if (patch) editor.stack.execute(updateObject(editor.comic, page.id, object.id, patch, `resize ${changed.name}`));
+      }
+    }
+  });
   editor.stack.sealLast();
 }
 

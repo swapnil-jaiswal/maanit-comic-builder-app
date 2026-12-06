@@ -6,12 +6,23 @@
  */
 import { loadPack, svgText, recolour } from '../../assets/packs.js';
 import {
-  partBoxes, partRef, packFor, withStyle, cleanName, BUILDER_SLOTS, SWATCHES, SLOT_COLOURS, MAX_NAME,
+  partBoxes, partRef, packFor, chooseStyle, cleanName, BUILDER_SLOTS, SWATCHES, SLOT_COLOURS, MAX_NAME,
 } from './parts.js';
+import {
+  MODERN_STYLE, MODERN_SWATCHES, modernLayers, modernColours, modernBox, isEmptyLayer, recolourModern,
+} from './modern.js';
+import {
+  MODERN_GROUPS, MODERN_COLOUR_KEYS, MODERN_COLOUR_LABELS, applyModernOption, modernOptionValue,
+} from './modernOptions.js';
 
 const SLOT_LABELS = { head: '🙂 Head', body: '👕 Body', legs: '👖 Legs', accessory: '🧢 Extra' };
 const COLOUR_LABELS = { skin: 'Skin', shirt: 'Top', pants: 'Bottom', hat: 'Hat' };
-const STYLE_LABELS = { blocky: '🧱 Blocky', cartoon: '🙂 Cartoon' };
+const STYLE_LABELS = { blocky: '🧱 Blocky', cartoon: '🙂 Cartoon', [MODERN_STYLE]: '🧑 Modern' };
+/** Names a child understands for the modern swatches, in swatch order. */
+const SKIN_NAMES = ['Lightest', 'Light', 'Light tan', 'Tan', 'Brown', 'Dark brown', 'Deep'];
+const HAIR_NAMES = ['Black', 'Dark brown', 'Brown', 'Blonde', 'Red', 'Grey'];
+/** The one word each modern colour swatch says, for aria-label and title. */
+const SWATCH_NAMES = { skin: SKIN_NAMES, hair: HAIR_NAMES };
 /** Names a child understands, by item id (both styles share the ids). */
 const PART_NAMES = {
   'head-square': 'Plain head', 'head-hair': 'Hair', 'head-helmet': 'Helmet',
@@ -26,6 +37,26 @@ const PREVIEW_H = 300;
 async function partUrl(ref, colour) {
   const svg = recolour(await svgText(ref), colour || null);
   return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+}
+
+/**
+ * A data URL for one modern layer: its own colour plus the skin colour that
+ * shows inside it (for example a shirt neckline). A layer that will not load
+ * is skipped rather than failing the whole preview.
+ * @param {{ ref: string, colour: string | null }} layer
+ * @param {string} skin
+ * @returns {Promise<string | null>}
+ */
+async function modernLayerUrl(layer, skin) {
+  try {
+    const svg = recolourModern(await svgText(layer.ref), layer.colour, skin);
+    // An empty layer (glasses-none, an empty hair-back) is not an image.
+    if (isEmptyLayer(svg)) return null;
+    return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+  } catch (e) {
+    console.warn(`Could not draw ${layer.ref}:`, e);
+    return null;
+  }
 }
 
 /** Packs that load; a missing style pack just hides that style. */
@@ -59,6 +90,7 @@ function injectStyle() {
 .characters-row { display: flex; flex-wrap: wrap; gap: 0.35rem; align-items: center; }
 .characters-row-label { width: 100%; font-weight: bold; }
 .characters-option { padding: 2px; min-width: 52px; min-height: 52px; }
+.characters-option-text { font-size: 18px; padding: 0.4rem 0.7rem; min-width: 44px; }
 .characters-option img { width: 44px; height: 44px; display: block; }
 .characters-swatch { width: 44px; height: 44px; min-width: 44px; padding: 0; border: 3px solid #fff;
   box-shadow: 0 0 0 2px #888; }
@@ -77,9 +109,13 @@ function injectStyle() {
  */
 export async function openBuilder(start, { title, saveLabel }) {
   injectStyle();
-  const styles = await availableStyles();
+  let styles = [];
   let draft = JSON.parse(JSON.stringify(start));
-  if (!styles.includes(draft.style)) draft = withStyle(draft, styles[0] || 'blocky');
+  // After the deep copy: a character saved without every colour gets the
+  // modern defaults for the keys it is missing.
+  if (draft.style === MODERN_STYLE) draft.colors = modernColours(draft);
+  // What the child chose in each style, so switching back restores it.
+  let styleMemory = {};
 
   const dialog = document.createElement('dialog');
   dialog.className = 'characters-builder';
@@ -131,6 +167,27 @@ export async function openBuilder(start, { title, saveLabel }) {
   async function drawPreview() {
     const mine = ++drawToken;
     const pack = await loadPack(packFor(draft.style));
+    // The modern style is one figure in one frame: every layer sits in the
+    // same 1 : 3 box, back to front, so the parts line up by construction.
+    if (draft.style === MODERN_STYLE) {
+      const box = modernBox(PREVIEW_W, PREVIEW_H);
+      const skin = draft.colors.skin || '#f2c9a0';
+      const urls = await Promise.all(
+        modernLayers(pack, draft, 'happy').map((layer) => modernLayerUrl(layer, skin)),
+      );
+      if (mine !== drawToken) return;
+      const layers = [];
+      for (const url of urls) {
+        if (!url) continue;
+        const img = document.createElement('img');
+        img.src = url;
+        img.alt = '';
+        Object.assign(img.style, { left: `${box.x}px`, top: `${box.y}px`, width: `${box.w}px`, height: `${box.h}px` });
+        layers.push(img);
+      }
+      preview.replaceChildren(...layers);
+      return;
+    }
     const boxes = partBoxes(PREVIEW_W, PREVIEW_H);
     const layers = [];
     const skin = draft.colors.skin || '#f2c9a0';
@@ -160,8 +217,94 @@ export async function openBuilder(start, { title, saveLabel }) {
     button.setAttribute('aria-pressed', String(on));
   }
 
+  /** Buttons whose aria-pressed is re-read in place (no re-render). */
+  let pressedChecks = [];
+  function pressedSync(button, check) {
+    pressed(button, check());
+    pressedChecks.push(() => pressed(button, check()));
+  }
+  function updatePressed() {
+    for (const check of pressedChecks) check();
+  }
+
+  /** A row of text buttons, one per appearance option of one modern group. */
+  function modernOptionRow(group) {
+    const row = document.createElement('div');
+    row.className = 'characters-row';
+    row.setAttribute('role', 'group');
+    row.setAttribute('aria-label', group.label);
+    const label = document.createElement('span');
+    label.className = 'characters-row-label';
+    label.textContent = group.label;
+    row.append(label);
+    for (const option of group.options) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'characters-option characters-option-text';
+      b.textContent = option.label;
+      b.setAttribute('aria-label', option.label);
+      pressedSync(b, () => modernOptionValue(draft, group.key) === option.value);
+      b.addEventListener('click', () => {
+        draft = applyModernOption(draft, group.key, option.value);
+        refresh();
+      });
+      row.append(b);
+    }
+    return row;
+  }
+
+  /** A modern colour row: the agreed swatches plus the "any colour" picker. */
+  function modernColourRow(key) {
+    const label = MODERN_COLOUR_LABELS[key];
+    const row = document.createElement('div');
+    row.className = 'characters-row';
+    row.setAttribute('role', 'group');
+    row.setAttribute('aria-label', `${label} colour`);
+    const head = document.createElement('span');
+    head.className = 'characters-row-label';
+    head.textContent = `🎨 ${label}`;
+    row.append(head);
+    const names = SWATCH_NAMES[key] || [];
+    MODERN_SWATCHES[key].forEach((colour, i) => {
+      const name = names[i] || colour;
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'characters-swatch';
+      b.style.background = colour;
+      b.setAttribute('aria-label', `${label} ${name}`);
+      b.title = `${label} ${name}`;
+      pressedSync(b, () => draft.colors[key] === colour);
+      b.addEventListener('click', () => {
+        draft.colors[key] = colour;
+        refresh();
+      });
+      row.append(b);
+    });
+    const picker = document.createElement('input');
+    picker.type = 'color';
+    picker.value = draft.colors[key] || '#ffffff';
+    picker.setAttribute('aria-label', `Any ${label.toLowerCase()} colour`);
+    picker.style.width = '44px';
+    picker.style.height = '44px';
+    picker.addEventListener('change', () => {
+      draft.colors[key] = picker.value.toLowerCase();
+      refresh();
+    });
+    row.append(picker);
+    return row;
+  }
+
+  /** The modern appearance rows, then the modern colour rows, in order. */
+  function modernRows() {
+    const out = [];
+    for (const group of MODERN_GROUPS) out.push(modernOptionRow(group));
+    for (const key of MODERN_COLOUR_KEYS) out.push(modernColourRow(key));
+    return out;
+  }
+
   async function drawChoices() {
     const pack = await loadPack(packFor(draft.style));
+    pressedChecks = [];
     const rows = [];
 
     if (styles.length > 1) {
@@ -176,14 +319,24 @@ export async function openBuilder(start, { title, saveLabel }) {
         b.type = 'button';
         b.className = 'characters-option';
         b.textContent = STYLE_LABELS[style];
-        pressed(b, draft.style === style);
+        pressedSync(b, () => draft.style === style);
         b.addEventListener('click', () => {
-          draft = withStyle(draft, style);
+          // Choosing the selected style is a no-op; coming back to a style
+          // restores the parts and colours chosen in it.
+          const next = chooseStyle(styleMemory, draft, style);
+          styleMemory = next.memory;
+          draft = next.draft;
+          if (draft.style === MODERN_STYLE) draft.colors = modernColours(draft);
           refresh();
         });
         row.append(b);
       }
       rows.push(row);
+    }
+
+    if (draft.style === MODERN_STYLE) {
+      rows.push(...modernRows());
+      return rows;
     }
 
     for (const slot of BUILDER_SLOTS) {
@@ -195,7 +348,6 @@ export async function openBuilder(start, { title, saveLabel }) {
       label.className = 'characters-row-label';
       label.textContent = SLOT_LABELS[slot];
       row.append(label);
-      const current = partRef(pack, draft, slot, null);
       for (const item of pack.items.filter((i) => i.kind === 'part' && i.slot === slot)) {
         const ref = `${pack.id}/${item.id}`;
         const b = document.createElement('button');
@@ -208,7 +360,7 @@ export async function openBuilder(start, { title, saveLabel }) {
         img.alt = '';
         img.src = await partUrl(ref, draft.colors[SLOT_COLOURS[slot]]);
         b.append(img);
-        pressed(b, current === ref);
+        pressedSync(b, () => partRef(pack, draft, slot, null) === ref);
         b.addEventListener('click', () => {
           draft.parts[slot] = ref;
           refresh();
@@ -233,7 +385,7 @@ export async function openBuilder(start, { title, saveLabel }) {
         b.className = 'characters-swatch';
         b.style.background = colour;
         b.setAttribute('aria-label', `${COLOUR_LABELS[key]} ${colour}`);
-        pressed(b, draft.colors[key] === colour);
+        pressedSync(b, () => draft.colors[key] === colour);
         b.addEventListener('click', () => {
           draft.colors[key] = colour;
           refresh();
@@ -257,24 +409,39 @@ export async function openBuilder(start, { title, saveLabel }) {
   }
 
   let choicesToken = 0;
+  let panelStyle = null;
   async function refresh() {
     const mine = ++choicesToken;
     drawPreview().catch((e) => console.error(e));
+    // Same style: the rows are still the right ones, so only their pressed
+    // state changes. A style switch needs the other style's rows.
+    if (panelStyle === draft.style) { updatePressed(); return; }
     const scroll = choices.scrollTop;
     const rows = await drawChoices();
     if (mine !== choicesToken) return;
     choices.replaceChildren(...rows);
+    panelStyle = draft.style;
     choices.scrollTop = scroll;
   }
 
-  await refresh();
+  // The dialog opens at once; the option rows fill in as the packs arrive.
+  // Listen for close before the packs load: a quick click on the save button
+  // must still be heard.
   dialog.returnValue = 'cancel';
-  dialog.showModal();
-  name.focus();
-
-  const answer = await new Promise((resolve) => {
+  const closed = new Promise((resolve) => {
     dialog.addEventListener('close', () => resolve(dialog.returnValue), { once: true });
   });
+  dialog.showModal();
+  name.focus();
+  styles = await availableStyles();
+  if (dialog.open && !styles.includes(draft.style)) {
+    const next = chooseStyle(styleMemory, draft, styles[0] || 'blocky');
+    styleMemory = next.memory;
+    draft = next.draft;
+  }
+  if (dialog.open) await refresh();
+
+  const answer = await closed;
   const typed = name.value;
   dialog.remove();
   if (answer !== 'save') return null;
