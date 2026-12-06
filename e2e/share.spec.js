@@ -57,6 +57,8 @@ test('print puts every page in a print frame', async ({ page }) => {
   test.setTimeout(60000);
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
+  page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
+  page.on('console', (m) => console.log(`[page ${m.type()}] ${m.text()}`));
   await page.goto('./');
   await page.locator('#tools button[data-tool="print"]').click();
   const frame = page.locator('iframe');

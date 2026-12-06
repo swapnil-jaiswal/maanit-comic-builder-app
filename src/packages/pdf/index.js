@@ -60,7 +60,9 @@ const CSS = `
 .pdf-status { min-height: 1.4em; margin: 10px 0 0; font-size: 17px; }
 .pdf-status[data-kind="error"] { color: #b3261e; font-weight: 700; }
 .pdf-print-frame {
-  position: fixed; right: 0; bottom: 0; width: 0; height: 0;
+  /* Off-screen but with a real size, so the browser lays the pictures out
+     and loads them. */
+  position: fixed; left: -10000px; top: 0; width: 800px; height: 1100px;
   border: 0; opacity: 0; pointer-events: none;
 }
 `;
@@ -369,7 +371,8 @@ async function printComic(editor) {
     frame.className = 'pdf-print-frame';
     frame.setAttribute('aria-hidden', 'true');
     frame.setAttribute('tabindex', '-1');
-    frame.src = 'about:blank';
+    // No src: the frame keeps its first empty document, so nothing can
+    // replace it (and the pictures in it) half-way through.
     document.body.append(frame);
     await frameReady(frame);
 
