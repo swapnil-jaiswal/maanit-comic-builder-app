@@ -488,6 +488,18 @@ describe('setup and the daily cap', () => {
     expect((await call(fakeRequest({}), env)).response.status).toBe(503);
   });
 
+  it('503s when the reserved count cannot be written, before calling the model', async () => {
+    const kv = fakeKV();
+    kv.put = async () => {
+      throw new Error('KV write failed');
+    };
+    const env = makeEnv({ CAP: kv });
+    const { response, body } = await call(fakeRequest({}), env);
+    expect(response.status).toBe(503);
+    expect(body.error).toBe(MESSAGES.notSetUp);
+    expect(env.AI.run).not.toHaveBeenCalled();
+  });
+
   it('reserves the count BEFORE calling the model, and expires it after two days', async () => {
     const kv = fakeKV();
     const env = makeEnv({ CAP: kv });

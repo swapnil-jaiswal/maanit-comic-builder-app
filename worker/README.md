@@ -51,7 +51,10 @@ Without this step the Worker answers:
 > The picture maker is not set up yet. Ask a grown-up.
 
 It cannot count the day's pictures without a KV store, and a Worker with no
-ceiling on a public address is how an allowance disappears.
+ceiling on a public address is how an allowance disappears. It also fails
+closed: if writing the reserved count to KV fails, the Worker answers the same
+"not set up yet" 503 and does not call the model, rather than making a picture
+it could not count.
 
 ```
 npx wrangler kv namespace create CAP
@@ -71,16 +74,22 @@ To change the cap, edit `DAILY_LIMIT` under `[vars]` (40 by default).
 
 The Worker adds one to the day's count *before* it asks the model, so a burst
 of requests cannot all slip under the cap at once. The count is still
-**approximate**: Workers KV is fast but not strongly consistent, so two
-requests arriving in the same moment can rarely both take the last slot. Treat
-40 as "about 40".
+**approximate**, and you should know plainly why: Workers KV is eventually
+consistent and allows only one write per second to the same key (see
+developers.cloudflare.com), so two requests arriving in the same moment can
+both take the last slot, and a fast burst can lose a few counts. Treat 40 as
+"about 40". Because the KV cap is approximate, the `APP_TOKEN` key (step 4) is
+the real protection and should always be set: it is the only check the Worker
+can make exactly, and without it anyone who copies the address can spend the
+day's allowance.
 
 The day resets at 00:00 UTC — that is 05:30 in the morning in India (IST).
 
-## 4. OPTIONAL: a shared key
+## 4. REQUIRED: a shared key
 
 A second lock, so a copied address plus a copied origin header is still not
-enough:
+enough. Set it: since the KV cap is only approximate (step 3), `APP_TOKEN` is
+the real protection and should always be set.
 
 ```
 npx wrangler secret put APP_TOKEN

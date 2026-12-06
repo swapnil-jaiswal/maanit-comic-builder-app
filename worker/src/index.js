@@ -682,7 +682,14 @@ export async function handleRequest(request, env, ctx) {
   let used = parseInt(await store.get(countKey), 10);
   if (!Number.isInteger(used) || used < 0) used = 0;
   if (used >= dailyLimit(settings)) return json({ error: MESSAGES.capped }, 429, cors);
-  await store.put(countKey, String(used + 1), { expirationTtl: COUNT_TTL_SECONDS });
+  // Fail closed: if the reserved count cannot be written, the cap cannot be
+  // kept, so no picture is made at all (not even with a spare allowance).
+  try {
+    await store.put(countKey, String(used + 1), { expirationTtl: COUNT_TTL_SECONDS });
+  } catch (err) {
+    console.error('aiworker: could not reserve the daily count:', err && err.message ? err.message : 'unknown');
+    return json({ error: MESSAGES.notSetUp }, 503, cors);
+  }
 
   const made = await makeImage(settings, prompt, seed === null ? randomSeed() : seed);
   if (made.error === 'quota') return json({ error: MESSAGES.capped }, 429, cors);

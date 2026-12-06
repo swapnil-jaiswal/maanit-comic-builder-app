@@ -21,6 +21,7 @@ import { fitInside } from '../images/resize.js';
 import { MAX_EXTRA, MOOD, PLACE, WHO, buildPrompt, characterNamesOf, checkExtra, requestBody } from './prompt.js';
 import { createLockout, lockMessage } from './lockout.js';
 import { isImageReply as isReplyImage } from './reply.js';
+import { stillWanted, takeTicket } from './wanted.js';
 import {
   NO_SUBTLE,
   PIN_NOTE,
@@ -103,6 +104,8 @@ const CSS = `
   border-radius: 22px;
   padding: 16px;
   max-width: min(680px, 94vw);
+  max-height: 92vh;
+  overflow-y: auto;
   font-family: system-ui, sans-serif;
 }
 .ai-dialog::backdrop, .ai-settings::backdrop, .ai-pin::backdrop { background: rgba(0, 0, 0, 0.5); }
@@ -159,6 +162,20 @@ const CSS = `
 .ai-sent[hidden] { display: none; }
 .ai-msg { margin: 0; font: 600 17px/1.3 system-ui, sans-serif; color: #a41b1b; }
 .ai-msg[hidden] { display: none; }
+.ai-footer {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  padding-top: 10px;
+  padding-bottom: 4px;
+  background: #ffffff;
+  border-top: 2px solid #dddddd;
+}
+.ai-footer .ai-btn { min-height: 44px; font-size: 18px; }
 `;
 
 /** Add the package's one <style> element, once. */
@@ -484,7 +501,14 @@ function createUi(editor) {
   status.setAttribute('role', 'status');
   status.hidden = true;
 
-  dialog.append(offStage, makerStage, resultStage, status);
+  // A footer that is always there, on every stage: the off screen's big button
+  // scrolls off a small laptop screen, and a grown-up has to be able to reach
+  // the settings (it still asks for the PIN).
+  const footer = el('div', 'ai-footer');
+  const footerSettings = button('🔒 Grown-up settings');
+  footer.append(footerSettings);
+
+  dialog.append(offStage, makerStage, resultStage, status, footer);
 
   // --- the PIN question --------------------------------------------------
   const pinDialog = el('dialog', 'ai-pin');
@@ -713,9 +737,26 @@ function createUi(editor) {
   let heldBlob = null;
   /** The real object URL, made only after the PIN matched. */
   let heldUrl = '';
+  /**
+   * Bumped whenever the panel is closed, emptied or torn down, so a "Use it"
+   * that is halfway through stops instead of adding a cancelled picture.
+   */
+  let addToken = 0;
+
+  /** What "Use it" would ask for right now, for stillWanted() in ./wanted.js. */
+  function addState() {
+    const page = target ? target.currentPage : null;
+    return {
+      comic: target ? target.comic : null,
+      pageId: page && typeof page.id === 'string' ? page.id : null,
+      blob: heldBlob,
+      token: addToken,
+    };
+  }
 
   /** Drop the picture from memory: one result at a time (plan B5). */
   function clearResult() {
+    addToken += 1; // any "Use it" still running is cancelled
     if (heldUrl) {
       URL.revokeObjectURL(heldUrl);
       heldUrl = '';
@@ -748,6 +789,7 @@ function createUi(editor) {
 
   // --- the panel's buttons ----------------------------------------------
   settingsButton.addEventListener('click', () => openSettings());
+  footerSettings.addEventListener('click', () => openSettings());
   extraInput.addEventListener('input', updateSentLine);
 
   /**
@@ -808,19 +850,30 @@ function createUi(editor) {
       say(NEED_PAGE);
       return;
     }
+    // Capture the comic, the page and the picture BEFORE the first await:
+    // decoding and shrinking take a moment, and a picture the child cancelled
+    // must never appear on a page they have since left.
+    const ticket = takeTicket(target.comic, target.currentPage, blob, addToken);
+    const wanted = () => stillWanted(ticket, addState());
     useButton.disabled = true;
     say('Putting it on the page…');
     try {
       const size = await blobSize(blob);
+      if (!wanted()) return; // the dialog closed or the page moved on
       if (!size.width || !size.height) throw new Error(NOT_A_PICTURE);
       const ready = await shrinkToLimit(blob, size);
-      const object = await addPicture(target, ready.blob, ready.width, ready.height, () => heldBlob === blob);
-      if (!object) throw new Error(NOT_ADDED);
+      if (!wanted()) return; // cancelled while it was being shrunk
+      const object = await addPicture(target, ready.blob, ready.width, ready.height, wanted);
+      if (!object) {
+        if (!wanted()) return; // cancelled while it was being saved
+        throw new Error(NOT_ADDED);
+      }
       clearResult();
       closeDialog(dialog);
       showStage('maker');
       say('');
     } catch (e) {
+      if (!wanted()) return; // a cancelled picture stays quiet
       console.error('Could not put the AI picture on the page:', e);
       say(e && e.message === NOT_ADDED ? NOT_ADDED : 'That picture could not go on the page. Please try again.');
     } finally {
