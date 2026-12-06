@@ -45,7 +45,7 @@ Every object has `id`, `type`, `x`, `y`, `w`, `h`, `rotation` (degrees), `flipX`
 
 The text fields are `text`, `font` (`"<pack>/<item>"`, default `core/comic-body`), `fontSize` (`null` means "shrink to fit the box", otherwise 8 to 400), `color`, `align` (left, center or right), `fill` and `stroke`. Colours are `#rrggbb` strings.
 
-Limits: 60 pages, 200 objects, 12 panels and 40 dialogue lines a page, 50 characters, 500 strokes and 20,000 points a drawing and 2000 characters a text field.
+Limits: 60 pages, 200 objects, 12 panels and 40 dialogue lines a page, 50 characters, 500 strokes and 20,000 points a drawing, 2000 characters a text field and 300 pictures a comic. A `.comic` file may be at most 60 MB, and it may unpack to at most 160 MB (8 MB for `comic.json` and 12 MB a picture); other files in the zip are ignored.
 
 ## 2. Commands and undo
 
@@ -69,7 +69,7 @@ Code: `src/core/editor.js`, `src/core/assets.js`, `src/core/renderers.js` and `s
 - `setCurrentPage(id)` and `select(ids)` change the page and the selection. Events: `comic`, `page`, `selection` and `change` (`editor.on(name, fn)` returns an unsubscribe function).
 - `editor.view` is set by the canvas core in M1. It offers `pageToScreen`, `screenToPage` and `requestRender`.
 - `editor.assets` is the image store: `put(blob, { width, height })` returns the `comic.assets` entry, and `get`, `has`, `delete`, `keys`, `url` and `release` work by hash. Release object URLs that are no longer shown.
-- A package that adds an object type registers a renderer with `renderers.register({ type, create, update, toPatch? })`. The canvas core and the exporters both use it, so no package edits the canvas code.
+- A package that adds an object type registers a renderer with `renderers.register({ type, create, update?, toPatch? })`. `update` is optional: leave it out (or return `'rebuild'`) and the core calls `create` again for just that object and swaps it in. The canvas core and the exporters both use it, so no package edits the canvas code.
 - A package's `index.js` may export `setup(editor)`. Packages load one at a time, and a broken package is reported on screen without stopping the others.
 
 ## 3. Tool registry
@@ -78,6 +78,10 @@ Code: `src/core/registry.js`.
 
 - A feature package lives in `src/packages/<name>/`. Its `index.js` is loaded automatically and calls `registry.register({ id, label, group, order?, icon?, shortcut?, activate(editor)?, deactivate(editor)? })`. `icon` is one emoji.
 - Choosing the active tool again does nothing. Escape deactivates the tool and clears the selection.
+- A tool with `oneShot: true` (such as "add a bubble") runs `activate(editor)` on every click or shortcut and never stays pressed. Popovers that follow the selection belong in the package's `setup(editor)`.
+- Page layers (`pageLayers.register({ id, order, build(page, ctx) })` in `src/core/renderers.js`) draw page-level parts under the objects: panel frames, the title bar, narration and dialogue.
+- Renderers draw an object at w x h with its top-left at (0, 0); the canvas core sets position, rotation and flips, and saves moves and resizes. Build groups with `ctx.fixedGroup(children, w, h)` (`src/canvas/fixedGroup.js`): a Fabric 7 group that is exactly w x h with children placed by top-left coordinates, so parts that stick out (a bubble's tail) do not change the object's size or position. In an optional `update`, swap the parts with `ctx.replaceGroupParts(group, parts, w, h)`, never with a bare `group.add()`, which would bake the group's move and turn into the new parts.
+- `src/core/textFit.js` has `fitText` and `canvasMeasure` for shrinking text to a box. The "✏️ Edit words" button is part of the core and works for any selected object with a `text` field.
 - Groups are `add`, `draw`, `arrange` and `page`. Shortcuts are single keys. Z, Y, C, V, Delete, Backspace and Escape are reserved for the app.
 - Packages do not edit shared files.
 

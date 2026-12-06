@@ -1,0 +1,83 @@
+/**
+ * Starting the next episode (plan A5).
+ *
+ * "Make another episode" keeps the people a child worked hard on and throws
+ * away the pages, so episode 2 starts with the same cast and a fresh cover.
+ * Everything here is plain data work, so it runs in unit tests without a DOM.
+ */
+import { createComic } from '../../format/comic.js';
+
+/**
+ * The number the next episode gets.
+ * "My comic" gives 2; "Episode 2" gives 3.
+ * @param {string} [title]
+ * @returns {number}
+ */
+export function nextEpisodeNumber(title) {
+  const m = String(title === undefined || title === null ? '' : title).trim().match(/(\d+)\s*$/);
+  return m ? Number(m[1]) + 1 : 2;
+}
+
+/**
+ * The title of the next episode.
+ * "My comic" gives "My comic 2"; "Episode 2" gives "Episode 3".
+ * @param {string} [title]
+ * @returns {string}
+ */
+export function nextEpisodeTitle(title) {
+  const base = String(title === undefined || title === null ? '' : title).trim() || 'My comic';
+  // Only a number after some other words counts as an episode number, so a
+  // comic called "2" becomes "2 2" rather than losing its name.
+  const m = base.match(/^(.*\S)\s*\d+$/);
+  return m ? `${m[1]} ${nextEpisodeNumber(base)}` : `${base} 2`;
+}
+
+/**
+ * A deep copy of the characters, safe to move into another comic. Character
+ * parts are pack art ("<pack>/<item>"), not stored pictures, so no image
+ * bytes travel with them.
+ * @param {object[]} [characters]
+ * @returns {object[]}
+ */
+export function copyCharacters(characters) {
+  return (characters || []).map((c) => JSON.parse(JSON.stringify(c)));
+}
+
+/**
+ * The asset entries (image bytes live in IndexedDB under these hashes) used
+ * by these objects, copied straight from the comic's asset table.
+ * @param {object} comic
+ * @param {object[]} objects
+ * @returns {Record<string, object>}
+ */
+export function collectAssets(comic, objects) {
+  const out = {};
+  const table = (comic && comic.assets) || {};
+  for (const object of objects || []) {
+    if (object && object.type === 'image' && object.assetHash && table[object.assetHash]) {
+      out[object.assetHash] = { ...table[object.assetHash] };
+    }
+  }
+  return out;
+}
+
+/**
+ * The next episode: the same characters and credit list, a fresh cover page
+ * carrying the new title, and none of the old pages.
+ * @param {object} comic
+ * @returns {object} a complete comic, ready for editor.loadComic()
+ */
+export function nextEpisodeComic(comic) {
+  const out = createComic(nextEpisodeTitle(comic.title));
+  out.characters = copyCharacters(comic.characters);
+  out.credits = JSON.parse(JSON.stringify(comic.credits || []));
+  // createComic starts with one cover page; give it the episode's name.
+  const cover = out.pages[0];
+  cover.kind = 'cover';
+  cover.layout = 'splash';
+  cover.titleBar = { text: out.title, color: '#ffdd00' };
+  // Nothing is copied with the pages, but anything the cover keeps needs its
+  // pictures, so ask rather than assume.
+  out.assets = collectAssets(comic, out.pages.flatMap((p) => p.objects));
+  return out;
+}

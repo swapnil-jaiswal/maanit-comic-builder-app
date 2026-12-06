@@ -79,3 +79,40 @@ button:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
   border-radius: 10px;
   background: #fff3c4;
 }
+.stage canvas { box-shadow: 0 2px 10px rgba(0, 0, 0, 0.25); }
+.page-thumb {
+  position: relative;
+  padding: 2px;
+  width: 4.6rem;
+  flex: none;
+  display: grid;
+  place-items: center;
+  background: #fff;
+}
+.page-thumb img { width: 100%; height: auto; display: block; }
+.page-thumb span {
+  position: absolute;
+  bottom: 2px;
+  right: 4px;
+  font-size: 0.8em;
+  font-weight: bold;
+}
+.page-thumb[aria-current='true'] { border-color: var(--accent); border-width: 4px; }
+.page-add { flex: none; }
+.words-dialog { border: 3px solid var(--ink); border-radius: 14px; padding: 1rem; width: min(32rem, 90vw); }
+.words-dialog::backdrop { background: rgba(0, 0, 0, 0.35); }
+.words-dialog label { display: block; font-weight: bold; margin-bottom: 0.4rem; }
+.words-dialog textarea { width: 100%; font: inherit; font-size: 1.2em; padding: 0.4rem; }
+.dialog-buttons { display: flex; justify-content: flex-end; gap: 0.5rem; margin-top: 0.6rem; }
+button.primary { background: var(--accent); color: #fff; }
+.saved { align-self: center; opacity: 0.7; font-size: 0.85em; min-width: 4.5em; }
+
+.recent-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  margin-bottom: 1rem;
+}
+.recent-list button {
+  text-align: left;
+}

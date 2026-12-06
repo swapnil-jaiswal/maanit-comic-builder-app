@@ -11,6 +11,10 @@
     <header class="topbar">
       <h1 class="brand">Comic Studio</h1>
       <div class="topbar-actions">
+        <span class="saved" id="saved" aria-live="polite"></span>
+        <button type="button" id="open-file">📂 Open file</button>
+        <button type="button" id="save-file">💾 Save file</button>
+        <button type="button" id="edit-words" hidden>✏️ Edit words</button>
         <button type="button" id="undo" disabled>Undo</button>
         <button type="button" id="redo" disabled>Redo</button>
         <button type="button" id="update" hidden>Update available</button>
@@ -18,10 +22,32 @@
     </header>
     <nav class="tools" id="tools" aria-label="Tools"></nav>
     <main class="stage" id="stage" aria-label="Page">
-      <p class="placeholder">Your page will appear here.</p>
+      
     </main>
     <footer class="pages" id="pages" aria-label="Pages"></footer>
     <p class="status" id="status" role="status" hidden></p>
+    <dialog id="recover-dialog" class="words-dialog">
+      <form method="dialog">
+        <p>Keep working on <strong data-title></strong>?</p>
+        <div class="recent-list" data-list hidden>
+          <p>Or open another one:</p>
+        </div>
+        <div class="dialog-buttons">
+          <button value="new">Start a new comic</button>
+          <button value="open" class="primary" autofocus>Yes, open it</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="words-dialog" class="words-dialog">
+      <form method="dialog">
+        <label for="words-text">Words</label>
+        <textarea id="words-text" rows="4"></textarea>
+        <div class="dialog-buttons">
+          <button value="cancel">Cancel</button>
+          <button value="save" class="primary">Save</button>
+        </div>
+      </form>
+    </dialog>
     <script type="module" src="./src/main.js"></script>
   </body>
 </html>

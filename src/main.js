@@ -1,9 +1,15 @@
-import { createComic } from './format/comic.js';
 import { Editor } from './core/editor.js';
+import { sampleComic } from './sample/sample.js';
 import { AssetStore } from './core/assets.js';
 import { registry } from './core/registry.js';
 import { loadPackages } from './core/packages.js';
 import { registerServiceWorker } from './sw/register.js';
+import { CanvasView } from './canvas/view.js';
+import { PageStrip } from './canvas/pageStrip.js';
+import { removeObject } from './core/edits.js';
+import { setupEditWords } from './ui/editWords.js';
+import { ComicStore } from './save/projects.js';
+import { setupSaving } from './save/ui.js';
 
 const status = /** @type {HTMLElement} */ (document.getElementById('status'));
 function say(message) {
@@ -20,7 +26,8 @@ async function main() {
     say('Pictures cannot be saved in this browser window. Check that private browsing is off.');
   }
 
-  const editor = new Editor({ comic: createComic(), assets });
+  // A first visit opens the ready-made adventure to remix (plan B2).
+  const editor = new Editor({ comic: sampleComic(), assets });
 
   const undoBtn = /** @type {HTMLButtonElement} */ (document.getElementById('undo'));
   const redoBtn = /** @type {HTMLButtonElement} */ (document.getElementById('redo'));
@@ -36,6 +43,11 @@ async function main() {
 
   let activeTool = null;
   function setActive(tool) {
+    // A one-shot tool (like "add a bubble") runs each time and never stays pressed.
+    if (tool && tool.oneShot) {
+      if (tool.activate) tool.activate(editor);
+      return;
+    }
     if (tool === activeTool) return;
     if (activeTool && activeTool.deactivate) activeTool.deactivate(editor);
     activeTool = tool;
@@ -70,15 +82,42 @@ async function main() {
     if (mod && key === 'z' && !e.shiftKey) { e.preventDefault(); editor.stack.undo(); return; }
     if (mod && (key === 'y' || (key === 'z' && e.shiftKey))) { e.preventDefault(); editor.stack.redo(); return; }
     if (key === 'escape') { setActive(null); editor.select([]); return; }
+    if ((key === 'delete' || key === 'backspace') && editor.selection.length) {
+      e.preventDefault();
+      const pageId = editor.currentPageId;
+      const ids = editor.selection;
+      editor.stack.transaction('delete', () => {
+        for (const id of ids) editor.stack.execute(removeObject(editor.comic, pageId, id));
+      });
+      return;
+    }
     if (!mod && !e.altKey) {
       const tool = registry.byShortcut(e.key);
       if (tool) setActive(tool);
     }
   });
 
+  // Packages first, so their renderers exist before the page is drawn.
   const { failed } = await loadPackages(import.meta.glob('./packages/*/index.js'), editor);
   renderTools();
   if (failed.length) say(`Some tools could not start: ${failed.map((f) => f.name).join(', ')}.`);
+
+  if (assets) {
+    await setupSaving(editor, new ComicStore(assets.db), { say });
+  } else {
+    /** @type {HTMLButtonElement} */ (document.getElementById('open-file')).disabled = true;
+    /** @type {HTMLButtonElement} */ (document.getElementById('save-file')).disabled = true;
+  }
+
+  const view = new CanvasView(editor, /** @type {HTMLElement} */ (document.getElementById('stage')));
+  new PageStrip(editor, view, /** @type {HTMLElement} */ (document.getElementById('pages')));
+  document.addEventListener('app-message', (e) => say(/** @type {CustomEvent} */ (e).detail));
+  const words = setupEditWords(
+    editor,
+    /** @type {HTMLButtonElement} */ (document.getElementById('edit-words')),
+    /** @type {HTMLDialogElement} */ (document.getElementById('words-dialog')),
+  );
+  view.canvas.on('mouse:dblclick', () => words.open());
 
   const updateBtn = /** @type {HTMLButtonElement} */ (document.getElementById('update'));
   registerServiceWorker((applyUpdate) => {

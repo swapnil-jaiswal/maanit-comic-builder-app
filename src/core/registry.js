@@ -14,6 +14,8 @@
  * @property {number} [order]            Position inside its group (low first).
  * @property {string} [icon]             One emoji shown before the label.
  * @property {string} [shortcut]         One key, like "b"; no modifiers.
+ * @property {boolean} [oneShot]          If true, activate() runs on every click or
+ *   shortcut and the tool never stays pressed (for "add a bubble" style tools).
  * @property {(editor: import('./editor.js').Editor) => void} [activate]
  * @property {(editor: import('./editor.js').Editor) => void} [deactivate]
  */

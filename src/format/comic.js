@@ -44,6 +44,7 @@ export const LIMITS = Object.freeze({
   maxPointsPerDrawing: 20000,
   maxTextLength: 2000,
   maxImageSide: 1600,
+  maxAssets: 300,
   minFontSize: 8,
   maxFontSize: 400,
 });
@@ -193,6 +194,7 @@ export function validateComic(doc) {
 
   if (!isObj(doc.assets)) err('assets', 'must be an object keyed by hash');
   else {
+    if (Object.keys(doc.assets).length > LIMITS.maxAssets) err('assets', `more than ${LIMITS.maxAssets}`);
     for (const [hash, a] of Object.entries(doc.assets)) {
       const p = `assets.${hash.slice(0, 12)}`;
       if (!HASH_RE.test(hash)) err(p, 'key must be a lowercase SHA-256 hex hash');

@@ -8,8 +8,10 @@
  */
 
 const DB_NAME = 'comic-studio';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const STORE = 'assets';
+/** Saved comics (src/save/projects.js). Created here so one upgrade makes both stores. */
+export const COMICS_STORE = 'comics';
 
 /**
  * @param {Blob} blob
@@ -29,9 +31,11 @@ export function openDatabase(idb = globalThis.indexedDB) {
     req.onupgradeneeded = () => {
       const db = req.result;
       if (!db.objectStoreNames.contains(STORE)) db.createObjectStore(STORE, { keyPath: 'hash' });
+      if (!db.objectStoreNames.contains(COMICS_STORE)) db.createObjectStore(COMICS_STORE, { keyPath: 'id' });
     };
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error);
+    req.onblocked = () => reject(new Error('Please close other Comic Studio tabs and reload.'));
   });
 }
 
