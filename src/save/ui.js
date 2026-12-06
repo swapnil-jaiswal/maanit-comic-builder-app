@@ -66,17 +66,22 @@ export async function setupSaving(editor, store, { say }) {
   // the editor at once, so the service is handed in here; the shapes package
   // never imports this file (piece 13 makes the copy).
   //
-  // discardBackup takes back a kept copy whose conversion did not happen, so
-  // My comics never fills with one "My comic (Tall)" per retry (review fix 2).
+  // discardBackup takes back a kept copy whose conversion did not happen, and
+  // saveNow writes the converted comic straight away instead of a second from
+  // now, so neither a stray copy nor a stale one is left behind (review fixes
+  // 2 and 3).
+  /** @type {{ flush: () => Promise<void> } | null} */
+  let saver = null;
   editor.services = Object.assign(/** @type {object} */ (editor.services || {}), {
     backup: (comic = editor.comic) => keepCopy(store, comic),
     discardBackup: (id) => store.delete(id),
+    saveNow: () => (saver ? saver.flush() : Promise.resolve()),
   });
 
   await offerRecovery(editor, store, say);
 
   const savedLabel = /** @type {HTMLElement} */ (document.getElementById('saved'));
-  const saver = autoSave(editor, store, {
+  saver = autoSave(editor, store, {
     onSaved: () => { savedLabel.textContent = 'Saved ✓'; },
     onError: (e) => {
       console.error(e);

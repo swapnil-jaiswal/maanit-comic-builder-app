@@ -361,6 +361,32 @@ describe('Change shape dialog', () => {
     expect(discardBackup).not.toHaveBeenCalled();
   });
 
+  it('saves the converted comic straight away, so recovery cannot offer the copy', async () => {
+    start();
+    const order = [];
+    editor.services = {
+      backup: async () => {
+        order.push('backup');
+        return 'comic_copy';
+      },
+      discardBackup: async () => {
+        order.push('discard');
+      },
+      saveNow: async () => {
+        // Read the comic here: the save must happen after the change.
+        order.push(`save-${shapeOf(editor.comic.page)}`);
+      },
+    };
+
+    card('wide').click();
+    changeButton().click();
+
+    await vi.waitFor(() => {
+      expect(order).toContain('save-wide');
+    });
+    expect(order).toEqual(['backup', 'save-wide']);
+  });
+
   it('closes on Esc', () => {
     start();
     expect(shapeDialog().open).toBe(true);

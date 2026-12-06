@@ -20,6 +20,25 @@ function defaultRequestStorage() {
   }
 }
 
+/**
+ * The last `savedAt` this tab wrote, in milliseconds since 1970. Two saves can
+ * land in the same millisecond (a fast disk, a coarse clock), and "newest
+ * first" is what the recovery dialog and My comics are built on: the comic the
+ * child just changed must never tie with the copy the change kept (review fix
+ * 3). Every save is stamped strictly later than the one before it.
+ */
+let lastSavedAt = 0;
+
+/**
+ * A `savedAt` stamp that is always later than the last one written.
+ * @returns {string}
+ */
+function nextSavedAt() {
+  const now = Date.now();
+  lastSavedAt = now > lastSavedAt ? now : lastSavedAt + 1;
+  return new Date(lastSavedAt).toISOString();
+}
+
 export class ComicStore {
   /**
    * @param {IDBDatabase} db
@@ -39,7 +58,7 @@ export class ComicStore {
       id: comic.id,
       title: comic.title,
       updatedAt: comic.updatedAt,
-      savedAt: new Date().toISOString(),
+      savedAt: nextSavedAt(),
       json: JSON.stringify(comic),
     };
     await this.tx('readwrite', (store) => store.put(row));

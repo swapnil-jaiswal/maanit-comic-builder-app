@@ -16,7 +16,10 @@
  *      copy is saved and awaited BEFORE anything is touched, through
  *      `editor.services.backup` (piece 13, injected by piece 15). No service,
  *      or a copy that could not be saved: stop, say so, change nothing.
- *   3. The command of piece 6 changes every page in one undo step.
+ *   3. The command of piece 6 changes every page in one undo step, and the
+ *      converted comic is saved straight away (`editor.services.saveNow`) so
+ *      closing the tab in the next second cannot offer the kept copy as the
+ *      newest comic (review fix 3).
  *   4. A copy kept for a change that did not happen is taken back again
  *      (`editor.services.discardBackup`), so My comics never fills with one
  *      "My comic (Tall)" per retry (review fix 2).
@@ -339,6 +342,21 @@ export function createShapeDialog(editor) {
   }
 
   /**
+   * Save the converted comic now instead of a second from now, so closing the
+   * tab right after a change cannot leave the kept copy as the newest comic
+   * (review fix 3). Best effort: the autosave still runs if this is missing.
+   */
+  async function saveNow() {
+    const save = editor.services && editor.services.saveNow;
+    if (typeof save !== 'function') return;
+    try {
+      await save();
+    } catch {
+      // The autosave's own timer saves it a moment later.
+    }
+  }
+
+  /**
    * Change the shape. Guarded against a double click: the button is disabled
    * and `busy` is set before the first await, so the second click is not a
    * second conversion.
@@ -380,6 +398,7 @@ export function createShapeDialog(editor) {
       // The conversion happened, so the copy stays in My comics with nothing
       // left to tidy up here.
       kept = null;
+      await saveNow();
       const label = SHAPE_LABELS[wanted];
       close();
       document.dispatchEvent(
