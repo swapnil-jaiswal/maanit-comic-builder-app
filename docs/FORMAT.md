@@ -22,7 +22,7 @@ comic
 ├── page: { width, height }
 ├── credits: [nickname, ...]
 ├── characters: [{ id, name, style: blocky|cartoon|picture|modern, parts: { slot: "<pack>/<item>" }, colors: { name: #rrggbb }, poses? }]
-├── assets: { <sha256>: { hash, mime: image/png|image/jpeg, width, height } }
+├── assets: { <sha256>: { hash, mime: image/png|image/jpeg, width, height, shelf?, label?, shelvedAt? } }
 └── pages: [{
       id, kind: cover|credits|story|recap, layout: splash|1|2|3|4,
       titleBar: null | { text, color },
@@ -60,6 +60,16 @@ A **modern character** (`style: "modern"`, pack `modern-basic`) has 13 layered p
 A new modern character is placed on a page at **250 x 750** (`MODERN_PLACE`, 1 : 3 like the 300 x 900 frame), not 300 x 600 like a blocky kid. The figure stands in the middle of its frame (the ink covers 695 of the frame's 900 rows, `MODERN_INK_HEIGHT`), so 250 x 750 puts the *figure* at 695 / 900 x 750 = 579 page units: about the 588 a blocky kid's art covers of its 600-high box. Choosing a size by the frame instead of the ink would make a modern kid look noticeably smaller next to a blocky one. Crossing the modern boundary with "Change look" resizes the placed object by the same ratio (250 x 750 <-> 300 x 600), keeping its bottom-centre point (its feet) fixed.
 
 A pose `name` is the label the child types in the My characters dialog, and a file must be as strict as the dialog: 1 to 24 characters (the field's own limit), no control characters, not blank after the spaces are tidied, and no two poses of one character with the same name once case and the spaces around it are ignored (`Standing` and ` standing ` clash). The object's `expression` holds the name of the pose it shows.
+
+**🧺 My stuff (optional asset fields).** A picture kept on one of My stuff's shelves is an ordinary `assets` entry with three extra fields:
+
+| field | rule |
+| --- | --- |
+| `shelf` | `"object"` or `"background"`; its presence is what puts the picture in My stuff |
+| `label` | a string of at most 40 characters (the name the child typed), cleaned by `shelfLabel` |
+| `shelvedAt` | an ISO date-time string, newest first in the shelf |
+
+None of the three is required, alone or together, so a comic saved before My stuff existed still validates and opens with empty shelves. `validateComic` checks each one only when it is there; an app that does not know them keeps them as they are, and the format version stays 2. A shelved picture counts as **in use** (`assetInUse` in `src/core/assetEdits.js`), so undo, a removed pose and any cleanup never take its bytes away while it is on a shelf; taking the tag off is what frees it. `shelfOf`, `shelfItems` and `shelfCommand` live in `src/packages/mychars/shelf.js`.
 
 Limits: 60 pages, 200 objects, 12 panels and 40 dialogue lines a page, 50 characters, 500 strokes and 20,000 points a drawing, 2000 characters a text field and 300 pictures a comic, plus the flipbook limits above. A `.comic` file may be at most 60 MB, and it may unpack to at most 160 MB (8 MB for `comic.json` and 12 MB a picture); other files in the zip are ignored.
 
@@ -102,6 +112,8 @@ Code: `src/core/registry.js`.
 - Renderers draw an object at w x h with its top-left at (0, 0). The core resets the returned object's `scaleX` and `scaleY` to 1, so size it by `width` and `height`, or scale children inside a `ctx.fixedGroup`. A `fabric.FabricImage`'s width and height crop its pixels instead of scaling them, so put a scaled image in a fixed group; the canvas core sets position, rotation and flips, and saves moves and resizes. Build groups with `ctx.fixedGroup(children, w, h)` (`src/canvas/fixedGroup.js`): a Fabric 7 group that is exactly w x h with children placed by top-left coordinates, so parts that stick out (a bubble's tail) do not change the object's size or position. In an optional `update`, swap the parts with `ctx.replaceGroupParts(group, parts, w, h)`, never with a bare `group.add()`, which would bake the group's move and turn into the new parts.
 - `src/core/textFit.js` has `fitText` and `canvasMeasure` for shrinking text to a box. The "✏️ Edit words" button is part of the core and works for any selected object with a `text` field.
 - Groups are `add`, `draw`, `arrange` and `page`. Shortcuts are single keys. Z, Y, C, V, Delete, Backspace and Escape are reserved for the app.
+- **Ctrl+V** pastes a clipboard picture into the target panel (or the page) when the clipboard holds one, as one undo step: `pastePlace` and the paste listener live in `src/packages/images/paste.js`. With no picture on the clipboard, Ctrl+V still pastes the app's own copied objects (Ctrl+C marks them `comic-studio:objects:<n>` in `text/plain`, and the picture paste leaves that marker alone). While a `<dialog>` is open, or while the child is typing, neither happens.
+- **✨ Make with ChatGPT** (`src/packages/aipicture/`) builds the words of a request and copies them; the child pastes them into ChatGPT himself and brings the picture back with Ctrl+V. The app makes no network call, and the last 20 requests of each comic are kept in this browser under `comic-studio:ai-requests` (never in the comic JSON, a `.comic` file or a published comic); deleting a comic forgets its list.
 - Packages do not edit shared files.
 
 ## 4. Asset pack index v1

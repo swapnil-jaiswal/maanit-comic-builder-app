@@ -8,7 +8,7 @@ Updated 2026-12-06, 11:45 UTC. The cloud session stops here, and work continues 
 | --- | --- |
 | Wave 0, M1, M2, M3 | Merged (PRs 2 to 5) |
 | M4 Share: PDF, Print, Publish zip, gallery | Merged (PR 6) |
-| M5 AI: Cloudflare Worker and AI panel; 📚 My comics | Merged (PR 7). The Worker is **not deployed yet**: see `worker/README.md` (a free Cloudflare account, `npx wrangler deploy`, the KV cap and the `APP_TOKEN` secret are required) |
+| M5 AI: the ✨ Make with ChatGPT button and 🧺 My stuff | Rebuilt on the AI rework branch (6 December 2026). The old online helper and its panel are gone; nothing is deployed and there is no key. See PLAN.md B6 |
 | Picture characters in the format (`style: "picture"`, 1 to 12 `poses`) | On branch `claude/project-thread-x7wnkc` (PR 8, open) |
 | 🧑‍🎨 My characters (`src/packages/mychars/`) | On the PR 8 branch: see "Open tasks" |
 
@@ -18,12 +18,7 @@ Updated 2026-12-06, 11:45 UTC. The cloud session stops here, and work continues 
 ## Open tasks, in order
 
 1. **PR 8, My characters:** check Hermes' package against the brief (`C:\Users\swapn\Claude\Projects\maanit\comic-app\hermes\brief_m6_mychars.txt`). Run all checks, add a browser test (import a PNG with a white background; the background is removed; the character is placed; a second pose is added; the pose bar switches poses). Then run the 3 Hermes reviews, fix, and merge.
-2. **AI characters with ChatGPT (Swapnil's choice, 2026-12-06):** Swapnil wants to use his own ChatGPT subscription and no other AI image service, so the Cloudflare/FLUX character maker is **paused** (the Worker code stays in `worker/` and is not deployed). A web app cannot sign in to a ChatGPT subscription; the API is a separate, paid product. Build a **"🤖 Make with ChatGPT"** helper in My characters instead:
-   - pickers (who, clothes, colours, pose) build a ready prompt: "full body, standing, plain white background, cartoon style, …";
-   - the button copies the prompt and opens https://chatgpt.com in a new tab;
-   - Swapnil or his son pastes it, downloads the picture and imports it with My characters (the white background is removed there);
-   - for a new pose of the same character, the helper copies "same character as before, now <pose>" so the chat keeps the look;
-   - no keys, no costs and nothing to deploy.
+2. **AI pictures with ChatGPT (done, 6 December 2026):** one toolbar button **"✨ Make with ChatGPT"** replaces the old character-only helper and the old online picture helper. It asks for one of three things — 🏞️ a scene (a place or a whole panel), 🧑 a character (the My characters pickers) or 📦 an object (cave, house, tree, vehicle, animal, weapon, food, world item) — fills in the comic's art style, the page's story words and the characters' looks, then copies the words and opens https://chatgpt.com in a new tab as a real link. The child pastes the words, copies or downloads the picture and brings it back with **Ctrl+V** (or the 🖼️ Picture tool) into the panel he picked; it is one undo step. The last 20 requests of each comic are kept in this browser (🕘 My past requests) and are forgotten when the comic is deleted. **🧺 My stuff** (the old 🧑‍🎨 My characters) has three tabs — Characters, Objects, Backgrounds — and keeps pictures in the comic itself: an ordinary `assets` entry with the optional `shelf`, `label` and `shelvedAt` fields (docs/FORMAT.md), so a kept picture is never pruned and an old comic opens with empty shelves. No keys, no costs and nothing to deploy.
 3. **Modern cartoon art (art track):** the sample is `C:\Users\swapn\Claude\Projects\maanit\comic-app\hermes\modern-sample.svg` (a render is in the project files, `art/modern-sample.png`) (made by Claude Opus through Hermes). Show it to Swapnil first. If he likes it:
    - add a NEW pack `public/packs/modern-basic/` and a new style `modern`;
    - make each part a full-figure 300 x 900 SVG that overlays the others, which needs its own layout in `src/packages/characters/parts.js`;

@@ -2,7 +2,7 @@
  * Unit tests for the AI package's pure modules (plan E1 part 2, M5).
  *
  * Node environment: no DOM, no Fabric canvas. The settings store and the
- * PIN lockout are plain functions so they can be checked here. The Worker
+ * PIN lockout are plain functions so they can be checked here. The online
  * picture service they were written for is gone (plan ai-5); these tests
  * stay until the Drive work moves the PIN code into src/ui/.
  */
