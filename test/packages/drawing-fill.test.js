@@ -92,6 +92,22 @@ describe('strokeUnder', () => {
     const two = unitDrawing([ink(STAR), ink(SQUARE)]);
     expect(strokeUnder(two, { x: 200, y: 200 })).toBe(1);
   });
+
+  it('decides "closed" the way planFill does on a big drawing', () => {
+    // A 15 unit gap in the stroke's own box is inside the format's tolerance,
+    // but 4 times that on this 4000 unit page. The tap must still fill.
+    const object = { ...unitDrawing([ink([100, 100, 900, 100, 900, 900, 100, 900, 115, 100])]), w: 4000, h: 4000 };
+    expect(planFill(object, 0, '#e53935').ok).toBe(true);
+    expect(strokeUnder(object, { x: 2000, y: 2000 })).toBe(0);
+  });
+
+  it('refuses a stroke planFill refuses on a small drawing', () => {
+    // A 40 unit gap in the box is outside the tolerance, but only 4 units on
+    // this 100 unit page: the two must agree that the shape is not closed.
+    const object = { ...unitDrawing([ink([100, 100, 900, 100, 900, 900, 100, 900, 140, 100])]), w: 100, h: 100 };
+    expect(planFill(object, 0, '#e53935').ok).toBe(false);
+    expect(strokeUnder(object, { x: 50, y: 50 })).toBe(-1);
+  });
 });
 
 describe('planFill', () => {

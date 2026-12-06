@@ -91,19 +91,26 @@ function strokesOnPage(object) {
 /**
  * Which closed stroke a tap lands in: the topmost one, even-odd, or -1 when
  * the tap is on empty space or on a line that never closed.
+ *
+ * "Closed" is decided on the stroke's own 0 to 1000 points, the way planFill
+ * and the format decide it (src/format/look.js), and the tap is tested inside
+ * the page points. Deciding it on the page points instead would stretch the
+ * 20 unit tolerance with the drawing: on a big drawing a shape that planFill
+ * fills would be refused here, and on a small one a shape planFill refuses
+ * would be picked.
  * @param {{ x: number, y: number, w: number, h: number, strokes: object[], rotation?: number, flipX?: boolean, flipY?: boolean }} object
  * @param {{ x: number, y: number }} pagePoint
- * @param {number} [tol] distance that still counts as closed
+ * @param {number} [tol] distance that still counts as closed, stroke box units
  * @returns {number} the stroke's index, -1 when none
  */
 export function strokeUnder(object, pagePoint, tol = CLOSE_TOL) {
+  if (!pagePoint || !object || !Array.isArray(object.strokes)) return -1;
   const strokes = strokesOnPage(object);
-  if (!pagePoint) return -1;
   const turn = unturn(object, [pagePoint.x, pagePoint.y]);
   for (let i = strokes.length - 1; i >= 0; i -= 1) {
-    const stroke = strokes[i];
-    if (!isClosed(stroke.points, tol)) continue;
-    if (isInside(stroke.points, turn[0], turn[1])) return i;
+    const stored = object.strokes[i];
+    if (!stored || !isClosed(stored.points, tol)) continue;
+    if (isInside(strokes[i].points, turn[0], turn[1])) return i;
   }
   return -1;
 }
