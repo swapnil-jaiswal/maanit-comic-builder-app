@@ -3,8 +3,10 @@
  *
  * No gapi, no dependencies, no secret: the caller supplies an access token.
  * Uploads are always resumable, so a broken connection continues where it
- * stopped. A chunk is a `Blob.slice()` (a view, not a copy), so the old 32-bit
- * laptop never holds a second copy of the .comic.
+ * stopped. A chunk is a `Blob.slice()` of the zip; it is copied once into an
+ * ArrayBuffer only to send it: the browser cannot state a length for a Blob
+ * body, and the end-to-end test stub needs the bytes. That one 8 MB copy per
+ * chunk is bounded, so the old 32-bit laptop never holds a second whole .comic.
  */
 import { MAX_FILE_BYTES } from '../comicFile.js';
 
@@ -120,6 +122,12 @@ function newestFirst(metas) {
   return metas;
 }
 
+/** Oldest first by `modifiedTime`: the folder made first wins over a duplicate. @param {Array<object>} metas @returns {Array<object>} */
+function oldestFirst(metas) {
+  metas.sort((a, b) => (a.modifiedTime < b.modifiedTime ? -1 : a.modifiedTime > b.modifiedTime ? 1 : 0));
+  return metas;
+}
+
 /**
  * Build a Drive client. Nothing here talks to the network until a method runs.
  * @param {object} options
@@ -186,18 +194,35 @@ export function createDriveApi({
     return toMeta(data);
   }
 
-  /** @param {Response} res @returns {Promise<Array<object>>} the files of a files.list answer */
-  async function listed(res) {
-    const data = await readJson(res);
-    return ((data && data.files) || []).map(toMeta);
+  /**
+   * Run a files.list query and follow `nextPageToken` to the end, so a folder
+   * with more than one page of files is never half-listed.
+   * @param {string} q
+   * @param {{ pageSize?: number, orderBy?: string }} [options]
+   * @returns {Promise<Array<object>>}
+   */
+  async function queryPages(q, { pageSize = 100, orderBy = '' } = {}) {
+    const out = [];
+    let pageToken = '';
+    for (;;) {
+      const params = [`q=${encodeURIComponent(q)}`, 'spaces=drive', `pageSize=${pageSize}`, `fields=${encodeURIComponent(LIST_FIELDS)}`];
+      if (orderBy) params.push(`orderBy=${encodeURIComponent(orderBy)}`);
+      if (pageToken) params.push(`pageToken=${encodeURIComponent(pageToken)}`);
+      const res = await call(`${DRIVE_API}/files?${params.join('&')}`);
+      if (res.status !== 200) throw failure(res);
+      const data = await readJson(res);
+      for (const raw of (data && data.files) || []) out.push(toMeta(raw));
+      pageToken = data && typeof data.nextPageToken === 'string' ? data.nextPageToken : '';
+      if (!pageToken) break;
+    }
+    return out;
   }
+
+  const folderQuery = `mimeType='${FOLDER_MIME}' and appProperties has { key='app' and value='${FOLDER_TAG}' } and trashed=false`;
 
   /** @returns {Promise<string | null>} the Comic Studio folder id, if it exists */
   async function findFolder() {
-    const q = `mimeType='${FOLDER_MIME}' and appProperties has { key='app' and value='${FOLDER_TAG}' } and trashed=false`;
-    const res = await call(`${DRIVE_API}/files?q=${encodeURIComponent(q)}&spaces=drive&pageSize=100&fields=${encodeURIComponent(LIST_FIELDS)}`);
-    if (res.status !== 200) throw failure(res);
-    const first = (await listed(res))[0];
+    const [first] = await queryPages(folderQuery);
     return first ? first.id : null;
   }
 
@@ -211,7 +236,11 @@ export function createDriveApi({
       body: JSON.stringify({ name: FOLDER_NAME, mimeType: FOLDER_MIME, appProperties: { app: FOLDER_TAG } }),
     });
     if (res.status !== 200 && res.status !== 201) throw failure(res);
-    return (await readMeta(res)).id;
+    const created = (await readMeta(res)).id;
+    // Another tab may have made a folder at the same moment. List again and use
+    // the oldest, so both laptops settle on the same one.
+    const oldest = oldestFirst(await queryPages(folderQuery))[0];
+    return oldest ? oldest.id : created;
   }
 
   /**
@@ -220,9 +249,7 @@ export function createDriveApi({
    */
   async function list(folderId) {
     const q = `'${quoted(folderId)}' in parents and appProperties has { key='app' and value='${APP_TAG}' } and trashed=false`;
-    const res = await call(`${DRIVE_API}/files?q=${encodeURIComponent(q)}&pageSize=100&fields=${encodeURIComponent(LIST_FIELDS)}`);
-    if (res.status !== 200) throw failure(res);
-    return newestFirst((await listed(res)).filter((meta) => !meta.trashed));
+    return newestFirst((await queryPages(q)).filter((meta) => !meta.trashed));
   }
 
   /** @param {string} fileId @returns {Promise<object | null>} the meta, or null when the file is gone or in the bin */
@@ -237,13 +264,14 @@ export function createDriveApi({
   /**
    * @param {string} folderId
    * @param {string} comicId the comic's own id, kept in appProperties
-   * @returns {Promise<object | null>}
+   * @returns {Promise<object | null>} the newest file with that comic id, if any
    */
   async function findByComicId(folderId, comicId) {
     const q = `'${quoted(folderId)}' in parents and appProperties has { key='comicId' and value='${quoted(comicId)}' } and trashed=false`;
-    const res = await call(`${DRIVE_API}/files?q=${encodeURIComponent(q)}&pageSize=1&fields=${encodeURIComponent(LIST_FIELDS)}`);
-    if (res.status !== 200) throw failure(res);
-    return (await listed(res))[0] || null;
+    // A lost answer can leave two copies; ask for the newest first so the
+    // survivor is the one later saves update.
+    const metas = await queryPages(q, { pageSize: 10, orderBy: 'modifiedTime desc' });
+    return newestFirst(metas)[0] || null;
   }
 
   /**
@@ -338,6 +366,9 @@ export function createDriveApi({
   async function upload({ fileId, folderId, name, blob, appProperties, onProgress, resume } = {}) {
     if (!blob || typeof blob.size !== 'number') throw new TypeError('upload needs a Blob.');
     const size = blob.size;
+    // Refuse before starting or resuming a session: a zip over the app's own
+    // limit cannot be downloaded again either, so it must never go up.
+    if (size > MAX_FILE_BYTES) throw new DriveError('too-big', 0);
     /** @type {string | undefined} */
     let session = resume && resume.session ? String(resume.session) : undefined;
     let offset = 0;

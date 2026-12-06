@@ -6,6 +6,7 @@
  * and an error's own `message` is never shown: it may hold a URL with a
  * secret in it.
  */
+import { CHUNK_BYTES } from './api.js';
 
 /** Shown instead of the last-synced line when there is no internet. */
 export const OFFLINE_TEXT = 'Needs the internet';
@@ -96,15 +97,17 @@ export function lastSyncedText(record, comic, nowMs) {
 }
 
 /**
- * A progress line, such as "Saving to Drive… 37%".
+ * A progress line, such as "Saving to Drive… 3 of 8": the chunk count, so a
+ * small comic still shows movement on the old laptop.
  * @param {'Saving to' | 'Opening from'} verb
- * @param {number} done bytes or steps so far
- * @param {number} total bytes or steps altogether, 0 when Drive does not say
+ * @param {number} done bytes so far
+ * @param {number} total bytes altogether, 0 when Drive does not say
  * @returns {string}
  */
 export function progressText(verb, done, total) {
-  const pct = total ? Math.floor((done * 100) / total) : 0;
-  return `${verb} Drive… ${pct}%`;
+  const totalSteps = total > 0 ? Math.max(1, Math.ceil(total / CHUNK_BYTES)) : 1;
+  const steps = done > 0 ? Math.min(totalSteps, Math.ceil(done / CHUNK_BYTES)) : 0;
+  return `${verb} Drive… ${steps} of ${totalSteps}`;
 }
 
 /**
@@ -125,10 +128,14 @@ export function driveMessage(error) {
 /**
  * The question in the conflict dialog: which copy does the family want?
  * @param {string} title the comic's title (user text: textContent only)
- * @param {{ modifiedTime?: string }} remote the Drive file
+ * @param {{ modifiedTime?: string, appProperties?: Record<string, string> }} remote the Drive file
+ * @param {string} [deviceId] this laptop's device id; when it matches, the save
+ *   came from another tab on this laptop, not from another laptop
  * @returns {string}
  */
-export function conflictText(title, remote) {
+export function conflictText(title, remote, deviceId) {
   const when = new Date((remote && remote.modifiedTime) || Date.now());
-  return `Drive has a newer copy of "${title}", saved from another laptop on ${dateOf(when)}.`;
+  const from = remote && remote.appProperties && remote.appProperties.deviceId;
+  const where = deviceId && from === deviceId ? 'another tab on this laptop' : 'another laptop';
+  return `Drive has a newer copy of "${title}", saved from ${where} on ${dateOf(when)}.`;
 }

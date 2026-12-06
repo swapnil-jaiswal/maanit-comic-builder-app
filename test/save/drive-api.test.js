@@ -514,6 +514,99 @@ describe('trashed files', () => {
   });
 });
 
+describe('the upload size cap', () => {
+  it('refuses a zip over MAX_FILE_BYTES before any request', async () => {
+    let calls = 0;
+    const drive = createDriveApi({ getToken: () => 'tok', fetchImpl: () => { calls += 1; return Promise.reject(new Error('no')); }, wait: noWait });
+    const blob = { size: MAX_FILE_BYTES + 1, type: 'application/zip' };
+    await expect(drive.upload({ folderId: 'folder-1', name: 'x.comic', blob })).rejects.toMatchObject({ code: 'too-big' });
+    expect(calls).toBe(0);
+  });
+
+  it('lets a zip exactly at MAX_FILE_BYTES through the size check', async () => {
+    // It starts the session and stops at the first 401 answer, so the gate did
+    // not refuse it and no 60 MB body is built.
+    const blob = { size: MAX_FILE_BYTES, type: 'application/zip', slice: () => ({ arrayBuffer: async () => new ArrayBuffer(0) }) };
+    const drive = createDriveApi({ getToken: () => 'tok', fetchImpl: async () => new Response(null, { status: 401 }), wait: noWait });
+    await expect(drive.upload({ folderId: 'folder-1', name: 'x.comic', blob })).rejects.toMatchObject({ code: 'auth' });
+  });
+});
+
+describe('paging through files.list', () => {
+  const page = (body) => new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
+
+  it('follows nextPageToken for list()', async () => {
+    let calls = 0;
+    const fetchImpl = async (url) => {
+      calls += 1;
+      const token = new URL(String(url)).searchParams.get('pageToken');
+      if (!token) {
+        return page({
+          files: [{ id: 'a', name: 'a.comic', size: '10', version: '1', modifiedTime: '2026-12-06T10:00:00.000Z', appProperties: { app: 'comic-studio', comicId: 'c1' } }],
+          nextPageToken: 'P2',
+        });
+      }
+      return page({ files: [{ id: 'b', name: 'b.comic', size: '10', version: '1', modifiedTime: '2026-12-06T10:01:00.000Z', appProperties: { app: 'comic-studio', comicId: 'c2' } }] });
+    };
+    const drive = createDriveApi({ getToken: () => 'tok', fetchImpl, wait: noWait });
+    const list = await drive.list('folder-1');
+    expect(calls).toBe(2);
+    expect(list.map((f) => f.id)).toEqual(['b', 'a']);
+  });
+
+  it('follows nextPageToken for findFolder()', async () => {
+    let calls = 0;
+    const fetchImpl = async (url) => {
+      calls += 1;
+      const token = new URL(String(url)).searchParams.get('pageToken');
+      if (!token) return page({ files: [], nextPageToken: 'P2' });
+      return page({
+        files: [{ id: 'folder-2', name: 'Comic Studio', mimeType: FOLDER_MIME, size: '0', version: '1', modifiedTime: '2026-12-06T10:00:00.000Z', appProperties: { app: 'comic-studio-folder' } }],
+      });
+    };
+    const drive = createDriveApi({ getToken: () => 'tok', fetchImpl, wait: noWait });
+    expect(await drive.findFolder()).toBe('folder-2');
+    expect(calls).toBe(2);
+  });
+
+  it('ensureFolder uses the oldest folder when another tab made one at once', async () => {
+    let posts = 0;
+    const fetchImpl = async (url, init = {}) => {
+      const method = (init.method || 'GET').toUpperCase();
+      if (method === 'POST') {
+        posts += 1;
+        return page({ id: 'late', name: 'Comic Studio', mimeType: FOLDER_MIME, size: '0', version: '1', modifiedTime: '2026-12-06T10:05:00.000Z', appProperties: { app: 'comic-studio-folder' } });
+      }
+      const files = posts === 0 ? [] : [
+        { id: 'early', name: 'Comic Studio', mimeType: FOLDER_MIME, size: '0', version: '1', modifiedTime: '2026-12-06T10:00:00.000Z', appProperties: { app: 'comic-studio-folder' } },
+        { id: 'late', name: 'Comic Studio', mimeType: FOLDER_MIME, size: '0', version: '1', modifiedTime: '2026-12-06T10:05:00.000Z', appProperties: { app: 'comic-studio-folder' } },
+      ];
+      return page({ files });
+    };
+    const drive = createDriveApi({ getToken: () => 'tok', fetchImpl, wait: noWait });
+    expect(await drive.ensureFolder()).toBe('early');
+    expect(posts).toBe(1);
+  });
+
+  it('findByComicId asks for the newest match and takes it', async () => {
+    const seen = [];
+    const fetchImpl = async (url) => {
+      seen.push(new URL(String(url)));
+      return page({
+        files: [
+          { id: 'old', name: 'a.comic', size: '1', version: '1', modifiedTime: '2026-12-06T09:00:00.000Z', appProperties: { comicId: 'c1' } },
+          { id: 'new', name: 'a.comic', size: '1', version: '2', modifiedTime: '2026-12-06T11:00:00.000Z', appProperties: { comicId: 'c1' } },
+        ],
+      });
+    };
+    const drive = createDriveApi({ getToken: () => 'tok', fetchImpl, wait: noWait });
+    const found = await drive.findByComicId('folder-1', 'c1');
+    expect(found.id).toBe('new');
+    expect(seen[0].searchParams.get('pageSize')).toBe('10');
+    expect(seen[0].searchParams.get('orderBy')).toBe('modifiedTime desc');
+  });
+});
+
 describe('fakeDrive controls', () => {
   it('can go offline, expire the token and let another device write', async () => {
     const drive = createFakeDrive({ chunkBytes: KB256 });

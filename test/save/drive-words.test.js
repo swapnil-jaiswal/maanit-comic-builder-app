@@ -48,10 +48,12 @@ describe('the last-synced line', () => {
 });
 
 describe('messages', () => {
-  it('progress in whole percent', () => {
-    expect(progressText('Saving to', 3, 8)).toBe('Saving to Drive… 37%');
-    expect(progressText('Opening from', 8, 8)).toBe('Opening from Drive… 100%');
-    expect(progressText('Saving to', 0, 0)).toBe('Saving to Drive… 0%');
+  it('progress in whole 8 MB chunks', () => {
+    const chunk = 8 * 1024 * 1024;
+    expect(progressText('Saving to', 3 * chunk, 8 * chunk)).toBe('Saving to Drive… 3 of 8');
+    expect(progressText('Opening from', 8 * chunk, 8 * chunk)).toBe('Opening from Drive… 8 of 8');
+    expect(progressText('Saving to', 0, 8 * chunk)).toBe('Saving to Drive… 0 of 8');
+    expect(progressText('Saving to', 0, 0)).toBe('Saving to Drive… 0 of 1');
   });
 
   it('errors become plain words and never repeat the raw message', () => {
@@ -70,6 +72,15 @@ describe('messages', () => {
   it('the conflict question names the comic', () => {
     const text = conflictText('Space Cats', { modifiedTime: '2026-12-05T10:00:00.000Z' });
     expect(text).toMatch(/^Drive has a newer copy of "Space Cats", saved from another laptop on .+\.$/);
+  });
+
+  it('says "another laptop" only when the device id differs', () => {
+    const remote = { modifiedTime: '2026-12-05T10:00:00.000Z', appProperties: { deviceId: 'dev-a' } };
+    expect(conflictText('Space Cats', remote, 'dev-a')).toContain('another tab on this laptop');
+    expect(conflictText('Space Cats', remote, 'dev-a')).not.toContain('another laptop');
+    expect(conflictText('Space Cats', remote, 'dev-b')).toContain('saved from another laptop');
+    // No device id known (older tests): the safe, more general wording.
+    expect(conflictText('Space Cats', remote)).toContain('another laptop');
   });
 
   it('fixed words', () => {
