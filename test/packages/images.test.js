@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { fitInside, placeOnPage, PAGE_SHARE } from '../../src/packages/images/resize.js';
 import { makePaperTransparent, paperLevel, paperToWhite } from '../../src/packages/images/cleanup.js';
-import { addAssetCommand, assetInUse } from '../../src/packages/images/assetCommand.js';
+import { addAssetCommand, assetInUse } from '../../src/core/assetEdits.js';
 import { checkPictureFile, pictureMime, MAX_PICTURE_BYTES } from '../../src/packages/images/files.js';
 import { LIMITS, PAGE_SIZE } from '../../src/format/comic.js';
 

@@ -1,13 +1,12 @@
 /**
- * The one command the shared edits.js does not have: adding a picture entry
- * to `comic.assets` (docs/FORMAT.md section 2, "A tool never changes the
- * comic directly").
+ * The command that adds a picture entry to `comic.assets` (docs/FORMAT.md
+ * section 2, "A tool never changes the comic directly").
  *
  * Undo removes the entry only when nothing else still shows that picture, so
  * a collage of copies of one photo cannot lose its bytes when one copy is
  * undone.
  */
-import { LIMITS } from '../../format/comic.js';
+import { LIMITS } from '../format/comic.js';
 
 /**
  * Is any object on any page showing this picture?

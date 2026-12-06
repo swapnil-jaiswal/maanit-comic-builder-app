@@ -14,7 +14,7 @@ import { addObject } from '../../core/edits.js';
 import { registry } from '../../core/registry.js';
 import { renderers } from '../../core/renderers.js';
 import { createObject } from '../../format/comic.js';
-import { addAssetCommand } from './assetCommand.js';
+import { addAssetCommand } from '../../core/assetEdits.js';
 import { makePaperTransparent, paperToWhite } from './cleanup.js';
 import { checkPictureFile } from './files.js';
 import { fitInside, placeOnPage } from './resize.js';
@@ -108,6 +108,14 @@ function missingPicture(ctx, w, h) {
   return ctx.fixedGroup([box, words], w, h);
 }
 
+/** Scale a picture so its pixels fill a w x h box. */
+function fitImage(image, w, h) {
+  const el = image.getElement();
+  const naturalW = el.naturalWidth || el.width || w;
+  const naturalH = el.naturalHeight || el.height || h;
+  image.set({ width: naturalW, height: naturalH, cropX: 0, cropY: 0, scaleX: w / naturalW, scaleY: h / naturalH });
+}
+
 /** @type {import('../../core/renderers.js').ObjectRenderer} */
 const imageRenderer = {
   type: 'image',
@@ -128,20 +136,15 @@ const imageRenderer = {
       console.error(`Could not load picture ${object.assetHash}:`, e);
     }
     if (!element) return missingPicture(ctx, w, h);
-    // The bitmap fills the object's box: Fabric draws the element into the
-    // image object's own width and height. Sizing by width and height (rather
-    // than by scale) keeps the object exactly w x h after the canvas core
-    // sets its position, because the core puts scaleX and scaleY back to 1
-    // (src/canvas/page.js applyGeometry).
-    const image = new fabric.FabricImage(element, {
-      width: w,
-      height: h,
-      scaleX: 1,
-      scaleY: 1,
-      objectCaching: false,
-    });
-    image.comicHash = object.assetHash;
-    return image;
+    // Fabric's width and height on an image are a crop of its pixels, not a
+    // size, so the picture keeps its own pixel size and is scaled to the box
+    // inside a fixed group (the core resets the outer group's scale to 1).
+    const image = new fabric.FabricImage(element, { left: 0, top: 0, objectCaching: false });
+    fitImage(image, w, h);
+    const group = ctx.fixedGroup([image], w, h);
+    group.comicHash = object.assetHash;
+    group.comicCtx = ctx;
+    return group;
   },
 
   /**
@@ -151,11 +154,14 @@ const imageRenderer = {
    * @param {object} object
    */
   update(view, object) {
-    if (!view || !view.comicHash) return 'rebuild'; // the missing-picture group
-    if (view.comicHash !== object.assetHash) return 'rebuild';
+    if (!view || !view.comicHash || view.comicHash !== object.assetHash) return 'rebuild'; // incl. the missing-picture group
     const w = Math.max(1, Math.round(object.w));
     const h = Math.max(1, Math.round(object.h));
-    if (view.width !== w || view.height !== h) view.set({ width: w, height: h, scaleX: 1, scaleY: 1 });
+    const [image] = view.getObjects();
+    if (!image) return 'rebuild';
+    fitImage(image, w, h);
+    image.set({ left: 0, top: 0, angle: 0, flipX: false, flipY: false });
+    view.comicCtx.replaceGroupParts(view, [image], w, h);
     return undefined;
   },
 };
