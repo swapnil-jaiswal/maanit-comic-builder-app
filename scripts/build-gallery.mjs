@@ -39,7 +39,7 @@ const PAGE_FILE_RE = /^pages\/page-\d{1,4}\.jpg$/;
 const PUBLICATION_FORMAT = 'comic-studio-publication';
 
 /** The kinds of reading stop the reader knows. */
-const STOP_KINDS = new Set(['title', 'panel', 'story']);
+const STOP_KINDS = new Set(['title', 'panel', 'story', 'whole']);
 
 /** No page is read in more pieces than this; more is a broken file. */
 export const MAX_STOPS = 16;
