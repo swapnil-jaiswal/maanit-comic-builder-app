@@ -2,7 +2,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   MAX_REQUEST, MODES, SAFETY_LINE, FRIENDLY_LINE, NO_WORDS_LINE, STYLE_WORDS, OBJECT_STYLE_WORDS, REALISM_WORDS,
-  REALISM_WORDS_NO_CAMERA, LIGHTS, CAMERAS,
+  REALISM_WORDS_NO_CAMERA, LIGHTS, CAMERAS, realismSentence,
   OBJECT_KINDS, STEPS_FOR, cleanField, describeShape, styleOf, colourName, looksOf, storyFor, storyLine,
   buildRequest, objectKind, objectKindIn,
 } from '../../src/packages/aipicture/request.js';
@@ -321,9 +321,11 @@ describe('realism, light and camera', () => {
             if (mode !== 'character') {
               expect(text).toContain(NO_WORDS_LINE);
               // A picked camera replaces the realism sentence's own camera
-              // clause; an unknown one adds nothing, so the sentence stays whole.
-              const picked = Object.prototype.hasOwnProperty.call(CAMERAS, camera);
-              const realism = picked ? REALISM_WORDS_NO_CAMERA[mode] : REALISM_WORDS[mode];
+              // clause and a picked light its own light clause; an unknown one
+              // adds nothing, so the sentence stays whole.
+              const pickedCamera = Object.prototype.hasOwnProperty.call(CAMERAS, camera);
+              const pickedLight = Object.prototype.hasOwnProperty.call(LIGHTS, light);
+              const realism = realismSentence(mode, { light: pickedLight, camera: pickedCamera });
               expect(text).toContain(realism);
               expect(text).not.toMatch(/real person/i);
             } else {
@@ -361,6 +363,44 @@ describe('realism, light and camera', () => {
     expect(seen(unknown)).toBe(1);
     // The object request never has a camera picker at all.
     expect(seen(buildRequest({ mode: 'object', kind: 'other', what: 'a crystal', shape, style: 'cartoon', camera: 'close' }))).toBe(0);
+  });
+
+  it('never says two lights: a picked light replaces the realism sentence\'s own', () => {
+    const ownLight = { scene: 'Soft natural light from one side', panel: 'characters lit by the same light' };
+    // The two exported tables are the composer's own words, so they cannot drift.
+    for (const mode of ['scene', 'panel']) {
+      expect(REALISM_WORDS[mode]).toBe(realismSentence(mode));
+      expect(REALISM_WORDS_NO_CAMERA[mode]).toBe(realismSentence(mode, { camera: true }));
+    }
+    for (const mode of ['scene', 'panel']) {
+      const base = { mode, what: 'a big tree', shape, style: 'cartoon', story: null, characters: [] };
+      // With no light picked, the realism sentence keeps its own light.
+      expect(buildRequest(base)).toContain(ownLight[mode]);
+      for (const light of Object.keys(LIGHTS)) {
+        for (const camera of [undefined, ...Object.keys(CAMERAS)]) {
+          const text = buildRequest({ ...base, light, camera });
+          expect(times(text, LIGHTS[light])).toBe(1);
+          // The mode's own light clause is gone, so only one light is asked for.
+          expect(text).not.toContain(ownLight[mode]);
+          expect(text).toContain(realismSentence(mode, { light: true, camera: Boolean(camera) }));
+        }
+      }
+    }
+    // The two pairs the review found contradicting each other: Night over the
+    // scene's soft natural light, and Cave glow over the panel's shared light.
+    const night = buildRequest({ mode: 'scene', what: 'a forest', shape, style: 'cartoon', light: 'night' });
+    expect(night).toContain(LIGHTS.night);
+    expect(night).not.toContain('Soft natural light');
+    const cave = buildRequest({ mode: 'panel', what: 'a chase', shape, style: 'cartoon', light: 'cave' });
+    expect(cave).toContain(LIGHTS.cave);
+    expect(cave).not.toContain('lit by the same light');
+    // An unknown light adds nothing and leaves the mode's own light in place.
+    for (const mode of ['scene', 'panel']) {
+      expect(buildRequest({ mode, what: 'a tree', shape, style: 'cartoon', light: 'nope' })).toContain(REALISM_WORDS[mode]);
+    }
+    // The object request has no light picker, so its studio light is always one.
+    expect(buildRequest({ mode: 'object', kind: 'other', what: 'a crystal', shape, style: 'cartoon', light: 'night' }))
+      .toContain(REALISM_WORDS.object);
   });
 
   it('adds the chosen light and camera words exactly once, and nothing for an unknown one', () => {

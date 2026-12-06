@@ -68,29 +68,60 @@ export const NO_WORDS_LINE = 'Do not draw any words or speech bubbles.';
 const LONG_SIDE = 1600;
 
 /**
- * The one realism sentence each kind of flat picture asks for, so the picture
- * has real depth, real-looking materials and a believable light. Fixed, and
- * always in the tail, so a long story can never cut it away.
+ * The realism sentence each kind of flat picture asks for, so the picture has
+ * real depth, real-looking materials and a believable light. Fixed, and always
+ * in the tail, so a long story can never cut it away.
  *
- * Each sentence names a camera of its own; when the child picks a camera that
- * clause is dropped and the picked words take its place, so a request never
- * holds two camera sentences that disagree.
+ * Each sentence is built from the clauses below, and a clause the child's own
+ * pick replaces is dropped: a picked light drops the mode's own light clause
+ * and a picked camera its own camera clause, so a request never holds two
+ * lights or two cameras that disagree.
+ * @type {Object<string, { key: string, words: string }[]>}
  */
-export const REALISM_WORDS = Object.freeze({
-  scene: 'Soft natural light from one side, clear depth with a near, middle and far part, real-looking materials (wood grain, stone, grass), eye-level camera.',
-  panel: 'Camera a little above eye level, characters lit by the same light, clear depth with a near, middle and far part, real-looking materials.',
-  object: 'Studio light from the top left, soft shadow under it, real material texture, three-quarter view.',
+const REALISM_CLAUSES = Object.freeze({
+  scene: Object.freeze([
+    Object.freeze({ key: 'light', words: 'Soft natural light from one side' }),
+    Object.freeze({ key: 'depth', words: 'clear depth with a near, middle and far part, real-looking materials (wood grain, stone, grass)' }),
+    Object.freeze({ key: 'camera', words: 'eye-level camera' }),
+  ]),
+  panel: Object.freeze([
+    Object.freeze({ key: 'camera', words: 'Camera a little above eye level' }),
+    Object.freeze({ key: 'light', words: 'characters lit by the same light' }),
+    Object.freeze({ key: 'depth', words: 'clear depth with a near, middle and far part, real-looking materials' }),
+  ]),
 });
 
+/** The object request's one fixed realism sentence: an object has no pickers. */
+const OBJECT_REALISM = 'Studio light from the top left, soft shadow under it, real material texture, three-quarter view.';
+
 /**
- * The same realism words with their own camera clause left out, for when the
- * child picked a camera. Objects keep their fixed three-quarter view, so theirs
- * is the one sentence unchanged.
+ * The realism sentence of a mode, with the clauses a pick replaces left out.
+ * The first clause kept opens the sentence, so it is capitalised.
+ * @param {string} mode 'scene', 'panel' or 'object'
+ * @param {{ light?: boolean, camera?: boolean }} [drop] what a pick replaces
+ * @returns {string}
  */
+export function realismSentence(mode, drop) {
+  if (mode === 'object') return OBJECT_REALISM;
+  const clauses = REALISM_CLAUSES[mode] || REALISM_CLAUSES.scene;
+  const skipped = drop || {};
+  const kept = clauses.filter((part) => !skipped[part.key]).map((part) => part.words);
+  const text = kept.map((words, index) => (index === 0 ? words.charAt(0).toUpperCase() + words.slice(1) : words));
+  return `${text.join(', ')}.`;
+}
+
+/** The realism words with nothing picked. */
+export const REALISM_WORDS = Object.freeze({
+  scene: realismSentence('scene'),
+  panel: realismSentence('panel'),
+  object: OBJECT_REALISM,
+});
+
+/** The same words with the camera clause left out, for a picked camera. */
 export const REALISM_WORDS_NO_CAMERA = Object.freeze({
-  scene: 'Soft natural light from one side, clear depth with a near, middle and far part, real-looking materials (wood grain, stone, grass).',
-  panel: 'Characters lit by the same light, clear depth with a near, middle and far part, real-looking materials.',
-  object: REALISM_WORDS.object,
+  scene: realismSentence('scene', { camera: true }),
+  panel: realismSentence('panel', { camera: true }),
+  object: OBJECT_REALISM,
 });
 
 /** The fixed words for the light picker, in the order the dialog shows them. */
@@ -654,9 +685,9 @@ function tableWord(table, key) {
 
 /**
  * The realism sentence of a mode, then the chosen light and camera words.
- * A picked camera replaces the mode's own camera clause, so the tail never
- * asks for two different cameras. Always part of the tail, so it is never cut
- * and never pushed out.
+ * A picked light replaces the mode's own light clause and a picked camera its
+ * own camera clause, so the tail never asks for two lights or two cameras.
+ * Always part of the tail, so it is never cut and never pushed out.
  * @param {string} mode 'scene', 'panel' or 'object'
  * @param {unknown} light a key of LIGHTS
  * @param {unknown} camera a key of CAMERAS
@@ -665,7 +696,7 @@ function tableWord(table, key) {
 function lookWords(mode, light, camera) {
   const lightWords = tableWord(LIGHTS, light);
   const cameraWords = tableWord(CAMERAS, camera);
-  const realism = cameraWords ? REALISM_WORDS_NO_CAMERA[mode] : REALISM_WORDS[mode];
+  const realism = realismSentence(mode, { light: Boolean(lightWords), camera: Boolean(cameraWords) });
   const parts = [realism];
   if (lightWords) parts.push(lightWords);
   if (cameraWords) parts.push(cameraWords);
