@@ -514,6 +514,9 @@ function openDialog(editor) {
     if (!starterButton) return;
     starterButton.setAttribute('aria-controls', body.id);
     current.tabButtons.set('starter', starterButton);
+    // The dialog was opened on ⭐ Starter (the tab the child last used), but the
+    // strip could not show it until now: put them on it.
+    if (openTab === 'starter') showTab('starter');
   });
 }
 
@@ -536,8 +539,12 @@ function releaseStep() {
 function showTab(tabId) {
   if (!current) return;
   const ids = tabIds();
-  const wanted = ids.includes(tabId) ? tabId : 'characters';
-  openTab = wanted;
+  const known = ids.includes(tabId);
+  const wanted = known ? tabId : 'characters';
+  // ⭐ Starter joins the strip only once its manifest has arrived, so a child
+  // who left the dialog on it sees Characters for the first moment. The ask is
+  // still remembered, and openDialog shows ⭐ Starter when the manifest lands.
+  openTab = known || tabId === 'starter' ? tabId : wanted;
   releaseStep();
   const { body, tabButtons } = current;
   body.setAttribute('aria-labelledby', `mychars-tab-${wanted}`);

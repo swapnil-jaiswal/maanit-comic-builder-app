@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { createComic } from '../../src/format/comic.js';
+import { createComic, createPage } from '../../src/format/comic.js';
 import { Editor } from '../../src/core/editor.js';
 import {
   STARTER_MAX, STARTER_LABEL_MAX, starterItems, starterPath, importStarter, appendStarterTab, STARTER_TAB_LABEL,
@@ -19,6 +19,7 @@ function stubFetch(blob) {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
 });
 
 describe('starterItems', () => {
@@ -95,10 +96,19 @@ describe('the Starter tab', () => {
 });
 
 describe('starterPath', () => {
-  it('reads a file under starter/', () => {
-    expect(starterPath('meadow.png')).toBe('starter/meadow.png');
-    expect(starterPath('props/lantern.png')).toBe('starter/props/lantern.png');
-    expect(starterPath('a b.jpg')).toBe('starter/a%20b.jpg');
+  it('reads a file under starter/, in front of the site\'s base', () => {
+    // vitest runs with the site's own base (vite.config.js); the path a
+    // picture is fetched from must carry it, or a site served from a folder
+    // (GitHub Pages serves /<repo>/ ) asks for /starter/... and gets a 404.
+    expect(import.meta.env.BASE_URL).toBe('/');
+    expect(starterPath('meadow.png')).toBe('/starter/meadow.png');
+    expect(starterPath('props/lantern.png')).toBe('/starter/props/lantern.png');
+    expect(starterPath('a b.jpg')).toBe('/starter/a%20b.jpg');
+  });
+
+  it('follows a site served from a folder', () => {
+    vi.stubEnv('BASE_URL', '/comic-studio/');
+    expect(starterPath('props/lantern.png')).toBe('/comic-studio/starter/props/lantern.png');
   });
 });
 
@@ -111,7 +121,7 @@ describe('importStarter', () => {
     const object = await importStarter(editor, starterItems({ items: [item({})] })[0], { addPicture });
 
     expect(fetchSpy).toHaveBeenCalledTimes(1);
-    expect(fetchSpy.mock.calls[0][0]).toBe('starter/meadow.png');
+    expect(fetchSpy.mock.calls[0][0]).toBe('/starter/meadow.png');
     expect(addPicture).toHaveBeenCalledTimes(1);
     const args = addPicture.mock.calls[0];
     expect(args[0]).toBe(editor);
@@ -171,7 +181,7 @@ describe('importStarter', () => {
     expect(addPicture).not.toHaveBeenCalled();
   });
 
-  it('drops the result when the comic or the page changed while it fetched', async () => {
+  it('drops the picture when the comic or the page changed while it fetched', async () => {
     const editor = new Editor({ comic: createComic('test') });
     const blob = new Blob([PNG], { type: 'image/png' });
     const addPicture = vi.fn(async () => ({}));
@@ -182,6 +192,28 @@ describe('importStarter', () => {
     const object = await importStarter(editor, starterItems({ items: [item({})] })[0], { addPicture });
     expect(object).toBe(null);
     expect(addPicture).not.toHaveBeenCalled();
+  });
+
+  it('never lands on the page the child turned to while it fetched', async () => {
+    const { addPicture } = await import('../../src/packages/images/index.js');
+    const comic = createComic('test');
+    const second = createPage('story', '1');
+    comic.pages.push(second);
+    const assets = { put: async () => ({ hash: 'a'.repeat(64), mime: 'image/png', width: 800, height: 600 }) };
+    const editor = new Editor({ comic, assets });
+    const first = editor.currentPage;
+    const blob = new Blob([PNG], { type: 'image/png' });
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      // The child picked a picture on page A, then turned to page B while the
+      // picture was still coming. Page A still exists, so a guard that only
+      // asks "is the page still here?" lets it land on B.
+      editor.setCurrentPage(second.id);
+      return { ok: true, status: 200, blob: async () => blob };
+    }));
+    const object = await importStarter(editor, starterItems({ items: [item({})] })[0], { addPicture });
+    expect(object).toBe(null);
+    expect(second.objects).toHaveLength(0);
+    expect(first.objects).toHaveLength(0);
   });
 
   it('goes through the size-budget guard: a full comic refuses and keeps nothing', async () => {
@@ -224,7 +256,7 @@ describe('the ⭐ Starter tab of 🧺 My stuff', () => {
     const panel = document.querySelector('#mychars-panel');
     const cards = [...panel.querySelectorAll('button.mychars-pick')];
     expect(cards.map((card) => card.getAttribute('aria-label'))).toEqual(['Add Meadow', 'Add Lantern']);
-    expect(panel.querySelector('img.mychars-thumb').getAttribute('src')).toBe('starter/meadow.png');
+    expect(panel.querySelector('img.mychars-thumb').getAttribute('src')).toBe('/starter/meadow.png');
     expect(tab.getAttribute('aria-selected')).toBe('true');
 
     registry.get('mychars').deactivate?.();
@@ -240,6 +272,34 @@ describe('the ⭐ Starter tab of 🧺 My stuff', () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(document.querySelector('#mychars-tab-starter')).toBe(null);
     expect(document.querySelectorAll('dialog.mychars-dialog .mychars-tab')).toHaveLength(3);
+    document.querySelectorAll('dialog.mychars-dialog').forEach((d) => d.remove());
+  });
+
+  it('opens on ⭐ Starter again when that was the tab the child left open', async () => {
+    const { registry } = await import('../../src/core/registry.js');
+    await import('../../src/packages/mychars/index.js');
+    const manifest = { items: [item({})] };
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, status: 200, json: async () => manifest })));
+    const editor = new Editor({ comic: createComic('test') });
+    const closeButton = () => [...document.querySelectorAll('dialog.mychars-dialog button')]
+      .find((b) => b.textContent === '✖️ Close');
+
+    registry.get('mychars').activate(editor);
+    await vi.waitFor(() => expect(document.querySelector('#mychars-tab-starter')).not.toBe(null));
+    document.querySelector('#mychars-tab-starter').click();
+    expect(document.querySelector('#mychars-tab-starter').getAttribute('aria-selected')).toBe('true');
+    closeButton().click();
+
+    // Opened again: the manifest is still on its way, so the strip has no
+    // ⭐ Starter tab for the first moment. It must not stay on Characters.
+    registry.get('mychars').activate(editor);
+    await vi.waitFor(() => {
+      expect(document.querySelector('#mychars-tab-starter').getAttribute('aria-selected')).toBe('true');
+    });
+    expect(document.querySelector('#mychars-panel button.mychars-pick')?.getAttribute('aria-label')).toBe('Add Meadow');
+    expect(document.querySelector('#mychars-panel').querySelectorAll('.mychars-empty')).toHaveLength(0);
+
+    closeButton().click();
     document.querySelectorAll('dialog.mychars-dialog').forEach((d) => d.remove());
   });
 });

@@ -63,11 +63,14 @@ export function starterFileOk(file) {
 /**
  * Where a starter file lives in the site.
  * @param {string} file a checked name from the manifest, e.g. "props/lantern.png"
- * @returns {string} e.g. "starter/props/lantern.png"
+ * @returns {string} e.g. "/starter/props/lantern.png"
  */
 export function starterPath(file) {
   const parts = String(file).split('/').map((part) => encodeURIComponent(part));
-  return `starter/${parts.join('/')}`;
+  // The site may be served from a folder (GitHub Pages serves /<repo>/), so
+  // the path carries the site's base like every other site file does: a bare
+  // "starter/..." would be read from the page's own address and 404.
+  return `${import.meta.env.BASE_URL}starter/${parts.join('/')}`;
 }
 
 /**
@@ -104,8 +107,9 @@ export function starterItems(manifest) {
  * `addPicture` function, the same size-budget guard, one undo step.
  *
  * The comic and the page are remembered before the fetch and the import is
- * dropped if either changed, as a paste does. `deps.addPicture` is there for
- * the unit test; the app uses the images package.
+ * dropped if either changed — including the child turning to another page,
+ * which must not receive a picture meant for the page they left.
+ * `deps.addPicture` is there for the unit test; the app uses the images package.
  * @param {import('../../core/editor.js').Editor} editor
  * @param {{ file: string, label: string, shelf: string, width: number, height: number }} item
  * @param {{ addPicture?: Function }} [deps]
@@ -117,7 +121,13 @@ export async function importStarter(editor, item, deps = {}) {
   const addPicture = deps.addPicture || (await import('../images/index.js')).addPicture;
   const comic = editor.comic;
   const page = editor.currentPage;
-  const stillWanted = () => editor.comic === comic && !!page && comic.pages.includes(page);
+  // The page the picture is for, pinned before the fetch. It is added to that
+  // page and no other: if the child has turned to a different page in the
+  // meantime, the picture belongs to a page they are no longer looking at, and
+  // it is dropped quietly rather than jumping onto the page now shown.
+  const pageId = page ? page.id : null;
+  const stillWanted = () => editor.comic === comic
+    && !!page && comic.pages.includes(page) && editor.currentPageId === pageId;
   // Where it goes is decided before the fetch, from what the child can see
   // right now, exactly as a paste decides it: the panel of the one selected
   // object, else the panel this page last used, else the page itself.
