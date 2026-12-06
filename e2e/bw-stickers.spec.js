@@ -90,6 +90,14 @@ test('the block stickers picker adds one sticker per tab, and Undo takes it back
     await expect(tab).toContainText(String(items.length));
   }
 
+  // What the picker tells the page each time it adds something: the editor's
+  // own count, and where the sticker landed. Nothing here is guessed.
+  await page.evaluate(() => {
+    globalThis.__stickerAdds = [];
+    document.addEventListener('block-sticker-added', (e) => globalThis.__stickerAdds.push(e.detail));
+  });
+  const addedSoFar = () => page.evaluate(() => globalThis.__stickerAdds);
+
   // One sticker from each tab, taken from the pack index, not from a guess.
   const chosen = [];
   for (const t of TABS) {
@@ -103,7 +111,26 @@ test('the block stickers picker adds one sticker per tab, and Undo takes it back
     const thumb = dialog.locator(`button[data-item="${item.id}"]`);
     await expect(thumb).toBeVisible();
     await thumb.click();
+
+    // The picker gets out of the way, so the child sees the sticker.
+    await expect(dialog).toBeHidden();
+    // And the sticker really is on the page: the editor's object count grew.
+    const adds = await addedSoFar();
+    expect(adds).toHaveLength(chosen.length);
+    const last = adds[adds.length - 1];
+    expect(last.assetRef).toBe(`${PACK_ID}/${item.id}`);
+    // One more object on the page than the tap before (the sample comic is
+    // already a page of things, so the count is compared, not assumed).
+    if (adds.length > 1) expect(last.count).toBe(adds[adds.length - 2].count + 1);
+    else expect(last.count).toBeGreaterThan(1);
+    // No two stickers sit in exactly the same place, so each tap is visible.
+    const places = adds.map((a) => `${a.x},${a.y}`);
+    expect(new Set(places).size).toBe(places.length);
+
     await expect(page.locator('#undo')).toHaveAttribute('title', 'Undo add sticker');
+    // Open the picker again for the next tab.
+    await tool.click();
+    await expect(dialog).toBeVisible();
   }
 
   // Every button a child can press here is at least 44 px tall.
@@ -128,6 +155,7 @@ test('the block stickers picker adds one sticker per tab, and Undo takes it back
   expect(five).toEqual(chosen.slice(0, 5).map((id) => `${PACK_ID}/${id}`));
 
   // Escape closes the picker and leaves the page alone.
+  await expect(dialog).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(dialog).toBeHidden();
 
