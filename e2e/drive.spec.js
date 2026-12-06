@@ -80,9 +80,17 @@ function stubDrive() {
       if (!s) return json(route, 404, { error: { code: 404 } });
       const range = headers['content-range'] || '';
       if (!/^bytes \*\//.test(range)) {
-        const part = req.postDataBuffer() || Buffer.alloc(0);
-        s.got.push(part);
-        s.received += part.length;
+        // Playwright 1.32.3 hands back a null body for a Blob. The Content-Range
+        // header still says how much arrived (`bytes start-end/total`), so the
+        // upload can progress; `bytes */total` is a status query, not data.
+        const part = req.postDataBuffer();
+        if (part && part.length) {
+          s.got.push(part);
+          s.received += part.length;
+        } else {
+          const span = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(range);
+          if (span) s.received = Math.max(s.received, Number(span[2]) + 1);
+        }
       }
       if (s.received < s.size) {
         return route.fulfill({ status: 308, headers: { ...CORS, ...(s.received ? { range: `bytes=0-${s.received - 1}` } : {}) }, body: '' });
@@ -176,6 +184,7 @@ test('with no client id the Drive block stays hidden and Google is never asked',
   await page.route('https://accounts.google.com/**', (route) => { googleCalls += 1; return route.abort(); });
   await page.route('https://www.googleapis.com/**', (route) => { googleCalls += 1; return route.abort(); });
   await page.goto('./');
+  await expect.poll(() => page.locator('.page-thumb').count()).toBeGreaterThan(0);
   await page.getByRole('button', { name: /My comics/ }).click();
   await expect(page.locator('#comics-dialog')).toBeVisible();
   await expect(page.locator('[data-drive]')).toBeHidden();

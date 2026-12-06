@@ -85,7 +85,7 @@ function driveServer() {
         if (state.failNextChunk > 0) { state.failNextChunk -= 1; return json(503, { error: { code: 503 } }); }
         const m = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(range);
         if (!m || Number(m[1]) !== s.received) return json(400, { error: { code: 400 } });
-        const part = new Uint8Array(await init.body.arrayBuffer());
+        const part = init.body.arrayBuffer ? new Uint8Array(await init.body.arrayBuffer()) : new Uint8Array(init.body);
         if (part.length !== Number(m[2]) - Number(m[1]) + 1) return json(400, { error: { code: 400 } });
         s.got.push(part);
         s.received += part.length;
@@ -238,7 +238,7 @@ describe('api.js requests', () => {
       `bytes ${KB256 * 2}-${KB256 * 4 - 1}/${size}`,
       `bytes ${KB256 * 4}-${size - 1}/${size}`,
     ]);
-    for (const r of puts.slice(0, -1)) expect(r.body.size % KB256).toBe(0);
+    for (const r of puts.slice(0, -1)) expect((r.body.size || r.body.byteLength) % KB256).toBe(0);
   });
 
   it('updates with PATCH on the file id and never sends parents again', async () => {

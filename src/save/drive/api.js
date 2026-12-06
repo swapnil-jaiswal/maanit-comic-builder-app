@@ -347,7 +347,11 @@ export function createDriveApi({
       if (onProgress) onProgress(size, size);
       return readMeta(res);
     };
-    /** A PUT to the session; the body is a Blob slice, never an ArrayBuffer. */
+    /**
+     * A PUT to the session. The body is one chunk as bytes: an ArrayBuffer body
+     * has a size the browser can state up front and the network layer can see,
+     * where a Blob body streams past every proxy and test harness.
+     */
     const put = (body, contentRange) => send(session, { method: 'PUT', headers: { 'Content-Range': contentRange }, body }, place);
 
     if (session) {
@@ -375,7 +379,8 @@ export function createDriveApi({
         /** @type {DriveError} */
         let failed;
         try {
-          const res = await put(blob.slice(offset, end), `bytes ${offset}-${end - 1}/${size}`);
+          const chunk = await blob.slice(offset, end).arrayBuffer();
+          const res = await put(chunk, `bytes ${offset}-${end - 1}/${size}`);
           if (res.status === 200 || res.status === 201) return finish(res);
           if (res.status === 308) {
             const next = Math.min(offsetFromRange(res.headers.get('range')), size);
