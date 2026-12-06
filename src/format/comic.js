@@ -35,7 +35,7 @@ export const PAGE_KINDS = Object.freeze(['cover', 'credits', 'story', 'recap']);
 /** Layouts of every shape; any known layout validates on any page. */
 export const LAYOUTS = Object.freeze(['splash', '1', '2', '3', '4', 'w2', 'w3', 'w3b', 's2']);
 export const BUBBLE_STYLES = Object.freeze(['speech', 'thought', 'shout']);
-export const CHARACTER_STYLES = Object.freeze(['blocky', 'cartoon', 'picture', 'modern']);
+export const CHARACTER_STYLES = Object.freeze(['blocky', 'cartoon', 'picture', 'modern', 'blockworld']);
 /** A picture character (style 'picture') has 1 to this many poses. */
 export const MAX_POSES = 12;
 /** The longest pose name, in characters (the same rule the dialog applies). */
@@ -52,7 +52,7 @@ export const OBJECT_TYPES = Object.freeze([
 ]);
 
 export const TEXT_ALIGNS = Object.freeze(['left', 'center', 'right']);
-export const PART_SLOTS = Object.freeze(['head', 'eyes', 'mouth', 'body', 'legs', 'accessory', 'hair-back', 'bottoms', 'shoes', 'shirt', 'ears', 'eyebrows', 'nose', 'hair-front', 'glasses']);
+export const PART_SLOTS = Object.freeze(['head', 'eyes', 'mouth', 'body', 'legs', 'accessory', 'hair-back', 'bottoms', 'shoes', 'shirt', 'ears', 'eyebrows', 'nose', 'hair-front', 'glasses', 'back', 'arms', 'neck', 'hat', 'held']);
 
 /** The bundled font used when a text object does not name one. */
 export const DEFAULT_FONT = 'core/comic-body';

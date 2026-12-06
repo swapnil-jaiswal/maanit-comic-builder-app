@@ -69,13 +69,15 @@ describe('page shapes (format v3)', () => {
     }
   });
 
-  it('leaves the character styles and part slots of the base alone', () => {
-    // Literal copies read at shape-base: v3 adds page shapes only, so the
-    // modern pack and the block-world pack must both survive it untouched.
-    expect(CHARACTER_STYLES).toEqual(['blocky', 'cartoon', 'picture', 'modern']);
+  it('keeps the character styles and part slots of the base, plus block-world', () => {
+    // Literal copies: v3 adds page shapes only, so the modern pack and the
+    // block-world pack (its own style and its five extra slots) must both
+    // survive it untouched.
+    expect(CHARACTER_STYLES).toEqual(['blocky', 'cartoon', 'picture', 'modern', 'blockworld']);
     expect(PART_SLOTS).toEqual([
       'head', 'eyes', 'mouth', 'body', 'legs', 'accessory', 'hair-back', 'bottoms', 'shoes',
       'shirt', 'ears', 'eyebrows', 'nose', 'hair-front', 'glasses',
+      'back', 'arms', 'neck', 'hat', 'held',
     ]);
   });
 });

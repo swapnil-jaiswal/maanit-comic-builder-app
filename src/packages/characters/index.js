@@ -10,12 +10,16 @@ import { createObject, newId } from '../../format/comic.js';
 import { loadPack, svgText, recolour, findItem } from '../../assets/packs.js';
 import {
   partBoxes, partRef, starterCharacters, blankCharacter, packFor, EXPRESSIONS, SLOT_COLOURS, STYLE_PACKS,
-  crossesModern, resizedAcrossStyles,
+  crossesFrames, placedSize, placeCharacterOnPage, resizedAcrossStyles, nearestFrame, standingInFrame,
 } from './parts.js';
+import { effectivePanels } from '../panels/effective.js';
 import {
-  MODERN_STYLE, MODERN_PLACE, modernBox, modernLayers, modernColours, modernSignature, isEmptyLayer, recolourModern,
+  MODERN_STYLE, modernBox, modernLayers, modernColours, modernSignature, isEmptyLayer, recolourModern,
 } from './modern.js';
 import { makeLayerCache, LAYER_CACHE_LIMIT } from './layerCache.js';
+import {
+  BLOCKWORLD_STYLE, blockworldLayers, blockworldColours, blockworldBox, recolourBlock, blockworldPresets,
+} from './blockworld.js';
 import { openBuilder } from './builder.js';
 import { loadPicture } from '../images/index.js';
 import { PICTURE_STYLE, poseFor, libraryPlacement } from '../mychars/poses.js';
@@ -73,6 +77,24 @@ async function svgInBox(fabric, svg, box) {
 async function modernLayerObject(fabric, layer, skin, box) {
   const parsed = await layerCache.get(`${layer.ref}|${layer.colour || ''}|${skin || ''}`, async () => {
     const svg = recolourModern(await svgText(layer.ref), layer.colour, skin);
+    return isEmptyLayer(svg) ? null : parseSvg(fabric, svg);
+  });
+  if (!parsed) return null;
+  return fitInBox(await parsed.obj.clone(), parsed, box);
+}
+
+/**
+ * One block-world layer in the object's box, drawn the same way as a modern
+ * layer: the parse comes from the same cache (keyed by the ref and the two
+ * colours it was recoloured with) and every use gets a clone. An empty layer
+ * (hat-none, or any other "none" part) draws nothing at all.
+ * @param {{ ref: string, colour: string | null }} layer
+ * @param {string} skin
+ * @param {{ x: number, y: number, w: number, h: number }} box
+ */
+async function blockworldLayerObject(fabric, layer, skin, box) {
+  const parsed = await layerCache.get(`${layer.ref}|${layer.colour || ''}|${skin || ''}`, async () => {
+    const svg = recolourBlock(await svgText(layer.ref), layer.colour, skin);
     return isEmptyLayer(svg) ? null : parseSvg(fabric, svg);
   });
   if (!parsed) return null;
@@ -169,6 +191,32 @@ async function buildCharacter(object, ctx) {
       return pictured.filter(Boolean);
     }
   }
+  // The block-world style: 14 full-figure layers in the same 300 x 900 frame,
+  // all drawn in one box, so the voxels line up by construction.
+  if (character.style === BLOCKWORLD_STYLE) {
+    /** @type {object | null} */
+    let blockPack = null;
+    try {
+      blockPack = await loadPack(packFor(BLOCKWORLD_STYLE));
+    } catch (e) {
+      console.warn(e);
+    }
+    if (blockPack) {
+      // The block-world frame is anchored on the figure's feet, not its bottom.
+      const box = blockworldBox(object.w, object.h);
+      const layers = blockworldLayers(blockPack, character, object.expression);
+      const skin = blockworldColours(character).skin;
+      const pictured = await Promise.all(layers.map(async (layer) => {
+        try {
+          return await blockworldLayerObject(fabric, layer, skin, box);
+        } catch (e) {
+          console.warn(`Could not draw ${layer.ref}:`, e);
+          return null;
+        }
+      }));
+      return pictured.filter(Boolean);
+    }
+  }
   let pack;
   try {
     pack = await loadPack(packFor(character.style));
@@ -210,6 +258,23 @@ const STICKER_COLOURS = {
 /** @param {string} ref @param {string | null} tint */
 function stickerColour(ref, tint) {
   return tint || STICKER_COLOURS[ref] || '#e53935';
+}
+
+/** How wide every sticker is added, in page units. */
+export const STICKER_WIDTH = 220;
+
+/**
+ * A sticker's box on the page: as wide as every sticker, as tall as its own
+ * art. The block-world props are not square (a 59 x 86 sword, a 113 x 93
+ * chest), and a square box stretches them; square art keeps 220 x 220.
+ * @param {{ width?: number, height?: number }} item the pack item
+ * @returns {{ w: number, h: number }}
+ */
+export function stickerSize(item) {
+  const width = Number(item && item.width);
+  const height = Number(item && item.height);
+  const ratio = width > 0 && height > 0 ? height / width : 1;
+  return { w: STICKER_WIDTH, h: Math.max(1, Math.round(STICKER_WIDTH * ratio)) };
 }
 
 async function buildSticker(object, ctx) {
@@ -286,16 +351,29 @@ function ensureCharacter(editor, character) {
   editor.stack.execute(putCharacter(editor.comic, character, 'add character'));
 }
 
-/** Put a character on the current page, adding it to the comic if needed. */
-function addCharacterToPage(editor, character) {
+/**
+ * Put a character on the current page, adding it to the comic if needed.
+ * Exported for the tests: this is the path the library's button takes, and it
+ * is where a block-world figure is put on a panel's floor (placeOnPage).
+ */
+export function addCharacterToPage(editor, character) {
   editor.stack.sealLast();
   editor.stack.transaction(`add ${character.name}`, () => {
     ensureCharacter(editor, character);
     // A picture character starts in its first pose, in the picture's own shape;
-    // a modern kid is a tall 1 : 3 figure (MODERN_PLACE), standing happy.
-    const placement = character.style === MODERN_STYLE
-      ? { expression: 'happy', w: MODERN_PLACE.w, h: MODERN_PLACE.h }
-      : libraryPlacement(character, editor.comic.assets, editor.comic.page);
+    // a modern kid or a block-world figure is a tall drawing of its own
+    // (placedSize). A block-world figure is scaled to the comic's live page, so
+    // it keeps the same share of the page height on a Wide or Square page
+    // instead of the 978-high box a Tall page gives it, and placeOnPage stands
+    // it on the floor of the panel it lands in.
+    let placement;
+    if (character.style === BLOCKWORLD_STYLE) {
+      placement = { expression: 'happy', ...placeCharacterOnPage(character.style, editor.comic.page) };
+    } else if (character.style === MODERN_STYLE) {
+      placement = { expression: 'happy', ...placedSize(character.style) };
+    } else {
+      placement = libraryPlacement(character, editor.comic.assets, editor.comic.page);
+    }
     placeOnPage(editor, createObject('character', {
       characterId: character.id, w: placement.w, h: placement.h, expression: placement.expression,
     }));
@@ -323,13 +401,14 @@ export async function changeCharacter(editor, characterId) {
   editor.stack.sealLast();
   editor.stack.transaction(`change ${changed.name}`, () => {
     editor.stack.execute(putCharacter(editor.comic, changed, `change ${changed.name}`));
-    // Crossing the modern boundary changes the shape of the placed kid, so
-    // every object of this character is resized in the same undo step.
-    if (!crossesModern(from, to)) return;
+    // Crossing to a style with a different frame (blocky/cartoon ↔ modern or
+    // block-world) changes the shape of the placed figure, so every object of
+    // this character is resized in the same undo step.
+    if (!crossesFrames(from, to)) return;
     for (const page of editor.comic.pages || []) {
       for (const object of page.objects || []) {
         if (object.type !== 'character' || object.characterId !== changed.id) continue;
-        const patch = resizedAcrossStyles(object, from, to);
+        const patch = resizedAcrossStyles(object, from, to, editor.comic.page);
         if (patch) editor.stack.execute(updateObject(editor.comic, page.id, object.id, patch, `resize ${changed.name}`));
       }
     }
@@ -337,10 +416,43 @@ export async function changeCharacter(editor, characterId) {
   editor.stack.sealLast();
 }
 
+/**
+ * A character of this comic, by id (the objects only keep the id).
+ * @param {object} comic
+ * @param {object} object
+ */
+function characterOf(comic, object) {
+  if (!object || object.type !== 'character') return null;
+  return (comic.characters || []).find((c) => c.id === object.characterId) || null;
+}
+
+/**
+ * Where a new block-world figure goes: standing in the panel it lands in —
+ * the one holding the middle of the page, or the nearest one when that middle
+ * is in a gutter — with its feet on that panel's floor. Anywhere else the
+ * figure hangs in the middle of the page, so on a Wide page its feet land
+ * wherever they like and a bottom-row figure crosses the panel's bottom
+ * border.
+ * @returns {{ x: number, y: number } | null} null for every other kind of object
+ */
+function standInPanel(editor, object) {
+  const character = characterOf(editor.comic, object);
+  if (!character || character.style !== BLOCKWORLD_STYLE) return null;
+  const { width, height } = editor.comic.page;
+  const frames = effectivePanels(editor.comic, editor.currentPage);
+  const frame = nearestFrame(frames, { x: width / 2, y: height / 2 });
+  return frame ? standingInFrame(object, frame, editor.comic.page) : null;
+}
+
 function placeOnPage(editor, object) {
   const { width, height } = editor.comic.page;
-  object.x = Math.round((width - object.w) / 2 + (Math.random() - 0.5) * 120);
-  object.y = Math.round((height - object.h) / 2 + (Math.random() - 0.5) * 120);
+  const stand = standInPanel(editor, object);
+  // Centred with a little scatter, so two adds do not land exactly on top of
+  // each other — and pulled back inside the page, because a Wide or Square page
+  // is shorter than the Tall one this scatter was written for.
+  const keepInside = (value, size, limit) => Math.max(0, Math.min(Math.round(value), Math.max(0, limit - size)));
+  object.x = stand ? stand.x : keepInside((width - object.w) / 2 + (Math.random() - 0.5) * 120, object.w, width);
+  object.y = stand ? stand.y : keepInside((height - object.h) / 2 + (Math.random() - 0.5) * 120, object.h, height);
   editor.stack.execute(addObject(editor.comic, editor.currentPageId, object));
   editor.select([object.id]);
 }
@@ -418,10 +530,13 @@ registry.register({
         closePopover();
         makeNewCharacter(editor).catch((e) => console.error(e));
       }));
-      // The comic's own characters first, then starters it does not have yet.
+      // The comic's own characters first, then the ready-made ones it does
+      // not have yet: the blocky starters, then the block-world six.
       const own = editor.comic.characters;
-      const starters = starterCharacters().filter((s) => !own.some((c) => c.id === s.id));
-      for (const character of [...own, ...starters]) {
+      const missing = (c) => !own.some((o) => o.id === c.id);
+      const starters = starterCharacters().filter(missing);
+      const blockworld = blockworldPresets().filter(missing);
+      for (const character of [...own, ...starters, ...blockworld]) {
         const row = document.createElement('div');
         row.className = 'characters-library-row';
         row.append(button(`🧍 ${character.name}`, () => {
@@ -464,7 +579,9 @@ registry.register({
       el.classList.add('characters-grid');
       for (const pack of packs) for (const item of pack.items.filter((i) => i.kind === 'sticker')) {
         const b = button('', () => {
-          placeOnPage(editor, createObject('sticker', { assetRef: `${pack.id}/${item.id}`, w: 220, h: 220 }));
+          // Sized from the item: a prop's own shape, not a 220 x 220 square
+          // that stretches it.
+          placeOnPage(editor, createObject('sticker', { assetRef: `${pack.id}/${item.id}`, ...stickerSize(item) }));
           closePopover();
         });
         const img = document.createElement('img');

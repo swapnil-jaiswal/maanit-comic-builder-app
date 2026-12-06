@@ -351,8 +351,16 @@ test('an object picture loses its background and goes on the page', async ({ pag
   expect(placed.assetHash).toBe(keptShelf[0].hash);
 
   // ---- 5. It is still there after a reload ------------------------------
+  const pagesBefore = await page.locator('#pages .page-thumb').count();
   await page.reload();
   await page.locator('#recover-dialog').getByRole('button', { name: 'Yes, open it' }).click();
+  await expect(page.locator('#recover-dialog')).toBeHidden();
+  // The comic is read back from the browser AFTER the dialog closes (an
+  // await in offerRecovery), so a tool opened straight away can land on the
+  // sample comic and show an empty shelf. Wait for the recovered comic to be
+  // the one on screen: the page strip has the pages it had before the reload
+  // (the sample has fewer).
+  await expect(page.locator('#pages .page-thumb')).toHaveCount(pagesBefore);
   await page.locator('#tools button[data-tool="mychars"]').click();
   await expect(dialog).toBeVisible();
   // The dialog remembers the last tab while the page is open, but a reload is

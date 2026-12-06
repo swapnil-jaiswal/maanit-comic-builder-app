@@ -5,7 +5,11 @@
  */
 
 import { MODERN_STYLE, MODERN_PACK, MODERN_PLACE, blankModern, modernDefaultParts } from './modern.js';
+import {
+  BLOCKWORLD_STYLE, BLOCKWORLD_PACK, BLOCKWORLD_PLACE, blankBlockworld, blockworldDefaultParts,
+} from './blockworld.js';
 import { PLACE_W, PLACE_H } from '../mychars/poses.js';
+import { PAGE_SIZES } from '../../format/shapes.js';
 
 export const EXPRESSIONS = Object.freeze(['happy', 'sad', 'angry', 'surprised']);
 
@@ -93,6 +97,7 @@ export function starterCharacters() {
 /** The art pack for each character style. */
 export const STYLE_PACKS = Object.freeze({
   blocky: 'blocky-basic', cartoon: 'cartoon-basic', [MODERN_STYLE]: MODERN_PACK,
+  [BLOCKWORLD_STYLE]: BLOCKWORLD_PACK,
 });
 
 /** @param {string} style @returns {string} pack id */
@@ -134,27 +139,38 @@ export function blankCharacter(id, style = 'blocky') {
 }
 
 /**
+ * The styles with their own layer layout (its own slot names and item ids).
+ * They share the rule of "keep skin, shirt and pants", nothing else.
+ */
+const OWN_LAYOUT_STYLES = Object.freeze([MODERN_STYLE, BLOCKWORLD_STYLE]);
+const OWN_LAYOUT_PARTS = Object.freeze({
+  [MODERN_STYLE]: { blank: blankModern, parts: modernDefaultParts },
+  [BLOCKWORLD_STYLE]: { blank: blankBlockworld, parts: blockworldDefaultParts },
+});
+
+/**
  * Change a character's style, keeping every choice (the packs share item ids).
  *
- * The modern style has its own slots and item ids, so the ids are not mapped
- * across the boundary: going modern keeps skin, shirt and pants colours and
- * takes modern defaults for the rest; coming back from modern starts from the
- * old pack's defaults and keeps skin, shirt and pants (+ a hat colour).
+ * The modern and block-world styles have their own slots and item ids, so the
+ * ids are not mapped across the boundary: going to one of them keeps skin,
+ * shirt and pants colours and takes that style's defaults for the rest;
+ * coming back to blocky or cartoon starts from the old pack's defaults and
+ * keeps skin, shirt and pants (+ a hat colour).
  * @param {object} character
  * @param {string} style
  * @returns {object} a new character object
  */
 export function withStyle(character, style) {
-  if (style === MODERN_STYLE || character.style === MODERN_STYLE) {
+  if (OWN_LAYOUT_STYLES.includes(style) || OWN_LAYOUT_STYLES.includes(character.style)) {
     const colors = character.colors || {};
-    if (style === MODERN_STYLE) {
-      const fresh = blankModern(character.id);
+    if (OWN_LAYOUT_STYLES.includes(style)) {
+      const fresh = OWN_LAYOUT_PARTS[style].blank(character.id);
       const kept = {};
       for (const key of ['skin', 'shirt', 'pants']) kept[key] = colors[key] || fresh.colors[key];
       return {
         ...character,
         style,
-        parts: modernDefaultParts(),
+        parts: OWN_LAYOUT_PARTS[style].parts(),
         colors: { ...fresh.colors, ...kept },
       };
     }
@@ -197,12 +213,95 @@ export function chooseStyle(memory, draft, style) {
 
 /**
  * The box a character of this style is placed in, by default: a modern kid is
- * a 1 : 3 figure (MODERN_PLACE, 250 x 750) so its *figure* is as tall as a
- * blocky kid's in its 300 x 600 box.
+ * a 1 : 3 figure (MODERN_PLACE, 250 x 750) and a block-world figure is a
+ * taller 1 : 3 box (BLOCKWORLD_PLACE, 326 x 978), so each *figure* is as tall
+ * as a blocky kid's in its 300 x 600 box.
  * @param {string} style
  */
 export function placedSize(style) {
-  return style === MODERN_STYLE ? { w: MODERN_PLACE.w, h: MODERN_PLACE.h } : { w: PLACE_W, h: PLACE_H };
+  if (style === MODERN_STYLE) return { w: MODERN_PLACE.w, h: MODERN_PLACE.h };
+  if (style === BLOCKWORLD_STYLE) return { w: BLOCKWORLD_PLACE.w, h: BLOCKWORLD_PLACE.h };
+  return { w: PLACE_W, h: PLACE_H };
+}
+
+/**
+ * Where a character of this style goes on a page: the style's default box
+ * (placedSize), scaled to the comic's live page so the figure takes the same
+ * share of the page height as it does on Tall, then centred.
+ *
+ * Every placed size above is a Tall-page size. A Wide page is 1760 x 990 and a
+ * Square one 1240 x 1240 — 0.56 and 0.71 of Tall's 1754 rows — so a 978-high
+ * block-world box would fill 99 % of a Wide page and 79 % of a Square one;
+ * scaling by page height / Tall height leaves the same figure, just smaller on
+ * the shorter page, and it stays inside the page.
+ * @param {string} style
+ * @param {{ width: number, height: number }} [page] the comic's page, in page units
+ * @returns {{ x: number, y: number, w: number, h: number }}
+ */
+export function placeCharacterOnPage(style, page = PAGE_SIZES.tall) {
+  const base = placedSize(style);
+  const size = isPage(page) ? page : PAGE_SIZES.tall;
+  const scale = size.height / PAGE_SIZES.tall.height;
+  const w = Math.max(1, Math.round(base.w * scale));
+  const h = Math.max(1, Math.round(base.h * scale));
+  return {
+    x: Math.round((size.width - w) / 2),
+    y: Math.round((size.height - h) / 2),
+    w,
+    h,
+  };
+}
+
+/** How far above its box's floor a block-world figure's feet stand, as a
+ * fraction of the box height (the same 2 % blockworld.js draws). */
+const FLOOR_GAP = 0.02;
+
+/**
+ * The panel a new figure stands in: the one holding `at`, or, when `at` falls
+ * in a gutter between panels, the one whose middle is nearest.
+ * @param {{ x: number, y: number, w: number, h: number }[]} frames a page's panels
+ * @param {{ x: number, y: number }} at a point in page units
+ * @returns {{ x: number, y: number, w: number, h: number } | null} null when the page has no panels
+ */
+export function nearestFrame(frames, at) {
+  let best = null;
+  let bestDistance = Infinity;
+  for (const frame of Array.isArray(frames) ? frames : []) {
+    const held = at.x >= frame.x && at.x <= frame.x + frame.w
+      && at.y >= frame.y && at.y <= frame.y + frame.h;
+    const distance = held ? 0 : Math.hypot(at.x - (frame.x + frame.w / 2), at.y - (frame.y + frame.h / 2));
+    if (distance < bestDistance) {
+      bestDistance = distance;
+      best = frame;
+    }
+  }
+  return best;
+}
+
+/**
+ * A figure standing in a panel: centred across the panel, with its feet on the
+ * panel's floor (FLOOR_GAP of its box above the bottom edge, as the art is
+ * drawn), and pulled back onto the page when the panel reaches past it.
+ * @param {{ w: number, h: number }} figure the placed box
+ * @param {{ x: number, y: number, w: number, h: number }} frame
+ * @param {{ width: number, height: number }} page
+ * @returns {{ x: number, y: number }}
+ */
+export function standingInFrame(figure, frame, page) {
+  const w = Math.max(1, Math.round(figure.w));
+  const h = Math.max(1, Math.round(figure.h));
+  const floor = frame.y + frame.h;
+  const keepInside = (value, size, limit) => Math.max(0, Math.min(Math.round(value), Math.max(0, limit - size)));
+  return {
+    x: keepInside(frame.x + (frame.w - w) / 2, w, page.width),
+    y: keepInside(floor - h * (1 - FLOOR_GAP), h, page.height),
+  };
+}
+
+/** A page we can place on: two positive numbers. */
+function isPage(page) {
+  return !!page && Number.isFinite(page.width) && Number.isFinite(page.height)
+    && page.width > 0 && page.height > 0;
 }
 
 /** @param {string} a @param {string} b */
@@ -211,17 +310,38 @@ export function crossesModern(a, b) {
 }
 
 /**
- * A placed character's new box after a style change across the modern
- * boundary: the object keeps its share of the default box, and its
- * bottom-centre point stays exactly where it was (the feet stay on the floor).
+ * True when two styles draw their figure in boxes of a different shape (blocky
+ * and cartoon agree; modern and block-world each have their own), so a placed
+ * figure has to be resized when a character crosses between them.
+ * @param {string} a @param {string} b
+ */
+export function crossesFrames(a, b) {
+  const from = placedSize(a);
+  const to = placedSize(b);
+  return from.w !== to.w || from.h !== to.h;
+}
+
+/**
+ * A placed character's new box after a style change across a frame boundary:
+ * the object keeps its share of the default box, and its bottom-centre point
+ * stays exactly where it was (the feet stay on the floor).
+ *
+ * The target box is a Tall-page size, so it is scaled to the comic's page the
+ * same way placeCharacterOnPage scales a new figure: changing a blocky kid to
+ * block-world on a Wide page used to grow it to the full 326 x 978 and pin its
+ * bottom, which on a Wide page is a fifth of the page too tall. A figure near
+ * the top of the page would then start above it, so y never goes negative.
  * @param {object} object the placed character object
  * @param {string} fromStyle
  * @param {string} toStyle
+ * @param {{ width: number, height: number }} [page] the comic's page, in page units
  * @returns {{ w: number, h: number, x: number, y: number } | null} null when nothing changes
  */
-export function resizedAcrossStyles(object, fromStyle, toStyle) {
+export function resizedAcrossStyles(object, fromStyle, toStyle, page = PAGE_SIZES.tall) {
   const from = placedSize(fromStyle);
-  const to = placedSize(toStyle);
+  const base = placedSize(toStyle);
+  const size = isPage(page) ? page : PAGE_SIZES.tall;
+  const to = { w: base.w * (size.height / PAGE_SIZES.tall.height), h: base.h * (size.height / PAGE_SIZES.tall.height) };
   const w = Math.max(1, Math.round((object.w * to.w) / from.w));
   const h = Math.max(1, Math.round((object.h * to.h) / from.h));
   if (w === object.w && h === object.h) return null;
@@ -229,7 +349,7 @@ export function resizedAcrossStyles(object, fromStyle, toStyle) {
     w,
     h,
     x: Math.round(object.x + (object.w - w) / 2),
-    y: Math.round(object.y + (object.h - h)),
+    y: Math.max(0, Math.round(object.y + (object.h - h))),
   };
 }
 
