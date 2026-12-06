@@ -141,9 +141,26 @@ const SOUND_STYLE = `
 }
 .reader-sound:hover, .reader-sound:focus { background: #ffe066; }
 .reader-sound[hidden] { display: none; }
+/* Sounds off: the button keeps its place on the word and stops looking as if
+   it would speak. It stays a button a child can tap (a tap simply does
+   nothing), and the toggle in the bar says how to bring the sounds back. */
+.reader-sound-off {
+  color: #6f6a80; background: rgba(233, 228, 247, 0.55);
+  border-color: #6f6a80; border-style: dashed;
+  box-shadow: none; opacity: 0.55; cursor: default;
+}
+.reader-sound-off:hover, .reader-sound-off:focus {
+  background: rgba(233, 228, 247, 0.55);
+}
 `;
 
-/** The reader's own script, with its page list and reading stops filled in. */
+/** The reader's own script, with its page list and reading stops filled in.
+ *
+ * Its last line is SOUND_PLACEHOLDER: the exact place the sounds' part is
+ * pasted when a word has a sound (see withSounds). A marker rather than a
+ * guess at how the function ends, so a change to the lines above it can never
+ * paste nothing and leave 🔊 buttons that do nothing.
+ */
 const SCRIPT = `
 (function () {
   var pages = __PAGES__;
@@ -357,6 +374,7 @@ const SCRIPT = `
   // Opened from a file on the computer there is no gallery, so the link stays
   // hidden and nothing is ever fetched.
   if (home && location.protocol.indexOf('http') === 0) home.hidden = false;
+/*__SOUND_CODE__*/
 })();
 `;
 
@@ -405,6 +423,16 @@ const SOUND_SCRIPT = `
     for (var i = 0; i < soundButtons.length; i++) {
       var spot = sounds[i];
       soundButtons[i].hidden = !(spot && spot.page === at);
+      // A muted reader looks muted (review finding 2): a greyed button, and a
+      // screen reader is told it is off. Tapping it still does nothing; the
+      // toggle in the bar says how to bring the sounds back.
+      if (muted) {
+        soundButtons[i].setAttribute('aria-disabled', 'true');
+        soundButtons[i].classList.add('reader-sound-off');
+      } else {
+        soundButtons[i].removeAttribute('aria-disabled');
+        soundButtons[i].classList.remove('reader-sound-off');
+      }
     }
     if (muteButton) muteButton.textContent = muted ? '🔊 Sounds on' : '🔇 Sounds off';
   }
@@ -525,16 +553,54 @@ function soundButton(spot) {
 }
 
 /**
- * The reader's script with the sounds' part added before its closing brace.
+ * The marker the sounds' code is pasted at: the last line of the reader's own
+ * function, after the reader's own code and before the call that starts it.
+ * The sounds use `at`, `img`, `render` and `pageAspect`, so they can only run
+ * inside that function; and they must get there even when the lines above
+ * change, so an exact marker is pasted and checked, never a guessed ending.
+ * @type {string}
+ */
+export const SOUND_PLACEHOLDER = '/*__SOUND_CODE__*/';
+
+/**
+ * The reader's script with the sounds' part added at the placeholder, the
+ * recipes first so running them defines window.csPlaySound.
  * @param {string} script
  * @param {{ page: number, x: number, y: number, w: number, h: number, sound: string }[]} spots
  * @returns {string}
+ * @throws {Error} when the script no longer carries the placeholder: a page
+ *   with 🔊 buttons over no code is worse than a failed publish.
  */
-function withSounds(script, spots) {
+export function withSounds(script, spots) {
+  requirePlaceholder(script);
   const code = SOUND_SCRIPT.replace('__SOUNDS__', () => scriptJson(spots));
   // Function replacements, so a "$" in a word is never read as a pattern.
-  // The recipes come first: running them defines window.csPlaySound.
-  return script.replace('\n})();\n', () => `\n${SYNTH_SOURCE}${code}\n})();\n`);
+  return script.replace(SOUND_PLACEHOLDER, () => `${SYNTH_SOURCE}${code}`);
+}
+
+/**
+ * The reader's script with the marker taken out, for a page whose words have
+ * no sound: removed with its line, so that page is the one it always was,
+ * byte for byte.
+ * @param {string} script
+ * @returns {string}
+ * @throws {Error} when the script no longer carries the placeholder
+ */
+function withoutSounds(script) {
+  requirePlaceholder(script);
+  return script.replace(`${SOUND_PLACEHOLDER}\n`, '');
+}
+
+/**
+ * Say so, loudly, when the marker is gone: the old code replaced a guessed
+ * ending and a replacement that finds nothing pastes nothing and says nothing.
+ * @param {string} script
+ * @returns {void}
+ */
+function requirePlaceholder(script) {
+  if (script.indexOf(SOUND_PLACEHOLDER) < 0) {
+    throw new Error(`the reader script has no ${SOUND_PLACEHOLDER} to put the sounds at`);
+  }
 }
 
 /**
@@ -558,7 +624,9 @@ export function readerHtml({ title, credit, pageFiles, pageSize, stops, sounds }
     .replace('__PAGES__', () => scriptJson(files))
     .replace('__STOPS__', () => scriptJson(lists))
     .replace('__PAGE_SIZE__', () => scriptJson(size));
-  if (spots.length) script = withSounds(script, spots);
+  // Either the sounds' code goes in at the marker or the marker comes out:
+  // never a marker left in the page, and never a silent no-op.
+  script = spots.length ? withSounds(script, spots) : withoutSounds(script);
   // Nothing of the sounds is in the page when no word has one: no style, no
   // layer, no toggle, no code. Such a page is the one it always was.
   const soundStyle = spots.length ? SOUND_STYLE : '';

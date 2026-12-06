@@ -167,15 +167,32 @@ test('a sound word plays only when it is tapped, and the mute toggle works', asy
   expect(await reader.evaluate(() => window.__audioStarted)).toBe(1);
   expect(await reader.evaluate(() => window.__audioNodes)).toBeGreaterThan(0);
 
-  // 5. Sounds off: the tap is still a tap, but nothing is made or played.
+  // 5. Sounds off: the buttons say so, and a tap is still a tap — but nothing
+  //    is made or played.
   await reader.getByRole('button', { name: '🔇 Sounds off' }).click();
   await expect(reader.getByRole('button', { name: '🔊 Sounds on' })).toBeVisible();
-  await button.click();
+  // A child who muted sees the change where the sound is: the loudspeaker goes
+  // grey, and a screen reader is told the button is off (review finding 2).
+  await expect(button).toHaveAttribute('aria-disabled', 'true');
+  await expect(button).toHaveCSS('opacity', '0.55');
+  // aria-disabled is a sign, not a lock: a finger still reaches the button and
+  // nothing happens. Playwright's own actionability reads the sign as "not
+  // enabled", so the tap is forced: that is the finger a child has.
+  await button.click({ force: true });
   await reader.waitForTimeout(300);
   expect(await reader.evaluate(() => window.__played)).toEqual(['boom']);
   expect(await reader.evaluate(() => window.__audioStarted)).toBe(1);
 
-  // 6. On a phone held upright the buttons follow the picture exactly, even
+  // 6. Sounds on again: the buttons look like buttons again and speak again.
+  await reader.getByRole('button', { name: '🔊 Sounds on' }).click();
+  await expect(reader.getByRole('button', { name: '🔇 Sounds off' })).toBeVisible();
+  await expect(button).not.toHaveAttribute('aria-disabled', 'true');
+  await expect(button).toHaveCSS('opacity', '1');
+  await button.click();
+  await reader.waitForFunction(() => window.__played.length === 2);
+  expect(await reader.evaluate(() => window.__played)).toEqual(['boom', 'boom']);
+
+  // 7. On a phone held upright the buttons follow the picture exactly, even
   //    though the picture is bigger than the one stop its box shows.
   await reader.setViewportSize({ width: 390, height: 844 });
   await reader.waitForTimeout(400);
@@ -189,7 +206,7 @@ test('a sound word plays only when it is tapped, and the mute toggle works', asy
   // The picture is the size of the stop, so it fills the box it is seen through.
   expect(layer.height).toBeGreaterThanOrEqual(crop.height - 2);
 
-  // 7. Nothing at all came from the network.
+  // 8. Nothing at all came from the network.
   expect(fetched.filter((url) => !url.startsWith('file:'))).toEqual([]);
   expect(errors).toEqual([]);
   await context.close();
