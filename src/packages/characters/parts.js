@@ -6,7 +6,7 @@
 
 import { MODERN_STYLE, MODERN_PACK, MODERN_PLACE, blankModern, modernDefaultParts } from './modern.js';
 import {
-  BLOCKWORLD_STYLE, BLOCKWORLD_PACK, blankBlockworld, blockworldDefaultParts,
+  BLOCKWORLD_STYLE, BLOCKWORLD_PACK, BLOCKWORLD_PLACE, blankBlockworld, blockworldDefaultParts,
 } from './blockworld.js';
 import { PLACE_W, PLACE_H } from '../mychars/poses.js';
 
@@ -212,17 +212,32 @@ export function chooseStyle(memory, draft, style) {
 
 /**
  * The box a character of this style is placed in, by default: a modern kid is
- * a 1 : 3 figure (MODERN_PLACE, 250 x 750) so its *figure* is as tall as a
- * blocky kid's in its 300 x 600 box.
+ * a 1 : 3 figure (MODERN_PLACE, 250 x 750) and a block-world figure is a
+ * taller 1 : 3 box (BLOCKWORLD_PLACE, 317 x 951), so each *figure* is as tall
+ * as a blocky kid's in its 300 x 600 box.
  * @param {string} style
  */
 export function placedSize(style) {
-  return style === MODERN_STYLE ? { w: MODERN_PLACE.w, h: MODERN_PLACE.h } : { w: PLACE_W, h: PLACE_H };
+  if (style === MODERN_STYLE) return { w: MODERN_PLACE.w, h: MODERN_PLACE.h };
+  if (style === BLOCKWORLD_STYLE) return { w: BLOCKWORLD_PLACE.w, h: BLOCKWORLD_PLACE.h };
+  return { w: PLACE_W, h: PLACE_H };
 }
 
 /** @param {string} a @param {string} b */
 export function crossesModern(a, b) {
   return (a === MODERN_STYLE) !== (b === MODERN_STYLE);
+}
+
+/**
+ * True when two styles draw their figure in boxes of a different shape (blocky
+ * and cartoon agree; modern and block-world each have their own), so a placed
+ * figure has to be resized when a character crosses between them.
+ * @param {string} a @param {string} b
+ */
+export function crossesFrames(a, b) {
+  const from = placedSize(a);
+  const to = placedSize(b);
+  return from.w !== to.w || from.h !== to.h;
 }
 
 /**

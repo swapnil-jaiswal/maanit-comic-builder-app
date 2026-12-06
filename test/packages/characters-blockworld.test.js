@@ -1,12 +1,15 @@
 import { describe, it, expect } from 'vitest';
 import {
   BLOCKWORLD_STYLE, BLOCKWORLD_PACK, BLOCKWORLD_SLOTS, BLOCKWORLD_EXPRESSIVE, BLOCKWORLD_SLOT_COLOURS,
-  MAIN_KEYS, SKIN_KEYS, BLOCKWORLD_SWATCHES, CREATURES,
+  MAIN_KEYS, SKIN_KEYS, BLOCKWORLD_SWATCHES, CREATURES, BLOCKWORLD_DEFAULT_COLOURS, BLOCKWORLD_PLACE,
+  BLOCKWORLD_INK_HEIGHT, BLOCKWORLD_INK_BOTTOM, blockworldColours, blockworldBox,
   lighten, darken, recolourBlock, blockworldPartRef, blockworldLayers,
   BLOCKWORLD_DEFAULT_PARTS, blockworldDefaultParts, blankBlockworld, isCreature, blockworldPresets,
 } from '../../src/packages/characters/blockworld.js';
-import { MODERN_PLACE, MODERN_STYLE } from '../../src/packages/characters/modern.js';
-import { packFor, withStyle, STYLE_PACKS, starterCharacters } from '../../src/packages/characters/parts.js';
+import { MODERN_PLACE, MODERN_STYLE, MODERN_INK_HEIGHT, MODERN_FRAME } from '../../src/packages/characters/modern.js';
+import {
+  packFor, withStyle, STYLE_PACKS, starterCharacters, placedSize, crossesFrames, crossesModern,
+} from '../../src/packages/characters/parts.js';
 import { CHARACTER_STYLES, createComic, validateComic } from '../../src/format/comic.js';
 
 // The agreed pack, built in memory: 47 base parts, then the 15 expression
@@ -140,11 +143,32 @@ describe('block-world layers', () => {
     expect(bySlot.eyes.ref).toBe('blockworld-basic/eyes-fox');
   });
 
-  it('draws a character saved without colours', () => {
+  it('draws a character saved without colours in the default colours, never a key colour', () => {
     const bare = { ...tavi, colors: undefined };
     const layers = blockworldLayers(pack, bare, 'happy');
     expect(layers.map((l) => l.slot)).toEqual([...BLOCKWORLD_SLOTS]);
-    expect(layers.every((l) => l.colour === null)).toBe(true);
+    // Every recolourable slot gets a real colour (the review fix: a missing
+    // key falls back per key), so magenta and cyan never reach the page.
+    const keyColours = [...Object.values(MAIN_KEYS), ...Object.values(SKIN_KEYS)];
+    for (const layer of layers) {
+      if (layer.colour === null) continue;
+      expect(keyColours).not.toContain(layer.colour.toLowerCase());
+    }
+    const bySlot = Object.fromEntries(layers.map((l) => [l.slot, l]));
+    expect(bySlot.head.colour).toBe(BLOCKWORLD_DEFAULT_COLOURS.skin);
+    expect(bySlot.legs.colour).toBe(BLOCKWORLD_DEFAULT_COLOURS.pants);
+    expect(bySlot['hair-front'].colour).toBe(BLOCKWORLD_DEFAULT_COLOURS.hair);
+    expect(blockworldColours(bare)).toEqual({ ...BLOCKWORLD_DEFAULT_COLOURS });
+  });
+
+  it('keeps a colour a saved character does have, and defaults only the missing keys', () => {
+    const partly = { ...tavi, colors: { shirt: '#123456' } };
+    const colours = blockworldColours(partly);
+    expect(colours.shirt).toBe('#123456');
+    expect(colours.skin).toBe(BLOCKWORLD_DEFAULT_COLOURS.skin);
+    const bySlot = Object.fromEntries(blockworldLayers(pack, partly, 'happy').map((l) => [l.slot, l]));
+    expect(bySlot.body.colour).toBe('#123456');
+    expect(bySlot.arms.colour).toBe('#123456');
   });
 });
 
@@ -324,5 +348,76 @@ describe('block-world style switch', () => {
     expect(back.parts).toEqual(withStyle(jj, MODERN_STYLE).parts);
     expect(back.colors.skin).toBe(modern.colors.skin);
     expect(back.colors.pants).toBe(modern.colors.pants);
+  });
+});
+
+describe('block-world placed size', () => {
+  it('places a block-world figure as tall as a blocky kid, not as tall as its empty frame', () => {
+    // A blocky kid's art covers about 588 of its 600-high box (the figure
+    // modern.js matches); a block-world person covers BLOCKWORLD_INK_HEIGHT of
+    // its 900 frame (measured from the pack's own SVGs), so its own placed box
+    // has to be taller.
+    expect(Object.isFrozen(BLOCKWORLD_PLACE)).toBe(true);
+    expect(BLOCKWORLD_PLACE.h / BLOCKWORLD_PLACE.w).toBe(3);
+    expect(Number.isInteger(BLOCKWORLD_PLACE.w)).toBe(true);
+    expect(Number.isInteger(BLOCKWORLD_PLACE.h)).toBe(true);
+    const figure = (BLOCKWORLD_INK_HEIGHT / MODERN_FRAME.h) * BLOCKWORLD_PLACE.h;
+    expect(figure).toBeGreaterThan(588 * 0.9);
+    expect(figure).toBeLessThan(588 * 1.1);
+    // The pack's art has empty space below the feet.
+    expect(BLOCKWORLD_INK_BOTTOM).toBeLessThan(MODERN_FRAME.h);
+    expect(BLOCKWORLD_INK_HEIGHT + 211).toBeLessThanOrEqual(BLOCKWORLD_INK_BOTTOM + 1);
+    // The ink per frame is smaller than the modern kids', so the box is bigger.
+    expect(BLOCKWORLD_INK_HEIGHT).toBeLessThan(MODERN_INK_HEIGHT);
+    expect(BLOCKWORLD_PLACE.h).toBeGreaterThan(MODERN_PLACE.h);
+    expect(placedSize(BLOCKWORLD_STYLE)).toEqual({ w: 326, h: 978 });
+    expect(placedSize(MODERN_STYLE)).toEqual(MODERN_PLACE);
+    expect(placedSize('blocky')).toEqual({ w: 300, h: 600 });
+  });
+
+  it('anchors the box on the feet, so a figure stands on the floor of its box', () => {
+    const w = BLOCKWORLD_PLACE.w;
+    const h = BLOCKWORLD_PLACE.h;
+    const box = blockworldBox(w, h);
+    const s = box.h / MODERN_FRAME.h;
+    // The frame fills the box across and down (the same 1 : 3 shape).
+    expect(box.w).toBe(w);
+    expect(box.h).toBe(h);
+    expect(box.x).toBe(0);
+    // The feet land 2 % of the box above its floor, like a blocky kid's.
+    const feet = box.y + BLOCKWORLD_INK_BOTTOM * s;
+    expect(feet).toBeCloseTo(h * 0.98, 5);
+    // The figure is 542 / 900 of the box tall, near a blocky kid's 588.
+    const figure = (BLOCKWORLD_INK_HEIGHT / MODERN_FRAME.h) * h;
+    expect(figure).toBeGreaterThan(560);
+    expect(figure).toBeLessThan(620);
+    // A smaller box keeps the same anchor (the preview, a resized figure).
+    const small = blockworldBox(150, 450);
+    expect(small.h).toBe(450);
+    expect(small.y + BLOCKWORLD_INK_BOTTOM * (small.h / MODERN_FRAME.h)).toBeCloseTo(450 * 0.98, 5);
+  });
+
+  it('resizes across the modern and block-world frames, keeping the bottom centre', async () => {
+    // blocky and cartoon share one frame; modern and block-world each have theirs.
+    expect(crossesFrames('blocky', 'cartoon')).toBe(false);
+    expect(crossesFrames('blocky', MODERN_STYLE)).toBe(true);
+    expect(crossesFrames('blocky', BLOCKWORLD_STYLE)).toBe(true);
+    expect(crossesFrames(MODERN_STYLE, BLOCKWORLD_STYLE)).toBe(true);
+    expect(crossesFrames(MODERN_STYLE, 'cartoon')).toBe(true);
+    expect(crossesModern(MODERN_STYLE, MODERN_STYLE)).toBe(false);
+
+    const { resizedAcrossStyles } = await import('../../src/packages/characters/parts.js');
+    const object = { x: 100, y: 200, w: 300, h: 600 };
+    const blockyToBw = resizedAcrossStyles(object, 'blocky', BLOCKWORLD_STYLE);
+    expect(blockyToBw.h).toBe(BLOCKWORLD_PLACE.h);
+    expect(blockyToBw.w).toBe(BLOCKWORLD_PLACE.w);
+    // bottom centre stays put: x centred, y moved up by the extra height.
+    expect(blockyToBw.y).toBe(200 + 600 - BLOCKWORLD_PLACE.h);
+    expect(blockyToBw.x).toBe(Math.round(100 + (300 - BLOCKWORLD_PLACE.w) / 2));
+    // and back again is the original box.
+    const back = resizedAcrossStyles({ x: blockyToBw.x, y: blockyToBw.y, w: blockyToBw.w, h: blockyToBw.h }, BLOCKWORLD_STYLE, 'blocky');
+    expect(back).toEqual({ x: 100, y: 200, w: 300, h: 600 });
+    // nothing changes between blocky and cartoon.
+    expect(resizedAcrossStyles(object, 'blocky', 'cartoon')).toBe(null);
   });
 });

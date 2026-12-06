@@ -15,7 +15,8 @@ import {
   MODERN_GROUPS, MODERN_COLOUR_KEYS, MODERN_COLOUR_LABELS, applyModernOption, modernOptionValue,
 } from './modernOptions.js';
 import {
-  BLOCKWORLD_STYLE, BLOCKWORLD_PACK, BLOCKWORLD_SWATCHES, blockworldLayers, recolourBlock,
+  BLOCKWORLD_STYLE, BLOCKWORLD_PACK, BLOCKWORLD_SWATCHES, blockworldLayers, blockworldColours, blockworldBox,
+  recolourBlock,
 } from './blockworld.js';
 import {
   BLOCKWORLD_GROUPS, BLOCKWORLD_COLOUR_KEYS, BLOCKWORLD_COLOUR_LABELS,
@@ -78,6 +79,8 @@ async function modernLayerUrl(layer, skin) {
 async function blockworldLayerUrl(layer, skin) {
   try {
     const svg = recolourBlock(await svgText(layer.ref), layer.colour, skin);
+    // An empty layer (hat-none, or any other "none" part) is not an image.
+    if (isEmptyLayer(svg)) return null;
     return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
   } catch (e) {
     console.warn(`Could not draw ${layer.ref}:`, e);
@@ -144,8 +147,9 @@ export async function openBuilder(start, { title, saveLabel }) {
   let styles = [];
   let draft = JSON.parse(JSON.stringify(start));
   // After the deep copy: a character saved without every colour gets the
-  // modern defaults for the keys it is missing.
+  // style's defaults for the keys it is missing (so no key colour is drawn).
   if (draft.style === MODERN_STYLE) draft.colors = modernColours(draft);
+  if (draft.style === BLOCKWORLD_STYLE) draft.colors = blockworldColours(draft);
   // What the child chose in each style, so switching back restores it.
   let styleMemory = {};
 
@@ -203,9 +207,9 @@ export async function openBuilder(start, { title, saveLabel }) {
     // layer sits in the same 1 : 3 box, back to front, so the parts line up
     // by construction.
     if (draft.style === MODERN_STYLE || draft.style === BLOCKWORLD_STYLE) {
-      const box = modernBox(PREVIEW_W, PREVIEW_H);
-      const skin = draft.colors.skin || '#f2c9a0';
       const block = draft.style === BLOCKWORLD_STYLE;
+      const box = block ? blockworldBox(PREVIEW_W, PREVIEW_H) : modernBox(PREVIEW_W, PREVIEW_H);
+      const skin = block ? blockworldColours(draft).skin : (draft.colors.skin || '#f2c9a0');
       const draws = block ? blockworldLayers(pack, draft, 'happy') : modernLayers(pack, draft, 'happy');
       const urls = await Promise.all(draws.map((layer) => (block
         ? blockworldLayerUrl(layer, skin)
@@ -392,6 +396,7 @@ export async function openBuilder(start, { title, saveLabel }) {
           styleMemory = next.memory;
           draft = next.draft;
           if (draft.style === MODERN_STYLE) draft.colors = modernColours(draft);
+          if (draft.style === BLOCKWORLD_STYLE) draft.colors = blockworldColours(draft);
           refresh();
         });
         row.append(b);

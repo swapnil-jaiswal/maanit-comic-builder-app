@@ -10,14 +10,14 @@ import { createObject, newId } from '../../format/comic.js';
 import { loadPack, svgText, recolour, findItem } from '../../assets/packs.js';
 import {
   partBoxes, partRef, starterCharacters, blankCharacter, packFor, EXPRESSIONS, SLOT_COLOURS, STYLE_PACKS,
-  crossesModern, resizedAcrossStyles,
+  crossesFrames, placedSize, resizedAcrossStyles,
 } from './parts.js';
 import {
-  MODERN_STYLE, MODERN_PLACE, modernBox, modernLayers, modernColours, modernSignature, isEmptyLayer, recolourModern,
+  MODERN_STYLE, modernBox, modernLayers, modernColours, modernSignature, isEmptyLayer, recolourModern,
 } from './modern.js';
 import { makeLayerCache, LAYER_CACHE_LIMIT } from './layerCache.js';
 import {
-  BLOCKWORLD_STYLE, blockworldLayers, recolourBlock, blockworldPresets,
+  BLOCKWORLD_STYLE, blockworldLayers, blockworldColours, blockworldBox, recolourBlock, blockworldPresets,
 } from './blockworld.js';
 import { openBuilder } from './builder.js';
 import { loadPicture } from '../images/index.js';
@@ -76,6 +76,24 @@ async function svgInBox(fabric, svg, box) {
 async function modernLayerObject(fabric, layer, skin, box) {
   const parsed = await layerCache.get(`${layer.ref}|${layer.colour || ''}|${skin || ''}`, async () => {
     const svg = recolourModern(await svgText(layer.ref), layer.colour, skin);
+    return isEmptyLayer(svg) ? null : parseSvg(fabric, svg);
+  });
+  if (!parsed) return null;
+  return fitInBox(await parsed.obj.clone(), parsed, box);
+}
+
+/**
+ * One block-world layer in the object's box, drawn the same way as a modern
+ * layer: the parse comes from the same cache (keyed by the ref and the two
+ * colours it was recoloured with) and every use gets a clone. An empty layer
+ * (hat-none, or any other "none" part) draws nothing at all.
+ * @param {{ ref: string, colour: string | null }} layer
+ * @param {string} skin
+ * @param {{ x: number, y: number, w: number, h: number }} box
+ */
+async function blockworldLayerObject(fabric, layer, skin, box) {
+  const parsed = await layerCache.get(`${layer.ref}|${layer.colour || ''}|${skin || ''}`, async () => {
+    const svg = recolourBlock(await svgText(layer.ref), layer.colour, skin);
     return isEmptyLayer(svg) ? null : parseSvg(fabric, svg);
   });
   if (!parsed) return null;
@@ -183,13 +201,13 @@ async function buildCharacter(object, ctx) {
       console.warn(e);
     }
     if (blockPack) {
-      const box = modernBox(object.w, object.h);
+      // The block-world frame is anchored on the figure's feet, not its bottom.
+      const box = blockworldBox(object.w, object.h);
       const layers = blockworldLayers(blockPack, character, object.expression);
-      const skin = (character.colors || {}).skin || null;
+      const skin = blockworldColours(character).skin;
       const pictured = await Promise.all(layers.map(async (layer) => {
         try {
-          const svg = recolourBlock(await svgText(layer.ref), layer.colour, skin);
-          return await svgInBox(fabric, svg, box);
+          return await blockworldLayerObject(fabric, layer, skin, box);
         } catch (e) {
           console.warn(`Could not draw ${layer.ref}:`, e);
           return null;
@@ -321,11 +339,10 @@ function addCharacterToPage(editor, character) {
   editor.stack.transaction(`add ${character.name}`, () => {
     ensureCharacter(editor, character);
     // A picture character starts in its first pose, in the picture's own shape;
-    // a modern kid or a block-world figure is a tall 1 : 3 drawing
-    // (MODERN_PLACE), standing happy.
-    const tall = character.style === MODERN_STYLE || character.style === BLOCKWORLD_STYLE;
-    const placement = tall
-      ? { expression: 'happy', w: MODERN_PLACE.w, h: MODERN_PLACE.h }
+    // a modern kid or a block-world figure is a tall drawing of its own
+    // (placedSize), standing happy.
+    const placement = character.style === MODERN_STYLE || character.style === BLOCKWORLD_STYLE
+      ? { expression: 'happy', ...placedSize(character.style) }
       : libraryPlacement(character, editor.comic.assets, editor.comic.page);
     placeOnPage(editor, createObject('character', {
       characterId: character.id, w: placement.w, h: placement.h, expression: placement.expression,
@@ -354,9 +371,10 @@ export async function changeCharacter(editor, characterId) {
   editor.stack.sealLast();
   editor.stack.transaction(`change ${changed.name}`, () => {
     editor.stack.execute(putCharacter(editor.comic, changed, `change ${changed.name}`));
-    // Crossing the modern boundary changes the shape of the placed kid, so
-    // every object of this character is resized in the same undo step.
-    if (!crossesModern(from, to)) return;
+    // Crossing to a style with a different frame (blocky/cartoon ↔ modern or
+    // block-world) changes the shape of the placed figure, so every object of
+    // this character is resized in the same undo step.
+    if (!crossesFrames(from, to)) return;
     for (const page of editor.comic.pages || []) {
       for (const object of page.objects || []) {
         if (object.type !== 'character' || object.characterId !== changed.id) continue;

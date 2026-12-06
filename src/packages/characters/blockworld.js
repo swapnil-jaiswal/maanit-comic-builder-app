@@ -63,6 +63,30 @@ export const BLOCKWORLD_SWATCHES = Object.freeze({
 /** The creatures of the pack: their body and eyes are one fixed drawing. */
 export const CREATURES = Object.freeze(['fox', 'golem', 'dragon']);
 
+/**
+ * The colour each key falls back to when a saved character does not have it
+ * (an older comic, or a preset drawn without colours). Every key always gets
+ * a real colour, so no #ff00ff / #00ffff style key colour is ever drawn.
+ */
+export const BLOCKWORLD_DEFAULT_COLOURS = Object.freeze({
+  skin: BLOCKWORLD_SWATCHES.skin[2], hair: BLOCKWORLD_SWATCHES.hair[2],
+  shirt: BLOCKWORLD_SWATCHES.shirt[0], pants: BLOCKWORLD_SWATCHES.pants[0],
+  shoes: BLOCKWORLD_SWATCHES.shoes[0], hat: BLOCKWORLD_SWATCHES.hat[0],
+});
+
+/**
+ * A character's colours with a real colour behind every key, so the art never
+ * shows a key colour (magenta, cyan) for a key a saved character is missing.
+ * @param {object | null | undefined} character
+ * @returns {object} one colour per key in BLOCKWORLD_DEFAULT_COLOURS
+ */
+export function blockworldColours(character) {
+  const colours = (character && character.colors) || {};
+  const out = { ...BLOCKWORLD_DEFAULT_COLOURS };
+  for (const key of Object.keys(out)) if (colours[key]) out[key] = colours[key];
+  return out;
+}
+
 /** A little hex maths, kept small and clamped to 00..ff. */
 function channels(hex) {
   const m = /^#?([0-9a-f]{6})$/i.exec(String(hex || ''));
@@ -168,7 +192,7 @@ export function blockworldPartRef(pack, character, slot, expression) {
  * @returns {{ slot: string, ref: string, colour: string | null }[]}
  */
 export function blockworldLayers(pack, character, expression) {
-  const colours = character.colors || {};
+  const colours = blockworldColours(character);
   const out = [];
   for (const slot of BLOCKWORLD_SLOTS) {
     const ref = blockworldPartRef(pack, character, slot, expression);
@@ -176,7 +200,7 @@ export function blockworldLayers(pack, character, expression) {
     const item = pack.items.find((i) => i.id === ref.split('/')[1] && i.kind === 'part' && i.slot === slot);
     const key = BLOCKWORLD_SLOT_COLOURS[slot];
     const recolourable = !item || item.recolourable !== false;
-    out.push({ slot, ref, colour: key && recolourable ? (colours[key] || null) : null });
+    out.push({ slot, ref, colour: key && recolourable ? colours[key] : null });
   }
   return out;
 }
@@ -280,6 +304,35 @@ export function blockworldPresets() {
   ];
 }
 
-// A block-world figure fills its 300 x 900 frame the same way a modern kid
-// does, so the modern box, ink height and placed size all apply unchanged.
+// A block-world figure is drawn in the same 300 x 900 frame as a modern kid,
+// but its ink fills less of it and does not reach the bottom of the frame:
+// a person stands 542 tall with its feet at 753 of the 900 (measured from the
+// pack's own SVGs; the modern kids' ink is 695 of 900, feet on the frame's
+// floor). So the box is anchored on the ink, not on the frame, and the placed
+// size is chosen to give the same 588 page units a blocky kid's art covers of
+// its 600-high box: 978 * 542 / 900 = 589. 326 x 978 is exactly 1 : 3 and an
+// even step from a blocky kid's 300 x 600, so resizing there and back is exact.
+export const BLOCKWORLD_INK_HEIGHT = 542;
+/** Where the feet stand in the 900-high frame (the face starts at 211). */
+export const BLOCKWORLD_INK_BOTTOM = 753;
+export const BLOCKWORLD_PLACE = Object.freeze({ w: 326, h: 978 });
+/** How far a figure's feet stand above the floor of its box, as a fraction
+ * of the box height (the blocky art leaves the same 2 %). */
+const FLOOR_GAP = 0.02;
+
+/**
+ * The box every layer is drawn in: the 300 x 900 frame scaled to fill w x h,
+ * shifted so the figure's feet stand on the floor of the box (a frame-anchored
+ * box would sink them, because the pack's art has empty space below the feet).
+ * @param {number} w
+ * @param {number} h
+ * @returns {{ x: number, y: number, w: number, h: number }}
+ */
+export function blockworldBox(w, h) {
+  const s = Math.min(w / 300, h / 900);
+  const bw = 300 * s;
+  const bh = 900 * s;
+  return { x: (w - bw) / 2, y: h * (1 - FLOOR_GAP) - BLOCKWORLD_INK_BOTTOM * s, w: bw, h: bh };
+}
+
 export { modernBox, MODERN_PLACE, MODERN_SLOTS };
