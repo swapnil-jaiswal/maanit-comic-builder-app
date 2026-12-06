@@ -278,3 +278,55 @@ test('a sticky message is not pushed away by a routine line', async ({ page }) =
   await page.evaluate(() => document.dispatchEvent(new CustomEvent('app-message', { detail: 'Saved!' })));
   await expect(status).toHaveText('Saved!');
 });
+
+test('a chosen expression button looks chosen, and a package keeps its own press look', async ({ page }) => {
+  await page.goto('./');
+  await expect(page.locator('#stage canvas.lower-canvas')).toBeVisible();
+  await page.locator('#tools button[data-tool="character"]').click();
+  await page.getByRole('button', { name: '🧍 JJ' }).click();
+
+  const sad = page.getByRole('button', { name: '😢 Sad' });
+  await expect(sad).toBeVisible();
+  await sad.click();
+  await expect(sad).toHaveAttribute('aria-pressed', 'true');
+
+  // Happy and Sad must not look the same: the chosen one takes the selected
+  // background and dark words.
+  const look = await page.evaluate(() => {
+    const of = (name) => {
+      const button = [...document.querySelectorAll('.characters-pop button')]
+        .find((b) => b.textContent.trim() === name);
+      const style = getComputedStyle(button);
+      return { background: style.backgroundColor, colour: style.color };
+    };
+    return { happy: of('😀 Happy'), sad: of('😢 Sad') };
+  });
+  expect(look.sad.background).not.toBe(look.happy.background);
+  expect(look.sad.background).toBe('rgb(255, 233, 168)');
+  expect(look.sad.colour).toBe('rgb(29, 29, 29)');
+
+  // A package with its own pressed look keeps it: the shape cards stay pale
+  // blue, not the app's yellow.
+  await page.keyboard.press('Escape');
+  await page.locator('#tools button[data-tool="change-shape"]').click();
+  const cards = page.locator('.shape-card');
+  await expect(cards.first()).toBeVisible();
+  await cards.nth(1).click();
+  await expect(cards.nth(1)).toHaveAttribute('aria-pressed', 'true');
+  const cardBackground = await cards.nth(1).evaluate((card) => getComputedStyle(card).backgroundColor);
+  expect(cardBackground).toBe('rgb(234, 241, 255)');
+
+  // The caption style buttons keep theirs too: the pale panel and its own line.
+  await page.keyboard.press('Escape');
+  await page.locator('#tools button[data-tool="caption"]').click();
+  const style = page.locator('.captions-style');
+  await expect(style).toBeVisible();
+  const styleButton = style.locator('.captions-style-btn[aria-pressed="true"]').first();
+  await expect(styleButton).toBeVisible();
+  const styleLook = await styleButton.evaluate((b) => {
+    const computed = getComputedStyle(b);
+    return { background: computed.backgroundColor, shadow: computed.boxShadow };
+  });
+  expect(styleLook.background).toBe('rgb(255, 233, 168)');
+  expect(styleLook.shadow).toContain('inset');
+});
