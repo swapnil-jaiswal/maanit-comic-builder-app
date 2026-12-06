@@ -14,10 +14,19 @@ import {
 import {
   MODERN_GROUPS, MODERN_COLOUR_KEYS, MODERN_COLOUR_LABELS, applyModernOption, modernOptionValue,
 } from './modernOptions.js';
+import {
+  BLOCKWORLD_STYLE, BLOCKWORLD_PACK, BLOCKWORLD_SWATCHES, blockworldLayers, recolourBlock,
+} from './blockworld.js';
+import {
+  BLOCKWORLD_GROUPS, BLOCKWORLD_COLOUR_KEYS, BLOCKWORLD_COLOUR_LABELS,
+  applyBlockworldOption, blockworldOptionValue, canEditBlockworld,
+} from './blockworldOptions.js';
 
 const SLOT_LABELS = { head: '🙂 Head', body: '👕 Body', legs: '👖 Legs', accessory: '🧢 Extra' };
 const COLOUR_LABELS = { skin: 'Skin', shirt: 'Top', pants: 'Bottom', hat: 'Hat' };
-const STYLE_LABELS = { blocky: '🧱 Blocky', cartoon: '🙂 Cartoon', [MODERN_STYLE]: '🧑 Modern' };
+const STYLE_LABELS = {
+  blocky: '🧱 Blocky', cartoon: '🙂 Cartoon', [MODERN_STYLE]: '🧑 Modern', [BLOCKWORLD_STYLE]: '🧊 Block world',
+};
 /** Names a child understands for the modern swatches, in swatch order. */
 const SKIN_NAMES = ['Lightest', 'Light', 'Light tan', 'Tan', 'Brown', 'Dark brown', 'Deep'];
 const HAIR_NAMES = ['Black', 'Dark brown', 'Brown', 'Blonde', 'Red', 'Grey'];
@@ -59,12 +68,34 @@ async function modernLayerUrl(layer, skin) {
   }
 }
 
+/**
+ * A data URL for one block-world layer: its own colour (three shades) plus the
+ * skin colour that shows inside it (a neck, or hands through a sleeve).
+ * @param {{ ref: string, colour: string | null }} layer
+ * @param {string} skin
+ * @returns {Promise<string | null>}
+ */
+async function blockworldLayerUrl(layer, skin) {
+  try {
+    const svg = recolourBlock(await svgText(layer.ref), layer.colour, skin);
+    return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+  } catch (e) {
+    console.warn(`Could not draw ${layer.ref}:`, e);
+    return null;
+  }
+}
+
+/** The art pack of a style (the block-world style names its pack itself). */
+function packIdFor(style) {
+  return style === BLOCKWORLD_STYLE ? BLOCKWORLD_PACK : packFor(style);
+}
+
 /** Packs that load; a missing style pack just hides that style. */
 async function availableStyles() {
   const out = [];
   for (const style of Object.keys(STYLE_LABELS)) {
     try {
-      await loadPack(packFor(style));
+      await loadPack(packIdFor(style));
       out.push(style);
     } catch (e) {
       console.warn(e);
@@ -97,6 +128,7 @@ function injectStyle() {
 .characters-swatch[aria-pressed='true'] { box-shadow: 0 0 0 4px #1d1d1d; }
 .characters-option[aria-pressed='true'] { outline: 4px solid #2f6fdf; background: #e6f0ff; color: #1d1d1d; }
 .characters-name { font-size: 1.1em; padding: 0.4rem; width: 12rem; }
+.characters-note { font-size: 18px; font-weight: bold; margin: 0.5rem 0; }
 `;
   document.head.append(s);
 }
@@ -166,15 +198,18 @@ export async function openBuilder(start, { title, saveLabel }) {
   let drawToken = 0;
   async function drawPreview() {
     const mine = ++drawToken;
-    const pack = await loadPack(packFor(draft.style));
-    // The modern style is one figure in one frame: every layer sits in the
-    // same 1 : 3 box, back to front, so the parts line up by construction.
-    if (draft.style === MODERN_STYLE) {
+    const pack = await loadPack(packIdFor(draft.style));
+    // The modern and block-world styles are one figure in one frame: every
+    // layer sits in the same 1 : 3 box, back to front, so the parts line up
+    // by construction.
+    if (draft.style === MODERN_STYLE || draft.style === BLOCKWORLD_STYLE) {
       const box = modernBox(PREVIEW_W, PREVIEW_H);
       const skin = draft.colors.skin || '#f2c9a0';
-      const urls = await Promise.all(
-        modernLayers(pack, draft, 'happy').map((layer) => modernLayerUrl(layer, skin)),
-      );
+      const block = draft.style === BLOCKWORLD_STYLE;
+      const draws = block ? blockworldLayers(pack, draft, 'happy') : modernLayers(pack, draft, 'happy');
+      const urls = await Promise.all(draws.map((layer) => (block
+        ? blockworldLayerUrl(layer, skin)
+        : modernLayerUrl(layer, skin))));
       if (mine !== drawToken) return;
       const layers = [];
       for (const url of urls) {
@@ -227,25 +262,31 @@ export async function openBuilder(start, { title, saveLabel }) {
     for (const check of pressedChecks) check();
   }
 
-  /** A row of text buttons, one per appearance option of one modern group. */
-  function modernOptionRow(group) {
+  /**
+   * A row of text buttons, one per appearance option of one group.
+   * @param {string} label the row's name (one emoji and a word)
+   * @param {readonly { value: string, label: string }[]} options
+   * @param {() => string} current the value the character has now (re-read in place)
+   * @param {(value: string) => void} choose called with the option that was pressed
+   */
+  function optionRow(label, options, current, choose) {
     const row = document.createElement('div');
     row.className = 'characters-row';
     row.setAttribute('role', 'group');
-    row.setAttribute('aria-label', group.label);
-    const label = document.createElement('span');
-    label.className = 'characters-row-label';
-    label.textContent = group.label;
-    row.append(label);
-    for (const option of group.options) {
+    row.setAttribute('aria-label', label);
+    const head = document.createElement('span');
+    head.className = 'characters-row-label';
+    head.textContent = label;
+    row.append(head);
+    for (const option of options) {
       const b = document.createElement('button');
       b.type = 'button';
       b.className = 'characters-option characters-option-text';
       b.textContent = option.label;
       b.setAttribute('aria-label', option.label);
-      pressedSync(b, () => modernOptionValue(draft, group.key) === option.value);
+      pressedSync(b, () => current() === option.value);
       b.addEventListener('click', () => {
-        draft = applyModernOption(draft, group.key, option.value);
+        choose(option.value);
         refresh();
       });
       row.append(b);
@@ -253,9 +294,8 @@ export async function openBuilder(start, { title, saveLabel }) {
     return row;
   }
 
-  /** A modern colour row: the agreed swatches plus the "any colour" picker. */
-  function modernColourRow(key) {
-    const label = MODERN_COLOUR_LABELS[key];
+  /** A colour row: the style's swatches plus the "any colour" picker. */
+  function colourRow(label, key, swatches) {
     const row = document.createElement('div');
     row.className = 'characters-row';
     row.setAttribute('role', 'group');
@@ -265,7 +305,7 @@ export async function openBuilder(start, { title, saveLabel }) {
     head.textContent = `🎨 ${label}`;
     row.append(head);
     const names = SWATCH_NAMES[key] || [];
-    MODERN_SWATCHES[key].forEach((colour, i) => {
+    swatches.forEach((colour, i) => {
       const name = names[i] || colour;
       const b = document.createElement('button');
       b.type = 'button';
@@ -297,15 +337,40 @@ export async function openBuilder(start, { title, saveLabel }) {
   /** The modern appearance rows, then the modern colour rows, in order. */
   function modernRows() {
     const out = [];
-    for (const group of MODERN_GROUPS) out.push(modernOptionRow(group));
-    for (const key of MODERN_COLOUR_KEYS) out.push(modernColourRow(key));
+    for (const group of MODERN_GROUPS) {
+      out.push(optionRow(group.label, group.options, () => modernOptionValue(draft, group.key),
+        (value) => { draft = applyModernOption(draft, group.key, value); }));
+    }
+    for (const key of MODERN_COLOUR_KEYS) out.push(colourRow(MODERN_COLOUR_LABELS[key], key, MODERN_SWATCHES[key]));
+    return out;
+  }
+
+  /** The block-world appearance rows, then its colour rows, in order. */
+  function blockworldRows() {
+    const out = [];
+    for (const group of BLOCKWORLD_GROUPS) {
+      out.push(optionRow(group.label, group.options, () => blockworldOptionValue(draft, group.key),
+        (value) => { draft = applyBlockworldOption(draft, group.key, value); }));
+    }
+    for (const key of BLOCKWORLD_COLOUR_KEYS) {
+      out.push(colourRow(BLOCKWORLD_COLOUR_LABELS[key], key, BLOCKWORLD_SWATCHES[key]));
+    }
     return out;
   }
 
   async function drawChoices() {
-    const pack = await loadPack(packFor(draft.style));
+    const pack = await loadPack(packIdFor(draft.style));
     pressedChecks = [];
     const rows = [];
+
+    // A pet or a monster is a fixed preset: only its name can change.
+    if (draft.style === BLOCKWORLD_STYLE && !canEditBlockworld(draft)) {
+      const note = document.createElement('p');
+      note.className = 'characters-note';
+      note.textContent = '🐾 Pets and monsters keep their look';
+      rows.push(note);
+      return rows;
+    }
 
     if (styles.length > 1) {
       const row = document.createElement('div');
@@ -317,7 +382,7 @@ export async function openBuilder(start, { title, saveLabel }) {
       for (const style of styles) {
         const b = document.createElement('button');
         b.type = 'button';
-        b.className = 'characters-option';
+        b.className = 'characters-option characters-option-text';
         b.textContent = STYLE_LABELS[style];
         pressedSync(b, () => draft.style === style);
         b.addEventListener('click', () => {
@@ -332,6 +397,11 @@ export async function openBuilder(start, { title, saveLabel }) {
         row.append(b);
       }
       rows.push(row);
+    }
+
+    if (draft.style === BLOCKWORLD_STYLE) {
+      rows.push(...blockworldRows());
+      return rows;
     }
 
     if (draft.style === MODERN_STYLE) {
