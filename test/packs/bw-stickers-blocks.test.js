@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { JSDOM } from 'jsdom';
 import { sanitizeSvg } from '../../src/assets/sanitizeSvg.js';
-import { OUTLINE, isoCube } from '../../scripts/bw-stickers/voxel.mjs';
+import { OUTLINE, plate, rrPath } from '../../scripts/bw-stickers/chunky.mjs';
 import { BLOCKS, writeBlocks } from '../../scripts/bw-stickers/blocks.mjs';
 import { ORES, writeOres } from '../../scripts/bw-stickers/ores.mjs';
 
@@ -13,10 +13,10 @@ const scriptDir = new URL('../../scripts/bw-stickers/', import.meta.url);
 const read = (url) => readFileSync(url, 'utf8');
 
 const BLOCK_NAMES = [
-  'meadow-turf', 'cobble', 'sand', 'timber-log', 'brick', 'frost', 'glass', 'cloud-block',
+  'wood-plank', 'brick-wall', 'blue-tile', 'cloud-puff', 'glass-pane', 'patch-quilt', 'wood-crate', 'bubble-block',
 ];
 const ORE_NAMES = [
-  'ruby-ore', 'skystone-ore', 'sunstone-ore', 'coal-lump', 'gold-nugget', 'moon-crystal',
+  'heart-gem', 'star-crystal', 'round-pebble', 'gold-pile', 'treasure-chest', 'coin-stack',
 ];
 const FILES = [...BLOCK_NAMES.map((n) => `block-${n}.svg`), ...ORE_NAMES.map((n) => `ore-${n}.svg`)];
 
@@ -83,7 +83,7 @@ describe('block-world sticker art (blocks and ores)', () => {
   });
 
   it('keeps forbidden game words out of the art and the scripts', () => {
-    const scripts = ['voxel.mjs', 'blocks.mjs', 'ores.mjs'];
+    const scripts = ['chunky.mjs', 'blocks.mjs', 'ores.mjs'];
     for (const file of FILES) {
       expect(read(new URL(file, packDir)), file).not.toMatch(FORBIDDEN);
     }
@@ -92,12 +92,14 @@ describe('block-world sticker art (blocks and ores)', () => {
     }
   });
 
-  it('exports the shared cube contract', () => {
+  it('exports the shared rounded-block contract', () => {
     expect(OUTLINE).toBe('#2a2430');
-    expect(typeof isoCube).toBe('function');
+    expect(typeof plate).toBe('function');
+    expect(typeof rrPath).toBe('function');
+    expect(rrPath(0, 0, 20, 20, 4)).toMatch(/^M4 0H16A4 4/);
     expect(BLOCKS.map((b) => b.id)).toEqual(BLOCK_NAMES);
     expect(ORES.map((o) => o.id)).toEqual(ORE_NAMES);
-    for (const url of [new URL('voxel.mjs', scriptDir), ...FILES.map((f) => new URL(f, packDir))]) {
+    for (const url of [new URL('chunky.mjs', scriptDir), ...FILES.map((f) => new URL(f, packDir))]) {
       expect(statSync(url).isFile()).toBe(true);
     }
   });

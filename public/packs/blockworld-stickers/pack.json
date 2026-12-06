@@ -10,9 +10,9 @@
  },
  "items": [
   {
-   "id": "block-brick",
+   "id": "block-blue-tile",
    "kind": "sticker",
-   "file": "block-brick.svg",
+   "file": "block-blue-tile.svg",
    "width": 160,
    "height": 160,
    "tags": [
@@ -20,12 +20,12 @@
     "blocks"
    ],
    "recolourable": false,
-   "label": "Brick"
+   "label": "Blue tile"
   },
   {
-   "id": "block-cloud-block",
+   "id": "block-brick-wall",
    "kind": "sticker",
-   "file": "block-cloud-block.svg",
+   "file": "block-brick-wall.svg",
    "width": 160,
    "height": 160,
    "tags": [
@@ -33,12 +33,12 @@
     "blocks"
    ],
    "recolourable": false,
-   "label": "Cloud block"
+   "label": "Brick wall"
   },
   {
-   "id": "block-cobble",
+   "id": "block-bubble-block",
    "kind": "sticker",
-   "file": "block-cobble.svg",
+   "file": "block-bubble-block.svg",
    "width": 160,
    "height": 160,
    "tags": [
@@ -46,12 +46,12 @@
     "blocks"
    ],
    "recolourable": false,
-   "label": "Cobble"
+   "label": "Bubble block"
   },
   {
-   "id": "block-frost",
+   "id": "block-cloud-puff",
    "kind": "sticker",
-   "file": "block-frost.svg",
+   "file": "block-cloud-puff.svg",
    "width": 160,
    "height": 160,
    "tags": [
@@ -59,12 +59,12 @@
     "blocks"
    ],
    "recolourable": false,
-   "label": "Frost"
+   "label": "Cloud puff"
   },
   {
-   "id": "block-glass",
+   "id": "block-glass-pane",
    "kind": "sticker",
-   "file": "block-glass.svg",
+   "file": "block-glass-pane.svg",
    "width": 160,
    "height": 160,
    "tags": [
@@ -72,12 +72,12 @@
     "blocks"
    ],
    "recolourable": false,
-   "label": "Glass"
+   "label": "Glass pane"
   },
   {
-   "id": "block-meadow-turf",
+   "id": "block-patch-quilt",
    "kind": "sticker",
-   "file": "block-meadow-turf.svg",
+   "file": "block-patch-quilt.svg",
    "width": 160,
    "height": 160,
    "tags": [
@@ -85,12 +85,12 @@
     "blocks"
    ],
    "recolourable": false,
-   "label": "Meadow turf"
+   "label": "Patch quilt"
   },
   {
-   "id": "block-sand",
+   "id": "block-wood-crate",
    "kind": "sticker",
-   "file": "block-sand.svg",
+   "file": "block-wood-crate.svg",
    "width": 160,
    "height": 160,
    "tags": [
@@ -98,12 +98,12 @@
     "blocks"
    ],
    "recolourable": false,
-   "label": "Sand"
+   "label": "Wood crate"
   },
   {
-   "id": "block-timber-log",
+   "id": "block-wood-plank",
    "kind": "sticker",
-   "file": "block-timber-log.svg",
+   "file": "block-wood-plank.svg",
    "width": 160,
    "height": 160,
    "tags": [
@@ -111,12 +111,12 @@
     "blocks"
    ],
    "recolourable": false,
-   "label": "Timber log"
+   "label": "Wood plank"
   },
   {
-   "id": "ore-coal-lump",
+   "id": "ore-coin-stack",
    "kind": "sticker",
-   "file": "ore-coal-lump.svg",
+   "file": "ore-coin-stack.svg",
    "width": 160,
    "height": 160,
    "tags": [
@@ -124,12 +124,12 @@
     "ores"
    ],
    "recolourable": false,
-   "label": "Coal lump"
+   "label": "Coin stack"
   },
   {
-   "id": "ore-gold-nugget",
+   "id": "ore-gold-pile",
    "kind": "sticker",
-   "file": "ore-gold-nugget.svg",
+   "file": "ore-gold-pile.svg",
    "width": 160,
    "height": 160,
    "tags": [
@@ -137,12 +137,12 @@
     "ores"
    ],
    "recolourable": false,
-   "label": "Gold nugget"
+   "label": "Gold pile"
   },
   {
-   "id": "ore-moon-crystal",
+   "id": "ore-heart-gem",
    "kind": "sticker",
-   "file": "ore-moon-crystal.svg",
+   "file": "ore-heart-gem.svg",
    "width": 160,
    "height": 160,
    "tags": [
@@ -150,12 +150,12 @@
     "ores"
    ],
    "recolourable": false,
-   "label": "Moon crystal"
+   "label": "Heart gem"
   },
   {
-   "id": "ore-ruby-ore",
+   "id": "ore-round-pebble",
    "kind": "sticker",
-   "file": "ore-ruby-ore.svg",
+   "file": "ore-round-pebble.svg",
    "width": 160,
    "height": 160,
    "tags": [
@@ -163,12 +163,12 @@
     "ores"
    ],
    "recolourable": false,
-   "label": "Ruby ore"
+   "label": "Round pebble"
   },
   {
-   "id": "ore-skystone-ore",
+   "id": "ore-star-crystal",
    "kind": "sticker",
-   "file": "ore-skystone-ore.svg",
+   "file": "ore-star-crystal.svg",
    "width": 160,
    "height": 160,
    "tags": [
@@ -176,12 +176,12 @@
     "ores"
    ],
    "recolourable": false,
-   "label": "Skystone ore"
+   "label": "Star crystal"
   },
   {
-   "id": "ore-sunstone-ore",
+   "id": "ore-treasure-chest",
    "kind": "sticker",
-   "file": "ore-sunstone-ore.svg",
+   "file": "ore-treasure-chest.svg",
    "width": 160,
    "height": 160,
    "tags": [
@@ -189,12 +189,12 @@
     "ores"
    ],
    "recolourable": false,
-   "label": "Sunstone ore"
+   "label": "Treasure chest"
   },
   {
-   "id": "tool-axe",
+   "id": "tool-compass",
    "kind": "sticker",
-   "file": "tool-axe.svg",
+   "file": "tool-compass.svg",
    "width": 160,
    "height": 160,
    "tags": [
@@ -202,12 +202,12 @@
     "tools"
    ],
    "recolourable": false,
-   "label": "Axe"
+   "label": "Compass"
   },
   {
-   "id": "tool-fishing-rod",
+   "id": "tool-magnifier",
    "kind": "sticker",
-   "file": "tool-fishing-rod.svg",
+   "file": "tool-magnifier.svg",
    "width": 160,
    "height": 160,
    "tags": [
@@ -215,12 +215,12 @@
     "tools"
    ],
    "recolourable": false,
-   "label": "Fishing rod"
+   "label": "Magnifier"
   },
   {
-   "id": "tool-lantern",
+   "id": "tool-paintbrush",
    "kind": "sticker",
-   "file": "tool-lantern.svg",
+   "file": "tool-paintbrush.svg",
    "width": 160,
    "height": 160,
    "tags": [
@@ -228,12 +228,12 @@
     "tools"
    ],
    "recolourable": false,
-   "label": "Lantern"
+   "label": "Paintbrush"
   },
   {
-   "id": "tool-mallet",
+   "id": "tool-rope-ladder",
    "kind": "sticker",
-   "file": "tool-mallet.svg",
+   "file": "tool-rope-ladder.svg",
    "width": 160,
    "height": 160,
    "tags": [
@@ -241,12 +241,12 @@
     "tools"
    ],
    "recolourable": false,
-   "label": "Mallet"
+   "label": "Rope ladder"
   },
   {
-   "id": "tool-pail",
+   "id": "tool-star-shield",
    "kind": "sticker",
-   "file": "tool-pail.svg",
+   "file": "tool-star-shield.svg",
    "width": 160,
    "height": 160,
    "tags": [
@@ -254,12 +254,12 @@
     "tools"
    ],
    "recolourable": false,
-   "label": "Pail"
+   "label": "Star shield"
   },
   {
-   "id": "tool-pick",
+   "id": "tool-toolbox",
    "kind": "sticker",
-   "file": "tool-pick.svg",
+   "file": "tool-toolbox.svg",
    "width": 160,
    "height": 160,
    "tags": [
@@ -267,12 +267,12 @@
     "tools"
    ],
    "recolourable": false,
-   "label": "Pick"
+   "label": "Toolbox"
   },
   {
-   "id": "tool-shield",
+   "id": "tool-torch",
    "kind": "sticker",
-   "file": "tool-shield.svg",
+   "file": "tool-torch.svg",
    "width": 160,
    "height": 160,
    "tags": [
@@ -280,12 +280,12 @@
     "tools"
    ],
    "recolourable": false,
-   "label": "Shield"
+   "label": "Torch"
   },
   {
-   "id": "tool-shovel",
+   "id": "tool-watering-can",
    "kind": "sticker",
-   "file": "tool-shovel.svg",
+   "file": "tool-watering-can.svg",
    "width": 160,
    "height": 160,
    "tags": [
@@ -293,12 +293,12 @@
     "tools"
    ],
    "recolourable": false,
-   "label": "Shovel"
+   "label": "Watering can"
   },
   {
-   "id": "critter-boxbat",
+   "id": "critter-cat-cub",
    "kind": "sticker",
-   "file": "critter-boxbat.svg",
+   "file": "critter-cat-cub.svg",
    "width": 200,
    "height": 200,
    "tags": [
@@ -306,12 +306,12 @@
     "critters"
    ],
    "recolourable": false,
-   "label": "Boxbat"
+   "label": "Cat cub"
   },
   {
-   "id": "critter-cube-owl",
+   "id": "critter-fox-kit",
    "kind": "sticker",
-   "file": "critter-cube-owl.svg",
+   "file": "critter-fox-kit.svg",
    "width": 200,
    "height": 200,
    "tags": [
@@ -319,12 +319,12 @@
     "critters"
    ],
    "recolourable": false,
-   "label": "Cube owl"
+   "label": "Fox kit"
   },
   {
-   "id": "critter-glow-beetle",
+   "id": "critter-frog-hop",
    "kind": "sticker",
-   "file": "critter-glow-beetle.svg",
+   "file": "critter-frog-hop.svg",
    "width": 200,
    "height": 200,
    "tags": [
@@ -332,12 +332,12 @@
     "critters"
    ],
    "recolourable": false,
-   "label": "Glow beetle"
+   "label": "Frog hop"
   },
   {
-   "id": "critter-jelly-cube-fish",
+   "id": "critter-mouse",
    "kind": "sticker",
-   "file": "critter-jelly-cube-fish.svg",
+   "file": "critter-mouse.svg",
    "width": 200,
    "height": 200,
    "tags": [
@@ -345,12 +345,12 @@
     "critters"
    ],
    "recolourable": false,
-   "label": "Jelly cube fish"
+   "label": "Mouse"
   },
   {
-   "id": "critter-pebble-crab",
+   "id": "critter-penguin-pip",
    "kind": "sticker",
-   "file": "critter-pebble-crab.svg",
+   "file": "critter-penguin-pip.svg",
    "width": 200,
    "height": 200,
    "tags": [
@@ -358,12 +358,12 @@
     "critters"
    ],
    "recolourable": false,
-   "label": "Pebble crab"
+   "label": "Penguin pip"
   },
   {
-   "id": "critter-puff-sheep-cloud",
+   "id": "critter-puff-bunny",
    "kind": "sticker",
-   "file": "critter-puff-sheep-cloud.svg",
+   "file": "critter-puff-bunny.svg",
    "width": 200,
    "height": 200,
    "tags": [
@@ -371,12 +371,12 @@
     "critters"
    ],
    "recolourable": false,
-   "label": "Puff sheep cloud"
+   "label": "Puff bunny"
   },
   {
-   "id": "critter-rock-snail",
+   "id": "critter-round-owl",
    "kind": "sticker",
-   "file": "critter-rock-snail.svg",
+   "file": "critter-round-owl.svg",
    "width": 200,
    "height": 200,
    "tags": [
@@ -384,12 +384,12 @@
     "critters"
    ],
    "recolourable": false,
-   "label": "Rock snail"
+   "label": "Round owl"
   },
   {
-   "id": "critter-sprout-bunny",
+   "id": "critter-turtle",
    "kind": "sticker",
-   "file": "critter-sprout-bunny.svg",
+   "file": "critter-turtle.svg",
    "width": 200,
    "height": 200,
    "tags": [
@@ -397,12 +397,12 @@
     "critters"
    ],
    "recolourable": false,
-   "label": "Sprout bunny"
+   "label": "Turtle"
   },
   {
-   "id": "food-apple",
+   "id": "food-cupcake",
    "kind": "sticker",
-   "file": "food-apple.svg",
+   "file": "food-cupcake.svg",
    "width": 160,
    "height": 160,
    "tags": [
@@ -410,12 +410,12 @@
     "food"
    ],
    "recolourable": false,
-   "label": "Apple"
+   "label": "Cupcake"
   },
   {
-   "id": "food-bread",
+   "id": "food-honey-jar",
    "kind": "sticker",
-   "file": "food-bread.svg",
+   "file": "food-honey-jar.svg",
    "width": 160,
    "height": 160,
    "tags": [
@@ -423,12 +423,12 @@
     "food"
    ],
    "recolourable": false,
-   "label": "Bread"
+   "label": "Honey jar"
   },
   {
-   "id": "food-carrot",
+   "id": "food-ice-cream",
    "kind": "sticker",
-   "file": "food-carrot.svg",
+   "file": "food-ice-cream.svg",
    "width": 160,
    "height": 160,
    "tags": [
@@ -436,12 +436,12 @@
     "food"
    ],
    "recolourable": false,
-   "label": "Carrot"
+   "label": "Ice cream"
   },
   {
-   "id": "food-cheese",
+   "id": "food-lollipop",
    "kind": "sticker",
-   "file": "food-cheese.svg",
+   "file": "food-lollipop.svg",
    "width": 160,
    "height": 160,
    "tags": [
@@ -449,12 +449,12 @@
     "food"
    ],
    "recolourable": false,
-   "label": "Cheese"
+   "label": "Lollipop"
   },
   {
-   "id": "food-cookie",
+   "id": "food-melon-wedge",
    "kind": "sticker",
-   "file": "food-cookie.svg",
+   "file": "food-melon-wedge.svg",
    "width": 160,
    "height": 160,
    "tags": [
@@ -462,12 +462,12 @@
     "food"
    ],
    "recolourable": false,
-   "label": "Cookie"
+   "label": "Melon wedge"
   },
   {
-   "id": "food-fish-snack",
+   "id": "food-pizza-slice",
    "kind": "sticker",
-   "file": "food-fish-snack.svg",
+   "file": "food-pizza-slice.svg",
    "width": 160,
    "height": 160,
    "tags": [
@@ -475,12 +475,12 @@
     "food"
    ],
    "recolourable": false,
-   "label": "Fish snack"
+   "label": "Pizza slice"
   },
   {
-   "id": "food-melon-slice",
+   "id": "food-popcorn",
    "kind": "sticker",
-   "file": "food-melon-slice.svg",
+   "file": "food-popcorn.svg",
    "width": 160,
    "height": 160,
    "tags": [
@@ -488,12 +488,12 @@
     "food"
    ],
    "recolourable": false,
-   "label": "Melon slice"
+   "label": "Popcorn"
   },
   {
-   "id": "food-pie",
+   "id": "food-sandwich",
    "kind": "sticker",
-   "file": "food-pie.svg",
+   "file": "food-sandwich.svg",
    "width": 160,
    "height": 160,
    "tags": [
@@ -501,7 +501,7 @@
     "food"
    ],
    "recolourable": false,
-   "label": "Pie"
+   "label": "Sandwich"
   },
   {
    "id": "fx-exclaim",

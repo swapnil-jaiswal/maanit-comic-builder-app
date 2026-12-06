@@ -8,8 +8,8 @@ import { FOOD_IDS, buildFood } from '../../scripts/bw-stickers/food.mjs';
 const dir = new URL('../../public/packs/blockworld-stickers/', import.meta.url);
 const read = (file) => readFileSync(new URL(file, dir), 'utf8');
 
-const TOOLS = ['pick', 'shovel', 'axe', 'mallet', 'fishing-rod', 'pail', 'lantern', 'shield'];
-const FOODS = ['apple', 'bread', 'carrot', 'melon-slice', 'cheese', 'pie', 'fish-snack', 'cookie'];
+const TOOLS = ['star-shield', 'watering-can', 'toolbox', 'magnifier', 'torch', 'rope-ladder', 'paintbrush', 'compass'];
+const FOODS = ['pizza-slice', 'cupcake', 'ice-cream', 'sandwich', 'melon-wedge', 'honey-jar', 'popcorn', 'lollipop'];
 
 const ITEMS = [
   ...TOOL_IDS.map((id) => ({ file: `tool-${id}.svg`, build: () => buildTool(id) })),
@@ -23,7 +23,7 @@ const env = {
 };
 const elementNames = (doc) => [...doc.getElementsByTagName('*')].map((el) => el.localName.toLowerCase());
 const fills = (svg) => new Set((svg.match(/fill="(#[0-9a-fA-F]{3,8})"/g) || []).map((f) => f.toLowerCase()));
-/** Every path's geometry; the wrapper and colour maths around it may differ from another voxel.mjs. */
+/** Every path's geometry; the wrapper and colour maths around it may differ from another chunky.mjs. */
 const geometry = (svg) => (svg.match(/ d="([^"]+)"/g) || []).sort().join('');
 const FORBIDDEN = /minecraft|creeper|mojang|enderman|\bsteve\b|\bnotch\b|zombie|skeleton|slime|ghast|villager|herobrine|netherite|redstone|diamond-pick/i;
 

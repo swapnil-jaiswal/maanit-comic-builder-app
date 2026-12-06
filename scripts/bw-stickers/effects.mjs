@@ -13,7 +13,7 @@
 import { writeFileSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { OUTLINE, svgDoc } from './voxel.mjs';
+import { OUTLINE, svgDoc } from './chunky.mjs';
 
 const SIZE = 160;
 const CELLS = 16;

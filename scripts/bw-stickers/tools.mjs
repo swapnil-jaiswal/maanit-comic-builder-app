@@ -1,122 +1,100 @@
 /**
- * Block-world tools: eight original sticker pictures drawn as 8 px blocks on a
- * 160 x 160 sheet. The shared look lives in voxel.mjs (piece 10): chunky
- * four-pixel #2a2430 outline, three shades per colour, small square texture.
+ * Eight tool stickers in the pack's own look: a round star shield, a watering
+ * can, a toolbox, a magnifier, a torch, a rope ladder, a paintbrush and a
+ * compass. Each one is built from round and rounded shapes with soft outlines;
+ * none of them is a copy of another game's item icon.
  *
- * Usage: node scripts/bw-stickers/tools.mjs   (rewrites the tool-*.svg files)
+ * Usage: node scripts/bw-stickers/tools.mjs   (rewrites tool-*.svg)
  */
 /* global process, console, URL */
 
 import { mkdirSync, writeFileSync } from 'node:fs';
-import { pathToFileURL } from 'node:url';
-import { OUTLINE, shade, svgDoc } from './voxel.mjs';
-
-/** One block square is 8 px, so the sheet is a 20 x 20 block grid. */
-export const PX = 8;
-const SHEET = 160;
-/** Half a block of outline around every shape, as in the approved sample. */
-const OUTLINE_WIDTH = 8;
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { disc, line, oval, plate, polygon, shade, star, svgDoc, twinkle } from './chunky.mjs';
 
 /** Every tool sticker, in the order the picker shows them. */
-export const TOOL_IDS = ['pick', 'shovel', 'axe', 'mallet', 'fishing-rod', 'pail', 'lantern', 'shield'];
+export const TOOL_IDS = Object.freeze([
+  'star-shield', 'watering-can', 'toolbox', 'magnifier', 'torch', 'rope-ladder', 'paintbrush', 'compass',
+]);
 
-export const light = (hex) => shade(hex).top;
-export const dark = (hex) => shade(hex).side;
-
-const STONE = '#8d95a0';
+const B = 160;
+const WOOD = '#b3803f';
 const STEEL = '#a9b2bd';
-const WOOD = '#a9743f';
-const WARM_WOOD = '#8a6a4f';
-const IRON = '#6b6470';
-const BRASS = '#c9a53a';
+const GOLD = '#efc04e';
 
-/** A grid rect [x, y, w, h] in block squares -> one subpath at 8 px a square. */
-function subpath([x, y, w, h]) {
-  return `M${x * PX} ${y * PX}h${w * PX}v${h * PX}h-${w * PX}z`;
-}
-
-/** All rects of one part as a single path. */
-function pathOf(cells) {
-  return cells.map(subpath).join('');
-}
-
-/**
- * Draw a sticker: the outline under the colours, then each colour in turn
- * (later parts sit on top), then any thin detail that is not a whole block.
- * @param {{fill: string, cells: number[][]}[]} parts
- * @param {string} [detail] extra SVG put on top (fishing line, hooks)
- */
-export function buildSticker(parts, detail = '') {
-  const silhouette = parts.flatMap((part) => part.cells);
-  const body = [
-    `<path fill="${OUTLINE}" stroke="${OUTLINE}" stroke-width="${OUTLINE_WIDTH}" stroke-linejoin="round" d="${pathOf(silhouette)}"/>`,
-    ...parts.map((part) => `<path fill="${part.fill}" d="${pathOf(part.cells)}"/>`),
-    detail,
-  ].join('');
-  return svgDoc(SHEET, SHEET, body);
-}
-
+/** @type {Record<string, () => string>} */
 const ART = {
-  pick: () => [
-    { fill: dark(WOOD), cells: [[9, 6, 2, 11]] },
-    { fill: light(WOOD), cells: [[9, 6, 1, 9]] },
-    { fill: dark(STONE), cells: [[2, 4, 16, 3], [2, 7, 2, 2], [16, 7, 2, 2], [8, 2, 4, 3]] },
-    { fill: STONE, cells: [[2, 4, 16, 2], [8, 2, 4, 2]] },
-    { fill: light(STONE), cells: [[2, 4, 16, 1], [8, 2, 4, 1]] },
-  ],
-  shovel: () => [
-    { fill: dark(WOOD), cells: [[9, 2, 2, 9]] },
-    { fill: light(WOOD), cells: [[9, 2, 1, 8]] },
-    { fill: WARM_WOOD, cells: [[8, 1, 4, 2]] },
-    { fill: dark(STEEL), cells: [[5, 10, 10, 6]] },
-    { fill: STEEL, cells: [[5, 10, 10, 5]] },
-    { fill: light(STEEL), cells: [[5, 10, 10, 2]] },
-  ],
-  axe: () => [
-    { fill: dark(WOOD), cells: [[9, 4, 3, 13]] },
-    { fill: light(WOOD), cells: [[9, 4, 1, 11]] },
-    { fill: dark(STONE), cells: [[6, 2, 7, 7], [3, 1, 3, 9]] },
-    { fill: STONE, cells: [[6, 3, 6, 5], [4, 3, 2, 5]] },
-    { fill: light(STONE), cells: [[3, 2, 1, 7], [6, 2, 6, 1], [3, 1, 3, 1]] },
-  ],
-  mallet: () => [
-    { fill: dark(WOOD), cells: [[8, 6, 4, 11]] },
-    { fill: light(WOOD), cells: [[8, 6, 1, 9]] },
-    { fill: dark(WARM_WOOD), cells: [[3, 2, 14, 6]] },
-    { fill: WARM_WOOD, cells: [[3, 2, 14, 4]] },
-    { fill: light(WARM_WOOD), cells: [[3, 2, 14, 2]] },
-  ],
-  'fishing-rod': () => [
-    { fill: dark(WOOD), cells: [[3, 15, 3, 3], [5, 13, 3, 3], [7, 11, 3, 3], [9, 9, 3, 3], [11, 7, 3, 3], [13, 5, 3, 3]] },
-    { fill: light(WOOD), cells: [[3, 15, 1, 2], [5, 13, 1, 2], [7, 11, 1, 2], [9, 9, 1, 2], [11, 7, 1, 2], [13, 5, 1, 2]] },
-    { fill: IRON, cells: [[10, 10, 2, 2]] },
-    { fill: '#d9503f', cells: [[13, 11, 2, 2]] },
-    { fill: '#fff6f0', cells: [[13, 13, 2, 1]] },
-  ],
-  pail: () => [
-    { fill: STEEL, cells: [[5, 3, 2, 3], [13, 3, 2, 3]] },
-    { fill: light(STEEL), cells: [[7, 2, 6, 1]] },
-    { fill: dark(STEEL), cells: [[4, 7, 12, 9]] },
-    { fill: STEEL, cells: [[4, 7, 12, 7]] },
-    { fill: light(STEEL), cells: [[3, 6, 14, 2]] },
-    { fill: dark(STEEL), cells: [[5, 8, 10, 1]] },
-    { fill: '#5d8fb5', cells: [[6, 10, 8, 2]] },
-  ],
-  lantern: () => [
-    { fill: IRON, cells: [[9, 1, 2, 3], [7, 4, 6, 2], [5, 6, 10, 2], [3, 8, 2, 6], [15, 8, 2, 6], [3, 14, 14, 2]] },
-    { fill: light(IRON), cells: [[5, 6, 10, 1], [3, 8, 1, 6], [9, 1, 2, 1]] },
-    { fill: '#f3c96b', cells: [[5, 8, 10, 6]] },
-    { fill: '#fff0b8', cells: [[7, 9, 6, 4]] },
-    { fill: dark(IRON), cells: [[3, 16, 3, 1], [14, 16, 3, 1]] },
-  ],
-  shield: () => [
-    { fill: dark('#4f7fb8'), cells: [[4, 2, 12, 8], [5, 10, 10, 3], [7, 13, 6, 2], [9, 15, 2, 2]] },
-    { fill: '#4f7fb8', cells: [[4, 2, 12, 6], [5, 10, 10, 3], [7, 13, 6, 1]] },
-    { fill: light('#4f7fb8'), cells: [[4, 2, 12, 2], [5, 10, 2, 2]] },
-    { fill: BRASS, cells: [[5, 7, 10, 2]] },
-    { fill: dark(BRASS), cells: [[9, 3, 2, 3], [8, 10, 4, 3]] },
-    { fill: light(BRASS), cells: [[5, 7, 10, 1], [9, 3, 2, 1]] },
-  ],
+  // A round shield with a big star: no blue field with a brown band.
+  'star-shield': () => disc(80, 80, 58, '#4f7fb8')
+    + disc(80, 80, 45, '#7db2e2')
+    + star(80, 82, 32, 14, 5, '#fbe6a8')
+    + disc(44, 46, 6, '#cfe4f7', 3)
+    + disc(116, 46, 6, '#cfe4f7', 3)
+    + disc(44, 114, 6, '#cfe4f7', 3)
+    + disc(116, 114, 6, '#cfe4f7', 3),
+
+  // A fat green can with a long rose and two drops.
+  'watering-can': () => {
+    const green = '#5aa06c';
+    return plate(48, 64, 74, 58, green, { r: 16 })
+      + polygon([[48, 96], [22, 74], [22, 60], [52, 82]], green)
+      + polygon([[22, 74], [30, 66], [34, 72], [26, 80]], shade(green).light)
+      + line('M108 68c16 -4 24 8 16 22', 9, shade(green).dark)
+      + oval(60, 88, 12, 8, shade(green).light, 0)
+      + disc(18, 92, 6, '#8fd2ee', 3)
+      + disc(30, 106, 4, '#8fd2ee', 3);
+  },
+
+  // A red box with a handle and a gold clasp.
+  toolbox: () => {
+    const red = '#d45f4f';
+    return line('M58 66c0 -20 44 -20 44 0', 9)
+      + plate(22, 62, 116, 62, red, { r: 14 })
+      + line('M22 84h116', 6, shade(red).dark)
+      + plate(70, 72, 20, 34, GOLD, { r: 6, bevel: false })
+      + disc(80, 84, 5, shade('#c9922f').dark, 0)
+      + disc(38, 106, 5, shade(red).dark, 0)
+      + disc(122, 106, 5, shade(red).dark, 0);
+  },
+
+  // A round lens with a fat wooden grip.
+  magnifier: () => disc(66, 62, 38, '#4f7fb8')
+    + disc(66, 62, 27, '#d8f0fa')
+    + line('M50 48l14 14', 7, '#ffffff')
+    + polygon([[88, 92], [112, 116], [102, 128], [78, 104]], WOOD)
+    + disc(66, 62, 4, shade('#4f7fb8').dark, 0),
+
+  // A torch with a soft flame, not a glass lantern.
+  torch: () => plate(68, 78, 24, 58, WOOD, { r: 7 })
+    + plate(62, 70, 36, 16, '#8a6a45', { r: 6, bevel: false })
+    + `<path d="M80 18c14 14 20 26 20 38a20 20 0 0 1 -40 0c0 -12 6 -22 20 -38Z" fill="#f2913c" stroke="#2a2430" stroke-width="5" stroke-linejoin="round"/>`
+    + `<path d="M80 40c7 8 10 15 10 21a10 10 0 0 1 -20 0c0 -6 3 -13 10 -21Z" fill="#ffd66b"/>`
+    + twinkle(122, 32, 11),
+
+  // Two ropes with four rungs, and a knot at each end.
+  'rope-ladder': () => line('M46 26v112', 7, '#a9743f')
+    + line('M114 26v112', 7, '#a9743f')
+    + plate(46, 34, 68, 12, '#c08a4e', { r: 5 })
+    + plate(46, 66, 68, 12, '#c08a4e', { r: 5 })
+    + plate(46, 98, 68, 12, '#c08a4e', { r: 5 })
+    + plate(46, 130, 68, 12, '#c08a4e', { r: 5 })
+    + disc(46, 26, 9, '#8d5a35')
+    + disc(114, 26, 9, '#8d5a35'),
+
+  // A brush standing on its bristles with a blob of paint.
+  paintbrush: () => polygon([[92, 20], [108, 28], [70, 100], [54, 92]], WOOD)
+    + plate(48, 92, 28, 24, STEEL, { r: 5, bevel: false })
+    + polygon([[46, 116], [78, 116], [70, 142], [54, 142]], '#efc04e')
+    + disc(64, 146, 8, '#e874a0', 4)
+    + disc(96, 38, 8, '#e874a0', 3),
+
+  // A round dial with a two-tone needle and four ticks.
+  compass: () => disc(80, 80, 56, '#f3e6cd')
+    + disc(80, 80, 44, '#fffaf0')
+    + line('M80 34v10M80 116v10M34 80h10M116 80h10', 6, '#a08055')
+    + polygon([[80, 46], [90, 84], [80, 92]], '#d45f4f')
+    + polygon([[80, 46], [70, 84], [80, 92]], '#ffffff')
+    + disc(80, 88, 7, '#4f7fb8'),
 };
 
 /**
@@ -125,22 +103,19 @@ const ART = {
  */
 export function buildTool(id) {
   if (!Object.prototype.hasOwnProperty.call(ART, id)) throw new Error(`Unknown tool sticker: ${id}`);
-  const extras = id === 'fishing-rod'
-    ? '<path d="M132 40v40" fill="none" stroke="#4a4350" stroke-width="3"/>'
-      + '<path d="M132 80v6a7 7 0 0 1-14 0" fill="none" stroke="#4a4350" stroke-width="3"/>'
-    : '';
-  return buildSticker(ART[id](), extras);
+  return svgDoc(B, B, ART[id]());
 }
 
 const OUT_DIR = new URL('../../public/packs/blockworld-stickers/', import.meta.url);
 
 /** Write every tool sticker; returns the file names written. */
-export function writeTools() {
-  mkdirSync(OUT_DIR, { recursive: true });
+export function writeTools(dir = OUT_DIR) {
+  const base = typeof dir === 'string' ? dir : fileURLToPath(dir);
+  mkdirSync(base, { recursive: true });
   const written = [];
   for (const id of TOOL_IDS) {
     const name = `tool-${id}.svg`;
-    writeFileSync(new URL(name, OUT_DIR), buildTool(id));
+    writeFileSync(new URL(name, dir), buildTool(id));
     written.push(name);
   }
   return written;

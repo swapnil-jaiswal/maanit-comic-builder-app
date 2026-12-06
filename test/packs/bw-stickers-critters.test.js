@@ -7,7 +7,7 @@ import { CRITTER_IDS, buildCritter } from '../../scripts/bw-stickers/critters.mj
 const dir = new URL('../../public/packs/blockworld-stickers/', import.meta.url);
 const read = (file) => readFileSync(new URL(file, dir), 'utf8');
 
-const CRITTERS = ['boxbat', 'pebble-crab', 'glow-beetle', 'puff-sheep-cloud', 'sprout-bunny', 'rock-snail', 'cube-owl', 'jelly-cube-fish'];
+const CRITTERS = ['round-owl', 'puff-bunny', 'fox-kit', 'frog-hop', 'cat-cub', 'turtle', 'mouse', 'penguin-pip'];
 
 const { window } = new JSDOM('');
 const env = {
@@ -16,7 +16,7 @@ const env = {
 };
 const elementNames = (doc) => [...doc.getElementsByTagName('*')].map((el) => el.localName.toLowerCase());
 const fills = (svg) => new Set((svg.match(/fill="(#[0-9a-fA-F]{3,8})"/g) || []).map((f) => f.toLowerCase()));
-/** Every path's geometry; the colour maths around it may come from another voxel.mjs. */
+/** Every path's geometry; the colour maths around it may come from another chunky.mjs. */
 const geometry = (svg) => (svg.match(/ d="([^"]+)"/g) || []).sort().join('');
 /** The plain rects the critter itself draws, in the order the module writes them. */
 const rects = (svg) =>
@@ -24,9 +24,19 @@ const rects = (svg) =>
     x: Number(m[1]), y: Number(m[2]), w: Number(m[3]), h: Number(m[4]), fill: m[5].toLowerCase(),
   }));
 
-/** Two same-size rects side by side at the same height, mirrored about the sticker's centre line. */
+/** The circles a critter draws (round eyes and cheeks). */
+const circles = (svg) =>
+  [...svg.matchAll(/<circle cx="([0-9.]+)" cy="([0-9.]+)" r="([0-9.]+)" fill="(#[0-9a-fA-F]{3,8})"/g)].map((m) => {
+    const [cx, cy, r] = [Number(m[1]), Number(m[2]), Number(m[3])];
+    return { x: cx - r, y: cy - r, w: r * 2, h: r * 2, fill: m[4].toLowerCase() };
+  });
+
+/** Two same-size eyes side by side at the same height, mirrored about the sticker's centre line. */
 const eyePairs = (svg) => {
-  const all = rects(svg).filter((r) => r.w >= 10 && r.h >= 10 && r.fill !== '#2a2430');
+  const all = [
+    ...rects(svg).filter((r) => r.w >= 10 && r.h >= 10 && r.fill !== '#2a2430'),
+    ...circles(svg).filter((c) => c.w >= 8 && c.fill !== '#2a2430'),
+  ];
   const pairs = [];
   for (const a of all) {
     for (const b of all) {
@@ -63,7 +73,7 @@ describe('block-world critters', () => {
     }
   });
 
-  it('gives every critter a friendly face: a pair of eye rects', () => {
+  it('gives every critter a friendly face: a pair of big round eyes', () => {
     for (const id of CRITTERS) {
       const svg = read(`critter-${id}.svg`);
       expect(eyePairs(svg).length, id).toBeGreaterThanOrEqual(1);
@@ -87,6 +97,7 @@ describe('block-world critters', () => {
       expect(geometry(svg), id).toBe(geometry(first));
       expect(fills(svg), id).toEqual(fills(first));
       expect(rects(svg), id).toEqual(rects(first));
+      expect(circles(svg), id).toEqual(circles(first));
     }
   });
 

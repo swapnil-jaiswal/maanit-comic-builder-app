@@ -1,150 +1,168 @@
 #!/usr/bin/env node
 /**
- * Build the eight friendly block-world critters: little square animals made of
- * iso cubes, in the same approved look as the rest of the pack (three flat
- * shades, chunky 4 px outline, 8 x 8 detail squares).
+ * The eight friendly critters: round and pear-shaped bodies, blocky legs and
+ * big round eyes. Nothing here is a cube with a face on it, so the animals read
+ * as their own cartoon characters rather than as another game's mobs.
  *
- * Every design is original, drawn from plain numbers, and friendly rather than
- * scary: each one faces the reader with a pair of eye squares. The shared cube
- * drawing lives in voxel.mjs (piece 10 of the wave); the critters use it without
- * its random texture pass and place their own 8 px details, so the art is
- * readable at sticker size and the files stay small.
+ * Every design is drawn from plain numbers and the shared look in chunky.mjs,
+ * so the art is deterministic and the files stay small.
  *
  * Usage: node scripts/bw-stickers/critters.mjs
- * Node built-ins only; same input, same bytes.
  */
 /* global process, console */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
-import { OUTLINE, isoCube, shade, svgDoc } from './voxel.mjs';
+import {
+  disc, eyes, legs, line, oval, plate, polygon, shade, shape, svgDoc,
+} from './chunky.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const OUT = path.join(HERE, '../../public/packs/blockworld-stickers');
 const SIZE = 200;
 /** The sticker's centre line: every face is mirror-symmetric about it. */
 const MID = 100;
-/** Local ink for tiny details that are too small for a cube. */
-const INK = OUTLINE;
 
-/** One plain iso cube in a base colour. */
-const cube = (x, y, size, colour) => isoCube(x, y, size, shade(colour));
+/** A pear body: narrow shoulders, wide hips, soft everywhere. */
+const pear = (fill) => shape(
+  'M100 38C122 38 134 62 136 96C139 138 122 168 100 168C78 168 61 138 64 96C66 62 78 38 100 38Z',
+  fill,
+);
 
-/** An iso cube centred on the sticker's middle line. */
-const at = (y, size, colour) => cube(Math.round(MID - (size + Math.round(size * 0.22)) / 2), y, size, colour);
+/** A round body. */
+const ball = (fill) => oval(MID, 112, 52, 54, fill);
 
-/** One detail square (8 px, like the pack's texture squares). */
-const sq = (x, y, w, h, fill) => `<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${fill}"/>`;
-
-/** A stroked detail line, drawn in the pack's outline ink. */
-const line = (d, width = 4) => `<path d="${d}" fill="none" stroke="${INK}" stroke-width="${width}" stroke-linecap="round"/>`;
-
-/**
- * A friendly pair of eyes, mirrored about the centre line.
- * @param {number} y top edge @param {number} gap clear space between them @param {number} size eye square
- * @param {string} [sclera] @param {string} [pupil]
- * @returns {string}
- */
-function eyes(y, gap, size, sclera = '#fff8ee', pupil = '#2b2333') {
-  const left = MID - gap / 2 - size;
-  const right = MID + gap / 2;
-  const p = Math.max(6, Math.round(size * 0.45));
-  const inset = Math.round((size - p) / 2);
-  return (
-    sq(left, y, size, size, sclera) + sq(right, y, size, size, sclera) +
-    sq(left + inset, y + inset, p, p, pupil) + sq(right + inset, y + inset, p, p, pupil)
-  );
-}
-
-/** A cheeky pair of blushes. */
-const blush = (y, offset, colour) => sq(MID - offset - 8, y, 8, 8, colour) + sq(MID + offset, y, 8, 8, colour);
-
-/** Little feet under a body. */
-const feet = (y, spread, w, h, colour) => sq(MID - spread - w, y, w, h, colour) + sq(MID + spread, y, w, h, colour);
+/** A tall ear, with a pale inner ear of its own. */
+const ear = (x, y, w, h, fill, inner) => plate(x, y, w, h, fill, { r: w / 2 })
+  + plate(x + w * 0.28, y + h * 0.18, w * 0.44, h * 0.6, inner, { r: w / 4, bevel: false, width: 0 });
 
 /** @type {Record<string, () => string>} */
 const DESIGNS = {
-  // A round bat with square wings and big ears; it hugs itself like a soft toy.
-  boxbat: () =>
-    cube(10, 112, 38, '#5c5687') + cube(152, 112, 38, '#4a4570') +
-    cube(56, 56, 24, '#8b85c4') + cube(120, 56, 24, '#8b85c4') +
-    at(88, 84, '#6f6aa0') +
-    feet(176, 16, 18, 10, '#3c3757') +
-    eyes(116, 30, 16) + sq(92, 148, 6, 10, '#fff8ee') + sq(102, 148, 6, 10, '#fff8ee'),
+  // A round owl with tufts, a pale tummy and a small gold beak.
+  'round-owl': () => {
+    const feather = '#a67c52';
+    return polygon([[62, 52], [76, 40], [80, 62]], shade(feather).dark)
+      + polygon([[138, 52], [124, 40], [120, 62]], shade(feather).dark)
+      + ball(feather)
+      + oval(MID, 132, 30, 38, '#f7efe0')
+      + oval(62, 124, 14, 26, shade(feather).dark)
+      + oval(138, 124, 14, 26, shade(feather).dark)
+      + eyes(MID, 96, 21, 14)
+      + polygon([[92, 118], [108, 118], [100, 132]], '#e8b34f')
+      + legs(MID, 160, 18, 26, 22, '#8a6440');
+  },
 
-  // Two smooth pebbles stacked on four stubby legs, with claws held out wide.
-  'pebble-crab': () =>
-    sq(36, 168, 8, 26, '#8a8378') + sq(52, 174, 8, 20, '#8a8378') +
-    sq(140, 174, 8, 20, '#8a8378') + sq(156, 168, 8, 26, '#8a8378') +
-    cube(14, 124, 34, '#9c9488') + cube(152, 124, 34, '#8d8579') +
-    sq(26, 140, 8, 8, '#6d6760') + sq(166, 140, 8, 8, '#6d6760') +
-    at(98, 76, '#a89f93') + at(56, 62, '#c0b6a8') +
-    sq(74, 74, 10, 30, '#b3a99b') + sq(116, 74, 10, 30, '#b3a99b') +
-    eyes(58, 30, 18),
+  // A puff bunny: a pear body, two long ears, a pink nose.
+  'puff-bunny': () => {
+    const fur = '#f2e7da';
+    return ear(76, 12, 20, 70, fur, '#f0bfc8')
+      + ear(104, 12, 20, 70, fur, '#f0bfc8')
+      + pear(fur)
+      + eyes(MID, 106, 20, 16)
+      + oval(MID, 138, 9, 7, '#e58d9c', 0)
+      + `<path d="M92 148c4 6 12 6 16 0" fill="none" stroke="#2a2430" stroke-width="4" stroke-linecap="round"/>`
+      + disc(64, 130, 8, '#f2c3cb', 0)
+      + disc(136, 130, 8, '#f2c3cb', 0)
+      + legs(MID, 158, 18, 28, 20, '#ddcfbe');
+  },
 
-  // A shy beetle that carries its own lantern: warm squares glow on a dark shell.
-  'glow-beetle': () =>
-    sq(52, 164, 8, 20, '#37304f') + sq(140, 164, 8, 20, '#37304f') +
-    cube(14, 116, 30, '#6d5e97') + cube(156, 116, 30, '#5d5085') +
-    sq(78, 64, 6, 28, '#37304f') + sq(116, 64, 6, 28, '#37304f') +
-    at(92, 86, '#4e4270') +
-    sq(66, 112, 8, 8, '#d9f47a') + sq(84, 104, 8, 8, '#c6ea5f') +
-    sq(112, 116, 8, 8, '#eaf9a6') + sq(78, 142, 8, 8, '#c6ea5f') + sq(120, 148, 8, 8, '#d9f47a') +
-    eyes(120, 28, 14),
+  // A fox kit with pointed ears, a cream muzzle and a big brush tail.
+  'fox-kit': () => {
+    const fur = '#e08a4a';
+    return polygon([[64, 56], [72, 22], [92, 52]], fur)
+      + polygon([[136, 56], [128, 22], [108, 52]], fur)
+      + polygon([[72, 48], [76, 32], [86, 50]], '#f0b8a6', 0)
+      + polygon([[128, 48], [124, 32], [114, 50]], '#f0b8a6', 0)
+      + `<path d="M152 148c22 -4 26 -26 12 -34 -12 -7 -22 6 -14 16" fill="${shade(fur).dark}" stroke="#2a2430" stroke-width="5" stroke-linejoin="round"/>`
+      + pear(fur)
+      + oval(MID, 138, 30, 24, '#f7e3cd')
+      + eyes(MID, 100, 20, 16)
+      + disc(MID, 132, 8, '#3a2b2b', 0)
+      + line(`M${MID} 140v6`, 4)
+      + legs(MID, 158, 18, 26, 22, '#b96a33');
+  },
 
-  // A cloud that grew four legs; it is mostly wool and only partly awake.
-  'puff-sheep-cloud': () =>
-    sq(60, 158, 10, 26, '#d9d4c9') + sq(130, 158, 10, 26, '#d9d4c9') +
-    cube(48, 96, 42, '#e9e5db') + cube(140, 100, 36, '#ece8df') +
-    cube(84, 76, 48, '#f7f4ed') +
-    at(120, 54, '#f2eee5') +
-    sq(70, 174, 10, 22, '#d9d4c9') + sq(118, 174, 10, 22, '#d9d4c9') +
-    eyes(138, 22, 16) + sq(96, 146, 8, 8, '#d8b8bf') + blush(140, 32, '#f0c4cd'),
+  // A frog: a round body, two eyes up on top and a wide smile.
+  'frog-hop': () => {
+    const skin = '#7fb069';
+    return legs(MID, 152, 20, 30, 24, shade(skin).dark)
+      + ball(skin)
+      + oval(MID, 138, 34, 26, '#cfe0b0')
+      + disc(70, 66, 24, skin)
+      + disc(130, 66, 24, skin)
+      + disc(70, 64, 17, '#fffaf0')
+      + disc(130, 64, 17, '#fffaf0')
+      + disc(72, 66, 8, '#2b2333', 0)
+      + disc(128, 66, 8, '#2b2333', 0)
+      + `<path d="M72 122c10 12 46 12 56 0" fill="none" stroke="#2a2430" stroke-width="5" stroke-linecap="round"/>`
+      + disc(64, 112, 7, '#f3a7b4', 0)
+      + disc(136, 112, 7, '#f3a7b4', 0);
+  },
 
-  // A rabbit with two tall ears and one small green sprout it is very proud of.
-  'sprout-bunny': () =>
-    cube(64, 40, 20, '#e8d8cb') + cube(112, 40, 20, '#e8d8cb') +
-    sq(70, 46, 8, 26, '#e7b6c0') + sq(118, 46, 8, 26, '#e7b6c0') +
-    sq(96, 60, 8, 12, '#6fae5c') + sq(84, 52, 14, 8, '#7fc46b') + sq(102, 52, 14, 8, '#7fc46b') +
-    at(86, 84, '#f4e7db') +
-    eyes(112, 30, 16) +
-    sq(96, 136, 8, 8, '#e9a7ae') + blush(140, 42, '#f2cdd3') +
-    feet(172, 18, 20, 10, '#e4d2c4'),
+  // A grey cat cub with triangle ears and whiskers.
+  'cat-cub': () => {
+    const fur = '#9aa7b4';
+    return polygon([[64, 54], [72, 20], [94, 50]], fur)
+      + polygon([[136, 54], [128, 20], [106, 50]], fur)
+      + pear(fur)
+      + oval(MID, 138, 26, 20, '#e8eef4')
+      + eyes(MID, 102, 20, 16)
+      + polygon([[94, 128], [106, 128], [100, 136]], '#e58d9c')
+      + line('M78 132l-18 -4M78 140l-18 4M122 132l18 -4M122 140l18 4', 4)
+      + legs(MID, 158, 18, 26, 22, '#7d8b99');
+  },
 
-  // A slow stone snail: a spiral carved into a pebble shell, riding a rocky foot.
-  'rock-snail': () =>
-    sq(88, 52, 8, 8, '#a49fa8') + sq(104, 52, 8, 8, '#a49fa8') +
-    sq(88, 60, 8, 16, '#8d8892') + sq(104, 60, 8, 16, '#8d8892') +
-    at(74, 80, '#8d8892') +
-    sq(62, 88, 12, 12, '#6d6875') + sq(74, 88, 12, 12, '#6d6875') + sq(86, 88, 12, 12, '#6d6875') +
-    sq(86, 100, 12, 12, '#6d6875') + sq(86, 112, 12, 12, '#6d6875') + sq(74, 112, 12, 12, '#6d6875') +
-    sq(62, 112, 12, 12, '#6d6875') + sq(62, 100, 12, 12, '#6d6875') + sq(100, 76, 8, 8, '#a49fa8') +
-    cube(36, 154, 40, '#cdc4b4') + cube(80, 154, 44, '#d6cdbc') + cube(128, 154, 40, '#c3baa9') +
-    eyes(164, 10, 14),
+  // A turtle: a patterned shell, a small head and four blocky feet.
+  turtle: () => {
+    const shell = '#8fa86a';
+    const skin = '#c8c2a0';
+    return plate(52, 158, 18, 22, skin, { r: 6, bevel: false })
+      + plate(130, 158, 18, 22, skin, { r: 6, bevel: false })
+      + plate(66, 174, 18, 22, skin, { r: 6, bevel: false })
+      + plate(116, 174, 18, 22, skin, { r: 6, bevel: false })
+      + disc(100, 62, 30, skin)
+      + oval(MID, 130, 62, 48, shell)
+      + plate(72, 108, 30, 30, '#a8c07f', { r: 10, bevel: false, width: 0 })
+      + plate(100, 108, 30, 30, '#a8c07f', { r: 10, bevel: false, width: 0 })
+      + plate(86, 134, 30, 30, '#a8c07f', { r: 10, bevel: false, width: 0 })
+      + eyes(MID, 52, 12, 10)
+      + `<path d="M92 70c5 5 11 5 16 0" fill="none" stroke="#2a2430" stroke-width="4" stroke-linecap="round"/>`;
+  },
 
-  // A square owl: two big eye plates, a small beak and soft ear tufts.
-  'cube-owl': () =>
-    cube(60, 56, 22, '#7a5f49') + cube(118, 56, 22, '#7a5f49') +
-    cube(20, 120, 28, '#6f5540') + cube(152, 120, 28, '#6f5540') +
-    at(84, 94, '#8a6d54') +
-    sq(65, 104, 30, 30, '#f5ecdd') + sq(105, 104, 30, 30, '#f5ecdd') +
-    sq(74, 113, 12, 12, '#2b2333') + sq(114, 113, 12, 12, '#2b2333') +
-    `<path d="M88 140 h24 l-12 20 Z" fill="#e8b34f" stroke="${INK}" stroke-width="3" stroke-linejoin="round"/>` +
-    line('M65 104 v30 h30 v-30') + line('M105 104 v30 h30 v-30') +
-    feet(172, 20, 16, 10, '#6f5540'),
+  // A lilac mouse with two big round ears and a curly tail.
+  mouse: () => {
+    const fur = '#b0a2cf';
+    return `<path d="M148 158c18 2 22 -16 10 -20" fill="none" stroke="${shade(fur).dark}" stroke-width="7" stroke-linecap="round"/>`
+      + disc(62, 54, 26, fur)
+      + disc(138, 54, 26, fur)
+      + disc(62, 54, 16, '#f0d9e6', 0)
+      + disc(138, 54, 16, '#f0d9e6', 0)
+      + pear(fur)
+      + eyes(MID, 100, 20, 16)
+      + disc(MID, 130, 8, '#e58d9c', 0)
+      + line('M74 128l-20 -4M74 136l-20 4M126 128l20 -4M126 136l20 4', 3)
+      + legs(MID, 158, 18, 26, 22, '#9385b4');
+  },
 
-  // A see-through jelly cube that swims; its fins are little floating plates.
-  'jelly-cube-fish': () =>
-    cube(150, 128, 32, '#6fc3d8') + cube(72, 50, 26, '#7ed0e2') + cube(58, 160, 24, '#7ed0e2') +
-    at(88, 84, '#8ed6e6') +
-    sq(28, 74, 8, 8, '#dff4f9') + sq(16, 96, 8, 8, '#cfedf5') +
-    eyes(116, 26, 16) + sq(90, 146, 20, 8, '#5fa9bd'),
+  // A little penguin: dark pear body, cream belly, orange beak and feet.
+  'penguin-pip': () => {
+    const coat = '#4a5c78';
+    return plate(74, 160, 22, 16, '#e8a33c', { r: 6, bevel: false })
+      + plate(104, 160, 22, 16, '#e8a33c', { r: 6, bevel: false })
+      + oval(56, 122, 14, 30, shade(coat).dark)
+      + oval(144, 122, 14, 30, shade(coat).dark)
+      + pear(coat)
+      + oval(MID, 136, 30, 38, '#f7f1e4')
+      + eyes(MID, 100, 20, 14)
+      + polygon([[92, 124], [108, 124], [100, 138]], '#e8a33c')
+      + disc(64, 116, 6, '#f0a8b4', 0)
+      + disc(136, 116, 6, '#f0a8b4', 0);
+  },
 };
 
 /** The eight critters, in pack order. */
 export const CRITTER_IDS = Object.freeze([
-  'boxbat', 'pebble-crab', 'glow-beetle', 'puff-sheep-cloud',
-  'sprout-bunny', 'rock-snail', 'cube-owl', 'jelly-cube-fish',
+  'round-owl', 'puff-bunny', 'fox-kit', 'frog-hop', 'cat-cub', 'turtle', 'mouse', 'penguin-pip',
 ]);
 
 /**
@@ -159,10 +177,11 @@ export function buildCritter(id) {
 }
 
 /** Write every critter next to the rest of the pack. */
-export function writeCritters() {
-  mkdirSync(OUT, { recursive: true });
-  for (const id of CRITTER_IDS) writeFileSync(path.join(OUT, `critter-${id}.svg`), buildCritter(id));
-  console.log(`wrote ${CRITTER_IDS.length} critters to ${path.relative(process.cwd(), OUT)}`);
+export function writeCritters(dir = OUT) {
+  const base = typeof dir === 'string' ? dir : fileURLToPath(dir);
+  mkdirSync(base, { recursive: true });
+  for (const id of CRITTER_IDS) writeFileSync(path.join(base, `critter-${id}.svg`), buildCritter(id));
+  console.log(`wrote ${CRITTER_IDS.length} critters to ${path.relative(process.cwd(), base)}`);
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) writeCritters();
