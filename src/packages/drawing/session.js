@@ -9,7 +9,7 @@
  */
 import { LIMITS } from '../../format/comic.js';
 import { bounds, fromBox, round1, strokesHit, toBox } from './geometry.js';
-import { mirrorStroke } from './symmetry.js';
+import { MIRROR_CENTRE, mirrorStroke } from './symmetry.js';
 
 /**
  * Eraser sizes in page units (plan 2.6: the bar offers S, M and L, never a
@@ -51,18 +51,21 @@ export function pointCount(strokes) {
 }
 
 /**
- * Where the mirror line is for a stroke being added: the middle of the
- * drawing's box now, so ink on one side comes back on the other. A brand new
- * drawing has no box yet, so the middle of the stroke itself is used.
+ * Where the mirror line is for a stroke being added, in page units: the
+ * middle of the drawing's box now, so ink on one side comes back on the
+ * other. A brand new drawing has no box yet, so the middle of the drawing
+ * area is used. It must never be the new stroke's own middle: the copy would
+ * land back on the line the child just drew, and the axis would jump as soon
+ * as a second stroke made a real box.
  * @param {object | null} object the drawing being added to
- * @param {{ x: number, y: number, w: number, h: number } | null} box the stroke's own box
+ * @param {number} [centre] the middle of the drawing area, page units
  * @returns {number} an x in page units
  */
-function mirrorLine(object, box) {
+function mirrorLine(object, centre) {
   if (object && Number.isFinite(object.w) && object.w > 0 && Number.isFinite(object.x)) {
     return object.x + object.w / 2;
   }
-  return box ? box.x + box.w / 2 : 500;
+  return Number.isFinite(centre) ? centre : MIRROR_CENTRE;
 }
 
 /**
@@ -72,11 +75,13 @@ function mirrorLine(object, box) {
  *
  * With `mirror`, the stroke and its left-right copy are added together, in
  * the same plan: one undo step, and the format's point limit is counted for
- * both (plan 2.6 says a mirrored line costs its points twice).
+ * both (plan 2.6 says a mirrored line costs its points twice). The copy is
+ * flipped about the drawing's own middle, or about `centre` (the drawing
+ * area's middle, page units) while the drawing is still new.
  * @param {{ x: number, y: number, w: number, h: number, strokes: object[] } | null} object
  *   the drawing being added to, or null for a new one
  * @param {{ color: string, width: number, points: number[] }} stroke in page units
- * @param {{ mirror?: boolean }} [options]
+ * @param {{ mirror?: boolean, centre?: number }} [options]
  * @returns {{ ok: true, box: object, strokes: object[], added: number } | { ok: false, reason: string }}
  */
 export function planStroke(object, stroke, options = {}) {
@@ -85,7 +90,7 @@ export function planStroke(object, stroke, options = {}) {
   const next = [...strokes, own];
   if (options && options.mirror) {
     if (own.points.length < 2) return { ok: false, reason: 'That line was too short. Try again with a bigger movement.' };
-    next.push(mirrorStroke(own, mirrorLine(object, bounds([own]))));
+    next.push(mirrorStroke(own, mirrorLine(object, options.centre)));
   }
   if (next.length > LIMITS.maxStrokesPerDrawing) {
     return { ok: false, reason: `A drawing can hold ${LIMITS.maxStrokesPerDrawing} lines. Press ✅ Done and start a new one.` };

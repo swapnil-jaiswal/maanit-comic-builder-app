@@ -337,6 +337,17 @@ function strokePoints() {
   return mode.points.slice();
 }
 
+/**
+ * The middle of the drawing area, in page units. A new drawing has no box
+ * yet, so a mirrored first stroke is flipped about this line: flipped about
+ * its own middle it would come back on top of itself.
+ * @returns {number} an x in page units
+ */
+function areaCentre() {
+  const size = mode.editor && mode.editor.comic && mode.editor.comic.page;
+  return size && Number.isFinite(size.width) && size.width > 0 ? size.width / 2 : 500;
+}
+
 /** The shape between the drag start and the point just reached. */
 function shapePoints(a, b) {
   if (mode.tool === 'line') return linePoints(a, b);
@@ -421,7 +432,7 @@ function commitStroke(flat) {
     points: flat.map((v) => round1(v)),
   };
   const object = mode.drawingId ? page.objects.find((o) => o.id === mode.drawingId && o.type === 'drawing') : null;
-  const plan = planStroke(object || null, stroke);
+  const plan = planStroke(object || null, stroke, { centre: areaCentre() });
   if (!plan.ok) {
     say(plan.reason);
     return;

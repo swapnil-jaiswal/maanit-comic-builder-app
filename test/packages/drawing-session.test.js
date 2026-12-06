@@ -89,6 +89,35 @@ describe('planStroke', () => {
     expect(plan.ok).toBe(false);
     expect(plan.reason).toContain('full');
   });
+
+  it('mirrors the very first stroke about the drawing area, not itself', () => {
+    // 100..200 on a page whose middle is 500 comes back at 900..800. Mirrored
+    // about its own box instead, the copy would land back on the stroke.
+    const plan = planStroke(null, INK, { mirror: true, centre: 500 });
+    expect(plan.ok).toBe(true);
+    expect(plan.strokes).toHaveLength(2);
+    const page = fromBox(plan.strokes, plan.box);
+    expect(page[0].points[0]).toBeCloseTo(100, 0);
+    expect(page[1].points[0]).toBeCloseTo(900, 0);
+    expect(page[1].points[2]).toBeCloseTo(800, 0);
+    expect(page[1].points[1]).toBeCloseTo(100, 0);
+  });
+
+  it('falls back to the middle of the page when no centre is given', () => {
+    const plan = planStroke(null, INK, { mirror: true });
+    const page = fromBox(plan.strokes, plan.box);
+    expect(page[1].points[0]).toBeCloseTo(900, 0);
+  });
+
+  it('keeps mirroring about the drawing box once there is one', () => {
+    // The drawing sits at x 90, 200 wide, so its axis is 190 whatever the
+    // page centre says: the axis never jumps between strokes.
+    const plan = planStroke(drawing(), INK, { mirror: true, centre: 5000 });
+    const page = fromBox(plan.strokes, plan.box);
+    const copy = page[page.length - 1].points;
+    expect(copy[0]).toBeCloseTo(280, 0);
+    expect(copy[2]).toBeCloseTo(180, 0);
+  });
 });
 
 describe('planErase', () => {
