@@ -13,6 +13,7 @@ import {
   DRIVE_STATE_KEY,
   UPLOAD_KEY,
   emptyState,
+  normalizeState,
   readDriveState,
   writeDriveState,
   clearDriveState,
@@ -200,7 +201,7 @@ describe('syncState', () => {
     expect(readDriveState(storage)).toEqual({ folderId: '', deviceId: '', records: {} });
   });
 
-  it('keeps only folder, device and records; never a token, email or name', () => {
+  it('keeps only folder, device and records; never a token, email or user name', () => {
     const storage = memoryStorage();
     const state = withRecord(withDeviceId(emptyState(), () => 'dev-a'), 'c1', { fileId: 'f1', version: 3, updatedAt: T1, syncedAt: T2, token: 'x' });
     writeDriveState({ ...state, folderId: 'folder', access_token: 'secret', email: 'a@b.c', name: 'Dad' }, storage);
@@ -208,6 +209,22 @@ describe('syncState', () => {
     expect(raw).not.toMatch(/secret|a@b\.c|Dad|token/);
     expect(JSON.parse(raw)).toEqual({ folderId: 'folder', deviceId: 'dev-a', records: { c1: { fileId: 'f1', version: 3, updatedAt: T1, syncedAt: T2 } } });
     expect(readDriveState(storage)).toEqual(JSON.parse(raw));
+  });
+
+  it('keeps the folder\'s own name when it is a string, and drops an empty or other name', () => {
+    // The name is what the line calls the folder ("My Drive > Comics by Maya"),
+    // so a real one is kept and comes back from storage unchanged.
+    expect(normalizeState({ folderId: 'folder', folderName: 'Comics by Maya' }).folderName).toBe('Comics by Maya');
+    const storage = memoryStorage();
+    writeDriveState({ folderId: 'folder', folderName: 'Comics by Maya', deviceId: 'dev-a', records: {} }, storage);
+    expect(readDriveState(storage).folderName).toBe('Comics by Maya');
+    // An empty name, and anything that is not a string, is dropped rather than
+    // stored: folderPath() has its own fallback for a name it does not have.
+    expect(normalizeState({ folderId: 'folder', folderName: '' }))
+      .toEqual({ folderId: 'folder', deviceId: '', records: {} });
+    expect(normalizeState({ folderId: 'folder', folderName: 42 })).not.toHaveProperty('folderName');
+    expect(normalizeState({ folderId: 'folder', folderName: { name: 'Comics by Maya' } })).not.toHaveProperty('folderName');
+    expect(normalizeState({ folderId: 'folder', folderName: null })).not.toHaveProperty('folderName');
   });
 
   it('makes a device id once', () => {
