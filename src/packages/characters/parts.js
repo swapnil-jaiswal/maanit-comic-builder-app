@@ -1,7 +1,10 @@
 /**
- * Pure helpers for blocky characters: where each part goes and which art
- * an expression uses.
+ * Pure helpers for the pack characters: where each part goes and which art
+ * an expression uses. Blocky and cartoon share item ids; the modern style
+ * has its own 13-slot layout and its own defaults (modern.js).
  */
+
+import { MODERN_STYLE, MODERN_PACK, blankModern, modernDefaultParts } from './modern.js';
 
 export const EXPRESSIONS = Object.freeze(['happy', 'sad', 'angry', 'surprised']);
 
@@ -87,7 +90,9 @@ export function starterCharacters() {
 }
 
 /** The art pack for each character style. */
-export const STYLE_PACKS = Object.freeze({ blocky: 'blocky-basic', cartoon: 'cartoon-basic' });
+export const STYLE_PACKS = Object.freeze({
+  blocky: 'blocky-basic', cartoon: 'cartoon-basic', [MODERN_STYLE]: MODERN_PACK,
+});
 
 /** @param {string} style @returns {string} pack id */
 export function packFor(style) {
@@ -129,11 +134,41 @@ export function blankCharacter(id, style = 'blocky') {
 
 /**
  * Change a character's style, keeping every choice (the packs share item ids).
+ *
+ * The modern style has its own slots and item ids, so the ids are not mapped
+ * across the boundary: going modern keeps skin, shirt and pants colours and
+ * takes modern defaults for the rest; coming back from modern starts from the
+ * old pack's defaults and keeps skin, shirt and pants (+ a hat colour).
  * @param {object} character
  * @param {string} style
  * @returns {object} a new character object
  */
 export function withStyle(character, style) {
+  if (style === MODERN_STYLE || character.style === MODERN_STYLE) {
+    const colors = character.colors || {};
+    if (style === MODERN_STYLE) {
+      const fresh = blankModern(character.id);
+      const kept = {};
+      for (const key of ['skin', 'shirt', 'pants']) kept[key] = colors[key] || fresh.colors[key];
+      return {
+        ...character,
+        style,
+        parts: modernDefaultParts(),
+        colors: { ...fresh.colors, ...kept },
+      };
+    }
+    return {
+      ...character,
+      style,
+      parts: blankCharacter('x', style).parts,
+      colors: {
+        skin: colors.skin || SWATCHES.skin[1],
+        shirt: colors.shirt || SWATCHES.shirt[4],
+        pants: colors.pants || SWATCHES.pants[0],
+        hat: SWATCHES.hat[0],
+      },
+    };
+  }
   const pack = packFor(style);
   const parts = {};
   for (const [slot, ref] of Object.entries(character.parts)) parts[slot] = `${pack}/${String(ref).split('/')[1]}`;

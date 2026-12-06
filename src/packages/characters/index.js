@@ -11,6 +11,9 @@ import { loadPack, svgText, recolour, findItem } from '../../assets/packs.js';
 import {
   partBoxes, partRef, starterCharacters, blankCharacter, packFor, EXPRESSIONS, SLOT_COLOURS, STYLE_PACKS,
 } from './parts.js';
+import {
+  MODERN_STYLE, MODERN_PLACE, modernBox, modernLayers, recolourModern,
+} from './modern.js';
 import { openBuilder } from './builder.js';
 import { loadPicture } from '../images/index.js';
 import { PICTURE_STYLE, poseFor, libraryPlacement } from '../mychars/poses.js';
@@ -99,6 +102,34 @@ async function buildCharacter(object, ctx) {
       objectCaching: false,
     });
     return [box, label];
+  }
+  // The modern style: 13 full-figure layers, all drawn in one box, so the
+  // figure lines up by construction. A missing pack falls back to the old
+  // blocky drawing below (its defaults still make a kid).
+  if (character.style === MODERN_STYLE) {
+    /** @type {object | null} */
+    let modernPack = null;
+    try {
+      modernPack = await loadPack(packFor(MODERN_STYLE));
+    } catch (e) {
+      console.warn(e);
+    }
+    if (modernPack) {
+      const box = modernBox(object.w, object.h);
+      // The 13 texts and their parses all start at once; Promise.all keeps
+      // the paint order (hair-back first, glasses last).
+      const layers = modernLayers(modernPack, character, object.expression);
+      const pictured = await Promise.all(layers.map(async (layer) => {
+        try {
+          const svg = recolourModern(await svgText(layer.ref), layer.colour, character.colors.skin || null);
+          return await svgInBox(fabric, svg, box);
+        } catch (e) {
+          console.warn(`Could not draw ${layer.ref}:`, e);
+          return null;
+        }
+      }));
+      return pictured.filter(Boolean);
+    }
   }
   let pack;
   try {
@@ -211,9 +242,14 @@ function addCharacterToPage(editor, character) {
   editor.stack.sealLast();
   editor.stack.transaction(`add ${character.name}`, () => {
     ensureCharacter(editor, character);
-    // A picture character starts in its first pose, in the picture's own shape.
-    const { expression, w, h } = libraryPlacement(character, editor.comic.assets, editor.comic.page);
-    placeOnPage(editor, createObject('character', { characterId: character.id, w, h, expression }));
+    // A picture character starts in its first pose, in the picture's own shape;
+    // a modern kid is a tall 1 : 3 figure (MODERN_PLACE), standing happy.
+    const placement = character.style === MODERN_STYLE
+      ? { expression: 'happy', w: MODERN_PLACE.w, h: MODERN_PLACE.h }
+      : libraryPlacement(character, editor.comic.assets, editor.comic.page);
+    placeOnPage(editor, createObject('character', {
+      characterId: character.id, w: placement.w, h: placement.h, expression: placement.expression,
+    }));
   });
   editor.stack.sealLast();
 }
