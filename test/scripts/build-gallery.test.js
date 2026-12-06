@@ -13,6 +13,7 @@ import {
   MAX_FOLDER_BYTES,
   cleanStop,
   cleanStops,
+  cleanSounds,
   withReaderData,
 } from '../../scripts/build-gallery.mjs';
 import { PAGE_SIZES } from '../../src/format/shapes.js';
@@ -594,5 +595,100 @@ describe('withReaderData', () => {
     const html = withReaderData('<p>a fragment</p>', WIDE, STOPS);
     expect(html.startsWith('<p>a fragment</p>')).toBe(true);
     expect(blocksIn(html)).toEqual([{ pageSize: WIDE, stops: STOPS }]);
+  });
+});
+
+/**
+ * Sounds survive a gallery rebuild (next wave piece 25, plan section 2.3): the
+ * publication's `sounds` list is read back, cleaned with piece 7's cleanSpots()
+ * and given to readerHtml(), so the regenerated reader page still makes a noise
+ * on a tap. A spot that is not sound is dropped with one warning line, never a
+ * crash: a broken spot costs its button, not the comic.
+ */
+describe('sounds in the regenerated reader (next wave piece 25)', () => {
+  const BOOM = { page: 0, x: 0.1, y: 0.12, w: 0.2, h: 0.1, sound: 'boom' };
+  const ZAP = { page: 2, x: 0.5, y: 0.6, w: 0.25, h: 0.12, sound: 'zap' };
+  const UNKNOWN_ID = { page: 1, x: 0.2, y: 0.2, w: 0.1, h: 0.1, sound: 'explode' };
+  const OFF_PAGE = { page: 1, x: 1.4, y: 0.2, w: 0.1, h: 0.1, sound: 'pop' };
+
+  /** How many 🔊 buttons the reader page carries. */
+  function soundButtons(html) {
+    return (html.match(/class="reader-sound"/g) || []).length;
+  }
+
+  /** Every line console.warn was given, as one string per call. */
+  function warnings() {
+    return console.warn.mock.calls.map((args) => args.join(' '));
+  }
+
+  /** Build the gallery and read one comic's regenerated reader page. */
+  async function builtPage(slug) {
+    const dist = join(root, 'dist');
+    await main(join(root, 'comics'), dist);
+    return readFile(join(dist, 'comics', slug, 'index.html'), 'utf8');
+  }
+
+  it('keeps the two good spots and drops the two bad ones', async () => {
+    await makeComic('noisy', { sounds: [BOOM, UNKNOWN_ID, ZAP, OFF_PAGE] });
+
+    const html = await builtPage('noisy');
+
+    expect(soundButtons(html)).toBe(2);
+    expect(html).toContain('Play the sound: boom');
+    expect(html).toContain('Play the sound: zap');
+    expect(html).not.toContain('explode');
+  });
+
+  it('prints a warning line naming a sound it does not know', async () => {
+    await makeComic('noisy', { sounds: [BOOM, UNKNOWN_ID, ZAP, OFF_PAGE] });
+
+    await builtPage('noisy');
+
+    const lines = warnings();
+    const unknown = lines.filter((line) => line.includes('explode'));
+    expect(unknown).toHaveLength(1);
+    expect(unknown[0]).toContain('not one of');
+    expect(unknown[0]).toContain('noisy');
+    // The spot with an impossible place is dropped too, and said so once.
+    expect(lines.filter((line) => line.includes('0.2') || line.includes('place'))).toHaveLength(1);
+  });
+
+  it('writes the page it always wrote when a comic has no sounds', async () => {
+    await makeComic('quiet');
+
+    const html = await builtPage('quiet');
+
+    const before = readerHtml({
+      title: 'The Moon Rocket',
+      credit: 'Nova',
+      pageFiles: pageFileNames(3),
+    });
+    expect(html).toBe(before);
+    expect(html).not.toContain('reader-sound');
+    expect(html).not.toContain('reader-mute');
+    expect(warnings()).toEqual([]);
+  });
+
+  it('reads an empty or broken sounds list as no sounds at all', async () => {
+    expect(cleanSounds([], 'empty')).toEqual([]);
+    expect(cleanSounds(undefined, 'old')).toEqual([]);
+
+    await makeComic('odd-sounds', { sounds: 'boom' });
+    const html = await builtPage('odd-sounds');
+
+    expect(soundButtons(html)).toBe(0);
+    expect(html).toBe(readerHtml({
+      title: 'The Moon Rocket',
+      credit: 'Nova',
+      pageFiles: pageFileNames(3),
+    }));
+    expect(warnings().filter((line) => line.includes('not a list'))).toHaveLength(1);
+  });
+
+  it('caps a page at 30 buttons, as the reader does', () => {
+    const many = [];
+    for (let i = 0; i < 31; i += 1) many.push({ ...BOOM, x: i / 100 });
+    expect(cleanSounds(many, 'many')).toHaveLength(30);
+    expect(warnings()).toHaveLength(1);
   });
 });
