@@ -8,6 +8,7 @@ import {
 import {
   addShelfPicture, shelveAsset, removeShelfPicture, placeShelfPicture, addPictureCharacter, removeCharacterPose, addCharacterPose,
 } from '../../src/packages/mychars/save.js';
+import { addAssetCommand, assetInUse } from '../../src/core/assetEdits.js';
 
 const H = (c) => c.repeat(64);
 const entry = (c, w = 400, h = 300) => ({ hash: H(c), mime: 'image/png', width: w, height: h });
@@ -114,5 +115,35 @@ describe('My stuff in the comic, one undo step each', () => {
     shelveAsset(editor, H('f'), { shelf: 'object', label: 'wave' });
     removeCharacterPose(editor, id, 'waving');
     expect(editor.comic.assets[H('f')]).toBeDefined();
+  });
+});
+
+describe('a picture kept in My stuff is in use (lead step L4)', () => {
+  it('counts a shelf tag as use, so undo and pruning leave its bytes alone', () => {
+    const editor = fresh();
+    addShelfPicture(editor, { shelf: 'object', label: 'cup', entry: entry('9') });
+    expect(assetInUse(editor.comic, H('9'))).toBe(true);
+    // Nothing shows it and nothing keeps it: not in use.
+    expect(assetInUse(editor.comic, H('8'))).toBe(false);
+
+    // The same picture added again and undone must stay in the comic.
+    const again = addAssetCommand(editor.comic, entry('9'));
+    again.do();
+    again.undo();
+    expect(shelfOf(editor.comic.assets[H('9')])).toBe('object');
+
+    // An untagged picture that nothing shows is not in use again.
+    const plain = { ...editor.comic.assets[H('9')] };
+    delete plain.shelf;
+    editor.comic.assets[H('9')] = plain;
+    expect(assetInUse(editor.comic, H('9'))).toBe(false);
+  });
+
+  it('still holds after the comic is saved and read back', () => {
+    const editor = fresh();
+    addShelfPicture(editor, { shelf: 'background', label: 'hill', entry: entry('7') });
+    const saved = JSON.parse(JSON.stringify(editor.comic));
+    expect(validateComic(saved).ok).toBe(true);
+    expect(assetInUse(saved, H('7'))).toBe(true);
   });
 });

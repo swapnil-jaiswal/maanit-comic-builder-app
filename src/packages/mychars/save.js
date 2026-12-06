@@ -91,8 +91,8 @@ export function removeCharacterPose(editor, characterId, poseName) {
     // The character first: after that the picture is free to go.
     editor.stack.execute(putCharacter(comic, updated, `change ${updated.name}`));
     // A picture that is on a shelf is still wanted, even when nothing on the
-    // page shows it: My stuff keeps it.
-    if (pose && pose.hash && !assetInUse(comic, pose.hash) && shelfOf(comic.assets[pose.hash]) === '') {
+    // page shows it: My stuff keeps it, and assetInUse knows (lead step L4).
+    if (pose && pose.hash && !assetInUse(comic, pose.hash)) {
       editor.stack.execute(removeAssetCommand(comic, pose.hash, `remove ${poseName} picture`));
     }
   });

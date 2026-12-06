@@ -4,11 +4,33 @@
  */
 import { COMICS_STORE } from '../core/assets.js';
 import { newId } from '../format/comic.js';
+import { clearHistory } from '../packages/aipicture/history.js';
+
+/**
+ * The browser's localStorage, where the AI request history lives, or null when
+ * there is none (a node test, or a browser that blocks storage).
+ * @returns {import('../packages/aipicture/history.js').HistoryStorage | null}
+ */
+function defaultRequestStorage() {
+  try {
+    return typeof localStorage === 'undefined' ? null : localStorage;
+  } catch {
+    // Touching localStorage throws when the browser blocks it.
+    return null;
+  }
+}
 
 export class ComicStore {
-  /** @param {IDBDatabase} db */
-  constructor(db) {
+  /**
+   * @param {IDBDatabase} db
+   * @param {{ requests?: import('../packages/aipicture/history.js').HistoryStorage | null }} [options]
+   *   `requests` is where the AI request history lives (localStorage in the
+   *   browser). It is forgotten with the comic, so a deleted comic leaves no
+   *   list behind.
+   */
+  constructor(db, { requests = defaultRequestStorage() } = {}) {
     this.db = db;
+    this.requests = requests;
   }
 
   /** @param {object} comic */
@@ -44,9 +66,20 @@ export class ComicStore {
     return row ? { id: row.id, updatedAt: row.updatedAt } : null;
   }
 
-  /** @param {string} id */
+  /**
+   * Delete a comic from My comics. Its AI request history goes with it: the
+   * comic is gone, so the last 20 requests of it are forgotten too.
+   * @param {string} id
+   */
   async delete(id) {
     await this.tx('readwrite', (store) => store.delete(id));
+    // The comic is already gone. A blocked or full storage must not make the
+    // delete look failed, so the history part is best effort.
+    try {
+      clearHistory(this.requests, id);
+    } catch {
+      // Nothing to forget.
+    }
   }
 
   /**

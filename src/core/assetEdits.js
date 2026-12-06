@@ -9,13 +9,21 @@
 import { LIMITS } from '../format/comic.js';
 import { keyInsertDelta, guardGrowth, chargeGrowth, jsonBytes } from '../core/sizeBudget.js';
 
+/** The two tags a picture kept in 🧺 My stuff carries (docs/FORMAT.md 3a). */
+const SHELF_TAGS = ['object', 'background'];
+
 /**
- * Is any object on any page showing this picture?
+ * Is this picture wanted? Either an object on a page shows it, a character
+ * pose uses it, or it is kept in 🧺 My stuff. A shelved picture is wanted even
+ * when nothing on the page shows it, so saving, undo and pruning leave it
+ * alone (plan section 3a, lead step L4).
  * @param {object} comic
  * @param {string} hash
  * @returns {boolean}
  */
 export function assetInUse(comic, hash) {
+  const kept = comic.assets && Object.prototype.hasOwnProperty.call(comic.assets, hash) ? comic.assets[hash] : null;
+  if (kept && SHELF_TAGS.includes(kept.shelf)) return true;
   for (const character of comic.characters || []) {
     if (Array.isArray(character.poses) && character.poses.some((pose) => pose.hash === hash)) return true;
   }
