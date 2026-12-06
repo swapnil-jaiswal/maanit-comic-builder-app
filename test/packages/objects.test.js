@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DUPLICATE_OFFSET, SNAP_MARGIN, duplicateObject, pasteObjects, snapToPanel } from '../../src/packages/objects/ops.js';
+import { DUPLICATE_OFFSET, SNAP_MARGIN, duplicateObject, pasteObjects, snapToPanel, flipPatch } from '../../src/packages/objects/ops.js';
 import { createComic, createObject, createPage, validateComic } from '../../src/format/comic.js';
 import { addObject } from '../../src/core/edits.js';
 
@@ -201,5 +201,15 @@ describe('copies keep the comic valid', () => {
     expect(other.objects[0].panelId).toBeNull();
     expect(validateComic(comic).errors).toEqual([]);
     expect(page.objects).toHaveLength(1);
+  });
+});
+
+describe('flipPatch', () => {
+  it('mirrors pictures, swaps a bubble tail and never mirrors words', () => {
+    expect(flipPatch({ type: 'sticker', flipX: false })).toEqual({ flipX: true });
+    expect(flipPatch({ type: 'character', flipX: true })).toEqual({ flipX: false });
+    expect(flipPatch({ type: 'bubble', w: 400, h: 200, tail: { x: 80, y: 300 } })).toEqual({ tail: { x: 320, y: 300 } });
+    expect(flipPatch({ type: 'caption' })).toBe(null);
+    expect(flipPatch({ type: 'sfx' })).toBe(null);
   });
 });

@@ -92,6 +92,26 @@ test('several objects can be selected and moved together', async ({ page }) => {
   await expect(page.locator('#undo')).not.toHaveAttribute('title', 'Undo move');
 });
 
+test('the object bar copies, flips, locks and deletes', async ({ page }) => {
+  await page.locator('.page-add').click();
+  await page.keyboard.press('b');
+  const bar = page.locator('.objects-bar');
+  await expect(bar).toBeVisible();
+  await bar.getByRole('button', { name: '📄 Copy' }).click();
+  await expect(page.locator('#undo')).toHaveAttribute('title', 'Undo duplicate');
+  await bar.getByRole('button', { name: '↔️ Flip' }).click();
+  await expect(page.locator('#undo')).toHaveAttribute('title', 'Undo flip');
+  await bar.getByRole('button', { name: '🔒 Lock' }).click();
+  await expect(bar.getByRole('button', { name: '🔓 Unlock' })).toBeVisible();
+  await page.keyboard.press('Control+d');
+  await expect(page.locator('#undo')).toHaveAttribute('title', 'Undo duplicate');
+  await bar.getByRole('button', { name: '🗑️ Delete' }).click();
+  await expect(page.locator('#undo')).toHaveAttribute('title', 'Undo delete');
+  await page.screenshot({ path: 'test-results/objects.png' });
+  await page.keyboard.press('Escape');
+  await expect(bar).toBeHidden();
+});
+
 test('layout, caption, sound and story text tools work', async ({ page }) => {
   await page.locator('.page-thumb').nth(1).click();
   await page.locator('#tools button[data-tool="layout"]').click();

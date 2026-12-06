@@ -138,3 +138,21 @@ export function pasteObjects(clipboard, pageId, page = PAGE_SIZE) {
   if (!Array.isArray(clipboard)) throw new TypeError('pasteObjects needs a list of objects.');
   return clipboard.map((object) => ({ ...duplicateObject(object, DUPLICATE_OFFSET, page), panelId: null }));
 }
+
+/** Types whose words must never be mirrored. */
+const TEXT_TYPES = new Set(['caption', 'sfx']);
+
+/**
+ * The patch that mirrors an object left to right, or null if it cannot be
+ * mirrored. A bubble keeps its words readable: only its tail swaps sides.
+ * @param {object} object
+ * @returns {object | null}
+ */
+export function flipPatch(object) {
+  if (TEXT_TYPES.has(object.type)) return null;
+  if (object.type === 'bubble') {
+    const tail = object.tail || { x: object.w / 2, y: object.h };
+    return { tail: { x: Math.round(object.w - tail.x), y: tail.y } };
+  }
+  return { flipX: !object.flipX };
+}

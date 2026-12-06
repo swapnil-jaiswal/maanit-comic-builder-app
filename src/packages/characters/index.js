@@ -177,7 +177,7 @@ function injectStyle() {
   styled = true;
   const s = document.createElement('style');
   s.textContent = `
-.characters-pop { position: fixed; left: 10rem; top: 4.5rem; z-index: 20; background: #fff; border: 3px solid #1d1d1d;
+.characters-pop { position: fixed; left: 10rem; top: 4.5rem; z-index: 50; background: #fff; border: 3px solid #1d1d1d;
   border-radius: 14px; padding: 0.6rem; display: flex; flex-wrap: wrap; gap: 0.5rem; max-width: 26rem;
   box-shadow: 0 6px 20px rgba(0,0,0,.25); }
 .characters-head { width: 100%; display: flex; justify-content: space-between; align-items: center; font-weight: bold; }

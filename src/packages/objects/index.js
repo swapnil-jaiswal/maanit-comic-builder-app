@@ -14,7 +14,7 @@
  */
 import { addObject, removeObject, reorderObject, updateObject } from '../../core/edits.js';
 import { registry } from '../../core/registry.js';
-import { duplicateObject, pasteObjects, snapToPanel } from './ops.js';
+import { duplicateObject, pasteObjects, snapToPanel, flipPatch } from './ops.js';
 
 /** Page units a copy is moved by when it is duplicated or pasted. */
 const OFFSET = 30;
@@ -30,7 +30,7 @@ let clipboard = [];
 const STYLES = `
 .objects-bar {
   position: fixed;
-  z-index: 45;
+  z-index: 30; /* below tool popovers and panels */
   display: flex;
   flex-wrap: wrap;
   justify-content: center;
@@ -184,7 +184,8 @@ export function setup(editor) {
     act('flip', () => {
       editor.stack.transaction('flip', () => {
         for (const object of selected()) {
-          editor.stack.execute(updateObject(editor.comic, page.id, object.id, { flipX: !object.flipX }, 'flip'));
+          const patch = flipPatch(object);
+          if (patch) editor.stack.execute(updateObject(editor.comic, page.id, object.id, patch, 'flip'));
         }
       });
     });
@@ -288,7 +289,7 @@ export function setup(editor) {
   }
 
   addButton('📄 Copy', duplicateSelection);
-  addButton('↔️ Flip', flipSelection);
+  const flipButton = addButton('↔️ Flip', flipSelection);
   addButton('⬆️ Front', () => stepOrder(1));
   addButton('⬇️ Back', () => stepOrder(-1));
   lockButton = addButton('🔒 Lock', toggleLock);
@@ -340,6 +341,8 @@ export function setup(editor) {
     }
     const page = editor.currentPage;
     if (snapButton) snapButton.hidden = !(page.panels && page.panels.length > 0);
+    // Words are never mirrored, so captions and sound effects cannot flip.
+    flipButton.hidden = !chosen.some((object) => flipPatch(object));
     bar.hidden = false;
     place();
   }
@@ -390,7 +393,7 @@ export function setup(editor) {
 
 registry.register({
   id: 'arrange',
-  label: 'All',
+  label: 'Select all',
   icon: '🧰',
   group: 'arrange',
   order: 10,
