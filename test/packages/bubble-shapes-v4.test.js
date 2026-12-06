@@ -183,7 +183,74 @@ describe('joinPath', () => {
   });
 });
 
+/**
+ * Every cubic Bézier a path draws, in order: where it starts, its two control
+ * points and where it ends. Straight sides and arcs are skipped.
+ * @param {string} d path data
+ * @returns {{ from: { x: number, y: number }, c1: { x: number, y: number },
+ *   c2: { x: number, y: number }, to: { x: number, y: number } }[]}
+ */
+function curves(d) {
+  const found = [];
+  let cursor = null;
+  const commands = d.match(/[MLCAZ][^MLCAZ]*/g) || [];
+  for (const command of commands) {
+    const letter = command[0];
+    const numbers = (command.slice(1).match(/-?\d+(?:\.\d+)?/g) || []).map(Number);
+    if (letter === 'M' || letter === 'L') {
+      for (let i = 0; i + 1 < numbers.length; i += 2) cursor = { x: numbers[i], y: numbers[i + 1] };
+    } else if (letter === 'A') {
+      cursor = { x: numbers[5], y: numbers[6] };
+    } else if (letter === 'C' && cursor) {
+      const to = { x: numbers[4], y: numbers[5] };
+      found.push({
+        from: cursor,
+        c1: { x: numbers[0], y: numbers[1] },
+        c2: { x: numbers[2], y: numbers[3] },
+        to,
+      });
+      cursor = to;
+    }
+  }
+  return found;
+}
+
+/** A point on a cubic Bézier at t. */
+function onCurve(segment, t) {
+  const u = 1 - t;
+  const w = [u * u * u, 3 * u * u * t, 3 * u * t * t, t * t * t];
+  const xs = [segment.from.x, segment.c1.x, segment.c2.x, segment.to.x];
+  const ys = [segment.from.y, segment.c1.y, segment.c2.y, segment.to.y];
+  return {
+    x: xs.reduce((sum, v, i) => sum + v * w[i], 0),
+    y: ys.reduce((sum, v, i) => sum + v * w[i], 0),
+  };
+}
+
+/** How far p is from the straight line a-b (its distance to that line). */
+function offLine(p, a, b) {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const len = Math.hypot(dx, dy);
+  if (len < 0.001) return Math.hypot(p.x - a.x, p.y - a.y);
+  return Math.abs((p.x - a.x) * dy - (p.y - a.y) * dx) / len;
+}
+
+/** The signed distance of p from the line a-b: the sign says which side. */
+function sideOfLine(p, a, b) {
+  return (p.x - a.x) * (b.y - a.y) - (p.y - a.y) * (b.x - a.x);
+}
+
+/** @param {{ x: number, y: number }} p @param {{ x: number, y: number }} q */
+function same(p, q) {
+  return Math.abs(p.x - q.x) < 0.02 && Math.abs(p.y - q.y) < 0.02;
+}
+
 describe('tail bend', () => {
+  // A 200x100 bubble with its tail straight below the middle: the case the
+  // review reported, where a bend of 1 used to slide the tip to x = 60.
+  const TAIL_DOWN = { x: 100, y: 150 };
+
   it('draws exactly the plain path when bend is 0', () => {
     for (const style of ['speech', 'thought', 'shout', 'scream', 'robot', 'narrator']) {
       for (const [w, h] of SIZES) {
@@ -192,13 +259,72 @@ describe('tail bend', () => {
     }
   });
 
-  it('moves the tail tip 40 units for a bend of 1, either way', () => {
-    for (const style of ['speech', 'shout', 'scream', 'robot']) {
+  it('keeps the tail tip where the child put it and curves its two sides', () => {
+    for (const style of ['speech', 'whisper', 'shout', 'scream', 'robot']) {
       for (const bend of [1, -1]) {
-        const points = pathPoints(bubblePath(style, 420, 260, TAIL, { bend }));
-        const moved = points.some((p) => Math.abs(Math.hypot(p.x - TAIL.x, p.y - TAIL.y) - 40) < 0.02);
-        expect(moved, `${style} ${bend}`).toBe(true);
+        const d = bubblePath(style, 200, 100, TAIL_DOWN, { bend, seed: 4 });
+        const plain = bubblePath(style, 200, 100, TAIL_DOWN, { seed: 4 });
+        expect(d, `${style} ${bend}`).not.toBe(plain);
+        // The tip is still in the path, at the point the caller asked for.
+        expect(pathPoints(d).some((p) => same(p, TAIL_DOWN)), `${style} ${bend}`).toBe(true);
+        // ... and it was not carried 40 units sideways as it used to be.
+        expect(pathPoints(d).some((p) => same(p, { x: 60, y: 150 })), `${style} ${bend}`).toBe(false);
+        // The two sides that meet at the tip now bow away from their chord.
+        const sides = curves(d).filter((s) => same(s.to, TAIL_DOWN) || same(s.from, TAIL_DOWN));
+        expect(sides, `${style} ${bend}`).toHaveLength(2);
+        for (const side of sides) {
+          const bow = offLine(onCurve(side, 0.5), side.from, side.to);
+          expect({ style, bend, curved: bow > 5 }).toEqual({ style, bend, curved: true });
+        }
       }
     }
+  });
+
+  it('curves to opposite sides for a bend of 1 and a bend of -1', () => {
+    const bending = (bend) => curves(bubblePath('speech', 200, 100, TAIL_DOWN, { bend }))
+      .filter((s) => same(s.to, TAIL_DOWN) || same(s.from, TAIL_DOWN));
+    const positive = bending(1).map((s) => sideOfLine(onCurve(s, 0.5), s.from, s.to));
+    const negative = bending(-1).map((s) => sideOfLine(onCurve(s, 0.5), s.from, s.to));
+    positive.forEach((value, i) => {
+      expect(Math.abs(value)).toBeGreaterThan(1);
+      expect(Math.sign(value)).toBe(-Math.sign(negative[i]));
+    });
+  });
+
+  it('never folds a short tail over itself', () => {
+    // The tail is 8 units below the middle, so a full bend may bow it by at
+    // most 40% of 8 units - not the 40 units a long tail gets.
+    const short = { x: 100, y: 58 };
+    const sides = curves(bubblePath('speech', 200, 100, short, { bend: 1 }))
+      .filter((s) => same(s.to, short) || same(s.from, short));
+    for (const side of sides) expect(offLine(onCurve(side, 0.5), side.from, side.to)).toBeLessThan(4);
+    // A tail far from the box gets the full bow, so the bend is still visible.
+    const far = curves(bubblePath('speech', 200, 100, TAIL_DOWN, { bend: 1 }))
+      .filter((s) => same(s.to, TAIL_DOWN) || same(s.from, TAIL_DOWN));
+    for (const side of far) expect(offLine(onCurve(side, 0.5), side.from, side.to)).toBeGreaterThan(15);
+  });
+
+  it('leans a thought trail without moving its last bubble', () => {
+    /**
+     * The circles of a thought trail, each as { x, y }: the cloud ends at the
+     * first Z and every circle after it starts at the left edge of its arc.
+     * @param {string} d path data
+     */
+    const trail = (d) => (d.slice(d.indexOf('Z') + 1).match(/M (-?[\d.]+) (-?[\d.]+) A (-?[\d.]+) /g) || [])
+      .map((circle) => {
+        const numbers = (circle.match(/-?[\d.]+/g) || []).map(Number);
+        return { x: numbers[0] + numbers[2], y: numbers[1] };
+      });
+    const plain = trail(bubblePath('thought', 200, 100, TAIL_DOWN));
+    const bent = trail(bubblePath('thought', 200, 100, TAIL_DOWN, { bend: 1 }));
+    expect(bent).toHaveLength(plain.length);
+    // The smallest circle still sits on the tail point: the trail curves, the
+    // tip does not slide.
+    const last = bent.length - 1;
+    expect(bent[last].x).toBeCloseTo(TAIL_DOWN.x, 1);
+    expect(bent[last].y).toBeCloseTo(TAIL_DOWN.y, 1);
+    // The circles in between moved sideways, so the trail is a curve.
+    const moved = bent.slice(0, last).filter((c, i) => Math.abs(c.x - plain[i].x) > 1);
+    expect(moved.length).toBeGreaterThan(0);
   });
 });

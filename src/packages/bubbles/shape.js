@@ -53,6 +53,97 @@ function clamp(v, lo, hi) {
 }
 
 /**
+ * How far a bend of 1 pushes the middle of the tail sideways, in page units.
+ * The tip itself never moves (see tailBend).
+ */
+const TAIL_BEND = 40;
+
+/**
+ * The sideways push a bend asks a tail to make, or null when the tail must stay
+ * straight. The push is along the line perpendicular to the one from the box's
+ * middle to the tail tip, so a positive bend always curls round the same way.
+ *
+ * It is never more than 40% of that line's length: a tail only a few units from
+ * the outline would otherwise fold over itself.
+ * @param {unknown} bend -1 to 1; 0 (and anything unusable) means "straight"
+ * @param {Point} tail the tip, unbent
+ * @param {number} w @param {number} h
+ * @returns {{ amount: number, ux: number, uy: number } | null} the push in page
+ *   units and the unit vector it acts along, or null for a straight tail
+ */
+function tailBend(bend, tail, w, h) {
+  const raw = clamp(Number.isFinite(bend) ? bend : 0, -1, 1);
+  if (raw === 0) return null;
+  const dx = tail.x - w / 2;
+  const dy = tail.y - h / 2;
+  const len = Math.hypot(dx, dy);
+  if (len < 0.001) return null;
+  // A perpendicular to the centre-to-tip line: turning it the same way every
+  // time is what makes bend 1 and bend -1 mirror images, whichever side of the
+  // box the tail leaves from.
+  return { amount: raw * Math.min(TAIL_BEND, len * 0.4), ux: -dy / len, uy: dx / len };
+}
+
+/**
+ * One side of a tail as a cubic Bézier that bows sideways. Both ends stay
+ * exactly where the straight side's ends were, so the tip does not move and the
+ * side still meets the bubble's outline; only the curve it draws changes.
+ *
+ * The push grows toward the tip (a quarter of it at the first control point,
+ * all of it at the second), so the side leaves the bubble's edge close to the
+ * angle it used to have and curls as it nears the tip - a bent finger rather
+ * than a ribbon that doubles back over the outline.
+ * @param {Point} from @param {Point} to
+ * @param {{ amount: number, ux: number, uy: number }} bend
+ * @returns {string} path data, "C ... ... to"
+ */
+function curvedSide(from, to, bend) {
+  const dx = (to.x - from.x) / 3;
+  const dy = (to.y - from.y) / 3;
+  const pushX = bend.ux * bend.amount;
+  const pushY = bend.uy * bend.amount;
+  const c1 = { x: from.x + dx + pushX / 4, y: from.y + dy + pushY / 4 };
+  const c2 = { x: from.x + dx * 2 + pushX, y: from.y + dy * 2 + pushY };
+  return `C ${pt(c1)} ${pt(c2)} ${pt(to)}`;
+}
+
+/**
+ * A closed polygon whose two sides that meet at `points[tipIndex]` are bowed
+ * sideways: that point is an end of both curves, so the tip itself does not
+ * move and a bent tail still touches the speaker's mouth.
+ * @param {Point[]} points @param {number} tipIndex
+ * @param {{ amount: number, ux: number, uy: number }} bend
+ * @returns {string} path data
+ */
+function bentPolygon(points, tipIndex, bend) {
+  const n = points.length;
+  let d = `M ${pt(points[0])}`;
+  for (let i = 0; i < n; i++) {
+    const next = (i + 1) % n;
+    const meetsTip = i === tipIndex || next === tipIndex;
+    d += meetsTip ? ` ${curvedSide(points[i], points[next], bend)}` : ` L ${pt(points[next])}`;
+  }
+  return `${d} Z`;
+}
+
+/**
+ * A point along the line from `from` to `to`, bowed sideways by the same bend
+ * at its middle. The two ends themselves are never moved.
+ * @param {Point} from @param {Point} to @param {number} t 0 at from, 1 at to
+ * @param {{ amount: number, ux: number, uy: number } | null} bend
+ * @returns {Point}
+ */
+function bowPoint(from, to, t, bend) {
+  const x = from.x + (to.x - from.x) * t;
+  const y = from.y + (to.y - from.y) * t;
+  if (!bend) return { x, y };
+  // A quadratic curve through the middle: 2t(1-t) peaks at 0.5, so the halfway
+  // point moves by half the push and the ends by none.
+  const sway = 2 * t * (1 - t) * bend.amount;
+  return { x: x + bend.ux * sway, y: y + bend.uy * sway };
+}
+
+/**
  * A usable tail even for a damaged or brand new object: below the box, a
  * little left of centre, where a speaker's mouth usually is.
  * @param {Point | null | undefined} tail
@@ -71,8 +162,9 @@ export function normalizeTail(tail, w, h) {
  * The tail replaces a short piece of the outline, so a shaped path can be
  * filled in one go.
  * @param {number} w @param {number} h @param {Point} tail
+ * @param {{ amount: number, ux: number, uy: number } | null} bend
  */
-function speechPath(w, h, tail) {
+function speechPath(w, h, tail, bend) {
   const cx = w / 2;
   const cy = h / 2;
   // Keep the outline inside the box, so a 6-unit stroke stays inside too.
@@ -92,15 +184,21 @@ function speechPath(w, h, tail) {
   for (let i = 0; i <= steps; i++) {
     outline.push(at(t0 - halfBase + ((Math.PI * 2 - halfBase * 2) * i) / steps));
   }
-  return `M ${pt(first)} L ${pt(tail)} L ${pt(last)}${curveThrough(outline)} Z`;
+  // The tail's two sides: straight, or bowed through their control points so
+  // the tail curls while its tip stays on the point the child picked.
+  const sides = bend
+    ? `${curvedSide(first, tail, bend)} ${curvedSide(tail, last, bend)}`
+    : `L ${pt(tail)} L ${pt(last)}`;
+  return `M ${pt(first)} ${sides}${curveThrough(outline)} Z`;
 }
 
 /**
  * Shout bubble: a jagged star-burst with a sharp tail. The tail takes the
  * place of one outer spike, so it is always sharp and always on the outline.
  * @param {number} w @param {number} h @param {Point} tail
+ * @param {{ amount: number, ux: number, uy: number } | null} bend
  */
-function shoutPath(w, h, tail) {
+function shoutPath(w, h, tail, bend) {
   const cx = w / 2;
   const cy = h / 2;
   const rx = Math.max(1, w / 2 - 4);
@@ -115,15 +213,17 @@ function shoutPath(w, h, tail) {
     const k = i % 2 === 0 ? 1 : inner;
     points.push({ x: cx + rx * k * Math.cos(a), y: cy + ry * k * Math.sin(a) });
   }
-  return polygonPath(points);
+  return bend ? bentPolygon(points, 0, bend) : polygonPath(points);
 }
 
 /**
  * Thought bubble: a cloud of bumpy arcs, plus two or three small circles that
- * shrink from the cloud toward the tail point (each its own subpath).
+ * shrink from the cloud toward the tail point (each its own subpath). A bend
+ * bows the line of circles; the smallest circle stays on the tail point.
  * @param {number} w @param {number} h @param {Point} tail
+ * @param {{ amount: number, ux: number, uy: number } | null} bend
  */
-function thoughtPath(w, h, tail) {
+function thoughtPath(w, h, tail, bend) {
   const cx = w / 2;
   const cy = h / 2;
   const rx = Math.max(2, w / 2 - 6);
@@ -152,7 +252,7 @@ function thoughtPath(w, h, tail) {
   const count = 3;
   for (let i = 1; i <= count; i++) {
     const f = i / count;
-    const c = { x: from.x + (tail.x - from.x) * f, y: from.y + (tail.y - from.y) * f };
+    const c = bowPoint(from, tail, f, bend);
     const r = n(biggest * (1 - f * 0.55));
     const l = n(c.x - r);
     const rr = n(c.x + r);
@@ -183,8 +283,9 @@ function seeded(seed) {
  * Scream bubble: a burst of 14 to 18 spikes of uneven length, so it reads as
  * a ragged yell rather than the neat star of a shout bubble.
  * @param {number} w @param {number} h @param {Point} tail @param {number} seed
+ * @param {{ amount: number, ux: number, uy: number } | null} bend
  */
-function screamPath(w, h, tail, seed) {
+function screamPath(w, h, tail, seed, bend) {
   const cx = w / 2;
   const cy = h / 2;
   const rx = Math.max(1, w / 2 - 4);
@@ -205,15 +306,16 @@ function screamPath(w, h, tail, seed) {
       y: cy + ry * reach * Math.sin(a + wobble),
     });
   }
-  return polygonPath(points);
+  return bend ? bentPolygon(points, 0, bend) : polygonPath(points);
 }
 
 /**
  * Robot bubble: a square with 12 unit cut corners and a narrow straight tail
  * that leaves from the side nearest the tail point.
  * @param {number} w @param {number} h @param {Point} tail
+ * @param {{ amount: number, ux: number, uy: number } | null} bend
  */
-function robotPath(w, h, tail) {
+function robotPath(w, h, tail, bend) {
   const cut = Math.min(12, w / 4, h / 4);
   /** @type {Point[]} */
   const outline = [
@@ -247,7 +349,8 @@ function robotPath(w, h, tail) {
   const neck1 = { x: mx - ux * half, y: my - uy * half };
   const neck2 = { x: mx + ux * half, y: my + uy * half };
   outline.splice(edge.at + 1, 0, neck1, { x: tail.x, y: tail.y }, neck2);
-  return polygonPath(outline);
+  // neck1 lands at edge.at + 1 and the tip at edge.at + 2.
+  return bend ? bentPolygon(outline, edge.at + 2, bend) : polygonPath(outline);
 }
 
 /** A plain rectangle: a story box, with no tail at all. */
@@ -261,43 +364,33 @@ function narratorPath(w, h) {
 }
 
 /**
- * Push the tail tip sideways, so the tail leans (a bend of 1 moves it 40
- * units). A bend of 0 leaves the point untouched, so old paths stay identical.
- * @param {Point} tail @param {number} w @param {number} h @param {number} bend
- * @returns {Point}
- */
-function bendTail(tail, w, h, bend) {
-  const amount = clamp(Number.isFinite(bend) ? bend : 0, -1, 1) * 40;
-  if (amount === 0) return tail;
-  const dx = tail.x - w / 2;
-  const dy = tail.y - h / 2;
-  const len = Math.hypot(dx, dy);
-  if (len < 0.001) return tail;
-  return { x: tail.x - (dy / len) * amount, y: tail.y + (dx / len) * amount };
-}
-
-/**
  * SVG path data for a bubble of one style, drawn in the box (0, 0)-(w, h).
+ *
+ * `bend` curls the tail instead of moving it: the two sides of a drawn tail
+ * become Bézier curves and the circles of a thought trail are bowed, while the
+ * tail's tip stays exactly on the point the caller gave - so a bent bubble
+ * still points at the speaker's mouth. A bend of 0 (the default) draws the
+ * straight tail and is byte-for-byte the path this function always drew.
  * @param {'speech' | 'thought' | 'shout' | 'whisper' | 'scream' | 'robot' | 'narrator' | string} style
  * @param {number} w
  * @param {number} h
  * @param {Point} tail point the tail points at, relative to the box's top-left; may be outside the box
- * @param {{ seed?: number, bend?: number }} [options] seed picks the scream spikes (default 1); bend curves the tail, -1..1 (default 0)
+ * @param {{ seed?: number, bend?: number }} [options] seed picks the scream spikes (default 1); bend curls the tail, -1..1 (default 0)
  * @returns {string} path data starting with "M" and ending with "Z"
  */
 export function bubblePath(style, w, h, tail, options) {
   const width = Math.max(1, Number.isFinite(w) ? w : 1);
   const height = Math.max(1, Number.isFinite(h) ? h : 1);
   const opts = options || {};
-  const base = normalizeTail(tail, width, height);
-  const t = bendTail(base, width, height, opts.bend === undefined ? 0 : opts.bend);
+  const t = normalizeTail(tail, width, height);
+  const bend = tailBend(opts.bend === undefined ? 0 : opts.bend, t, width, height);
   if (style === 'narrator') return narratorPath(width, height);
-  if (style === 'shout') return shoutPath(width, height, t);
-  if (style === 'thought') return thoughtPath(width, height, t);
-  if (style === 'scream') return screamPath(width, height, t, opts.seed === undefined ? 1 : opts.seed);
-  if (style === 'robot') return robotPath(width, height, t);
+  if (style === 'shout') return shoutPath(width, height, t, bend);
+  if (style === 'thought') return thoughtPath(width, height, t, bend);
+  if (style === 'scream') return screamPath(width, height, t, opts.seed === undefined ? 1 : opts.seed, bend);
+  if (style === 'robot') return robotPath(width, height, t, bend);
   // Whisper shares the speech outline; only its pen changes (bubbleStroke).
-  return speechPath(width, height, t);
+  return speechPath(width, height, t, bend);
 }
 
 /**
