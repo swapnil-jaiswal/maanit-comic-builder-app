@@ -11,7 +11,7 @@ import { LIMITS, createComic, createObject, validateComic } from '../../src/form
 import { closeStroke, isClosed, planFill, strokeUnder } from '../../src/packages/drawing/fill.js';
 import { fromBox } from '../../src/packages/drawing/geometry.js';
 import { mirrorStroke } from '../../src/packages/drawing/symmetry.js';
-import { planStroke, pointCount } from '../../src/packages/drawing/session.js';
+import { planErase, planStroke, pointCount } from '../../src/packages/drawing/session.js';
 
 /** A square whose last point stops 200 units short of its first: open. */
 const OPEN = [100, 100, 300, 100, 300, 300, 100, 300];
@@ -71,6 +71,16 @@ describe('isClosed', () => {
     expect(isClosed(closed)).toBe(true);
     expect(closed.slice(-2)).toEqual([100, 100]);
     expect(closed).toHaveLength(OPEN.length + 2);
+  });
+
+  it('closes a stroke that is only within the tolerance exactly, gap and all', () => {
+    // 15 units short still counts as closed, but the gap is real: once the
+    // drawing's box shrinks, renormalising the points can stretch it past 20.
+    const nearly = [100, 100, 300, 100, 300, 300, 100, 115];
+    expect(isClosed(nearly)).toBe(true);
+    const closed = closeStroke(nearly);
+    expect(closed).toHaveLength(nearly.length + 2);
+    expect(closed.slice(-2)).toEqual([nearly[0], nearly[1]]);
   });
 });
 
@@ -144,6 +154,59 @@ describe('planFill', () => {
     Object.assign(object, plan.patch);
     expect(object.strokes[0].fill).toBe('#e53935');
     expect(validateComic(comic)).toEqual({ ok: true, errors: [] });
+  });
+
+  it('fills a nearly closed stroke exactly closed, so a smaller box cannot reopen it', () => {
+    const comic = createComic('Fill');
+    // A scribble whose ends stop 15 units short, and a stroke far away, in
+    // the same drawing: rubbing the far stroke out shrinks the box.
+    const object = createObject('drawing', {
+      x: 0,
+      y: 0,
+      w: 1000,
+      h: 1000,
+      strokes: [ink([100, 100, 300, 100, 300, 300, 100, 115]), ink([850, 850, 950, 950])],
+    });
+    comic.pages[0].objects.push(object);
+    expect(validateComic(comic)).toEqual({ ok: true, errors: [] });
+
+    const filled = planFill(object, 0, '#e53935');
+    expect(filled.ok).toBe(true);
+    expect(filled.patch.strokes[0].points.slice(-2)).toEqual([100, 100]);
+    Object.assign(object, filled.patch);
+    expect(validateComic(comic)).toEqual({ ok: true, errors: [] });
+
+    // One more stroke, then rub it out: the box is remade twice and every
+    // point, the filled shape's included, is renormalised with it.
+    const added = planStroke(object, ink([700, 700, 780, 780]));
+    expect(added.ok).toBe(true);
+    Object.assign(object, { x: added.box.x, y: added.box.y, w: added.box.w, h: added.box.h, strokes: added.strokes });
+    expect(validateComic(comic)).toEqual({ ok: true, errors: [] });
+    for (const stroke of object.strokes) if (stroke.fill) expect(isClosed(stroke.points)).toBe(true);
+
+    const page = fromBox(object.strokes, object);
+    const spots = page[2].points;
+    const erased = planErase(object, [(spots[0] + spots[2]) / 2, (spots[1] + spots[3]) / 2], 24);
+    expect(erased.changed).toBe(true);
+    expect(erased.empty).toBe(false);
+    Object.assign(object, { x: erased.box.x, y: erased.box.y, w: erased.box.w, h: erased.box.h, strokes: erased.strokes });
+    expect(object.strokes).toHaveLength(2);
+    expect(object.strokes[0].fill).toBe('#e53935');
+    expect(isClosed(object.strokes[0].points)).toBe(true);
+    expect(validateComic(comic)).toEqual({ ok: true, errors: [] });
+  });
+
+  it('refuses a fill whose closing point would pass the point budget', () => {
+    const budget = LIMITS.maxPointsPerDrawing;
+    // The nearly closed square holds 4 points; the long line fills the rest.
+    const object = unitDrawing([
+      ink([100, 100, 300, 100, 300, 300, 100, 115]),
+      ink(new Array((budget - 4) * 2).fill(9)),
+    ]);
+    expect(pointCount(object.strokes)).toBe(budget);
+    const plan = planFill(object, 0, '#e53935');
+    expect(plan.ok).toBe(false);
+    expect(plan.reason).toContain('full');
   });
 });
 

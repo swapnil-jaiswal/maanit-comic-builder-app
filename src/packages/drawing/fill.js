@@ -11,9 +11,10 @@
  * that contains the point, even-odd, as the renderer fills it. All of this is
  * pure, so Vitest covers it in node (test/packages/drawing-fill.test.js).
  */
+import { LIMITS } from '../../format/comic.js';
 import { LOOK_LIMITS } from '../../format/look.js';
 import { fromBox } from './geometry.js';
-import { unturn } from './session.js';
+import { pointCount, unturn } from './session.js';
 
 /** How near a stroke's ends must be to count as closed, in its 0..1000 box. */
 export const CLOSE_TOL = LOOK_LIMITS.closeDistance;
@@ -40,16 +41,23 @@ export function isClosed(points, tol = CLOSE_TOL) {
 }
 
 /**
- * The same stroke with its last point moved onto its first, so it is closed
- * by hand. A stroke that is already closed comes back unchanged.
+ * The same stroke with its last point made to sit exactly on its first, so it
+ * is closed by hand. A gap of any size is closed, not only one the format
+ * refuses: a stroke merely within CLOSE_TOL still has a gap, and a later box
+ * change renormalises its points, which can stretch that gap past the
+ * tolerance. A fill that was allowed on it would then be an open stroke with
+ * a colour, which the format refuses to open again.
+ * A stroke that already ends exactly on its first point comes back unchanged.
  * @param {number[]} points
  * @returns {number[]} a new flat array
  */
 export function closeStroke(points) {
   const out = points.slice();
-  if (out.length < 4 || isClosed(out)) return out;
+  const n = out.length;
+  if (n < 4) return out;
   // Add the closing piece rather than moving the last point, so the line the
   // child drew stays where they drew it.
+  if (out[n - 2] === out[0] && out[n - 1] === out[1]) return out;
   out.push(out[0], out[1]);
   return out;
 }
@@ -118,6 +126,12 @@ export function strokeUnder(object, pagePoint, tol = CLOSE_TOL) {
 /**
  * The patch that fills one stroke, ready for edits.updateObject (so one tap
  * is one undo step and the byte budget sees the whole change at once).
+ *
+ * The stroke is closed exactly on its first point before the colour goes on.
+ * The format would accept a gap of up to 20 units, but a later erase or a new
+ * stroke remakes the drawing's box and renormalises its points, so a gap that
+ * was small can grow past the tolerance and leave a filled open stroke, which
+ * is a comic the app refuses to open again.
  * @param {{ strokes: object[] }} object the drawing being filled
  * @param {number} index the stroke to fill
  * @param {string} hex '#rrggbb'
@@ -136,7 +150,13 @@ export function planFill(object, index, hex) {
   if (typeof hex !== 'string' || !HEX.test(hex)) {
     return { ok: false, reason: 'That colour cannot be used. Pick another one.' };
   }
+  const points = closeStroke(stroke.points);
+  // Closing costs one point when the ends did not already meet: it must still
+  // fit, or the fill would put the drawing past the format's point limit.
+  if (pointCount(strokes) + (points.length - stroke.points.length) / 2 > LIMITS.maxPointsPerDrawing) {
+    return { ok: false, reason: 'This drawing is full. Press ✅ Done and start a new one.' };
+  }
   const next = strokes.slice();
-  next[index] = { ...stroke, fill: hex.toLowerCase() };
+  next[index] = { ...stroke, points, fill: hex.toLowerCase() };
   return { ok: true, patch: { strokes: next } };
 }
