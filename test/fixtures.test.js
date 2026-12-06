@@ -99,8 +99,9 @@ describe('wide-3page.comic', () => {
       const bubbles = mine.filter((o) => o.type === 'bubble');
       expect(stickers).toHaveLength(1);
       expect(bubbles).toHaveLength(1);
-      // A solid rectangle: a blocky-basic block sticker tinted one flat colour.
-      expect(stickers[0].assetRef).toMatch(/^blocky-basic\/block-/);
+      // A blocky-basic star, which the pack says is recolourable, tinted one
+      // flat colour: the reader can tell the three pictures apart by colour.
+      expect(stickers[0].assetRef).toBe('blocky-basic/star');
       expect(stickers[0].tint).toBe(colours[i]);
       // The tail lands outside the bubble box, so the bubble package has to
       // draw a bubble bigger than its object (and the reader a bigger crop).

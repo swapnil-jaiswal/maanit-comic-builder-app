@@ -6,6 +6,7 @@
  * Everything here is plain data work, so it runs in unit tests without a DOM.
  */
 import { createComic } from '../../format/comic.js';
+import { shapeOf } from '../../format/shapes.js';
 
 /**
  * The number the next episode gets.
@@ -63,12 +64,13 @@ export function collectAssets(comic, objects) {
 
 /**
  * The next episode: the same characters and credit list, a fresh cover page
- * carrying the new title, and none of the old pages.
+ * carrying the new title, and none of the old pages. The page shape comes
+ * across too, so episode 2 of a Wide comic is Wide.
  * @param {object} comic
  * @returns {object} a complete comic, ready for editor.loadComic()
  */
 export function nextEpisodeComic(comic) {
-  const out = createComic(nextEpisodeTitle(comic.title));
+  const out = createComic(nextEpisodeTitle(comic.title), shapeOf(comic.page));
   out.characters = copyCharacters(comic.characters);
   out.credits = JSON.parse(JSON.stringify(comic.credits || []));
   // createComic starts with one cover page; give it the episode's name.

@@ -79,7 +79,7 @@
           "flipY": false,
           "locked": false,
           "panelId": "panel_wide_w3_1",
-          "assetRef": "blocky-basic/block-grass",
+          "assetRef": "blocky-basic/star",
           "tint": "#e53935"
         },
         {
@@ -119,7 +119,7 @@
           "flipY": false,
           "locked": false,
           "panelId": "panel_wide_w3_2",
-          "assetRef": "blocky-basic/block-grass",
+          "assetRef": "blocky-basic/star",
           "tint": "#43a047"
         },
         {
@@ -159,7 +159,7 @@
           "flipY": false,
           "locked": false,
           "panelId": "panel_wide_w3_3",
-          "assetRef": "blocky-basic/block-grass",
+          "assetRef": "blocky-basic/star",
           "tint": "#1e88e5"
         },
         {

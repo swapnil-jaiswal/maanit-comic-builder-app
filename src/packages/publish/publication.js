@@ -43,6 +43,10 @@ export function pageSizeOf(comic) {
  *
  * Publishing must never change the comic, and the reading stops work on a page
  * (they may flag one `uncovered`), so every page is copied before it is asked.
+ *
+ * A page the reader flagged `uncovered` has something on it that no stop shows.
+ * The pictures are still read first, and the whole page is added at the very
+ * end, so the child is never shown a page with part of their drawing missing.
  * @param {{ page?: { width: number, height: number }, pages?: object[] }} comic
  * @returns {{ pageSize: { width: number, height: number }, stops: object[][] }}
  */
@@ -50,8 +54,27 @@ export function publicationStops(comic) {
   const pages = comic && Array.isArray(comic.pages) ? comic.pages : [];
   return {
     pageSize: pageSizeOf(comic),
-    stops: pages.map((page) => readingStops(comic, { ...page })),
+    stops: pages.map((page) => {
+      const copy = { ...page };
+      const stops = readingStops(comic, copy);
+      return copy.uncovered ? withWholePage(stops) : stops;
+    }),
   };
+}
+
+/** The whole page, as the last stop a phone reader shows. */
+const WHOLE_PAGE_STOP = Object.freeze({ x: 0, y: 0, w: 1, h: 1, kind: 'whole' });
+
+/**
+ * Append the whole page as the last stop, unless the page is already shown
+ * whole (a splash page, or any page whose one stop is the whole page).
+ * @param {Array<{ x: number, y: number, w: number, h: number, kind: string }>} stops
+ * @returns {Array<{ x: number, y: number, w: number, h: number, kind: string }>}
+ */
+function withWholePage(stops) {
+  const last = stops[stops.length - 1];
+  if (last && last.x === 0 && last.y === 0 && last.w === 1 && last.h === 1) return stops;
+  return stops.concat([{ ...WHOLE_PAGE_STOP }]);
 }
 
 /**

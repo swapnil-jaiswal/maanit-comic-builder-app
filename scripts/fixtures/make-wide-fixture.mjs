@@ -98,6 +98,14 @@ function wideFourFrames(size) {
 const PANEL_COLOURS = ['#e53935', '#43a047', '#1e88e5'];
 
 /**
+ * The sticker the three pictures are drawn with: a blocky star, which is
+ * recolourable (pack.json says `recolourable: true`), so the `tint` below is
+ * really the colour of the picture. A star is also solid where it matters, so
+ * the phone reader can tell the three crops apart by colour alone.
+ */
+const PANEL_STICKER = 'blocky-basic/star';
+
+/**
  * The Wide three-page fixture: a title cover, a page with three saved panels,
  * and a page whose panels are only implied by its layout.
  * @returns {object} a complete format v3 comic
@@ -127,7 +135,7 @@ function wideComic() {
     story.objects.push(
       createObject('sticker', {
         id: `obj_wide_sticker_${i + 1}`,
-        assetRef: 'blocky-basic/block-grass',
+        assetRef: PANEL_STICKER,
         tint: PANEL_COLOURS[i],
         x: panel.x + 70,
         y: panel.y + 90,

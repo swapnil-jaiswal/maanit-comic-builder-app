@@ -101,19 +101,25 @@ function isDark(pixel) {
   return Math.max(pixel[0], pixel[1], pixel[2]) < 120;
 }
 
+/** The three pictures' colours, in reading order: the fixture's sticker tints. */
+const PANEL_COLOURS = [[229, 57, 53], [67, 160, 71], [30, 136, 229]];
+
 /**
- * How much of the crop is the drawn picture: the grass block of the fixture is
- * its own green and brown (blocky-basic/block-grass is not recolourable, so the
- * `tint` in the fixture does nothing to the pixels).
+ * How much of the crop is the drawn picture, in one colour. The fixture's three
+ * stickers are recolourable blocky stars (blocky-basic/star), so each `tint` is
+ * really the colour of the pixels: the crop that shows the red star is red, and
+ * the other two colours are all but absent from it.
+ * @param {{ width: number, height: number, channels: number, data: Buffer }} png
+ * @param {number[]} colour
+ * @returns {number}
  */
-function pictureShare(png) {
-  const art = [[76, 175, 80], [141, 110, 99]];
+function colourShare(png, colour) {
   let hits = 0;
   const total = png.width * png.height;
   for (let i = 0; i < total; i++) {
     const o = i * png.channels;
     const pixel = [png.data[o], png.data[o + 1], png.data[o + 2]];
-    if (art.some((colour) => Math.hypot(pixel[0] - colour[0], pixel[1] - colour[1], pixel[2] - colour[2]) <= 45)) {
+    if (Math.hypot(pixel[0] - colour[0], pixel[1] - colour[1], pixel[2] - colour[2]) <= 60) {
       hits++;
     }
   }
@@ -214,13 +220,13 @@ test('the phone reader shows one picture at a time, and a swipe turns it', async
   await expect(reader.locator('#reader-count')).toHaveText('Page 2 · picture 1 of 3');
 
   // The first picture of the page comes first: the crop box holds exactly that
-  // stop, and the picture is really drawn in it (the three pictures of this
-  // fixture are identical grass blocks, so their place on the page — not their
-  // colour — is what says which one is showing).
+  // stop, and the picture is really drawn in it — the red one, not the green
+  // or blue one two panels along.
   let region = await shownRegion(reader);
   expectRegion(region, stops[1][0]);
   let picture = await cropPicture(reader);
-  expect(pictureShare(picture)).toBeGreaterThan(0.04);
+  expect(colourShare(picture, PANEL_COLOURS[0])).toBeGreaterThan(0.03);
+  expect(colourShare(picture, PANEL_COLOURS[1])).toBeLessThan(0.02);
   // The crop starts on the picture's own dark border, not in the page margin.
   expect(isDark(pixelAt(picture, 0.004, 0.5))).toBe(true);
 
@@ -228,7 +234,10 @@ test('the phone reader shows one picture at a time, and a swipe turns it', async
   await expect(reader.locator('#reader-count')).toHaveText('Page 2 · picture 2 of 3');
   region = await shownRegion(reader);
   expectRegion(region, stops[1][1]);
-  expect(isDark(pixelAt(await cropPicture(reader), 0.004, 0.5))).toBe(true);
+  picture = await cropPicture(reader);
+  expect(isDark(pixelAt(picture, 0.004, 0.5))).toBe(true);
+  expect(colourShare(picture, PANEL_COLOURS[1])).toBeGreaterThan(0.03);
+  expect(colourShare(picture, PANEL_COLOURS[0])).toBeLessThan(0.02);
 
   await reader.getByRole('button', { name: /Next/ }).click();
   await expect(reader.locator('#reader-count')).toHaveText('Page 2 · picture 3 of 3');
@@ -236,7 +245,10 @@ test('the phone reader shows one picture at a time, and a swipe turns it', async
   expectRegion(region, stops[1][2]);
   // The rightmost picture of the page: it starts past the middle of the page.
   expect(region.x).toBeGreaterThan(0.6);
-  expect(isDark(pixelAt(await cropPicture(reader), 0.004, 0.5))).toBe(true);
+  picture = await cropPicture(reader);
+  expect(isDark(pixelAt(picture, 0.004, 0.5))).toBe(true);
+  expect(colourShare(picture, PANEL_COLOURS[2])).toBeGreaterThan(0.03);
+  expect(colourShare(picture, PANEL_COLOURS[1])).toBeLessThan(0.02);
 
   // Next from the last picture of page 2 goes across to page 3's first picture.
   await reader.getByRole('button', { name: /Next/ }).click();

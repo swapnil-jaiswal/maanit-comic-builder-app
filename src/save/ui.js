@@ -3,8 +3,10 @@
  */
 import { createComic } from '../format/comic.js';
 import { nextEpisodeComic } from '../packages/export/episode.js';
+import { createShapeChooser } from '../packages/shapes/chooser.js';
 import { writeComicFile, readComicFile, comicFileName } from './comicFile.js';
 import { autoSave, prepareImport } from './projects.js';
+import { keepCopy } from './backup.js';
 import { setupDrive } from './drive/ui.js';
 
 const REMINDER_MS = 20 * 60 * 1000;
@@ -58,6 +60,14 @@ export async function setupSaving(editor, store, { say }) {
   if (navigator.storage && navigator.storage.persist) {
     navigator.storage.persist().catch(() => false);
   }
+
+  // The Change shape dialog asks for a kept copy through this slot before it
+  // touches a page (plan C10). This is the only place that has the store and
+  // the editor at once, so the service is handed in here; the shapes package
+  // never imports this file (piece 13 makes the copy).
+  editor.services = Object.assign(/** @type {object} */ (editor.services || {}), {
+    backup: (comic = editor.comic) => keepCopy(store, comic),
+  });
 
   await offerRecovery(editor, store, say);
 
@@ -119,6 +129,30 @@ export async function setupSaving(editor, store, { say }) {
 
 const RECENT_SHOWN = 5;
 
+/**
+ * The shape chooser inside a dialog, made the first time it is asked for and
+ * put in front of `before`. One chooser per dialog: opening My comics again
+ * reuses it (reset to Tall), so the cards never pile up.
+ * @type {WeakMap<HTMLElement, ReturnType<typeof createShapeChooser>>}
+ */
+const choosers = new WeakMap();
+
+/**
+ * @param {HTMLElement} dialog
+ * @param {Element | null} before  the node the chooser goes in front of
+ * @param {{ onCancel?: () => void }} [options]
+ * @returns {ReturnType<typeof createShapeChooser>}
+ */
+function chooserIn(dialog, before, options = {}) {
+  const found = choosers.get(dialog);
+  if (found) return found;
+  const chooser = createShapeChooser(options);
+  if (before && before.parentNode) before.parentNode.insertBefore(chooser.element, before);
+  else dialog.append(chooser.element);
+  choosers.set(dialog, chooser);
+  return chooser;
+}
+
 /** Ask whether to keep working on the last comic, or another recent one. */
 async function offerRecovery(editor, store, say) {
   let saved;
@@ -131,7 +165,8 @@ async function offerRecovery(editor, store, say) {
   if (!saved.length) return;
   const last = saved[0];
   const dialog = /** @type {HTMLDialogElement} */ (document.getElementById('recover-dialog'));
-  /** @type {HTMLElement} */ (dialog.querySelector('[data-title]')).textContent = last.title || 'your comic';
+  /** @type {HTMLElement} */
+  (dialog.querySelector('[data-title]')).textContent = last.title || 'your comic';
   const list = /** @type {HTMLElement} */ (dialog.querySelector('[data-list]'));
   list.querySelectorAll('button').forEach((b) => b.remove());
   for (const other of saved.slice(1, RECENT_SHOWN)) {
@@ -141,10 +176,15 @@ async function offerRecovery(editor, store, say) {
     list.append(button);
   }
   list.hidden = saved.length < 2;
+  // A new comic is asked about its shape here too, so a child who says "start
+  // a new one" meets the same three cards as from My comics.
+  const chooser = chooserIn(dialog, dialog.querySelector('.dialog-buttons'));
+  chooser.reset();
   dialog.showModal();
   const answer = await new Promise((resolve) => dialog.addEventListener('close', () => resolve(dialog.returnValue), { once: true }));
   if (answer === 'new') {
-    editor.loadComic(createComic());
+    editor.loadComic(createComic('My comic', chooser.shape()));
+    chooser.reset();
     return;
   }
   const id = answer.startsWith('open:') ? answer.slice(5) : last.id;
@@ -173,6 +213,12 @@ function setupMyComics(editor, store, saver, say) {
   const nameInput = /** @type {HTMLInputElement} */ (dialog.querySelector('#new-comic-name'));
   const list = /** @type {HTMLElement} */ (dialog.querySelector('[data-list]'));
 
+  // The shape cards sit right above the name field: the child answers both
+  // questions in one place, and "✨ Start a new comic" reads both answers.
+  const shapeChooser = chooserIn(dialog, nameInput.closest('label'), {
+    onCancel: () => dialog.close(),
+  });
+
   /** Save the current comic, then show another one. */
   async function switchTo(comic, message) {
     try {
@@ -193,8 +239,14 @@ function setupMyComics(editor, store, saver, say) {
 
   /** @type {HTMLButtonElement} */ (dialog.querySelector('[data-new]')).addEventListener('click', () => {
     const name = nameInput.value.trim().slice(0, 80) || 'My comic';
-    switchTo(createComic(name), `New comic "${name}" started. It has a cover page; add more pages at the bottom.`);
+    const shape = shapeChooser.shape();
+    switchTo(
+      createComic(name, shape),
+      `New comic "${name}" started. It has a cover page; add more pages at the bottom.`,
+    );
+    shapeChooser.reset();
   });
+
   /** @type {HTMLButtonElement} */ (dialog.querySelector('[data-episode]')).addEventListener('click', () => {
     const next = nextEpisodeComic(editor.comic);
     switchTo(next, `"${next.title}" started with the same characters.`);
@@ -202,6 +254,7 @@ function setupMyComics(editor, store, saver, say) {
 
   button.addEventListener('click', async () => {
     nameInput.value = '';
+    shapeChooser.reset();
     list.querySelectorAll('button').forEach((b) => b.remove());
     let saved = [];
     try {

@@ -61,15 +61,27 @@ test('Change shape turns a Wide comic Tall, and Undo puts the pages back', async
   await expect(dialog.locator('.shapes-warnings-area')).toBeVisible();
   await expect(dialog.locator('.shapes-clear')).toBeVisible();
 
-  // Nothing may change until a copy is really kept: this build has no backup
-  // service yet (piece 15 hands it in), so the ticked box must stop the change
-  // with one plain sentence. Cancel, then look at what was really saved.
+  // The box is ticked, and the app now hands the shapes package the real backup
+  // service (piece 15): Change keeps a copy of the old comic first, then turns
+  // every page Tall. Nothing is changed before the copy is on disk.
+  await expect(dialog.locator('.shapes-keep-copy')).toBeChecked();
   await dialog.locator('.shapes-change').click();
-  await expect(dialog.locator('.shapes-message')).toHaveText(
-    "I couldn't keep a copy, so nothing was changed.",
-  );
-  await dialog.locator('.shapes-cancel').click();
   await expect(dialog).toBeHidden();
+  await expect(page.locator('#status')).toHaveText(
+    "Changed to Tall. Press ↩️ Undo if you don't like it.",
+  );
+  expect(await savedPageSize(page)).toEqual({ width: 1240, height: 1754 });
+
+  // The kept copy is a comic of its own, and its title says which shape it is.
+  await page.getByRole('button', { name: /My comics/ }).click();
+  const comics = page.locator('#comics-dialog');
+  await expect(comics).toBeVisible();
+  await expect(comics.getByRole('button', { name: /📖 Wide test comic \(Wide\)/ })).toBeVisible();
+  await comics.getByRole('button', { name: 'Close' }).click();
+  await expect(comics).toBeHidden();
+
+  // Back to Wide for the other half of the test.
+  await page.keyboard.press('Control+z');
   expect(await savedPageSize(page)).toEqual({ width: 1760, height: 990 });
 
   // Same again, with the box unticked: now the pages change, in one step.
