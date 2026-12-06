@@ -79,3 +79,25 @@ test('adding a bubble while drawing leaves drawing mode', async ({ page }) => {
   await expect(page.getByRole('button', { name: '✅ Done' })).toBeHidden();
   await expect(page.locator('#undo')).toHaveAttribute('title', 'Undo add bubble');
 });
+
+test('letting go of the mouse off the page still finishes the line', async ({ page }) => {
+  await page.goto('./');
+  await page.locator('.page-add').click();
+  await page.keyboard.press('d');
+  const box = await page.locator('#stage canvas.upper-canvas').boundingBox();
+  const x = box.x + box.width * 0.5;
+  const y = box.y + box.height * 0.5;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + 40, y + 10, { steps: 4 });
+  // Leave the page upwards, over the top bar, and let go there.
+  await page.mouse.move(x + 40, 5, { steps: 6 });
+  await page.mouse.up();
+  await expect(page.locator('#undo')).toHaveAttribute('title', 'Undo add drawing');
+  // The next line starts fresh where the child presses, not from the old one.
+  await page.mouse.move(x, y + 100);
+  await page.mouse.down();
+  await page.mouse.move(x + 50, y + 100, { steps: 4 });
+  await page.mouse.up();
+  await expect(page.locator('#undo')).toHaveAttribute('title', 'Undo draw');
+});

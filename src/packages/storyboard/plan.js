@@ -27,6 +27,8 @@ export const DEFAULT_PANELS_PER_PAGE = 3;
 export const MAX_BEATS = 60;
 /** Most lines of dialogue one beat may hold. */
 export const MAX_LINES_PER_BEAT = 4;
+/** Most letters a beat's "What happens?" may hold, so its caption stays readable. */
+export const MAX_WHAT = 140;
 /** The format's limit for one text field (docs/FORMAT.md). */
 const MAX_TEXT = 2000;
 
@@ -131,7 +133,7 @@ export function normaliseBoard(raw) {
         : [];
       const beatOut = {
         id: typeof item.id === 'string' && item.id ? item.id : newId('beat'),
-        what: typeof item.what === 'string' ? item.what.slice(0, MAX_TEXT) : '',
+        what: typeof item.what === 'string' ? item.what.slice(0, MAX_WHAT) : '',
         lines,
       };
       if (typeof item.text === 'string') {
@@ -218,7 +220,7 @@ function pickCast(lines, characters) {
  * @returns {{ panelIndex: number, panel: Rect, what: string, objects: object[] }}
  */
 function planBeat(beat, rect, characters, panelIndex) {
-  const what = typeof beat.what === 'string' ? beat.what.trim() : '';
+  const what = typeof beat.what === 'string' ? beat.what.trim().slice(0, MAX_WHAT) : '';
   const lines = Array.isArray(beat.lines)
     ? beat.lines.filter((line) => line && String(line.says || '').trim() !== '').slice(0, MAX_LINES_PER_BEAT)
     : [];
@@ -264,26 +266,50 @@ function planBeat(beat, rect, characters, panelIndex) {
     const w = Math.min(Math.round(inner.w * 0.82), Math.max(160, what.length * CAPTION_CHAR_WIDTH + 40));
     const perLine = Math.max(8, Math.floor(w / CAPTION_CHAR_WIDTH));
     const rows = Math.max(1, Math.min(8, Math.ceil(what.length / perLine)));
-    captionH = Math.max(80, Math.min(Math.floor(rect.h / 4), 28 + rows * CAPTION_LINE_HEIGHT));
+    captionH = Math.max(80, Math.min(Math.floor(rect.h / 3), 28 + rows * CAPTION_LINE_HEIGHT));
     objects.push({ type: 'caption', text: what.slice(0, MAX_TEXT), x: Math.round(inner.x), y: Math.round(inner.y), w, h: captionH });
   }
 
   if (lines.length) {
     const top = inner.y + captionH + (captionH ? gap : 0);
     const bottom = inner.y + inner.h - (cast.length ? bandH + gap : tailLength);
-    // Two columns that zig-zag down the panel like a chat: each bubble starts
-    // half a step below the one before, in the other column, so the bubbles
-    // can be tall enough for big words.
     const n = lines.length;
-    const room = bottom - top;
-    const fit = Math.floor((room - ((n - 1) * gap) / 2) / (1 + (n - 1) / 2));
-    const h = Math.max(70, Math.min(220, fit));
-    const step = (h + gap) / 2;
-    const w = n === 1 ? Math.min(Math.round(inner.w * 0.62), Math.round(h * 3.2)) : Math.round((inner.w - gap) * 0.5);
     const shown = new Set(cast.map((c) => c.name.trim().toLowerCase()));
+    // Where each drawn character stands, so a bubble sits on its speaker's side.
+    /** @type {Map<string, boolean>} name to "stands on the left" */
+    const sideOf = new Map();
+    cast.forEach((character, i) => sideOf.set(character.name.trim().toLowerCase(), cast.length === 2 && i === 0));
+    // A drawn speaker's bubble sits on their side, tail down toward them.
+    // Other lines alternate, down-left then down-right, like a chat.
+    const sides = lines.map((line, i) => {
+      const key = String(line.who || '').trim().toLowerCase();
+      return sideOf.has(key) ? sideOf.get(key) : i % 2 === 0;
+    });
+    // Two columns that zig-zag down the panel: each bubble starts at least
+    // half a step below the one before, and below the last one in its own
+    // column. Start with tall bubbles and shrink them (never below 70) until
+    // the stack fits above the characters.
+    const place = (h) => {
+      const step = (h + gap) / 2;
+      const colBottom = { true: -Infinity, false: -Infinity };
+      let prev = top - step;
+      const ys = sides.map((left) => {
+        const y = Math.max(prev + step, colBottom[left] + gap, top);
+        colBottom[left] = y + h;
+        prev = y;
+        return y;
+      });
+      return { ys, end: Math.max(colBottom.true, colBottom.false) };
+    };
+    let h = Math.max(70, Math.min(220, Math.floor(bottom - top)));
+    let laid = place(h);
+    while (laid.end > bottom && h > 70) {
+      h = Math.max(70, h - 4);
+      laid = place(h);
+    }
+    const w = n === 1 ? Math.min(Math.round(inner.w * 0.62), Math.round(h * 3.2)) : Math.round((inner.w - gap) * 0.5);
     lines.forEach((line, i) => {
-      // The tail points down-left, then down-right, so the panel reads like a chat.
-      const left = i % 2 === 0;
+      const left = sides[i];
       const who = String(line.who || '').trim();
       // A speaker with no character drawn in the panel keeps their name, so
       // the reader still knows who is talking.
@@ -295,7 +321,7 @@ function planBeat(beat, rect, characters, panelIndex) {
         align: 'left',
         x: Math.round(left ? inner.x : inner.x + inner.w - w),
         // Never let a stack of bubbles leave the panel.
-        y: Math.round(Math.max(inner.y, Math.min(top + i * step, inner.y + inner.h - h))),
+        y: Math.round(Math.max(inner.y, Math.min(laid.ys[i], inner.y + inner.h - h))),
         w,
         h,
         tail: { x: Math.round(w * (left ? 0.16 : 0.84)), y: h + tailLength },

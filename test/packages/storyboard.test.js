@@ -3,6 +3,7 @@ import {
   DEFAULT_PANELS_PER_PAGE,
   MAX_BEATS,
   MAX_LINES_PER_BEAT,
+  MAX_WHAT,
   clampPanels,
   filledBeats,
   formatLines,
@@ -341,5 +342,32 @@ describe('storyboard review fixes', () => {
     const board = normaliseBoard({ beats: [{ id: 'b1', what: '', lines: [], text: 'JJ: Hi!\nMikey:' }] });
     expect(board.beats[0].text).toBe('JJ: Hi!\nMikey:');
     expect(board.beats[0].lines).toEqual([{ who: 'JJ', says: 'Hi!' }]);
+  });
+});
+
+describe('bubbles follow their speaker', () => {
+  it('puts each drawn speaker\'s bubbles on their side, without overlapping', () => {
+    const jj = { id: 'char_jj', name: 'JJ' };
+    const mikey = { id: 'char_mk', name: 'Mikey' };
+    const pages = pagesFromStoryboard(boardOf([{
+      what: '',
+      lines: [{ who: 'JJ', says: 'Hello' }, { who: 'JJ', says: 'Still JJ' }, { who: 'Mikey', says: 'Hi' }],
+    }], 1), PAGE, [jj, mikey]);
+    const beat = pages[0].beats[0];
+    const chars = beat.objects.filter((o) => o.type === 'character');
+    const bubbles = beat.objects.filter((o) => o.type === 'bubble');
+    const jjX = chars.find((c) => c.characterId === 'char_jj').x;
+    const mikeyX = chars.find((c) => c.characterId === 'char_mk').x;
+    expect(jjX).toBeLessThan(mikeyX);
+    expect(bubbles[0].x).toBe(bubbles[1].x);
+    expect(bubbles[0].x).toBeLessThan(bubbles[2].x);
+    expect(bubbles[1].tail.x).toBeLessThan(bubbles[1].w / 2);
+    expect(bubbles[2].tail.x).toBeGreaterThan(bubbles[2].w / 2);
+    expect(bubbles[1].y).toBeGreaterThanOrEqual(bubbles[0].y + bubbles[0].h);
+  });
+
+  it('keeps a beat\'s "what happens" short', () => {
+    const board = normaliseBoard({ beats: [{ what: 'x'.repeat(500), lines: [] }] });
+    expect(board.beats[0].what).toHaveLength(MAX_WHAT);
   });
 });

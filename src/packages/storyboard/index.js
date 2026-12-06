@@ -15,6 +15,7 @@ import {
   DEFAULT_PANELS_PER_PAGE,
   MAX_BEATS,
   MAX_LINES_PER_BEAT,
+  MAX_WHAT,
   PANEL_COUNTS,
   formatLines,
   normaliseBoard,
@@ -204,6 +205,10 @@ function iconButton(text, label) {
 function createUI(editor) {
   /** @type {import('./plan.js').Storyboard} */
   let board = { panelsPerPage: DEFAULT_PANELS_PER_PAGE, beats: [] };
+  /** The comic this board belongs to, so two comics never mix drafts. */
+  let boardComicId = null;
+  /** False after a save failed: the board in memory is then newer than storage. */
+  let saved = true;
 
   const dialog = document.createElement('dialog');
   dialog.className = 'storyboard-dialog';
@@ -270,12 +275,15 @@ function createUI(editor) {
   dialog.append(head, countRow, list, addButton, message, foot);
 
   function save() {
+    if (boardComicId !== editor.comic.id) return;
     try {
-      window.localStorage.setItem(`${DRAFT_PREFIX}${editor.comic.id}`, JSON.stringify({
+      window.localStorage.setItem(`${DRAFT_PREFIX}${boardComicId}`, JSON.stringify({
         panelsPerPage: board.panelsPerPage,
         beats: board.beats,
       }));
+      saved = true;
     } catch (error) {
+      saved = false;
       // localStorage can be full or blocked in private windows; the tool still works.
       if (!storageWarned) {
         storageWarned = true;
@@ -350,12 +358,14 @@ function createUI(editor) {
     headRow.append(up, down, remove);
 
     const whatId = `storyboard-what-${beat.id}`;
-    const whatLabel = element('label', 'storyboard-label', 'What happens?');
+    const whatLabel = element('label', 'storyboard-label', `What happens? (up to ${MAX_WHAT} letters)`);
     whatLabel.htmlFor = whatId;
     const what = document.createElement('textarea');
     what.id = whatId;
     what.className = 'storyboard-field';
     what.rows = 2;
+    // A short caption keeps big, readable letters in the panel.
+    what.maxLength = MAX_WHAT;
     what.value = beat.what;
     what.setAttribute('placeholder', 'Mikey finds a treasure map');
     what.addEventListener('input', () => {
@@ -422,7 +432,10 @@ function createUI(editor) {
   }
 
   function open() {
-    const draft = load();
+    // When storage failed, the board still in memory is the newest copy.
+    const keep = !saved && boardComicId === editor.comic.id;
+    const draft = keep ? board : load();
+    boardComicId = editor.comic.id;
     board = draft || { panelsPerPage: DEFAULT_PANELS_PER_PAGE, beats: [newBeat(), newBeat(), newBeat()] };
     message.textContent = storageWarned ? STORAGE_WARNING : '';
     render();
@@ -441,10 +454,17 @@ function createUI(editor) {
 
   document.body.append(dialog);
 
+  // Another comic was opened: this board belongs to the old one, so close
+  // the dialog (its draft is already saved under the old comic's name).
+  const stopWatching = editor.on('comic', () => {
+    if (boardComicId !== null && boardComicId !== editor.comic.id) close();
+  });
+
   return {
     open,
     close,
     destroy() {
+      stopWatching();
       close();
       dialog.remove();
     },

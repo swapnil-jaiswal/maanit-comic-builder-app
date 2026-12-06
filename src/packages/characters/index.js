@@ -269,11 +269,19 @@ registry.register({
         const img = document.createElement('img');
         const ref = `${pack.id}/${item.id}`;
         // Recolourable art is shown in its usual colour, not the recolour key.
-        img.src = `${import.meta.env.BASE_URL}packs/${pack.id}/${item.file}`;
+        const file = `${import.meta.env.BASE_URL}packs/${pack.id}/${item.file}`;
         if (item.recolourable) {
+          // Never show the raw file: its recolour key is a loud magenta.
+          // The picture appears once it has its usual colour.
+          img.style.visibility = 'hidden';
           svgText(ref).then((svg) => {
             img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(recolour(svg, stickerColour(ref, null)))}`;
-          }).catch(() => {});
+            img.style.visibility = '';
+          }).catch(() => {
+            img.alt = `${item.id.replace(/-/g, ' ')} (could not load)`;
+          });
+        } else {
+          img.src = file;
         }
         img.alt = item.id.replace(/-/g, ' ');
         b.append(img);

@@ -22,11 +22,11 @@ import { planErase, planStroke, topmostDrawing } from './session.js';
 
 /** The tools in the draw bar, in the order a child sees them. */
 const TOOLS = [
-  { id: 'pencil', label: 'Pencil', icon: '✏️', width: 4 },
-  { id: 'brush', label: 'Brush', icon: '🖌️', width: 14 },
-  { id: 'line', label: 'Line', icon: '📏', width: 4 },
-  { id: 'rect', label: 'Box', icon: '⬜', width: 4 },
-  { id: 'ellipse', label: 'Circle', icon: '⚪', width: 4 },
+  { id: 'pencil', label: 'Pencil', icon: '✏️', width: 6 },
+  { id: 'brush', label: 'Brush', icon: '🖌️', width: 18 },
+  { id: 'line', label: 'Line', icon: '📏', width: 6 },
+  { id: 'rect', label: 'Box', icon: '⬜', width: 6 },
+  { id: 'ellipse', label: 'Circle', icon: '⚪', width: 6 },
   { id: 'eraser', label: 'Eraser', icon: '🧽', width: 24 },
 ];
 
@@ -132,6 +132,7 @@ const drawingRenderer = {
 renderers.register(drawingRenderer);
 
 const CSS = `
+body.drawing-on .stage { margin-right: 148px; }
 .drawing-bar {
   /* A column at the right of the screen, beside the page: it covers neither
      the page nor the page strip. */
@@ -211,6 +212,8 @@ const mode = {
   preview: null,
   /** The drawing this session has been adding to, if any. */
   drawingId: null,
+  /** True when ✅ Done was pressed, so the new drawing is selected after. */
+  selectAfter: false,
   saved: null,
   bar: null,
   toolButtons: new Map(),
@@ -282,6 +285,7 @@ function buildBar() {
   done.title = 'Finish drawing (Escape)';
   // Leave the tool through the app, so the tool strip stays in step.
   done.addEventListener('click', () => {
+    mode.selectAfter = true;
     if (mode.editor && typeof mode.editor.leaveTool === 'function') mode.editor.leaveTool();
   });
 
@@ -375,6 +379,8 @@ function showPreview() {
     mode.preview.set({ left: minX - half, top: minY - half });
     mode.preview.dirty = true;
     mode.preview.setCoords();
+    // A page redraw clears the canvas; put the preview back if it went.
+    if (!canvas.getObjects().includes(mode.preview)) canvas.add(mode.preview);
   } else {
     clearPreview();
     mode.preview = polylineFor(fabric, points, { color, width: tool.width });
@@ -479,6 +485,11 @@ function onDown(event) {
 /** @param {object} event */
 function onMove(event) {
   if (!mode.active || !mode.start) return;
+  // No button is down any more: the release was missed, so end the stroke.
+  if (event && event.e && event.e.buttons === 0 && typeof event.e.pointerType === 'string' && event.e.pointerType === 'mouse') {
+    onUp({});
+    return;
+  }
   const p = pagePoint(event);
   if (!p) return;
   if (mode.tool === 'pencil' || mode.tool === 'brush' || mode.tool === 'eraser') {
@@ -502,6 +513,14 @@ function onMove(event) {
     mode.points = shapePoints(mode.start, p);
   }
   showPreview();
+}
+
+/**
+ * The mouse button was let go somewhere, maybe off the page, where Fabric
+ * does not report it. Finish the stroke at the last point it reached.
+ */
+function onWindowUp() {
+  if (mode.active && mode.start) onUp({});
 }
 
 /** @param {object} event */
@@ -553,6 +572,9 @@ function enterDrawing(editor) {
   canvas.on('mouse:down', onDown);
   canvas.on('mouse:move', onMove);
   canvas.on('mouse:up', onUp);
+  // A button let go outside the page still ends the stroke.
+  window.addEventListener('pointerup', onWindowUp);
+  document.body.classList.add('drawing-on');
   mode.bar.hidden = false;
   refreshPressed();
 }
@@ -571,6 +593,8 @@ function leaveDrawing(editor) {
     canvas.off('mouse:move', onMove);
     canvas.off('mouse:up', onUp);
   }
+  window.removeEventListener('pointerup', onWindowUp);
+  document.body.classList.remove('drawing-on');
   clearPreview();
   mode.start = null;
   mode.points = [];
@@ -587,10 +611,13 @@ function leaveDrawing(editor) {
     canvas.selection = true;
     canvas.skipTargetFind = false;
   }
+  // Only ✅ Done selects the drawing; Escape and other tools leave the
+  // selection clear (docs/FORMAT.md: Escape clears the selection).
+  const selectAfter = mode.selectAfter;
+  mode.selectAfter = false;
+  if (!selectAfter) return;
   const page = editor.currentPage;
   const select = drawingId && page.objects.some((o) => o.id === drawingId) ? [drawingId] : (saved ? saved.selected : []);
-  // Escape clears the selection right after deactivate() runs, so the
-  // drawing is selected on the next turn of the event loop.
   setTimeout(() => {
     const still = editor.currentPage.objects.some((o) => select.includes(o.id));
     if (still) editor.select(select);
