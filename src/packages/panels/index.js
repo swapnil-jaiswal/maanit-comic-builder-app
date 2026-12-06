@@ -77,7 +77,6 @@ function buildPanelFrames(page, ctx) {
     fill: null,
     stroke: '#000000',
     strokeWidth: 8,
-    strokeUniform: true,
   }));
 }
 
@@ -301,13 +300,8 @@ function showPopover(editor) {
   closeButton.className = 'panels-wide';
   closeButton.style.marginTop = '0.8rem';
   closeButton.textContent = '✅ Done';
-  // Closing must also stop the button in the tool strip looking pressed. The
-  // app owns that state, and Escape is the app's own way to do it, so Done
-  // ends the same way an Escape press does.
-  closeButton.addEventListener('click', () => {
-    close();
-    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-  });
+  // The tool is one-shot, so closing leaves nothing pressed in the tool strip.
+  closeButton.addEventListener('click', () => close());
 
   const note = document.createElement('p');
   note.style.margin = '0.8rem 0 0';
@@ -391,6 +385,7 @@ registry.register({
   icon: '🔲',
   group: 'page',
   shortcut: 'l',
+  oneShot: true,
   /** @param {import('../../core/editor.js').Editor} editor */
   activate(editor) {
     closePopover();
