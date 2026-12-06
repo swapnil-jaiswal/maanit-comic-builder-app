@@ -43,6 +43,8 @@ Every object has `id`, `type`, `x`, `y`, `w`, `h`, `rotation` (degrees), `flipX`
 | `sticker` | `assetRef` (`"<pack>/<item>"`), `tint` (`null` or a colour) |
 | `drawing` | `strokes: [{ color, width, points: [x1, y1, x2, y2, ...] }]` |
 
+A drawing's points are not page units: each x and y is from 0 to 1000 across the object's own box, so a drawing stretches with its box when it is resized. A line is 2 points; shapes are stored as strokes too (a closed rectangle is 5 points, an ellipse a closed polyline).
+
 The text fields are `text`, `font` (`"<pack>/<item>"`, default `core/comic-body`), `fontSize` (`null` means "shrink to fit the box", otherwise 8 to 400), `color`, `align` (left, center or right), `fill` and `stroke`. Colours are `#rrggbb` strings.
 
 Limits: 60 pages, 200 objects, 12 panels and 40 dialogue lines a page, 50 characters, 500 strokes and 20,000 points a drawing, 2000 characters a text field and 300 pictures a comic. A `.comic` file may be at most 60 MB, and it may unpack to at most 160 MB (8 MB for `comic.json` and 12 MB a picture); other files in the zip are ignored.
