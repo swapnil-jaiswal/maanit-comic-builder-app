@@ -16,7 +16,8 @@ import { renderers, pageLayers } from '../../core/renderers.js';
 import { registry } from '../../core/registry.js';
 import { addObject, updateObject, updatePage } from '../../core/edits.js';
 import { createObject, LIMITS } from '../../format/comic.js';
-import { fitText, canvasMeasure } from '../../core/textFit.js';
+import { fitText, canvasMeasure, needsLetterWrap } from '../../core/textFit.js';
+import { fontFamily as fontFamilyOf } from '../../core/fonts.js';
 import { storyLines, storyTextBox, STORY_MIN_FONT, STORY_MAX_FONT } from './story.js';
 
 /** Space between a caption's edge and its words, in page units. */
@@ -92,6 +93,7 @@ function captionParts(object, ctx) {
     top: CAPTION_PAD,
     width: Math.max(1, w - CAPTION_PAD * 2),
     fontSize,
+    splitByGrapheme: needsLetterWrap(text, Math.max(1, w - CAPTION_PAD * 2), fontSize, canvasMeasure(family)),
     fontFamily: family,
     fill: object.color,
     textAlign: object.align,
@@ -136,6 +138,7 @@ function sfxParts(object, ctx) {
     left: w / 2,
     top: h / 2,
     width: innerW,
+    splitByGrapheme: needsLetterWrap(text, innerW, fontSize, canvasMeasure(family, 'bold')),
     originX: 'center',
     originY: 'center',
     textAlign: 'center',
@@ -176,14 +179,8 @@ function boxGroup(fabric, parts, w, h) {
  * @param {number} w
  * @param {number} h
  */
-function replaceParts(view, parts, w, h) {
-  const boxes = parts.map((part) => ({ left: part.left, top: part.top }));
-  view.removeAll();
-  view.add(...parts);
-  parts.forEach((part, i) => part.set({ left: boxes[i].left - w / 2, top: boxes[i].top - h / 2 }));
-  view.set({ width: w, height: h });
-  view.setCoords();
-  view.dirty = true;
+function replaceParts(ctx, view, parts, w, h) {
+  ctx.replaceGroupParts(view, parts, w, h);
 }
 
 renderers.register({
@@ -194,7 +191,7 @@ renderers.register({
   },
   update(view, object, ctx) {
     const { parts, w, h } = captionParts(object, ctx);
-    replaceParts(view, parts, w, h);
+    replaceParts(ctx, view, parts, w, h);
   },
 });
 
@@ -206,7 +203,7 @@ renderers.register({
   },
   update(view, object, ctx) {
     const { parts, w, h } = sfxParts(object, ctx);
-    replaceParts(view, parts, w, h);
+    replaceParts(ctx, view, parts, w, h);
   },
 });
 
@@ -214,23 +211,34 @@ renderers.register({
  * The narration and dialogue of a page, drawn under the objects in the story
  * box at the foot of the page. Null on a splash page, which has no story box.
  */
+/**
+ * Fit a page's story text into its story box.
+ * @returns {{ box: object, text: string, family: string, fontSize: number, fits: boolean } | null}
+ */
+function fitStory(comic, page, fontFamily) {
+  const box = storyTextBox(comic.page, page.layout);
+  if (!box) return null;
+  const { narration, dialogue } = storyLines(page);
+  const text = [narration, ...dialogue].filter((line) => line.length > 0).join('\n');
+  if (!text) return null;
+  const family = fontFamily(STORY_FONT);
+  const { fontSize, fits } = fitText(text, {
+    width: box.w,
+    height: box.h,
+    min: STORY_MIN_FONT,
+    max: STORY_MAX_FONT,
+    measure: canvasMeasure(family),
+  });
+  return { box, text, family, fontSize, fits };
+}
+
 pageLayers.register({
   id: 'story-text',
   order: 20,
   build(page, ctx) {
-    const box = storyTextBox(ctx.comic.page, page.layout);
-    if (!box) return [];
-    const { narration, dialogue } = storyLines(page);
-    const text = [narration, ...dialogue].filter((line) => line.length > 0).join('\n');
-    if (!text) return [];
-    const family = ctx.fontFamily(STORY_FONT);
-    const { fontSize } = fitText(text, {
-      width: box.w,
-      height: box.h,
-      min: STORY_MIN_FONT,
-      max: STORY_MAX_FONT,
-      measure: canvasMeasure(family),
-    });
+    const story = fitStory(ctx.comic, page, ctx.fontFamily);
+    if (!story) return [];
+    const { box, text, family, fontSize } = story;
     const words = new ctx.fabric.Textbox(text, {
       left: box.x,
       top: box.y,
@@ -242,6 +250,12 @@ pageLayers.register({
       lineHeight: 1.16,
       originX: 'left',
       originY: 'top',
+      splitByGrapheme: needsLetterWrap(text, box.w, fontSize, canvasMeasure(family)),
+      // Too many words are cut at the box edge instead of running off the
+      // page; the Story text panel tells the child.
+      clipPath: new ctx.fabric.Rect({
+        left: box.x, top: box.y, width: box.w, height: box.h, originX: 'left', originY: 'top', absolutePositioned: true,
+      }),
     });
     words.set({ selectable: false, evented: false });
     return [words];
@@ -603,8 +617,10 @@ function setupStoryPanel(editor) {
     const typing = rows.contains(document.activeElement);
     if (!typing && (force || key !== lastDialogue)) rebuildRows(list);
     const box = storyTextBox(editor.comic.page, page.layout);
-    note.hidden = Boolean(box);
-    note.textContent = 'A splash page has no story box, so these words are saved but not shown.';
+    const story = box ? fitStory(editor.comic, page, fontFamilyOf) : null;
+    if (!box) note.textContent = 'A splash page has no story box, so these words are saved but not shown.';
+    else if (story && !story.fits) note.textContent = '✂️ Too many words for the story box. The end will be cut off.';
+    note.hidden = Boolean(box) && !(story && !story.fits);
     addBtn.disabled = list.length >= LIMITS.maxDialogueLines;
   }
 

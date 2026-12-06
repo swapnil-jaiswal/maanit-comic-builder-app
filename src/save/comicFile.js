@@ -7,7 +7,32 @@ import { hashBlob } from '../core/assets.js';
 import { migrateComic, validateComic } from '../format/comic.js';
 
 /** Biggest .comic file we will open (protects the 32-bit laptop). */
-export const MAX_FILE_BYTES = 150 * 1024 * 1024;
+export const MAX_FILE_BYTES = 60 * 1024 * 1024;
+/** Limits on what may come out of the zip, so a tiny file cannot unpack to gigabytes. */
+export const MAX_JSON_BYTES = 8 * 1024 * 1024;
+export const MAX_IMAGE_BYTES = 12 * 1024 * 1024;
+export const MAX_UNPACKED_BYTES = 160 * 1024 * 1024;
+
+const IMAGE_NAME = /^images\/[0-9a-f]{64}\.(png|jpg)$/;
+
+/**
+ * Pick the zip entries worth unpacking. Anything else is skipped unread;
+ * entries that are too big make the whole file fail.
+ * @returns {(file: { name: string, originalSize: number }) => boolean}
+ */
+export function entryFilter() {
+  let total = 0;
+  return (file) => {
+    const isJson = file.name === 'comic.json';
+    if (!isJson && !IMAGE_NAME.test(file.name)) return false;
+    const limit = isJson ? MAX_JSON_BYTES : MAX_IMAGE_BYTES;
+    total += file.originalSize;
+    if (file.originalSize > limit || total > MAX_UNPACKED_BYTES) throw new TooBig();
+    return true;
+  };
+}
+
+class TooBig extends Error {}
 
 const EXT = { 'image/png': 'png', 'image/jpeg': 'jpg' };
 
@@ -37,9 +62,10 @@ export async function readComicFile(file, assets) {
   if (file.size > MAX_FILE_BYTES) throw new Error('This file is too big to open.');
   let entries;
   try {
-    entries = unzipSync(new Uint8Array(await file.arrayBuffer()));
-  } catch {
-    throw new Error('This is not a comic file.');
+    entries = unzipSync(new Uint8Array(await file.arrayBuffer()), { filter: entryFilter() });
+  } catch (e) {
+    if (e instanceof TooBig) throw new Error('This file is too big to open.', { cause: e });
+    throw new Error('This is not a comic file.', { cause: e });
   }
   if (!entries['comic.json']) throw new Error('This is not a comic file.');
   let comic;

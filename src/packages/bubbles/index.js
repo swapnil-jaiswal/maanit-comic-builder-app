@@ -12,7 +12,7 @@ import { addObject, updateObject } from '../../core/edits.js';
 import { registry } from '../../core/registry.js';
 import { renderers } from '../../core/renderers.js';
 import { createObject } from '../../format/comic.js';
-import { canvasMeasure, fitText } from '../../core/textFit.js';
+import { canvasMeasure, fitText, needsLetterWrap } from '../../core/textFit.js';
 import { bubblePath, normalizeTail, textBox } from './shape.js';
 
 const STROKE = 6;
@@ -77,12 +77,15 @@ function bubbleParts(ctx, object, tail) {
   });
   const box = textBox(object.style, w, h);
   const family = ctx.fontFamily(object.font);
+  const fontSize = fontSizeFor(object, box, family);
   const text = new fabric.Textbox(String(object.text || ''), {
     left: box.x,
     top: box.y,
     width: box.width,
     fontFamily: family,
-    fontSize: fontSizeFor(object, box, family),
+    fontSize,
+    // Very long words ("NOOOOO!") wrap by letter instead of spilling out.
+    splitByGrapheme: needsLetterWrap(String(object.text || ''), box.width, fontSize, measureFor(family)),
     fill: object.color,
     textAlign: object.align,
     lineHeight: 1.16,
@@ -105,14 +108,7 @@ function bubbleParts(ctx, object, tail) {
 function repaint(view, object, tail) {
   const w = Math.max(1, object.w);
   const h = Math.max(1, object.h);
-  const old = view.getObjects().slice();
-  if (old.length) view.remove(...old);
-  view.set({ width: w, height: h });
-  view.add(...bubbleParts(view.comicCtx, object, tail));
-  view.set({ dirty: true });
-  view.setCoords();
-  const canvas = view.canvas;
-  if (canvas && typeof canvas.requestRenderAll === 'function') canvas.requestRenderAll();
+  view.comicCtx.replaceGroupParts(view, bubbleParts(view.comicCtx, object, tail), w, h);
 }
 
 /**
@@ -292,7 +288,7 @@ const CSS = `
   cursor: pointer;
 }
 .bubbles-btn:hover { background: #e6f0ff; }
-.bubbles-btn.bubbles-on { background: #ffe680; border-width: 3px; }
+.bubbles-btn.bubbles-on, .bubbles-btn[aria-pressed='true'] { background: #ffe680; color: #1a1a1a; border-width: 3px; }
 `;
 
 /** @param {string} family */

@@ -75,3 +75,16 @@ export function canvasMeasure(fontFamily, fontWeight = 'normal') {
     return measureCtx.measureText(s).width;
   };
 }
+
+/**
+ * True when a single word is wider than the box at this size. Fabric's
+ * Textbox does not break words, so the caller should then set
+ * `splitByGrapheme: true` to wrap by letters, as fitText measured.
+ * @param {string} text
+ * @param {number} width
+ * @param {number} fontSize
+ * @param {(s: string, fontSize: number) => number} measure
+ */
+export function needsLetterWrap(text, width, fontSize, measure) {
+  return String(text).split(/\s+/).some((word) => word && measure(word, fontSize) > width);
+}

@@ -3,6 +3,7 @@
  * The comic JSON is stored as a string; its images are in the asset store.
  */
 import { COMICS_STORE } from '../core/assets.js';
+import { newId } from '../format/comic.js';
 
 export class ComicStore {
   /** @param {IDBDatabase} db */
@@ -29,12 +30,18 @@ export class ComicStore {
     return row ? JSON.parse(row.json) : null;
   }
 
-  /** @returns {Promise<{ id: string, title: string, savedAt: string }[]>} newest first */
+  /** @returns {Promise<{ id: string, title: string, updatedAt: string, savedAt: string }[]>} newest first */
   async list() {
     const rows = await this.tx('readonly', (store) => store.getAll());
     return rows
-      .map(({ id, title, savedAt }) => ({ id, title, savedAt }))
+      .map(({ id, title, updatedAt, savedAt }) => ({ id, title, updatedAt, savedAt }))
       .sort((a, b) => (a.savedAt < b.savedAt ? 1 : -1));
+  }
+
+  /** @param {string} id @returns {Promise<{ id: string, updatedAt: string } | null>} */
+  async info(id) {
+    const row = await this.tx('readonly', (store) => store.get(id));
+    return row ? { id: row.id, updatedAt: row.updatedAt } : null;
   }
 
   /** @param {string} id */
@@ -66,24 +73,46 @@ export class ComicStore {
  */
 export function autoSave(editor, store, { delayMs = 1000, onSaved = () => {}, onError = () => {} } = {}) {
   let timer = 0;
-  let pending = false;
+  /** The comic that has unsaved changes, kept even after another is opened. */
+  let dirty = null;
   let saving = Promise.resolve();
   const run = () => {
     clearTimeout(timer);
-    if (!pending) return saving;
-    pending = false;
+    if (!dirty) return saving;
+    const comic = dirty;
+    dirty = null;
     saving = saving
-      .then(() => store.save(editor.comic))
+      .then(() => store.save(comic))
       .then(onSaved)
       .catch((e) => onError(e));
     return saving;
   };
   const schedule = () => {
-    pending = true;
+    dirty = editor.comic;
     clearTimeout(timer);
     timer = setTimeout(run, delayMs);
   };
-  editor.on('change', schedule);
-  editor.on('comic', schedule);
+  // Clearing the undo history is not an edit (and happens while a new comic loads).
+  editor.on('change', (change) => { if (!change || change.type !== 'clear') schedule(); });
+  editor.on('comic', () => {
+    // A different comic was opened: save the last edits of the old one now.
+    if (dirty && dirty !== editor.comic) run();
+    schedule();
+  });
   return { flush: run };
+}
+
+/**
+ * Decide how to store a comic opened from a file. If this browser already
+ * has a newer version of the same comic, the file is opened as a copy with
+ * a new id, so the newer work is never overwritten.
+ * @param {object} comic from readComicFile
+ * @param {ComicStore} store
+ * @returns {Promise<{ comic: object, copied: boolean }>}
+ */
+export async function prepareImport(comic, store) {
+  const existing = await store.info(comic.id);
+  if (!existing || !(existing.updatedAt > comic.updatedAt)) return { comic, copied: false };
+  const copy = { ...comic, id: newId('comic'), title: `${comic.title} (older copy)`.slice(0, 120) };
+  return { comic: copy, copied: true };
 }

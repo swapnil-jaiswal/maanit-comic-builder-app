@@ -315,19 +315,33 @@ function openReader(editor) {
     return Math.max(240, Math.min(byHeight, Math.max(240, stage.clientWidth - 24)));
   }
 
+  /** Pages being drawn, so a page is never drawn twice at once. */
+  const pending = new Map();
+  /** Only one page is drawn at a time, to keep memory low (plan B7). */
+  let queue = Promise.resolve();
+
   /** @param {number} at @returns {Promise<string | null>} */
-  async function pictureFor(at) {
-    if (cache.has(at)) return cache.get(at);
-    const comic = editor.comic;
-    const page = comic.pages[at];
-    if (!page) return null;
-    const url = await renderPageImage(comic, page, {
-      width: pictureWidth(),
-      assets: editor.assets,
-      quality: 0.8,
+  function pictureFor(at) {
+    if (cache.has(at)) return Promise.resolve(cache.get(at));
+    if (pending.has(at)) return pending.get(at);
+    const job = queue.then(async () => {
+      // Skip pages the child has already clicked past while waiting.
+      if (closed || (at !== index && at !== index + 1)) return null;
+      const comic = editor.comic;
+      const page = comic.pages[at];
+      if (!page) return null;
+      const url = await renderPageImage(comic, page, {
+        width: pictureWidth(),
+        assets: editor.assets,
+        quality: 0.8,
+      });
+      cache.set(at, url);
+      return url;
     });
-    cache.set(at, url);
-    return url;
+    const settled = job.finally(() => pending.delete(at));
+    pending.set(at, settled);
+    queue = settled.catch(() => null);
+    return settled;
   }
 
   /** Keep only the page on screen and the one after it in memory (plan B7). */

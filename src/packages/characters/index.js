@@ -82,7 +82,10 @@ function ensureCharacter(editor, character) {
   editor.stack.execute({
     label: 'add character',
     do() { comic.characters.push(JSON.parse(JSON.stringify(character))); },
-    undo() { comic.characters.splice(comic.characters.findIndex((c) => c.id === character.id), 1); },
+    undo() {
+      const i = comic.characters.findIndex((c) => c.id === character.id);
+      if (i >= 0) comic.characters.splice(i, 1); // never remove the wrong one
+    },
   });
 }
 

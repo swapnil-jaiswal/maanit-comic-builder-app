@@ -5,7 +5,7 @@
 import * as fabric from 'fabric';
 import { renderers, pageLayers } from '../core/renderers.js';
 import { fontFamily } from '../core/fonts.js';
-import { fixedGroup } from './fixedGroup.js';
+import { fixedGroup, replaceGroupParts } from './fixedGroup.js';
 
 // Every object is placed by its top-left corner, matching the comic format.
 fabric.FabricObject.ownDefaults.originX = 'left';
@@ -21,6 +21,9 @@ Object.assign(fabric.InteractiveFabricObject.ownDefaults, {
   borderColor: '#2f6fdf',
   borderScaleFactor: 2.5,
   padding: 6,
+  // Dragging a handle past the other side must not flip the object, since
+  // the flip would not be saved (flips have their own button later).
+  lockScalingFlip: true,
 });
 
 /**
@@ -35,6 +38,7 @@ export function renderContext(comic, assets) {
     comic,
     fontFamily,
     fixedGroup,
+    replaceGroupParts,
     packUrl: (ref) => `${import.meta.env.BASE_URL}packs/${ref.split('/')[0]}/`,
   };
 }

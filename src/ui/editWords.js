@@ -33,6 +33,7 @@ export function setupEditWords(editor, button, dialog) {
     if (!object) return;
     targetId = object.id;
     textarea.value = object.text;
+    dialog.returnValue = 'cancel'; // Escape must not reuse the last "save"
     dialog.showModal();
     textarea.focus();
     textarea.select();

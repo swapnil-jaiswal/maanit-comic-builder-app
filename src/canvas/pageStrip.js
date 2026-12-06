@@ -33,7 +33,9 @@ export class PageStrip {
     clearTimeout(this.timer);
     this.timer = setTimeout(() => {
       if (pageId !== this.editor.currentPageId) return;
-      this.thumbs.set(pageId, this.view.thumbnail());
+      const url = this.view.thumbnail();
+      if (!url) { this.refreshCurrent(pageId); return; } // mid-drag: try again soon
+      this.thumbs.set(pageId, url);
       this.render();
     }, 300);
   }

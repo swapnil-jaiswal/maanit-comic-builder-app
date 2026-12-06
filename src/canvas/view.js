@@ -29,6 +29,8 @@ export class CanvasView {
     });
     /** @type {Map<string, fabric.FabricObject>} */
     this.byId = new Map();
+    /** @type {Map<string, number>} newest rebuild number per object */
+    this.revisions = new Map();
     this.renderToken = 0;
     this.syncingSelection = false;
     this.zoom = 1;
@@ -81,6 +83,12 @@ export class CanvasView {
   /** Redraw the whole current page from the model. */
   async renderPage() {
     const token = ++this.renderToken;
+    // Wait for a drag to finish so the redraw does not pull the object away
+    // from under the child's mouse.
+    while (this.isTransforming()) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      if (token !== this.renderToken) return;
+    }
     const { comic } = this.editor;
     const page = this.editor.currentPage;
     const ctx = renderContext(comic, this.editor.assets);
@@ -94,6 +102,7 @@ export class CanvasView {
       this.canvas.discardActiveObject();
       this.canvas.clear();
       this.byId.clear();
+      this.revisions.clear();
       this.canvas.add(...buildDecorations(comic, page, ctx));
       for (const fo of built) {
         this.byId.set(fo.comicId, fo);
@@ -123,6 +132,7 @@ export class CanvasView {
       const fo = this.byId.get(cmd.objectId);
       if (object && fo) {
         const ctx = renderContext(this.editor.comic, this.editor.assets);
+        this.revisions.set(object.id, (this.revisions.get(object.id) || 0) + 1); // older rebuilds are now stale
         if (!updateObject(fo, object, ctx)) await this.swapObject(fo, object, ctx);
         this.canvas.requestRenderAll();
         this.stage.dispatchEvent(new CustomEvent('page-rendered', { detail: { pageId } }));
@@ -135,9 +145,16 @@ export class CanvasView {
   /** Rebuild one object and put it where the old one was. */
   async swapObject(fo, object, ctx) {
     const token = this.renderToken;
-    await ensureFonts(object.font ? [object.font] : []);
-    const fresh = await buildObject(object, ctx);
-    if (token !== this.renderToken || this.byId.get(object.id) !== fo) return; // page redrawn meanwhile
+    // Each rebuild gets a number; only the newest one for an object is shown,
+    // even if an older one (waiting on a picture) finishes later.
+    const revision = (this.revisions.get(object.id) || 0) + 1;
+    this.revisions.set(object.id, revision);
+    const snapshot = structuredClone(object);
+    await ensureFonts(snapshot.font ? [snapshot.font] : []);
+    const fresh = await buildObject(snapshot, ctx);
+    if (token !== this.renderToken || this.revisions.get(object.id) !== revision) return; // superseded
+    fo = this.byId.get(object.id) || fo;
+    if (!this.canvas.getObjects().includes(fo)) return;
     const wasSelected = this.canvas.getActiveObjects().includes(fo);
     const index = this.canvas.getObjects().indexOf(fo);
     this.syncingSelection = true;
@@ -154,12 +171,30 @@ export class CanvasView {
 
   onModified(target) {
     if (!target) return;
+    if (target instanceof fabric.ActiveSelection) {
+      // Fabric reports positions relative to the group. Dropping the group
+      // puts every object back in page coordinates, but doing that inside
+      // Fabric's own object:modified handler re-enters it, so wait a tick.
+      setTimeout(() => {
+        if (this.canvas.getActiveObject() !== target) return; // already gone
+        const targets = target.getObjects();
+        this.syncingSelection = true;
+        try {
+          this.canvas.discardActiveObject();
+        } finally {
+          this.syncingSelection = false;
+        }
+        this.commitMove(targets);
+      }, 0);
+      return;
+    }
+    this.commitMove([target]);
+  }
+
+  /** Save the new place of each moved object as one undo step. */
+  commitMove(targets) {
     const page = this.editor.currentPage;
-    // For a multi-selection, Fabric reports positions relative to the group;
-    // dropping the group puts every object back in page coordinates.
-    const targets = target instanceof fabric.ActiveSelection ? target.getObjects() : [target];
     const ids = targets.map((t) => t.comicId).filter(Boolean);
-    if (target instanceof fabric.ActiveSelection) this.canvas.discardActiveObject();
     const { stack } = this.editor;
     stack.sealLast();
     stack.transaction('move', () => {
@@ -205,11 +240,15 @@ export class CanvasView {
    * @param {number} [width] thumbnail width in pixels
    */
   thumbnail(width = 120) {
-    const active = this.canvas.getActiveObjects();
-    this.canvas.discardActiveObject();
-    const url = this.canvas.toDataURL({ format: 'jpeg', quality: 0.6, multiplier: width / this.canvas.getWidth() });
-    if (active.length === 1) this.canvas.setActiveObject(active[0]);
-    return url;
+    // Never touch the selection here: that would break a drag in progress.
+    // toDataURL leaves out the selection handles by itself.
+    if (this.isTransforming()) return null;
+    return this.canvas.toDataURL({ format: 'jpeg', quality: 0.6, multiplier: width / this.canvas.getWidth() });
+  }
+
+  /** True while the child is dragging, resizing or turning something. */
+  isTransforming() {
+    return Boolean(this.canvas._currentTransform);
   }
 }
 
@@ -238,6 +277,6 @@ export async function renderPageImage(comic, page, { width, assets = null, quali
     canvas.renderAll();
     return canvas.toDataURL({ format: 'jpeg', quality, multiplier: 1 });
   } finally {
-    canvas.dispose();
+    await canvas.dispose();
   }
 }

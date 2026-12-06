@@ -3,7 +3,7 @@
  */
 import { createComic } from '../format/comic.js';
 import { writeComicFile, readComicFile, comicFileName } from './comicFile.js';
-import { autoSave } from './projects.js';
+import { autoSave, prepareImport } from './projects.js';
 
 const REMINDER_MS = 20 * 60 * 1000;
 
@@ -68,10 +68,10 @@ export async function setupSaving(editor, store, { say }) {
     if (!file) return;
     try {
       await saver.flush();
-      const comic = await readComicFile(file, editor.assets);
+      const { comic, copied } = await prepareImport(await readComicFile(file, editor.assets), store);
       editor.loadComic(comic);
       await store.save(comic);
-      say('');
+      say(copied ? 'This file is older than the comic saved here, so it was opened as a copy. Nothing was lost.' : '');
     } catch (e) {
       say(e.message);
     }
@@ -88,7 +88,9 @@ export async function setupSaving(editor, store, { say }) {
   return saver;
 }
 
-/** Ask whether to keep working on the last comic. */
+const RECENT_SHOWN = 5;
+
+/** Ask whether to keep working on the last comic, or another recent one. */
 async function offerRecovery(editor, store, say) {
   let saved;
   try {
@@ -101,14 +103,24 @@ async function offerRecovery(editor, store, say) {
   const last = saved[0];
   const dialog = /** @type {HTMLDialogElement} */ (document.getElementById('recover-dialog'));
   /** @type {HTMLElement} */ (dialog.querySelector('[data-title]')).textContent = last.title || 'your comic';
+  const list = /** @type {HTMLElement} */ (dialog.querySelector('[data-list]'));
+  list.querySelectorAll('button').forEach((b) => b.remove());
+  for (const other of saved.slice(1, RECENT_SHOWN)) {
+    const button = document.createElement('button');
+    button.value = `open:${other.id}`;
+    button.textContent = `📖 ${other.title || 'Untitled comic'}`;
+    list.append(button);
+  }
+  list.hidden = saved.length < 2;
   dialog.showModal();
   const answer = await new Promise((resolve) => dialog.addEventListener('close', () => resolve(dialog.returnValue), { once: true }));
   if (answer === 'new') {
     editor.loadComic(createComic());
     return;
   }
+  const id = answer.startsWith('open:') ? answer.slice(5) : last.id;
   try {
-    const comic = await store.load(last.id);
+    const comic = await store.load(id);
     if (comic) editor.loadComic(comic);
   } catch (e) {
     console.error(e);
