@@ -91,6 +91,8 @@ export function setupDrive({ editor, store, saver, say, dialog, switchTo, pin: p
   let loadingScript = false;
   /** What the "where are my comics" line is about: '' (nothing), 'saved' or 'list'. */
   let whereKind = '';
+  /** The folder id the line was built from: the folder that action left stored. */
+  let whereFolderId = '';
 
   /** @param {string} text */
   function setNotice(text) {
@@ -136,10 +138,16 @@ export function setupDrive({ editor, store, saver, say, dialog, switchTo, pin: p
    * already stored, so showing it asks Google nothing and needs no token: the
    * link still works after the token lapses, and a real Disconnect has already
    * cleared the folder id, which is what takes the line away.
+   *
+   * The line belongs to the last save or list on this page, so it also needs
+   * the folder that action left in storage to still be the stored folder: if
+   * something replaced it since (another tab, a folder that was binned), the
+   * line would name a folder these comics are not in, so it goes.
    */
   function renderWhere() {
     if (!whereEl) return;
-    const line = whereLine(whereKind, readDriveState());
+    const state = readDriveState();
+    const line = whereKind && state.folderId === whereFolderId ? whereLine(whereKind, state) : null;
     if (!line) {
       whereEl.hidden = true;
       whereEl.textContent = '';
@@ -299,6 +307,9 @@ export function setupDrive({ editor, store, saver, say, dialog, switchTo, pin: p
     if (busy) return;
     busy = true;
     clearNotice();
+    // A save answers the question afresh: until it succeeds there is no line,
+    // so a failure can never leave an older "Saved to" under its error.
+    whereKind = '';
     render();
     try {
       if (!(await allowed())) return;
@@ -328,6 +339,7 @@ export function setupDrive({ editor, store, saver, say, dialog, switchTo, pin: p
         }
       }
       whereKind = 'saved';
+      whereFolderId = readDriveState().folderId;
       setNotice('Saved to Drive ✓');
       noticeSoon();
     } catch (error) {
@@ -362,12 +374,15 @@ export function setupDrive({ editor, store, saver, say, dialog, switchTo, pin: p
     if (busy) return;
     busy = true;
     clearNotice();
+    // As on a save: no line until the list comes back, so a failure finds none.
+    whereKind = '';
     render();
     try {
       if (!(await allowed())) return;
       const entries = await sync.listRemote();
       fillList(entries);
       whereKind = 'list';
+      whereFolderId = readDriveState().folderId;
     } catch (error) {
       failWith(error);
       listEl.hidden = true;
@@ -441,6 +456,7 @@ export function setupDrive({ editor, store, saver, say, dialog, switchTo, pin: p
         sync.forget();
         newer = false;
         whereKind = '';
+        whereFolderId = '';
         setNotice(result.message);
       }
     } finally {
@@ -496,6 +512,7 @@ export function setupDrive({ editor, store, saver, say, dialog, switchTo, pin: p
   editor.on('comic', () => {
     if (whereKind) {
       whereKind = '';
+      whereFolderId = '';
       render();
     }
     if (auth.connected()) checkNewer();
