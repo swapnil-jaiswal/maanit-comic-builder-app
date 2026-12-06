@@ -12,6 +12,7 @@
       <h1 class="brand">Comic Studio</h1>
       <div class="topbar-actions">
         <span class="saved" id="saved" aria-live="polite"></span>
+        <button type="button" id="my-comics">📚 My comics</button>
         <button type="button" id="open-file">📂 Open file</button>
         <button type="button" id="save-file">💾 Save file</button>
         <button type="button" id="edit-words" hidden>✏️ Edit words</button>
@@ -40,6 +41,23 @@
         <div class="dialog-buttons">
           <button value="new">Start a new comic</button>
           <button value="open" class="primary" autofocus>Yes, open it</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="comics-dialog" class="words-dialog" aria-labelledby="comics-title">
+      <form method="dialog">
+        <h2 id="comics-title" class="comics-title">📚 My comics</h2>
+        <label for="new-comic-name">New comic name</label>
+        <input id="new-comic-name" class="comics-name" maxlength="80" placeholder="My new comic" />
+        <div class="dialog-buttons comics-start">
+          <button type="button" data-new class="primary">✨ Start a new comic</button>
+          <button type="button" data-episode>📺 Next episode (same characters)</button>
+        </div>
+        <div class="recent-list" data-list>
+          <p>Open a comic saved in this browser:</p>
+        </div>
+        <div class="dialog-buttons">
+          <button value="close">Close</button>
         </div>
       </form>
     </dialog>
