@@ -1,14 +1,21 @@
 /**
- * Comic format v1: the saved shape of a comic.
+ * Comic format v2: the saved shape of a comic.
  *
  * The format is plain JSON in page coordinates and does not depend on
  * Fabric.js. Image bytes are never stored inside the JSON: an image object
  * refers to an entry in `assets` by its SHA-256 hash, and the bytes live in
  * IndexedDB (or in the `.comic` zip). See docs/FORMAT.md.
+ *
+ * Version 2 adds the `flipbook` object. A version 1 comic is upgraded in
+ * place by migrateComic; no existing object is reinterpreted.
  */
 
+import {
+  FLIP_LIMITS, flipbookDefaults, comicInk, validateFlipbook,
+} from './flipbook.js';
+
 export const FORMAT_NAME = 'comic-studio';
-export const FORMAT_VERSION = 1;
+export const FORMAT_VERSION = 2;
 
 /** Page size in page units (A4 at 150 dpi). Every coordinate uses these units. */
 export const PAGE_SIZE = Object.freeze({ width: 1240, height: 1754 });
@@ -29,6 +36,7 @@ export const OBJECT_TYPES = Object.freeze([
   'character',
   'sticker',
   'drawing',
+  'flipbook',
 ]);
 
 export const TEXT_ALIGNS = Object.freeze(['left', 'center', 'right']);
@@ -121,6 +129,8 @@ const TYPE_DEFAULTS = Object.freeze({
   character: { characterId: '', expression: 'happy' },
   sticker: { assetRef: '', tint: null },
   drawing: { strokes: [] },
+  // createObject deep-copies this, so two flipbooks never share frames.
+  flipbook: flipbookDefaults(),
 });
 
 /**
@@ -150,7 +160,7 @@ export function createObject(type, props = {}) {
 }
 
 /**
- * Check a comic object against format v1.
+ * Check a comic object against format v2.
  * Returns every problem found, not just the first, so a broken file can be
  * reported clearly.
  * @param {unknown} doc
@@ -236,6 +246,18 @@ export function validateComic(doc) {
     doc.pages.forEach((pg, i) => validatePage(pg, `pages[${i}]`, ids, characterIds, doc, err));
   }
 
+  // The comic-wide flipbook ink budget (plan 6.3). Byte size is not checked
+  // here: an older comic over the edit limit must still open, so it can shrink.
+  if (Array.isArray(doc.pages)) {
+    const ink = comicInk(doc);
+    if (ink.points > FLIP_LIMITS.maxPointsPerComic) {
+      err('pages', `more than ${FLIP_LIMITS.maxPointsPerComic} flipbook points`);
+    }
+    if (ink.strokes > FLIP_LIMITS.maxStrokesPerComic) {
+      err('pages', `more than ${FLIP_LIMITS.maxStrokesPerComic} flipbook strokes`);
+    }
+  }
+
   return { ok: errors.length === 0, errors };
 }
 
@@ -276,6 +298,10 @@ function validatePage(pg, p, ids, characterIds, doc, err) {
 
   if (!Array.isArray(pg.objects)) return err(`${p}.objects`, 'must be an array');
   if (pg.objects.length > LIMITS.maxObjectsPerPage) err(`${p}.objects`, `more than ${LIMITS.maxObjectsPerPage} objects`);
+  const flipbooks = pg.objects.filter((o) => isObj(o) && o.type === 'flipbook').length;
+  if (flipbooks > FLIP_LIMITS.maxFlipbooksPerPage) {
+    err(`${p}.objects`, `more than ${FLIP_LIMITS.maxFlipbooksPerPage} flipbooks`);
+  }
   const objIds = new Set();
   pg.objects.forEach((o, j) => {
     const q = `${p}.objects[${j}]`;
@@ -331,15 +357,20 @@ function validatePage(pg, p, ids, characterIds, doc, err) {
         if (points > LIMITS.maxPointsPerDrawing) err(`${q}.strokes`, `more than ${LIMITS.maxPointsPerDrawing} points`);
         break;
       }
+      case 'flipbook':
+        validateFlipbook(o, q, err);
+        break;
     }
   });
 }
 
 /**
- * Bring an older comic up to the current version. v1 is the first version,
- * so this only rejects files from a newer app.
+ * Bring an older comic up to the current version, IN PLACE: it sets
+ * `doc.version` and returns the same object (Editor.loadComic and
+ * readComicFile ignore the return value). A version 1 comic gains no fields,
+ * because the flipbook type only appears in new objects.
  * @param {object} doc
- * @returns {object}
+ * @returns {object} the same document
  */
 export function migrateComic(doc) {
   if (!isObj(doc) || doc.format !== FORMAT_NAME) throw new Error('This is not a comic file.');
@@ -347,6 +378,7 @@ export function migrateComic(doc) {
   if (doc.version > FORMAT_VERSION) {
     throw new Error('This comic was made with a newer version of the app. Please update the app.');
   }
+  if (doc.version < FORMAT_VERSION) doc.version = FORMAT_VERSION;
   return doc;
 }
 
