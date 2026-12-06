@@ -71,7 +71,7 @@ function captionParts(object, ctx) {
       width: Math.max(1, w - CAPTION_PAD * 2),
       height: Math.max(1, h - CAPTION_PAD * 2),
       min: 14,
-      max: 60,
+      max: 110,
       measure: canvasMeasure(family),
     }).fontSize;
   }
@@ -312,9 +312,10 @@ registry.register({
 registry.register({
   id: 'story',
   label: 'Story text',
-  icon: '📖',
+  icon: '✍️',
   group: 'page',
   order: 20,
+  oneShot: true,
   activate() {
     // The panel is built in setup(); opening it before then does nothing.
     if (storyPanel) storyPanel.open();
@@ -341,7 +342,7 @@ const CSS = `
 .captions-word:hover, .captions-word:focus-visible { background: #ffe9a8; }
 .captions-swatch { width: 46px; height: 34px; border: 2px solid #1b1b1b; border-radius: 10px; cursor: pointer; padding: 0; }
 .captions-panel {
-  position: fixed; right: 12px; top: 12px; width: 360px; max-height: calc(100vh - 24px);
+  position: fixed; right: 12px; top: 4.5rem; width: 360px; max-height: calc(100vh - 13rem);
   overflow: auto; z-index: 45; display: flex; flex-direction: column; gap: 8px;
   background: #fffdf3; border: 3px solid #1b1b1b; border-radius: 16px; padding: 12px;
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.25); font: 15px system-ui, sans-serif; color: #1b1b1b;

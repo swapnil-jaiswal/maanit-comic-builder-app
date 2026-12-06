@@ -88,13 +88,19 @@ export class CanvasView {
     const built = [];
     for (const object of page.objects) built.push(await buildObject(object, ctx));
     if (token !== this.renderToken) return; // a newer render started
-    this.canvas.discardActiveObject();
-    this.canvas.clear();
-    this.byId.clear();
-    this.canvas.add(...buildDecorations(comic, page, ctx));
-    for (const fo of built) {
-      this.byId.set(fo.comicId, fo);
-      this.canvas.add(fo);
+    // Redrawing must not count as the child clearing the selection.
+    this.syncingSelection = true;
+    try {
+      this.canvas.discardActiveObject();
+      this.canvas.clear();
+      this.byId.clear();
+      this.canvas.add(...buildDecorations(comic, page, ctx));
+      for (const fo of built) {
+        this.byId.set(fo.comicId, fo);
+        this.canvas.add(fo);
+      }
+    } finally {
+      this.syncingSelection = false;
     }
     this.pullSelection(this.editor.selection);
     this.canvas.requestRenderAll();

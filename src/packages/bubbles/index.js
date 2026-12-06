@@ -132,8 +132,13 @@ function tailControl(fabric) {
     cursorStyle: 'move',
     actionName: 'tail',
     positionHandler(dim, finalMatrix, fabricObject) {
+      // Like Fabric's own handles: a position from -0.5 to 0.5 across the
+      // object, times its on-screen size, through the object's screen matrix.
       const tail = fabricObject.comicTail || fabricObject.comicObject.tail || { x: 0, y: 0 };
-      const point = new fabric.Point(tail.x - fabricObject.width / 2, tail.y - fabricObject.height / 2);
+      const point = new fabric.Point(
+        (tail.x / fabricObject.width - 0.5) * dim.x,
+        (tail.y / fabricObject.height - 0.5) * dim.y,
+      );
       return point.transform(finalMatrix);
     },
     actionHandler(eventData, transform, x, y) {
