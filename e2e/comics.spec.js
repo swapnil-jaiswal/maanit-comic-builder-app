@@ -178,3 +178,104 @@ test('the comic being worked on is listed as open now, and can be renamed too', 
   await expect(page.locator('#recover-dialog [data-title]')).toHaveText('Moon Cats');
   expect(errors).toEqual([]);
 });
+
+/**
+ * Change one saved comic in this browser's own database, behind the app's
+ * back: `delete` takes it away (as if another tab had), and `damage` leaves a
+ * row the app can list but not read back.
+ * @param {import('@playwright/test').Page} page
+ * @param {string} title
+ * @param {'delete' | 'damage'} what
+ */
+async function changeSavedComic(page, title, what) {
+  await page.evaluate(async ({ wanted, how }) => {
+    const db = await new Promise((resolve, reject) => {
+      const open = indexedDB.open('comic-studio');
+      open.onsuccess = () => resolve(open.result);
+      open.onerror = () => reject(open.error);
+    });
+    const all = await new Promise((resolve, reject) => {
+      const get = db.transaction('comics', 'readonly').objectStore('comics').getAll();
+      get.onsuccess = () => resolve(get.result);
+      get.onerror = () => reject(get.error);
+    });
+    const row = all.find((r) => r.title === wanted);
+    if (!row) throw new Error(`no saved comic called ${wanted}`);
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction('comics', 'readwrite');
+      const store = tx.objectStore('comics');
+      if (how === 'delete') store.delete(row.id);
+      else store.put({ ...row, json: '{"title": ' });
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error);
+    });
+    db.close();
+  }, { wanted: title, how: what });
+}
+
+// Review fix 3: a rename that goes wrong says so and stays on screen instead
+// of fading after six seconds, so the child is not left wondering why the name
+// did not change.
+test('a rename that cannot be saved says why and waits to be read', async ({ page }) => {
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await page.goto('./');
+  await expect.poll(() => page.locator('.page-thumb').count()).toBeGreaterThan(1);
+
+  // Two comics of my own, so the list holds comics that are not open.
+  await page.getByRole('button', { name: /My comics/ }).click();
+  await page.getByLabel('New comic name').fill('Space Cats');
+  await page.getByRole('button', { name: /Start a new comic/ }).click();
+  await expect(page.locator('.page-thumb')).toHaveCount(1);
+  await page.getByRole('button', { name: /My comics/ }).click();
+  await page.getByLabel('New comic name').fill('Moon Bugs');
+  await page.getByRole('button', { name: /Start a new comic/ }).click();
+  await expect(page.locator('.page-thumb')).toHaveCount(1);
+
+  await page.getByRole('button', { name: /My comics/ }).click();
+  const dialog = page.locator('#comics-dialog');
+  const ask = page.locator('#rename-dialog');
+  const status = page.locator('#status');
+  const closer = status.getByRole('button', { name: 'Hide this message' });
+  const saveAsk = ask.getByRole('button', { name: /Save the new name/ });
+
+  // 1. The comic went away after the list was built.
+  const goneRow = dialog.locator('[data-list] .comic-row', { hasText: 'Space Cats' }).first();
+  await expect(goneRow).toBeVisible();
+  await changeSavedComic(page, 'Space Cats', 'delete');
+  await goneRow.getByRole('button', { name: /Rename/ }).click();
+  await expect(ask).toBeVisible();
+  await ask.getByLabel(/What should it be called/).fill('Space Dogs');
+  await saveAsk.click();
+  await expect(ask).toBeHidden();
+  await expect(status).toHaveText('That comic is not in this browser any more.');
+  // Sticky: the ✖ is there, and the words do not time out.
+  await expect(closer).toBeVisible();
+  await page.waitForTimeout(6400);
+  await expect(status).toHaveText('That comic is not in this browser any more.');
+
+  // 2. The comic is there but its saved copy cannot be read back. (The row of
+  // the comic taken away above is still in the list, so the oldest row — the
+  // sample — is the one still in the database.)
+  const brokenRow = dialog.locator('[data-list] .comic-row:not(:has(.comic-now))').last();
+  const brokenTitle = (await brokenRow.locator('.comic-open').innerText()).replace(/^📖\s*/, '').trim();
+  await changeSavedComic(page, brokenTitle, 'damage');
+  await brokenRow.getByRole('button', { name: /Rename/ }).click();
+  await expect(ask).toBeVisible();
+  await ask.getByLabel(/What should it be called/).fill('A Better Name');
+  await saveAsk.click();
+  await expect(ask).toBeHidden();
+  await expect(status).toHaveText('That new name could not be saved. Please try again.');
+  await expect(closer).toBeVisible();
+
+  // The message is still there with the list closed, and it is the child's to
+  // close: choosing a name and losing it is not something to fade away.
+  await dialog.getByRole('button', { name: 'Close' }).click();
+  await expect(dialog).toBeHidden();
+  await expect(status).toHaveText('That new name could not be saved. Please try again.');
+  await expect(closer).toBeVisible();
+  await closer.click();
+  await expect(status).toBeHidden();
+  expect(errors).toEqual([]);
+});

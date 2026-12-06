@@ -379,6 +379,10 @@ function setupMyComics(editor, store, saver, say) {
    * there.
    * @param {{ id: string, title: string }} entry the row's comic
    * @param {HTMLElement} label the row's own text, renamed with it
+   *
+   * A rename that goes wrong is said out loud and stays on screen until it is
+   * closed (review fix 3): the name is the child's own words, so a message
+   * that fades in six seconds would leave them thinking it had worked.
    */
   async function renameSaved(entry, label) {
     const typed = await askNewName(entry.title || 'Untitled comic');
@@ -389,7 +393,7 @@ function setupMyComics(editor, store, saver, say) {
       // unless it is the one on screen, which is already here.
       const comic = isOpen ? editor.comic : await store.load(entry.id);
       if (!comic) {
-        say('That comic is not in this browser any more.');
+        say('That comic is not in this browser any more.', { sticky: true });
         return;
       }
       const name = await renameComic(store, comic, typed);
@@ -399,7 +403,7 @@ function setupMyComics(editor, store, saver, say) {
       say(`Now called "${name}".`);
     } catch (e) {
       console.error(e);
-      say('That new name could not be saved. Please try again.');
+      say('That new name could not be saved. Please try again.', { sticky: true });
     }
   }
 
