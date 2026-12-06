@@ -7,6 +7,19 @@ import {
   boxPath,
   lookPatch,
 } from '../src/core/textLook.js';
+import { validateLook } from '../src/format/look.js';
+
+/**
+ * Every problem validateLook reports for one object with a patch applied, so a
+ * test can prove a patch really keeps the comic valid (not just looks tidy).
+ * @param {object} object the object after the patch
+ * @returns {string[]}
+ */
+function lookErrors(object) {
+  const reported = [];
+  validateLook(object, 'obj', (path, msg) => reported.push(`${path}: ${msg}`));
+  return reported;
+}
 
 describe('FONT_CHOICES and SIZE_STEPS', () => {
   it('names five fonts by pack/item reference', () => {
@@ -72,6 +85,51 @@ describe('textOptions', () => {
     expect(off.stroke).toBeNull();
     expect(off.strokeWidth).toBeUndefined();
     expect(off.paintFirst).toBeUndefined();
+  });
+
+  // Today's sound-word renderer (src/packages/captions/index.js) always draws
+  // bold letters with `stroke` as an outline at 8% of the letter size. An old
+  // comic has no v4 field, so textOptions must reproduce exactly that look.
+  it("keeps today's sound-word look: bold, with its stroke as the outline", () => {
+    const sfx = { id: 'sfx-1', type: 'sfx', text: 'BANG!', fill: '#e01b2b', stroke: '#ffffff' };
+    const options = textOptions(sfx, 50);
+    expect(options.fontWeight).toBe('bold');
+    expect(options.fill).toBe('#e01b2b');
+    expect(options.stroke).toBe('#ffffff');
+    expect(options.strokeWidth).toBe(4); // 8% of 50
+    expect(options.paintFirst).toBe('stroke');
+  });
+
+  it('still shouts a sound word that has no stroke, with no outline', () => {
+    const options = textOptions({ type: 'sfx', fill: '#e01b2b' }, 40);
+    expect(options.fontWeight).toBe('bold');
+    expect(options.stroke).toBeNull();
+    expect(options.strokeWidth).toBeUndefined();
+  });
+
+  it('lets the v4 outline fields win over a sound word stroke', () => {
+    const sfx = { type: 'sfx', stroke: '#ffffff', outlineColor: '#000000', outlineWidth: 6 };
+    const options = textOptions(sfx, 40);
+    expect(options.stroke).toBe('#000000');
+    expect(options.strokeWidth).toBe(6);
+    expect(options.paintFirst).toBe('stroke');
+    // Turning the outline off is a choice: no outline, even with a stroke.
+    const off = textOptions({ type: 'sfx', stroke: '#ffffff', outlineWidth: 0 }, 40);
+    expect(off.stroke).toBeNull();
+    expect(off.strokeWidth).toBeUndefined();
+  });
+
+  it('takes a v4 outline colour on a sound word without a stroke', () => {
+    const options = textOptions({ type: 'sfx', outlineColor: '#ffe14d' }, 40);
+    expect(options.stroke).toBe('#ffe14d');
+    expect(options.strokeWidth).toBe(3); // still 8% of 40
+  });
+
+  it('lets the child turn bold off on a sound word', () => {
+    expect(textOptions({ type: 'sfx', bold: false }, 40).fontWeight).toBe('normal');
+    expect(textOptions({ type: 'sfx', bold: true }, 40).fontWeight).toBe('bold');
+    // A caption stays unbold until the child asks for bold.
+    expect(textOptions({ type: 'caption' }, 40).fontWeight).toBe('normal');
   });
 });
 
@@ -153,5 +211,40 @@ describe('lookPatch', () => {
 
   it('ignores fields that are not part of the look', () => {
     expect(lookPatch({}, { text: 'hello', x: 10 })).toStrictEqual({});
+  });
+
+  // A patch is applied to a real object and must leave a comic the format
+  // accepts (src/format/look.js): a box shape belongs to a caption or a story
+  // box, and a box line never belongs to a sound word.
+  it('never puts a box shape on a bubble that is not a story box', () => {
+    const bubble = { id: 'b-1', type: 'bubble', style: 'speech', tail: { x: 0, y: 0 } };
+    const patch = lookPatch(bubble, { box: 'torn' });
+    expect(patch).toStrictEqual({});
+    expect(lookErrors({ ...bubble, ...patch })).toEqual([]);
+  });
+
+  it('does put a box shape on a caption and on a story box', () => {
+    const caption = { id: 'c-1', type: 'caption' };
+    const story = { id: 'b-2', type: 'bubble', style: 'narrator', tail: { x: 0, y: 0 } };
+    expect(lookPatch(caption, { box: 'torn' })).toStrictEqual({ box: 'torn' });
+    expect(lookPatch(story, { box: 'torn' })).toStrictEqual({ box: 'torn' });
+    expect(lookErrors({ ...caption, ...lookPatch(caption, { box: 'torn' }) })).toEqual([]);
+    expect(lookErrors({ ...story, ...lookPatch(story, { box: 'torn' }) })).toEqual([]);
+  });
+
+  it('never puts a box line on a sound word', () => {
+    const sfx = { id: 's-1', type: 'sfx' };
+    const patch = lookPatch(sfx, { borderWidth: 6 });
+    expect(patch).toStrictEqual({});
+    expect(lookErrors({ ...sfx, ...patch })).toEqual([]);
+  });
+
+  it('still puts a box line on a bubble and a caption', () => {
+    const bubble = { id: 'b-1', type: 'bubble', style: 'speech', tail: { x: 0, y: 0 } };
+    const caption = { id: 'c-1', type: 'caption' };
+    expect(lookPatch(bubble, { borderWidth: 6 })).toStrictEqual({ borderWidth: 6 });
+    expect(lookPatch(caption, { borderWidth: 6 })).toStrictEqual({ borderWidth: 6 });
+    expect(lookErrors({ ...bubble, borderWidth: 6 })).toEqual([]);
+    expect(lookErrors({ ...caption, borderWidth: 6 })).toEqual([]);
   });
 });

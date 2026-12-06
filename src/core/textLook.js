@@ -24,6 +24,21 @@ const DEFAULT_TEXT_COLOUR = '#000000';
 const DEFAULT_OUTLINE_COLOUR = '#ffffff';
 /** Size used to scale an outline when the renderer has not measured yet. */
 const FALLBACK_SIZE = 40;
+/** Outlines are at least 1 px wide (a sound word's default outline). */
+const MIN_SFX_OUTLINE = 1;
+/** A sound word's own stroke is this share of its letter size (see sfx below). */
+const SFX_OUTLINE_SHARE = 0.08;
+/** The only colour form the format stores. */
+const HEX_COLOUR = /^#[0-9a-f]{6}$/i;
+
+/**
+ * Read a colour field, lower-case, or null when it is not a colour.
+ * @param {unknown} raw
+ * @returns {string | null}
+ */
+function readColour(raw) {
+  return typeof raw === 'string' && HEX_COLOUR.test(raw.trim()) ? raw.trim().toLowerCase() : null;
+}
 
 /**
  * The font menu: five names a child understands, each backed by fonts already
@@ -67,8 +82,7 @@ export function registerLookFonts(registerFont) {
  * @returns {string | null} lower-case #rrggbb, or null when unreadable
  */
 function textColour(object) {
-  const raw = object.type === 'sfx' ? object.fill : object.color;
-  return typeof raw === 'string' && /^#[0-9a-f]{6}$/i.test(raw.trim()) ? raw.trim().toLowerCase() : null;
+  return readColour(object.type === 'sfx' ? object.fill : object.color);
 }
 
 /**
@@ -93,6 +107,12 @@ export function outlineWidthOf(object, fontSize) {
  *
  * Only what differs from Fabric's defaults is returned, so an object with none
  * of the new fields gets exactly the options the old renderers passed.
+ *
+ * A sound word is the one exception, and it is today's look, not a new one
+ * (src/packages/captions/index.js draws it): it always shouts in bold, and its
+ * own `stroke` is the outline around the letters, 8% of the letter size wide.
+ * The version 4 fields win over that: a chosen outline colour or width is used
+ * as given, and an outline width of 0 turns the outline off.
  * @param {object} object a bubble, caption or sfx
  * @param {number | null} [fontSize] the size the renderer will draw at
  * @returns {{ fontWeight: string, fontStyle: string, stroke: string | null,
@@ -101,23 +121,31 @@ export function outlineWidthOf(object, fontSize) {
 export function textOptions(object, fontSize) {
   const o = object && typeof object === 'object' ? object : {};
   const size = Number.isFinite(fontSize) ? fontSize : o.fontSize;
+  const isSfx = o.type === 'sfx';
   /** @type {{ fontWeight: string, fontStyle: string, stroke: string | null,
    *   fill?: string, strokeWidth?: number, paintFirst?: string }} */
   const options = {
-    fontWeight: o.bold === true ? 'bold' : 'normal',
+    // A sound word is bold unless the child says otherwise.
+    fontWeight: (isSfx ? o.bold !== false : o.bold === true) ? 'bold' : 'normal',
     fontStyle: o.italic === true ? 'italic' : 'normal',
     stroke: null,
   };
   const colour = textColour(o);
   if (colour !== null && colour !== DEFAULT_TEXT_COLOUR) options.fill = colour;
   const width = outlineWidthOf(o, size);
-  if (width > 0) {
-    const outline = typeof o.outlineColor === 'string' && /^#[0-9a-f]{6}$/i.test(o.outlineColor.trim())
-      ? o.outlineColor.trim().toLowerCase()
-      : DEFAULT_OUTLINE_COLOUR;
-    options.stroke = outline;
-    options.strokeWidth = width;
-    options.paintFirst = 'stroke';
+  const sfxOutline = isSfx && o.outlineWidth === undefined;
+  if (width > 0 || sfxOutline) {
+    // The child's outline colour, else the object's own look: a sound word
+    // keeps its `stroke`, anything else keeps the friendly white default.
+    const outline = readColour(o.outlineColor) || (isSfx ? readColour(o.stroke) : DEFAULT_OUTLINE_COLOUR);
+    const strokeWidth = width > 0
+      ? width
+      : Math.max(MIN_SFX_OUTLINE, Math.round((Number.isFinite(size) && size > 0 ? size : FALLBACK_SIZE) * SFX_OUTLINE_SHARE));
+    if (outline !== null) {
+      options.stroke = outline;
+      options.strokeWidth = strokeWidth;
+      options.paintFirst = 'stroke';
+    }
   }
   return options;
 }
@@ -284,6 +312,27 @@ const OPTIONAL_FIELDS = new Set(['bold', 'italic', 'outlineColor', 'outlineWidth
 const RANGES = Object.freeze({ outlineWidth: [0, 12], borderWidth: [0, 16], fontSize: [8, 400] });
 
 /**
+ * Can this object hold this field at all? Two look fields belong to some kinds
+ * of object only (src/format/look.js refuses the rest):
+ * - `box` is the paper a caption or a story box sits on, so only a caption and
+ *   a narrator bubble may carry it;
+ * - `borderWidth` is the line round a box, so a sound word (whose box is
+ *   invisible) may not carry it.
+ * Writing one of them anyway would save a comic validateComic rejects, so the
+ * patch drops it instead.
+ * @param {string} field
+ * @param {object} object the object as it is now
+ * @returns {boolean}
+ */
+export function holdsLookField(field, object) {
+  if (field === 'box') {
+    return object.type === 'caption' || (object.type === 'bubble' && object.style === 'narrator');
+  }
+  if (field === 'borderWidth') return object.type !== 'sfx';
+  return true;
+}
+
+/**
  * Clean one incoming value: colours are lower-case hex, numbers are numbers in
  * their documented range, and an empty string means "not set".
  * @param {string} field @param {unknown} raw
@@ -333,8 +382,10 @@ function current(field, object) {
 
 /**
  * Turn a change made in the style popover into the smallest patch the editor
- * needs: only the fields whose value really changes, and a field that returns
- * to its default is deleted (value undefined) rather than stored again.
+ * needs: only the fields whose value really changes, a field that returns to
+ * its default is deleted (value undefined) rather than stored again, and a
+ * field the object cannot hold (a box shape on a speech bubble, a box line on a
+ * sound word) is dropped, so the patch always leaves a valid comic.
  *
  * One tap is one command, so this is the patch such a command carries
  * (src/core/edits.js applies it, src/core/sizeBudget.js counts it).
@@ -349,6 +400,8 @@ export function lookPatch(object, change) {
   if (!change || typeof change !== 'object') return patch;
   for (const field of Object.keys(change)) {
     if (!LOOK_FIELDS.includes(field)) continue;
+    // A field this object cannot hold is no change, never a broken comic.
+    if (!holdsLookField(field, from)) continue;
     const next = clean(field, change[field]);
     const own = Object.prototype.hasOwnProperty.call(from, field);
     if (next === undefined) {
