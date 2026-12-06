@@ -704,22 +704,30 @@ export function setup(editor) {
   lookPop.setAttribute('aria-label', 'Bubble words');
 
   const lookRows = [];
+  /**
+   * One tap of B or I: a single undo step that changes every selected bubble,
+   * sealed on both sides so two quick taps of the same button are two steps
+   * (an Undo then brings back the first tap's state, not the original one).
+   * @param {'bold' | 'italic'} field
+   */
+  const toggleLetters = (field) => {
+    const bubbles = chosen();
+    if (bubbles.length === 0) return;
+    const pageId = editor.currentPage.id;
+    editor.stack.sealLast();
+    editor.stack.transaction(field, () => {
+      for (const bubble of bubbles) {
+        const patch = lookPatch(bubble, { [field]: bubble[field] !== true });
+        if (Object.keys(patch).length === 0) continue;
+        editor.stack.execute(updateObject(editor.comic, pageId, bubble.id, patch, field));
+      }
+    });
+    editor.stack.sealLast();
+  };
   const boldButton = button('bubbles-bold', 'B Bold', 'Make the words thicker.');
-  boldButton.addEventListener('click', () => {
-    for (const bubble of chosen()) {
-      const patch = lookPatch(bubble, { bold: bubble.bold !== true });
-      if (Object.keys(patch).length === 0) continue;
-      editor.stack.execute(updateObject(editor.comic, editor.currentPage.id, bubble.id, patch, 'bold'));
-    }
-  });
+  boldButton.addEventListener('click', () => toggleLetters('bold'));
   const italicButton = button('bubbles-italic', 'I Italic', 'Slant the words.');
-  italicButton.addEventListener('click', () => {
-    for (const bubble of chosen()) {
-      const patch = lookPatch(bubble, { italic: bubble.italic !== true });
-      if (Object.keys(patch).length === 0) continue;
-      editor.stack.execute(updateObject(editor.comic, editor.currentPage.id, bubble.id, patch, 'italic'));
-    }
-  });
+  italicButton.addEventListener('click', () => toggleLetters('italic'));
   const letters = document.createElement('div');
   letters.className = 'bubbles-row';
   letters.append(boldButton, italicButton);
