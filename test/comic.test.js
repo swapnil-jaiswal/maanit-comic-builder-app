@@ -1,0 +1,151 @@
+import { describe, it, expect } from 'vitest';
+import {
+  createComic, createPage, createObject, validateComic, migrateComic, newId, FORMAT_VERSION, LIMITS, OBJECT_TYPES,
+} from '../src/format/comic.js';
+
+const HASH = 'a'.repeat(64);
+
+function base({ type, ...rest }) {
+  return createObject(type, { x: 10, y: 20, w: 100, h: 50, ...rest });
+}
+
+function fullComic() {
+  const c = createComic('JJ and Mikey');
+  c.credits = ['Maker'];
+  c.characters.push({ id: 'ch1', name: 'JJ', style: 'blocky', parts: { head: 'blocky-basic/head-01' }, colors: { shirt: '#3366ff' } });
+  c.assets[HASH] = { hash: HASH, mime: 'image/png', width: 800, height: 600 };
+  const p = createPage('story', '2');
+  p.titleBar = { text: 'Page 3 · Episode 3', color: '#ffcc00' };
+  p.narration = 'They ran.';
+  p.dialogue.push({ speaker: 'JJ', text: 'Run!' });
+  p.panels.push({ id: 'pn1', x: 0, y: 0, w: 1240, h: 800 });
+  p.objects.push(
+    base({ type: 'bubble', style: 'speech', text: 'Hi', tail: { x: 5, y: 90 }, panelId: 'pn1' }),
+    base({ type: 'caption', text: 'Later...' }),
+    base({ type: 'sfx', text: 'BANG!', fill: '#ff0000', stroke: '#000000' }),
+    base({ type: 'image', assetHash: HASH }),
+    base({ type: 'character', characterId: 'ch1', expression: 'happy' }),
+    base({ type: 'sticker', assetRef: 'blocky-basic/sword', tint: null }),
+    base({ type: 'drawing', strokes: [{ color: '#000000', width: 3, points: [0, 0, 10, 10] }] }),
+  );
+  c.pages.push(p);
+  return c;
+}
+
+describe('comic format v1', () => {
+  it('creates a valid empty comic', () => {
+    const c = createComic();
+    expect(c.version).toBe(FORMAT_VERSION);
+    expect(validateComic(c)).toEqual({ ok: true, errors: [] });
+  });
+
+  it('accepts every object type', () => {
+    const r = validateComic(fullComic());
+    expect(r.errors).toEqual([]);
+  });
+
+  it('survives a JSON round trip', () => {
+    const c = fullComic();
+    expect(validateComic(JSON.parse(JSON.stringify(c))).ok).toBe(true);
+  });
+
+  it('creates every object type with valid defaults', () => {
+    for (const type of OBJECT_TYPES) {
+      const o = createObject(type);
+      expect(o.type).toBe(type);
+      expect(o.flipY).toBe(false);
+    }
+    expect(() => createObject('laser')).toThrow(/Unknown/);
+    const a = createObject('bubble');
+    a.tail.x = 99;
+    expect(createObject('bubble').tail.x).toBe(0);
+  });
+
+  it('makes unique ids', () => {
+    const ids = new Set(Array.from({ length: 500 }, () => newId('x')));
+    expect(ids.size).toBe(500);
+  });
+
+  const broken = [
+    ['not an object', () => null, 'comic'],
+    ['wrong format name', (c) => { c.format = 'other'; }, 'format'],
+    ['no pages', (c) => { c.pages = []; }, 'pages'],
+    ['bad layout', (c) => { c.pages[1].layout = '7'; }, 'pages[1].layout'],
+    ['bad title bar colour', (c) => { c.pages[1].titleBar.color = 'red'; }, 'titleBar.color'],
+    ['duplicate page id', (c) => { c.pages[1].id = c.pages[0].id; }, 'pages[1].id'],
+    ['unknown object type', (c) => { c.pages[1].objects[0].type = 'laser'; }, 'type'],
+    ['unknown bubble style', (c) => { c.pages[1].objects[0].style = 'whisper'; }, 'style'],
+    ['panel on another page', (c) => { c.pages[1].objects[1].panelId = 'nope'; }, 'panelId'],
+    ['image with base64 instead of a hash', (c) => { c.pages[1].objects[3].assetHash = 'data:image/png;base64,AAAA'; }, 'assetHash'],
+    ['asset key that is not a hash', (c) => { c.assets.abc = { hash: 'abc', mime: 'image/png', width: 1, height: 1 }; }, 'assets.abc'],
+    ['oversized image', (c) => { c.assets[HASH].width = 4000; }, 'longest side'],
+    ['unsupported image type', (c) => { c.assets[HASH].mime = 'image/svg+xml'; }, 'mime'],
+    ['unknown character', (c) => { c.pages[1].objects[4].characterId = 'ghost'; }, 'characterId'],
+    ['odd number of drawing points', (c) => { c.pages[1].objects[6].strokes[0].points.push(5); }, 'points'],
+    ['negative width', (c) => { c.pages[1].objects[0].w = -1; }, 'positive w and h'],
+    ['text too long', (c) => { c.pages[1].narration = 'x'.repeat(LIMITS.maxTextLength + 1); }, 'longer than'],
+    ['an array where a hash should be', (c) => { c.pages[1].objects[3].assetHash = [HASH]; }, 'assetHash'],
+    ['an array where a colour should be', (c) => { c.pages[1].titleBar.color = ['#aabbcc']; }, 'titleBar.color'],
+    ['a sticker reference without a pack', (c) => { c.pages[1].objects[5].assetRef = 'sword'; }, 'assetRef'],
+    ['a character part without a pack', (c) => { c.characters[0].parts.head = 'head-01'; }, 'parts.head'],
+    ['a character part that is a number', (c) => { c.characters[0].parts.head = 123; }, 'parts.head'],
+    ['an unknown part slot', (c) => { c.characters[0].parts.wings = 'a/b'; }, 'parts.wings'],
+    ['duplicate panel ids', (c) => { c.pages[1].panels.push({ ...c.pages[1].panels[0] }); }, 'panels[1].id'],
+    ['a missing createdAt', (c) => { delete c.createdAt; }, 'createdAt'],
+    ['an object as updatedAt', (c) => { c.updatedAt = {}; }, 'updatedAt'],
+    ['a huge page', (c) => { c.page = { width: 1e9, height: 1e9 }; }, 'page'],
+    ['a font size that is too small', (c) => { c.pages[1].objects[0].fontSize = 2; }, 'fontSize'],
+    ['a font without a pack', (c) => { c.pages[1].objects[1].font = 'Arial'; }, 'font'],
+    ['an unknown text alignment', (c) => { c.pages[1].objects[2].align = 'justify'; }, 'align'],
+    ['a missing flipY', (c) => { delete c.pages[1].objects[0].flipY; }, 'flipY'],
+    ['too many drawing points', (c) => {
+      c.pages[1].objects[6].strokes[0].points = new Array(LIMITS.maxPointsPerDrawing * 2 + 2).fill(1);
+    }, 'points'],
+    ['too many dialogue lines', (c) => {
+      c.pages[1].dialogue = Array.from({ length: LIMITS.maxDialogueLines + 1 }, () => ({ speaker: 'A', text: 'b' }));
+    }, 'dialogue'],
+    ['too many objects', (c) => {
+      const p = c.pages[1];
+      while (p.objects.length <= LIMITS.maxObjectsPerPage) p.objects.push(base({ type: 'caption', text: '' }));
+    }, 'more than'],
+  ];
+  for (const [name, breakIt, expected] of broken) {
+    it(`rejects ${name}`, () => {
+      let c = fullComic();
+      const replaced = breakIt(c);
+      if (replaced === null) c = null;
+      const r = validateComic(c);
+      expect(r.ok).toBe(false);
+      expect(r.errors.join('\n')).toContain(expected);
+    });
+  }
+
+  it('reports several problems at once', () => {
+    const c = fullComic();
+    c.format = 'x';
+    c.pages[1].layout = '9';
+    expect(validateComic(c).errors.length).toBeGreaterThanOrEqual(2);
+  });
+});
+
+describe('migrateComic', () => {
+  it('passes a current comic through', () => {
+    const c = createComic();
+    expect(migrateComic(c)).toBe(c);
+  });
+  it('refuses a comic from a newer app', () => {
+    const c = createComic();
+    c.version = FORMAT_VERSION + 1;
+    expect(() => migrateComic(c)).toThrow(/newer version/);
+  });
+  it('refuses a version that is not a whole number', () => {
+    for (const v of [0, 0.5, '1']) {
+      const c = createComic();
+      c.version = v;
+      expect(() => migrateComic(c)).toThrow(/version/);
+    }
+  });
+  it('refuses something that is not a comic', () => {
+    expect(() => migrateComic({ hello: 1 })).toThrow(/not a comic/);
+  });
+});

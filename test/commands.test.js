@@ -1,0 +1,331 @@
+import { describe, it, expect, vi } from 'vitest';
+import { CommandStack } from '../src/core/commands.js';
+import {
+  addObject, removeObject, updateObject, reorderObject, addPage, removePage, movePage, updatePage,
+} from '../src/core/edits.js';
+import { createComic, createPage, createObject, validateComic, LIMITS } from '../src/format/comic.js';
+
+function counter() {
+  const state = { n: 0 };
+  const inc = (by = 1) => ({ label: 'inc', do() { state.n += by; }, undo() { state.n -= by; } });
+  return { state, inc };
+}
+
+function caption(id, x = 0) {
+  return createObject('caption', { id, text: id, x });
+}
+
+describe('CommandStack', () => {
+  it('undoes and redoes', () => {
+    const { state, inc } = counter();
+    const s = new CommandStack();
+    s.execute(inc());
+    s.execute(inc(2));
+    expect(state.n).toBe(3);
+    expect(s.undo()).toBe(true);
+    expect(state.n).toBe(1);
+    expect(s.redo()).toBe(true);
+    expect(state.n).toBe(3);
+  });
+
+  it('clears redo after a new command', () => {
+    const { inc } = counter();
+    const s = new CommandStack();
+    s.execute(inc());
+    s.undo();
+    s.execute(inc());
+    expect(s.canRedo).toBe(false);
+  });
+
+  it('returns false when there is nothing to undo or redo', () => {
+    const s = new CommandStack();
+    expect(s.undo()).toBe(false);
+    expect(s.redo()).toBe(false);
+  });
+
+  it('keeps at most `limit` steps', () => {
+    const { state, inc } = counter();
+    const s = new CommandStack({ limit: 3 });
+    for (let i = 0; i < 5; i++) s.execute(inc());
+    while (s.undo());
+    expect(state.n).toBe(2);
+  });
+
+  it('rejects a command without undo', () => {
+    expect(() => new CommandStack().execute({ label: 'x', do() {} })).toThrow(TypeError);
+  });
+
+  it('groups a transaction into one step and runs each command once', () => {
+    const { state, inc } = counter();
+    const s = new CommandStack();
+    s.transaction('two', () => { s.execute(inc()); s.execute(inc()); });
+    expect(state.n).toBe(2);
+    expect(s.done.length).toBe(1);
+    expect(s.undoLabel).toBe('two');
+    s.undo();
+    expect(state.n).toBe(0);
+    s.redo();
+    expect(state.n).toBe(2);
+  });
+
+  it('rolls back a failed transaction', () => {
+    const { state, inc } = counter();
+    const s = new CommandStack();
+    expect(() => s.transaction('bad', () => { s.execute(inc()); throw new Error('boom'); })).toThrow('boom');
+    expect(state.n).toBe(0);
+    expect(s.canUndo).toBe(false);
+  });
+
+  it('notifies subscribers and lets them unsubscribe', () => {
+    const { inc } = counter();
+    const s = new CommandStack();
+    const fn = vi.fn();
+    const off = s.subscribe(fn);
+    s.execute(inc());
+    s.undo();
+    off();
+    s.redo();
+    expect(fn).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('CommandStack merging and failures', () => {
+  function mergeable(state, key) {
+    return {
+      label: 'set', key,
+      do() { state.n += 1; },
+      undo() { state.n -= 1; },
+      merge(next) { return next.key === key; },
+    };
+  }
+
+  it('does not merge commands further apart than the merge window', () => {
+    let t = 0;
+    const s = new CommandStack({ now: () => t, mergeWindowMs: 1000 });
+    const state = { n: 0 };
+    s.execute(mergeable(state, 'a'));
+    t = 500;
+    s.execute(mergeable(state, 'a'));
+    t = 5000;
+    s.execute(mergeable(state, 'a'));
+    expect(s.done.length).toBe(2);
+  });
+
+  it('keeps a command as its own step when merge throws', () => {
+    const s = new CommandStack();
+    const state = { n: 0 };
+    s.execute({ label: 'x', do() {}, undo() {}, merge() { throw new Error('bad'); } });
+    s.execute({ label: 'y', do() { state.n = 1; }, undo() { state.n = 0; } });
+    expect(s.done.length).toBe(2);
+    s.undo();
+    expect(state.n).toBe(0);
+  });
+
+  it('keeps history when an undo throws', () => {
+    const s = new CommandStack();
+    s.execute({ label: 'ok', do() {}, undo() {} });
+    s.execute({ label: 'broken', do() {}, undo() { throw new Error('nope'); } });
+    expect(() => s.undo()).toThrow('nope');
+    expect(s.done.length).toBe(2);
+    expect(s.undoLabel).toBe('broken');
+  });
+
+  it('rolls back only the failed part of a nested transaction', () => {
+    const s = new CommandStack();
+    const state = { n: 0 };
+    const inc = { label: 'inc', do() { state.n += 1; }, undo() { state.n -= 1; } };
+    s.transaction('outer', () => {
+      s.execute({ ...inc });
+      try {
+        s.transaction('inner', () => { s.execute({ ...inc }); throw new Error('inner'); });
+      } catch { /* the outer edit carries on */ }
+    });
+    expect(state.n).toBe(1);
+    s.undo();
+    expect(state.n).toBe(0);
+  });
+
+  it('tells subscribers what changed', () => {
+    const s = new CommandStack();
+    const changes = [];
+    s.subscribe((_stack, change) => changes.push(change.type));
+    s.execute({ label: 'x', do() {}, undo() {} });
+    s.undo();
+    s.redo();
+    s.clear();
+    expect(changes).toEqual(['execute', 'undo', 'redo', 'clear']);
+  });
+});
+
+describe('comic edits', () => {
+  function setup() {
+    const comic = createComic();
+    const pageId = comic.pages[0].id;
+    return { comic, pageId, page: comic.pages[0], s: new CommandStack() };
+  }
+
+  it('adds and removes objects with undo', () => {
+    const { comic, pageId, page, s } = setup();
+    s.execute(addObject(comic, pageId, caption('a')));
+    s.execute(addObject(comic, pageId, caption('b')));
+    s.execute(removeObject(comic, pageId, 'a'));
+    expect(page.objects.map((o) => o.id)).toEqual(['b']);
+    s.undo();
+    expect(page.objects.map((o) => o.id)).toEqual(['a', 'b']);
+    expect(validateComic(comic).ok).toBe(true);
+  });
+
+  it('merges a drag into one undo step until sealed', () => {
+    const { comic, pageId, page, s } = setup();
+    s.execute(addObject(comic, pageId, caption('a', 0)));
+    for (let x = 1; x <= 10; x++) s.execute(updateObject(comic, pageId, 'a', { x }));
+    s.sealLast();
+    s.execute(updateObject(comic, pageId, 'a', { x: 50 }));
+    expect(page.objects[0].x).toBe(50);
+    s.undo();
+    expect(page.objects[0].x).toBe(10);
+    s.undo();
+    expect(page.objects[0].x).toBe(0);
+    s.redo();
+    expect(page.objects[0].x).toBe(10);
+  });
+
+  it('does not merge changes to different keys', () => {
+    const { comic, pageId, page, s } = setup();
+    s.execute(addObject(comic, pageId, caption('a')));
+    s.execute(updateObject(comic, pageId, 'a', { x: 5 }));
+    s.execute(updateObject(comic, pageId, 'a', { text: 'hi' }));
+    s.undo();
+    expect(page.objects[0]).toMatchObject({ x: 5, text: 'a' });
+  });
+
+  it('keeps undo snapshots safe from later changes', () => {
+    const { comic, pageId, page, s } = setup();
+    s.execute(addObject(comic, pageId, createObject('bubble', { id: 'a', tail: { x: 1, y: 1 } })));
+    s.execute(updateObject(comic, pageId, 'a', { tail: { x: 9, y: 9 } }));
+    page.objects[0].tail.x = 99;
+    s.undo();
+    expect(page.objects[0].tail).toEqual({ x: 1, y: 1 });
+  });
+
+  it('reorders objects', () => {
+    const { comic, pageId, page, s } = setup();
+    for (const id of ['a', 'b', 'c']) s.execute(addObject(comic, pageId, caption(id)));
+    s.execute(reorderObject(comic, pageId, 'a', 2));
+    expect(page.objects.map((o) => o.id)).toEqual(['b', 'c', 'a']);
+    s.undo();
+    expect(page.objects.map((o) => o.id)).toEqual(['a', 'b', 'c']);
+  });
+
+  it('adds, moves, changes and removes pages', () => {
+    const { comic, s } = setup();
+    const p2 = createPage('story', '3');
+    const p3 = createPage('recap', '1');
+    s.execute(addPage(comic, p2));
+    s.execute(addPage(comic, p3));
+    s.execute(movePage(comic, p3.id, 0));
+    expect(comic.pages[0].id).toBe(p3.id);
+    s.execute(updatePage(comic, p2.id, { narration: 'Once upon a time' }));
+    s.execute(removePage(comic, p2.id));
+    expect(comic.pages).toHaveLength(2);
+    s.undo();
+    expect(comic.pages.find((p) => p.id === p2.id).narration).toBe('Once upon a time');
+    s.undo();
+    expect(comic.pages.find((p) => p.id === p2.id).narration).toBe('');
+    s.undo();
+    expect(comic.pages[0].id).not.toBe(p3.id);
+    expect(validateComic(comic).ok).toBe(true);
+  });
+
+  it('will not remove the last page', () => {
+    const { comic, pageId, s } = setup();
+    expect(() => s.execute(removePage(comic, pageId))).toThrow(/at least one page/);
+    expect(comic.pages).toHaveLength(1);
+  });
+
+  it('groups a multi-step edit with transaction', () => {
+    const { comic, pageId, page, s } = setup();
+    s.transaction('add two', () => {
+      s.execute(addObject(comic, pageId, caption('a')));
+      s.execute(addObject(comic, pageId, caption('b')));
+    });
+    s.undo();
+    expect(page.objects).toHaveLength(0);
+    s.redo();
+    expect(page.objects).toHaveLength(2);
+  });
+
+  it('undo removes a field the patch added', () => {
+    const { comic, pageId, page, s } = setup();
+    s.execute(addObject(comic, pageId, caption('a')));
+    delete page.objects[0].fontSize;
+    s.execute(updateObject(comic, pageId, 'a', { fontSize: 30 }));
+    s.undo();
+    expect('fontSize' in page.objects[0]).toBe(false);
+    s.redo();
+    expect(page.objects[0].fontSize).toBe(30);
+  });
+
+  it('a patch value of undefined removes the field, and undo restores it', () => {
+    const { comic, pageId, page, s } = setup();
+    s.execute(addObject(comic, pageId, caption('a')));
+    s.execute(updateObject(comic, pageId, 'a', { align: undefined }));
+    expect('align' in page.objects[0]).toBe(false);
+    s.undo();
+    expect(page.objects[0].align).toBe('left');
+  });
+
+  it('is not affected by later changes to the caller\'s patch or object', () => {
+    const { comic, pageId, page, s } = setup();
+    const obj = createObject('bubble', { id: 'a' });
+    s.execute(addObject(comic, pageId, obj));
+    obj.text = 'changed outside';
+    expect(page.objects[0].text).toBe('');
+    const patch = { tail: { x: 2, y: 2 } };
+    s.execute(updateObject(comic, pageId, 'a', patch));
+    patch.tail.x = 99;
+    s.undo();
+    s.redo();
+    expect(page.objects[0].tail).toEqual({ x: 2, y: 2 });
+  });
+
+  it('refuses a patch that changes an id', () => {
+    const { comic, pageId } = setup();
+    expect(() => updateObject(comic, pageId, 'a', { id: 'b' })).toThrow(/id/);
+    expect(() => updatePage(comic, pageId, { id: 'b' })).toThrow(/id/);
+  });
+
+  it('refuses to go past the object and page limits without changing anything', () => {
+    const { comic, pageId, page, s } = setup();
+    for (let i = 0; i < LIMITS.maxObjectsPerPage; i++) page.objects.push(caption(`o${i}`));
+    expect(() => s.execute(addObject(comic, pageId, caption('extra')))).toThrow(/up to/);
+    expect(page.objects).toHaveLength(LIMITS.maxObjectsPerPage);
+    while (comic.pages.length < LIMITS.maxPages) comic.pages.push(createPage());
+    expect(() => s.execute(addPage(comic, createPage()))).toThrow(/up to/);
+    expect(s.canUndo).toBe(false);
+  });
+
+  it('refuses a duplicate object id', () => {
+    const { comic, pageId, s } = setup();
+    s.execute(addObject(comic, pageId, caption('a')));
+    expect(() => s.execute(addObject(comic, pageId, caption('a')))).toThrow(/already/);
+  });
+
+  it('merges typing in the narration into one undo step', () => {
+    const { comic, pageId, page, s } = setup();
+    for (const text of ['O', 'On', 'Onc', 'Once']) s.execute(updatePage(comic, pageId, { narration: text }));
+    expect(s.done.length).toBe(1);
+    s.undo();
+    expect(page.narration).toBe('');
+  });
+
+  it('throws instead of removing the wrong page when a page is missing', () => {
+    const { comic, s } = setup();
+    const p2 = createPage();
+    s.execute(addPage(comic, p2));
+    comic.pages.splice(1, 1); // something else removed it
+    expect(() => s.undo()).toThrow(/No page/);
+    expect(comic.pages).toHaveLength(1);
+  });
+});
+

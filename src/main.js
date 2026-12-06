@@ -1,0 +1,93 @@
+import { createComic } from './format/comic.js';
+import { Editor } from './core/editor.js';
+import { AssetStore } from './core/assets.js';
+import { registry } from './core/registry.js';
+import { loadPackages } from './core/packages.js';
+import { registerServiceWorker } from './sw/register.js';
+
+const status = /** @type {HTMLElement} */ (document.getElementById('status'));
+function say(message) {
+  status.textContent = message;
+  status.hidden = !message;
+}
+
+async function main() {
+  let assets = null;
+  try {
+    assets = await AssetStore.open();
+  } catch (e) {
+    console.error(e);
+    say('Pictures cannot be saved in this browser window. Check that private browsing is off.');
+  }
+
+  const editor = new Editor({ comic: createComic(), assets });
+
+  const undoBtn = /** @type {HTMLButtonElement} */ (document.getElementById('undo'));
+  const redoBtn = /** @type {HTMLButtonElement} */ (document.getElementById('redo'));
+  undoBtn.addEventListener('click', () => editor.stack.undo());
+  redoBtn.addEventListener('click', () => editor.stack.redo());
+  editor.on('change', () => {
+    const { stack } = editor;
+    undoBtn.disabled = !stack.canUndo;
+    redoBtn.disabled = !stack.canRedo;
+    undoBtn.title = stack.undoLabel ? `Undo ${stack.undoLabel}` : '';
+    redoBtn.title = stack.redoLabel ? `Redo ${stack.redoLabel}` : '';
+  });
+
+  let activeTool = null;
+  function setActive(tool) {
+    if (tool === activeTool) return;
+    if (activeTool && activeTool.deactivate) activeTool.deactivate(editor);
+    activeTool = tool;
+    for (const b of document.querySelectorAll('#tools button')) {
+      b.setAttribute('aria-pressed', String(!!tool && b.dataset.tool === tool.id));
+    }
+    if (tool && tool.activate) tool.activate(editor);
+  }
+
+  function renderTools() {
+    const nav = /** @type {HTMLElement} */ (document.getElementById('tools'));
+    nav.textContent = '';
+    for (const tool of registry.list()) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.dataset.tool = tool.id;
+      b.textContent = tool.icon ? `${tool.icon} ${tool.label}` : tool.label;
+      if (tool.shortcut) b.title = `Shortcut: ${tool.shortcut.toUpperCase()}`;
+      b.setAttribute('aria-pressed', String(activeTool === tool));
+      b.addEventListener('click', () => setActive(tool));
+      nav.append(b);
+    }
+  }
+  registry.onRegister(renderTools);
+
+  document.addEventListener('keydown', (e) => {
+    const target = e.target;
+    if (target instanceof Element &&
+        target.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])')) return;
+    const key = e.key.toLowerCase();
+    const mod = e.ctrlKey || e.metaKey;
+    if (mod && key === 'z' && !e.shiftKey) { e.preventDefault(); editor.stack.undo(); return; }
+    if (mod && (key === 'y' || (key === 'z' && e.shiftKey))) { e.preventDefault(); editor.stack.redo(); return; }
+    if (key === 'escape') { setActive(null); editor.select([]); return; }
+    if (!mod && !e.altKey) {
+      const tool = registry.byShortcut(e.key);
+      if (tool) setActive(tool);
+    }
+  });
+
+  const { failed } = await loadPackages(import.meta.glob('./packages/*/index.js'), editor);
+  renderTools();
+  if (failed.length) say(`Some tools could not start: ${failed.map((f) => f.name).join(', ')}.`);
+
+  const updateBtn = /** @type {HTMLButtonElement} */ (document.getElementById('update'));
+  registerServiceWorker((applyUpdate) => {
+    updateBtn.hidden = false;
+    updateBtn.onclick = applyUpdate;
+  });
+}
+
+main().catch((e) => {
+  console.error(e);
+  say('Something went wrong while starting. Please reload the page.');
+});
