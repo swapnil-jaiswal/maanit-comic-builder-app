@@ -10,8 +10,9 @@ import { createObject, newId } from '../../format/comic.js';
 import { loadPack, svgText, recolour, findItem } from '../../assets/packs.js';
 import {
   partBoxes, partRef, starterCharacters, blankCharacter, packFor, EXPRESSIONS, SLOT_COLOURS, STYLE_PACKS,
-  crossesFrames, placedSize, placeCharacterOnPage, resizedAcrossStyles,
+  crossesFrames, placedSize, placeCharacterOnPage, resizedAcrossStyles, nearestFrame, standingInFrame,
 } from './parts.js';
+import { effectivePanels } from '../panels/effective.js';
 import {
   MODERN_STYLE, modernBox, modernLayers, modernColours, modernSignature, isEmptyLayer, recolourModern,
 } from './modern.js';
@@ -259,6 +260,23 @@ function stickerColour(ref, tint) {
   return tint || STICKER_COLOURS[ref] || '#e53935';
 }
 
+/** How wide every sticker is added, in page units. */
+export const STICKER_WIDTH = 220;
+
+/**
+ * A sticker's box on the page: as wide as every sticker, as tall as its own
+ * art. The block-world props are not square (a 59 x 86 sword, a 113 x 93
+ * chest), and a square box stretches them; square art keeps 220 x 220.
+ * @param {{ width?: number, height?: number }} item the pack item
+ * @returns {{ w: number, h: number }}
+ */
+export function stickerSize(item) {
+  const width = Number(item && item.width);
+  const height = Number(item && item.height);
+  const ratio = width > 0 && height > 0 ? height / width : 1;
+  return { w: STICKER_WIDTH, h: Math.max(1, Math.round(STICKER_WIDTH * ratio)) };
+}
+
 async function buildSticker(object, ctx) {
   const svg = recolour(await svgText(object.assetRef), stickerColour(object.assetRef, object.tint));
   const part = await svgInBox(ctx.fabric, svg, { x: 0, y: 0, w: object.w, h: object.h });
@@ -333,8 +351,12 @@ function ensureCharacter(editor, character) {
   editor.stack.execute(putCharacter(editor.comic, character, 'add character'));
 }
 
-/** Put a character on the current page, adding it to the comic if needed. */
-function addCharacterToPage(editor, character) {
+/**
+ * Put a character on the current page, adding it to the comic if needed.
+ * Exported for the tests: this is the path the library's button takes, and it
+ * is where a block-world figure is put on a panel's floor (placeOnPage).
+ */
+export function addCharacterToPage(editor, character) {
   editor.stack.sealLast();
   editor.stack.transaction(`add ${character.name}`, () => {
     ensureCharacter(editor, character);
@@ -342,7 +364,8 @@ function addCharacterToPage(editor, character) {
     // a modern kid or a block-world figure is a tall drawing of its own
     // (placedSize). A block-world figure is scaled to the comic's live page, so
     // it keeps the same share of the page height on a Wide or Square page
-    // instead of the 978-high box a Tall page gives it.
+    // instead of the 978-high box a Tall page gives it, and placeOnPage stands
+    // it on the floor of the panel it lands in.
     let placement;
     if (character.style === BLOCKWORLD_STYLE) {
       placement = { expression: 'happy', ...placeCharacterOnPage(character.style, editor.comic.page) };
@@ -385,7 +408,7 @@ export async function changeCharacter(editor, characterId) {
     for (const page of editor.comic.pages || []) {
       for (const object of page.objects || []) {
         if (object.type !== 'character' || object.characterId !== changed.id) continue;
-        const patch = resizedAcrossStyles(object, from, to);
+        const patch = resizedAcrossStyles(object, from, to, editor.comic.page);
         if (patch) editor.stack.execute(updateObject(editor.comic, page.id, object.id, patch, `resize ${changed.name}`));
       }
     }
@@ -393,14 +416,43 @@ export async function changeCharacter(editor, characterId) {
   editor.stack.sealLast();
 }
 
+/**
+ * A character of this comic, by id (the objects only keep the id).
+ * @param {object} comic
+ * @param {object} object
+ */
+function characterOf(comic, object) {
+  if (!object || object.type !== 'character') return null;
+  return (comic.characters || []).find((c) => c.id === object.characterId) || null;
+}
+
+/**
+ * Where a new block-world figure goes: standing in the panel it lands in —
+ * the one holding the middle of the page, or the nearest one when that middle
+ * is in a gutter — with its feet on that panel's floor. Anywhere else the
+ * figure hangs in the middle of the page, so on a Wide page its feet land
+ * wherever they like and a bottom-row figure crosses the panel's bottom
+ * border.
+ * @returns {{ x: number, y: number } | null} null for every other kind of object
+ */
+function standInPanel(editor, object) {
+  const character = characterOf(editor.comic, object);
+  if (!character || character.style !== BLOCKWORLD_STYLE) return null;
+  const { width, height } = editor.comic.page;
+  const frames = effectivePanels(editor.comic, editor.currentPage);
+  const frame = nearestFrame(frames, { x: width / 2, y: height / 2 });
+  return frame ? standingInFrame(object, frame, editor.comic.page) : null;
+}
+
 function placeOnPage(editor, object) {
   const { width, height } = editor.comic.page;
+  const stand = standInPanel(editor, object);
   // Centred with a little scatter, so two adds do not land exactly on top of
   // each other — and pulled back inside the page, because a Wide or Square page
   // is shorter than the Tall one this scatter was written for.
   const keepInside = (value, size, limit) => Math.max(0, Math.min(Math.round(value), Math.max(0, limit - size)));
-  object.x = keepInside((width - object.w) / 2 + (Math.random() - 0.5) * 120, object.w, width);
-  object.y = keepInside((height - object.h) / 2 + (Math.random() - 0.5) * 120, object.h, height);
+  object.x = stand ? stand.x : keepInside((width - object.w) / 2 + (Math.random() - 0.5) * 120, object.w, width);
+  object.y = stand ? stand.y : keepInside((height - object.h) / 2 + (Math.random() - 0.5) * 120, object.h, height);
   editor.stack.execute(addObject(editor.comic, editor.currentPageId, object));
   editor.select([object.id]);
 }
@@ -527,7 +579,9 @@ registry.register({
       el.classList.add('characters-grid');
       for (const pack of packs) for (const item of pack.items.filter((i) => i.kind === 'sticker')) {
         const b = button('', () => {
-          placeOnPage(editor, createObject('sticker', { assetRef: `${pack.id}/${item.id}`, w: 220, h: 220 }));
+          // Sized from the item: a prop's own shape, not a 220 x 220 square
+          // that stretches it.
+          placeOnPage(editor, createObject('sticker', { assetRef: `${pack.id}/${item.id}`, ...stickerSize(item) }));
           closePopover();
         });
         const img = document.createElement('img');

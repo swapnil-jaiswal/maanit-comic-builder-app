@@ -214,7 +214,7 @@ export function chooseStyle(memory, draft, style) {
 /**
  * The box a character of this style is placed in, by default: a modern kid is
  * a 1 : 3 figure (MODERN_PLACE, 250 x 750) and a block-world figure is a
- * taller 1 : 3 box (BLOCKWORLD_PLACE, 317 x 951), so each *figure* is as tall
+ * taller 1 : 3 box (BLOCKWORLD_PLACE, 326 x 978), so each *figure* is as tall
  * as a blocky kid's in its 300 x 600 box.
  * @param {string} style
  */
@@ -229,10 +229,11 @@ export function placedSize(style) {
  * (placedSize), scaled to the comic's live page so the figure takes the same
  * share of the page height as it does on Tall, then centred.
  *
- * Every placed size above is a Tall-page size. A Wide page is 1760 x 990, so a
- * 978-high block-world box would fill the page and a Square one 1240 high would
- * overrun it; scaling by page height / Tall height leaves the same figure, just
- * smaller on the shorter page, and it stays inside the page.
+ * Every placed size above is a Tall-page size. A Wide page is 1760 x 990 and a
+ * Square one 1240 x 1240 — 0.56 and 0.71 of Tall's 1754 rows — so a 978-high
+ * block-world box would fill 99 % of a Wide page and 79 % of a Square one;
+ * scaling by page height / Tall height leaves the same figure, just smaller on
+ * the shorter page, and it stays inside the page.
  * @param {string} style
  * @param {{ width: number, height: number }} [page] the comic's page, in page units
  * @returns {{ x: number, y: number, w: number, h: number }}
@@ -248,6 +249,52 @@ export function placeCharacterOnPage(style, page = PAGE_SIZES.tall) {
     y: Math.round((size.height - h) / 2),
     w,
     h,
+  };
+}
+
+/** How far above its box's floor a block-world figure's feet stand, as a
+ * fraction of the box height (the same 2 % blockworld.js draws). */
+const FLOOR_GAP = 0.02;
+
+/**
+ * The panel a new figure stands in: the one holding `at`, or, when `at` falls
+ * in a gutter between panels, the one whose middle is nearest.
+ * @param {{ x: number, y: number, w: number, h: number }[]} frames a page's panels
+ * @param {{ x: number, y: number }} at a point in page units
+ * @returns {{ x: number, y: number, w: number, h: number } | null} null when the page has no panels
+ */
+export function nearestFrame(frames, at) {
+  let best = null;
+  let bestDistance = Infinity;
+  for (const frame of Array.isArray(frames) ? frames : []) {
+    const held = at.x >= frame.x && at.x <= frame.x + frame.w
+      && at.y >= frame.y && at.y <= frame.y + frame.h;
+    const distance = held ? 0 : Math.hypot(at.x - (frame.x + frame.w / 2), at.y - (frame.y + frame.h / 2));
+    if (distance < bestDistance) {
+      bestDistance = distance;
+      best = frame;
+    }
+  }
+  return best;
+}
+
+/**
+ * A figure standing in a panel: centred across the panel, with its feet on the
+ * panel's floor (FLOOR_GAP of its box above the bottom edge, as the art is
+ * drawn), and pulled back onto the page when the panel reaches past it.
+ * @param {{ w: number, h: number }} figure the placed box
+ * @param {{ x: number, y: number, w: number, h: number }} frame
+ * @param {{ width: number, height: number }} page
+ * @returns {{ x: number, y: number }}
+ */
+export function standingInFrame(figure, frame, page) {
+  const w = Math.max(1, Math.round(figure.w));
+  const h = Math.max(1, Math.round(figure.h));
+  const floor = frame.y + frame.h;
+  const keepInside = (value, size, limit) => Math.max(0, Math.min(Math.round(value), Math.max(0, limit - size)));
+  return {
+    x: keepInside(frame.x + (frame.w - w) / 2, w, page.width),
+    y: keepInside(floor - h * (1 - FLOOR_GAP), h, page.height),
   };
 }
 
@@ -275,17 +322,26 @@ export function crossesFrames(a, b) {
 }
 
 /**
- * A placed character's new box after a style change across the modern
- * boundary: the object keeps its share of the default box, and its
- * bottom-centre point stays exactly where it was (the feet stay on the floor).
+ * A placed character's new box after a style change across a frame boundary:
+ * the object keeps its share of the default box, and its bottom-centre point
+ * stays exactly where it was (the feet stay on the floor).
+ *
+ * The target box is a Tall-page size, so it is scaled to the comic's page the
+ * same way placeCharacterOnPage scales a new figure: changing a blocky kid to
+ * block-world on a Wide page used to grow it to the full 326 x 978 and pin its
+ * bottom, which on a Wide page is a fifth of the page too tall. A figure near
+ * the top of the page would then start above it, so y never goes negative.
  * @param {object} object the placed character object
  * @param {string} fromStyle
  * @param {string} toStyle
+ * @param {{ width: number, height: number }} [page] the comic's page, in page units
  * @returns {{ w: number, h: number, x: number, y: number } | null} null when nothing changes
  */
-export function resizedAcrossStyles(object, fromStyle, toStyle) {
+export function resizedAcrossStyles(object, fromStyle, toStyle, page = PAGE_SIZES.tall) {
   const from = placedSize(fromStyle);
-  const to = placedSize(toStyle);
+  const base = placedSize(toStyle);
+  const size = isPage(page) ? page : PAGE_SIZES.tall;
+  const to = { w: base.w * (size.height / PAGE_SIZES.tall.height), h: base.h * (size.height / PAGE_SIZES.tall.height) };
   const w = Math.max(1, Math.round((object.w * to.w) / from.w));
   const h = Math.max(1, Math.round((object.h * to.h) / from.h));
   if (w === object.w && h === object.h) return null;
@@ -293,7 +349,7 @@ export function resizedAcrossStyles(object, fromStyle, toStyle) {
     w,
     h,
     x: Math.round(object.x + (object.w - w) / 2),
-    y: Math.round(object.y + (object.h - h)),
+    y: Math.max(0, Math.round(object.y + (object.h - h))),
   };
 }
 

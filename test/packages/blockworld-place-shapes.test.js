@@ -1,73 +1,158 @@
+// @vitest-environment jsdom
 /**
- * One block-world character added to a Wide page and to a Square page: it sits
- * inside the page with its feet on the floor of the box the page gives it, at
- * the same size relative to the page height as on Tall.
+ * One block-world character added to a Tall, a Wide and a Square page, through
+ * the path the library's button really takes (addCharacterToPage, then
+ * placeOnPage): the figure stands in a panel — inside that panel across, its
+ * feet on the panel's floor — instead of floating around the middle of the
+ * page, where on a Wide page the feet land anywhere and a bottom-row figure
+ * hangs across the panel's bottom border.
  *
- * This is the one combined behaviour the page-shapes rebase has to keep: the
- * block-world placed size (BLOCKWORLD_PLACE, feet on that box's floor) is now
- * measured against the comic's live page size, not the Tall page it was first
- * written against. Adding the same figure to a 1760 x 990 page must not make it
- * 978 of the 990 rows tall, and adding it to a 1240 x 1240 page must not make
- * it taller than the page.
+ * The figure keeps the same share of the page height as on Tall, and a blocky
+ * kid changed to block-world on a Wide page is resized for that page rather
+ * than for the Tall page the block-world box was first measured against (which
+ * made a kid at y = 100 end at y = -278, above the top of the page).
+ *
+ * These tests pin the functions the app actually calls: the review found the
+ * older version of this file tested placeCharacterOnPage's x/y, which the add
+ * path throws away.
  */
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
+import { Editor } from '../../src/core/editor.js';
+import { createComic } from '../../src/format/comic.js';
 import { PAGE_SIZES } from '../../src/format/shapes.js';
+import { effectivePanels } from '../../src/packages/panels/effective.js';
 import {
-  blockworldBox, BLOCKWORLD_INK_HEIGHT, BLOCKWORLD_INK_BOTTOM, BLOCKWORLD_STYLE,
+  blockworldPresets, BLOCKWORLD_PLACE, BLOCKWORLD_STYLE,
 } from '../../src/packages/characters/blockworld.js';
-import { placeCharacterOnPage } from '../../src/packages/characters/parts.js';
+import { starterCharacters, resizedAcrossStyles } from '../../src/packages/characters/parts.js';
+import { addCharacterToPage, changeCharacter } from '../../src/packages/characters/index.js';
 
-/** The pack's shared frame, in its own SVG units. */
-const FRAME_H = 900;
-/** How far above the box's floor a figure's feet stand (blockworld.js). */
-const FLOOR_GAP = 0.02;
+// The builder is a DOM dialog; the style change under test is what the builder
+// returns, so the dialog is replaced by the character it would have returned.
+const builderAnswer = vi.hoisted(() => ({ character: null }));
+vi.mock('../../src/packages/characters/builder.js', () => ({
+  openBuilder: async () => builderAnswer.character,
+}));
+
 const TALL = PAGE_SIZES.tall;
+/** How far above its box's floor a block-world figure's feet stand (blockworld.js). */
+const FLOOR_GAP = 0.02;
+const FRAME_H = 900;
+const INK_HEIGHT = 542;
 
-/** Is the box wholly on the page? */
-const inside = (box, size) => box.x >= 0 && box.y >= 0
-  && box.x + box.w <= size.width && box.y + box.h <= size.height;
+/** The page units between the top of the figure's box and its feet. */
+const feetOf = (object) => object.y + object.h * (1 - FLOOR_GAP);
 
-/** The figure's ink height in page units: 542 of the frame's 900 rows. */
-const figureHeight = (box) => (BLOCKWORLD_INK_HEIGHT / FRAME_H) * box.h;
+/** The figure's ink, in page units: 542 of the frame's 900 rows. */
+const figureHeight = (object) => (INK_HEIGHT / FRAME_H) * object.h;
 
-describe('a block-world character added to a Wide or Square page', () => {
-  const tall = placeCharacterOnPage(BLOCKWORLD_STYLE, TALL);
+/** The comic's page, its frames and the first object the add path put on it. */
+function addOne(shape, layout = '1') {
+  const comic = createComic('Test', shape);
+  const editor = new Editor({ comic });
+  comic.pages[0].layout = layout;
+  const character = blockworldPresets()[0];
+  addCharacterToPage(editor, character);
+  const page = comic.pages[0];
+  return { comic, editor, page, character, object: page.objects[0], frames: effectivePanels(comic, page) };
+}
 
-  for (const shape of ['wide', 'square']) {
-    const page = PAGE_SIZES[shape];
-    const box = placeCharacterOnPage(BLOCKWORLD_STYLE, page);
+describe('a block-world character added through the library', () => {
+  for (const shape of ['tall', 'wide', 'square']) {
+    const size = PAGE_SIZES[shape];
 
-    it(`is placed wholly inside the ${shape} page`, () => {
-      expect(inside(box, page)).toBe(true);
-      expect(box.h).toBeLessThan(page.height);
-      expect(box.w).toBeLessThan(page.width);
-    });
-
-    it(`keeps the block-world 1 : 3 box on the ${shape} page`, () => {
-      expect(box.h / box.w).toBeCloseTo(3, 1);
-    });
-
-    it(`stands with its feet on the floor of its box on the ${shape} page`, () => {
-      const frame = blockworldBox(box.w, box.h);
-      const s = frame.h / FRAME_H;
-      // The feet are the frame's ink bottom, FLOOR_GAP above the box's floor
-      // (the frame's own empty rows below the feet are clipped at that floor).
-      const feet = box.y + frame.y + BLOCKWORLD_INK_BOTTOM * s;
-      expect(feet).toBeCloseTo(box.y + box.h * (1 - FLOOR_GAP), 0);
-      // And the whole figure — head to feet — is inside the box.
-      expect(frame.y).toBeGreaterThanOrEqual(-0.001);
-      expect(feet).toBeLessThanOrEqual(box.y + box.h + 0.001);
+    it(`stands with its feet on a panel's floor on the ${shape} page`, () => {
+      const { object, frames, page } = addOne(shape);
+      const feet = feetOf(object);
+      // A panel whose floor is where the feet are …
+      const panel = frames.find((f) => Math.abs(f.y + f.h - feet) <= 1);
+      expect(panel, `feet at ${feet.toFixed(1)}, panel floors at ${frames.map((f) => f.y + f.h).join(', ')}`)
+        .toBeTruthy();
+      // … and the figure is inside that panel across, not across the page.
+      expect(object.x).toBeGreaterThanOrEqual(panel.x - 1);
+      expect(object.x + object.w).toBeLessThanOrEqual(panel.x + panel.w + 1);
+      expect(object.y).toBeGreaterThanOrEqual(0);
+      expect(feet).toBeLessThanOrEqual(size.height + 1);
+      expect(page.objects).toHaveLength(1);
     });
 
     it(`is the same size relative to the page height as on Tall, on the ${shape} page`, () => {
-      const share = figureHeight(box) / page.height;
-      const tallShare = figureHeight(tall) / TALL.height;
-      expect(share).toBeCloseTo(tallShare, 3);
+      const { object } = addOne(shape);
+      expect(object.h).toBe(Math.round((BLOCKWORLD_PLACE.h * size.height) / TALL.height));
+      const tallShare = (INK_HEIGHT / FRAME_H) * BLOCKWORLD_PLACE.h / TALL.height;
+      expect(figureHeight(object) / size.height).toBeCloseTo(tallShare, 3);
+    });
+
+    it(`stands on the floor of a bottom-row panel on the ${shape} page`, () => {
+      // Layout "4" is two rows of two: the figure used to be centred on the
+      // page, which hangs it across the bottom row's border.
+      const { object, frames } = addOne(shape, '4');
+      expect(frames.length).toBe(4);
+      const feet = feetOf(object);
+      const panel = frames.find((f) => Math.abs(f.y + f.h - feet) <= 1);
+      expect(panel, `feet at ${feet.toFixed(1)}, panel floors at ${frames.map((f) => f.y + f.h).join(', ')}`)
+        .toBeTruthy();
+      expect(object.x).toBeGreaterThanOrEqual(panel.x - 1);
+      expect(object.x + object.w).toBeLessThanOrEqual(panel.x + panel.w + 1);
     });
   }
 
-  it('leaves the Tall page exactly as the block-world pack placed it', () => {
-    expect(tall.w).toBe(326);
-    expect(tall.h).toBe(978);
+  it('stays inside the page on every shape', () => {
+    for (const shape of ['tall', 'wide', 'square']) {
+      const { object } = addOne(shape);
+      const size = PAGE_SIZES[shape];
+      expect(object.x).toBeGreaterThanOrEqual(0);
+      expect(object.x + object.w).toBeLessThanOrEqual(size.width);
+      expect(object.y).toBeGreaterThanOrEqual(0);
+      expect(object.y + object.h).toBeLessThanOrEqual(size.height);
+    }
+  });
+});
+
+describe('a blocky kid changed to block-world on a Wide page', () => {
+  const WIDE = PAGE_SIZES.wide;
+
+  /** Add the blocky starter "JJ" to a page of this shape, then change its style. */
+  async function changeToBlockworld(shape, atY = null) {
+    const comic = createComic('Test', shape);
+    const editor = new Editor({ comic });
+    addCharacterToPage(editor, starterCharacters()[0]);
+    // A kid standing somewhere else on the page (a move, in the model).
+    if (atY !== null) comic.pages[0].objects[0].y = atY;
+    const before = { ...comic.pages[0].objects[0] };
+    builderAnswer.character = { ...comic.characters[0], style: BLOCKWORLD_STYLE };
+    await changeCharacter(editor, comic.characters[0].id);
+    return { comic, before, after: comic.pages[0].objects[0] };
+  }
+
+  it('is resized for the Wide page, not for the Tall page', async () => {
+    const { after, before } = await changeToBlockworld('wide');
+    const scaled = {
+      w: Math.round((BLOCKWORLD_PLACE.w * WIDE.height) / TALL.height),
+      h: Math.round((BLOCKWORLD_PLACE.h * WIDE.height) / TALL.height),
+    };
+    expect(after.w).toBe(scaled.w);
+    expect(after.h).toBe(scaled.h);
+    // The feet stay where they were: the bottom of the box does not move.
+    expect(after.y + after.h).toBe(before.y + before.h);
+    expect(after.y).toBeGreaterThanOrEqual(0);
+  });
+
+  it('never leaves the page at the top on a Tall page', async () => {
+    // On Tall the block-world box is the full 978 high, so a kid high on the
+    // page would end above it (100 + 600 - 978 = -278 without the clamp).
+    const { after } = await changeToBlockworld('tall', 100);
+    expect(after.y).toBe(0);
+  });
+
+  it('keeps the feet in place when there is room for the taller box', () => {
+    const object = { x: 100, y: 1000, w: 300, h: 600 };
+    const patch = resizedAcrossStyles(object, 'blocky', BLOCKWORLD_STYLE, TALL);
+    expect(patch).toEqual({
+      w: BLOCKWORLD_PLACE.w,
+      h: BLOCKWORLD_PLACE.h,
+      x: Math.round(100 + (300 - BLOCKWORLD_PLACE.w) / 2),
+      y: 1000 + 600 - BLOCKWORLD_PLACE.h,
+    });
   });
 });

@@ -89,7 +89,8 @@ describe('2. a style change across the modern boundary keeps the bottom centre',
 
   it('blocky -> modern uses MODERN_PLACE, and blocky <-> cartoon needs no resize', () => {
     const object = { w: PLACE_W, h: PLACE_H, x: 0, y: 0 };
-    expect(resizedAcrossStyles(object, 'blocky', 'modern')).toEqual({ w: 250, h: 750, x: 25, y: -150 });
+    // A kid at the top of the page grows upwards past it, so y stops at 0.
+    expect(resizedAcrossStyles(object, 'blocky', 'modern')).toEqual({ w: 250, h: 750, x: 25, y: 0 });
     expect(crossesModern('blocky', 'cartoon')).toBe(false);
     expect(resizedAcrossStyles(object, 'blocky', 'cartoon')).toBeNull();
   });

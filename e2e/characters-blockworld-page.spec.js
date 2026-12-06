@@ -3,8 +3,19 @@ import { test, expect } from '@playwright/test';
 // Review fixes for the block-world pack, browser side: the six ready-made
 // characters on one page, their size next to a blocky kid, the style memory
 // and the resize across the block-world frame, and no key colour on the page.
-const SHOT = '/mnt/c/Users/swapn/Claude/Projects/maanit/comic-app/hermes/blockworld-page.png';
-const SHOT_SIX = '/mnt/c/Users/swapn/Claude/Projects/maanit/comic-app/hermes/blockworld-six.png';
+
+/**
+ * A picture for a person to look at, written only when BW_SHOT_DIR names a
+ * folder: CI has no /mnt/c and no writable place beside the tests, and an
+ * assertion must never depend on writing one. The test itself always runs.
+ * @param {import('@playwright/test').Page} page
+ * @param {string} name
+ */
+const saveShot = async (page, name) => {
+  const dir = process.env.BW_SHOT_DIR;
+  if (!dir) return;
+  await page.screenshot({ path: `${dir.replace(/\/+$/, '')}/${name}` });
+};
 const PRESETS = ['Tavi', 'Nira', 'Bonto', 'Pipglint', 'Wickmoss', 'Prismback'];
 const EXPRESSIONS = ['😢 Sad', '😠 Angry', '😮 Surprised'];
 const PAGE_W = 1240;
@@ -246,7 +257,7 @@ test('all six block-world characters stand on one page, each sad, angry and surp
   // Nothing selected, so no handles in the picture.
   await page.locator('#stage').click({ position: { x: 20, y: 20 } });
   await page.waitForTimeout(700);
-  await page.screenshot({ path: SHOT });
+  await saveShot(page, 'blockworld-page.png');
 
   // One undo takes a single step back: Prismback's last expression, its two
   // other expressions, then the character itself — never two things at once.
@@ -445,7 +456,7 @@ test('the six ready-made block-world characters stand side by side on an empty T
   // Nothing selected, so no handles in the picture.
   await page.locator('#stage').click({ position: { x: 20, y: 20 } });
   await settledBox(page);
-  await page.screenshot({ path: SHOT_SIX });
+  await saveShot(page, 'blockworld-six.png');
 
   // None overlapping, and every figure whole in its own cell: each figure's
   // ink sits inside its cell with a gutter to spare, and the six cells' ink

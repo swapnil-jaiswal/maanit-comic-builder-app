@@ -407,16 +407,19 @@ describe('block-world placed size', () => {
     expect(crossesModern(MODERN_STYLE, MODERN_STYLE)).toBe(false);
 
     const { resizedAcrossStyles } = await import('../../src/packages/characters/parts.js');
-    const object = { x: 100, y: 200, w: 300, h: 600 };
+    const object = { x: 100, y: 1000, w: 300, h: 600 };
     const blockyToBw = resizedAcrossStyles(object, 'blocky', BLOCKWORLD_STYLE);
     expect(blockyToBw.h).toBe(BLOCKWORLD_PLACE.h);
     expect(blockyToBw.w).toBe(BLOCKWORLD_PLACE.w);
     // bottom centre stays put: x centred, y moved up by the extra height.
-    expect(blockyToBw.y).toBe(200 + 600 - BLOCKWORLD_PLACE.h);
+    expect(blockyToBw.y).toBe(1000 + 600 - BLOCKWORLD_PLACE.h);
     expect(blockyToBw.x).toBe(Math.round(100 + (300 - BLOCKWORLD_PLACE.w) / 2));
     // and back again is the original box.
     const back = resizedAcrossStyles({ x: blockyToBw.x, y: blockyToBw.y, w: blockyToBw.w, h: blockyToBw.h }, BLOCKWORLD_STYLE, 'blocky');
-    expect(back).toEqual({ x: 100, y: 200, w: 300, h: 600 });
+    expect(back).toEqual({ x: 100, y: 1000, w: 300, h: 600 });
+    // A kid high on the page would end above its top (100 + 600 - 978 = -278),
+    // so the box stops at the top edge instead.
+    expect(resizedAcrossStyles({ x: 100, y: 100, w: 300, h: 600 }, 'blocky', BLOCKWORLD_STYLE).y).toBe(0);
     // nothing changes between blocky and cartoon.
     expect(resizedAcrossStyles(object, 'blocky', 'cartoon')).toBe(null);
   });
