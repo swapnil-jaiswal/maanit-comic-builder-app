@@ -4,7 +4,7 @@ import {
   applyBlockworldOption, blockworldOptionValue, canEditBlockworld,
 } from '../../src/packages/characters/blockworldOptions.js';
 
-/** The agreed 47 base part ids of the blockworld-basic pack. */
+/** The agreed 48 base part ids of the blockworld-basic pack. */
 const BASE_IDS = [
   'hair-back-none', 'hair-back-builder',
   'back-none', 'back-explorer',
@@ -18,7 +18,7 @@ const BASE_IDS = [
   'mouth-none', 'mouth-explorer',
   'hair-front-none', 'hair-front-explorer', 'hair-front-builder', 'hair-front-trader',
   'hat-none', 'hat-explorer', 'hat-trader',
-  'accessory-none', 'accessory-builder',
+  'accessory-none', 'accessory-builder', 'accessory-trader',
   'held-none', 'held-explorer', 'held-builder', 'held-trader',
 ];
 
@@ -45,12 +45,12 @@ const VALUES = {
   shoes: ['explorer', 'builder', 'trader'],
   hat: ['none', 'trader'],
   backpack: ['none', 'explorer'],
-  belt: ['none', 'builder'],
+  belt: ['none', 'builder', 'trader'],
   held: ['none', 'explorer', 'builder', 'trader'],
 };
 
 const LABELS = {
-  hair: ['Spiky', 'Short', 'Sideburns', 'None'],
+  hair: ['Spiky', 'Short', 'Side tufts', 'None'],
   buns: ['Buns', 'No buns'],
   head: ['Plain', 'Big nose'],
   top: ['Jacket', 'Overalls', 'Coat'],
@@ -58,8 +58,8 @@ const LABELS = {
   shoes: ['Explorer', 'Builder', 'Trader'],
   hat: ['No hat', 'Trader hat'],
   backpack: ['No backpack', 'Backpack'],
-  belt: ['No belt', 'Tool belt'],
-  held: ['Nothing', 'Pickaxe', 'Mallet', 'Ticket'],
+  belt: ['No belt', 'Tool belt', 'Apron'],
+  held: ['Nothing', 'Rolled map', 'Mallet', 'Ticket'],
 };
 
 /** Nira, the builder preset: a person, all defaults, nothing odd about her. */
@@ -114,8 +114,8 @@ describe('block-world builder options', () => {
     }
   });
 
-  it('only names parts in the agreed 47', () => {
-    expect(BASE_IDS.length).toBe(47);
+  it('only names parts in the agreed 48', () => {
+    expect(BASE_IDS.length).toBe(48);
     for (const group of BLOCKWORLD_GROUPS) {
       for (const option of group.options) {
         for (const slot of GROUP_SLOTS[group.key]) {

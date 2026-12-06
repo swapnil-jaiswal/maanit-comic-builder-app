@@ -32,7 +32,30 @@ const STYLE_LABELS = {
 const SKIN_NAMES = ['Lightest', 'Light', 'Light tan', 'Tan', 'Brown', 'Dark brown', 'Deep'];
 const HAIR_NAMES = ['Black', 'Dark brown', 'Brown', 'Blonde', 'Red', 'Grey'];
 /** The one word each modern colour swatch says, for aria-label and title. */
-const SWATCH_NAMES = { skin: SKIN_NAMES, hair: HAIR_NAMES };
+const MODERN_SWATCH_NAMES = { skin: SKIN_NAMES, hair: HAIR_NAMES };
+/**
+ * The block-world swatches named for the colour they actually paint, in
+ * swatch order: these lists are not the modern ones (a beige swatch is not
+ * "Hair Red" here), and every key a block-world character has is named.
+ */
+const BLOCKWORLD_SWATCH_NAMES = {
+  skin: ['Lightest', 'Light', 'Light tan', 'Tan', 'Brown', 'Dark brown', 'Deep'],
+  hair: ['Black', 'Dark brown', 'Brown', 'Auburn', 'Sand', 'Mauve'],
+  shirt: ['Coral', 'Teal', 'Lilac', 'Sunshine', 'Fern', 'Sky', 'White', 'Black'],
+  pants: ['Moss', 'Mauve', 'Teal', 'Slate', 'Navy', 'Rust', 'Black'],
+  shoes: ['Charcoal', 'Cherry', 'Sky', 'Sunshine', 'White', 'Black'],
+  hat: ['Cream', 'Coral', 'Mauve', 'Sunshine', 'Fern', 'Black'],
+};
+/**
+ * The names of one style's swatches for one colour key.
+ * @param {string} style
+ * @param {string} key
+ * @returns {readonly string[]}
+ */
+function swatchNames(style, key) {
+  const names = style === BLOCKWORLD_STYLE ? BLOCKWORLD_SWATCH_NAMES : MODERN_SWATCH_NAMES;
+  return names[key] || [];
+}
 /** Names a child understands, by item id (both styles share the ids). */
 const PART_NAMES = {
   'head-square': 'Plain head', 'head-hair': 'Hair', 'head-helmet': 'Helmet',
@@ -314,7 +337,7 @@ export async function openBuilder(start, { title, saveLabel }) {
     head.className = 'characters-row-label';
     head.textContent = `🎨 ${label}`;
     row.append(head);
-    const names = SWATCH_NAMES[key] || [];
+    const names = swatchNames(draft.style, key);
     swatches.forEach((colour, i) => {
       const name = names[i] || colour;
       const b = document.createElement('button');

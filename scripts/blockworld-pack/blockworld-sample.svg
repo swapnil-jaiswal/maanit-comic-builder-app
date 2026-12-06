@@ -193,15 +193,33 @@
 <path d="M105 432 V478" fill="none" stroke="#2a2430" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
 <path d="M111 471 l11 13 l-11 13 l-11 -13 Z" fill="#98d8d8" stroke="#2a2430" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
 </g>
-<g id="held-item-1" data-item="forked survey pickaxe">
-<g id="pick-handle-1" >
-<path d="M252 470 h12 v160 h-12 Z" fill="#997252"/>
-<path d="M252 470 l5 -5 h12 l-5 5 Z" fill="#bb9570"/>
-<path d="M264 470 l5 -5 v160 l-5 5 Z" fill="#6d5142"/>
-<path d="M252 470 l5 -5 h12 v160 l-5 5 h-12 Z M252 470 h12 v160 M264 470 l5 -5" fill="none" stroke="#2a2430" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+<g id="held-item-1" data-item="rolled map">
+<g id="map-scroll-1" >
+<path d="M249 512 h22 v126 h-22 Z" fill="#f4deb2"/>
+<path d="M249 512 l7 -7 h22 l-7 7 Z" fill="#fff0ce"/>
+<path d="M271 512 l7 -7 v126 l-7 7 Z" fill="#e6cda3"/>
+<path d="M249 512 l7 -7 h22 v126 l-7 7 h-22 Z M249 512 h22 v126 M271 512 l7 -7" fill="none" stroke="#2a2430" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
 </g>
-<path d="M223 459 V439 H258 L280 452 V480 H265 V463 H243 V473 H223 Z" fill="#dfb556" stroke="#2a2430" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
-<rect x="248" y="444" width="9" height="9" fill="#98d8d8"/>
+<g id="map-roll-top-1" >
+<path d="M243 494 h34 v18 h-34 Z" fill="#e6cda3"/>
+<path d="M243 494 l7 -7 h34 l-7 7 Z" fill="#fff0ce"/>
+<path d="M277 494 l7 -7 v18 l-7 7 Z" fill="#c9a97e"/>
+<path d="M243 494 l7 -7 h34 v18 l-7 7 h-34 Z M243 494 h34 v18 M277 494 l7 -7" fill="none" stroke="#2a2430" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<g id="map-roll-bottom-1" >
+<path d="M243 638 h34 v18 h-34 Z" fill="#e6cda3"/>
+<path d="M243 638 l7 -7 h34 l-7 7 Z" fill="#fff0ce"/>
+<path d="M277 638 l7 -7 v18 l-7 7 Z" fill="#c9a97e"/>
+<path d="M243 638 l7 -7 h34 v18 l-7 7 h-34 Z M243 638 h34 v18 M277 638 l7 -7" fill="none" stroke="#2a2430" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<g id="map-tie-1" >
+<path d="M244 566 h32 v16 h-32 Z" fill="#dfb556"/>
+<path d="M244 566 l6 -6 h32 l-6 6 Z" fill="#f7d787"/>
+<path d="M276 566 l6 -6 v16 l-6 6 Z" fill="#bb9570"/>
+<path d="M244 566 l6 -6 h32 v16 l-6 6 h-32 Z M244 566 h32 v16 M276 566 l6 -6" fill="none" stroke="#2a2430" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<rect x="254" y="524" width="9" height="9" fill="#dd725e"/>
+<rect x="259" y="600" width="9" height="9" fill="#64b5bd"/>
 </g>
 <g id="label-1" >
 <text x="150" y="809" fill="#2a2430" font-family="DejaVu Sans, sans-serif" font-size="21" font-weight="700" text-anchor="middle">Tavi Trailbolt</text>
@@ -558,7 +576,6 @@
 <g id="hair-3" >
 <rect x="84" y="280" width="16" height="49" fill="#c9b28e"/>
 <rect x="185" y="279" width="15" height="49" fill="#c9b28e"/>
-<path d="M113 350 H131 V342 H154 V350 H172 V360 H113 Z" fill="#f4deb2" stroke="#2a2430" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
 </g>
 <g id="hat-3" >
 <g id="hat-crown-3" >
@@ -1404,23 +1421,31 @@
 <rect x="35" y="914" width="3" height="4" fill="#6d5142"/>
 </g>
 <text x="1350" y="990" fill="#2a2430" font-family="DejaVu Sans, sans-serif" font-size="13" font-weight="400" text-anchor="middle">Crafting bench</text>
-<g id="prop-portal-stone" transform="translate(1614 3)">
-<g id="portal-base" >
-<path d="M0 954 h67 v17 h-67 Z" fill="#647e98"/>
-<path d="M0 954 l10 -10 h67 l-10 10 Z" fill="#90abc2"/>
-<path d="M67 954 l10 -10 v17 l-10 10 Z" fill="#42586f"/>
-<path d="M0 954 l10 -10 h67 v17 l-10 10 h-67 Z M0 954 h67 v17 M67 954 l10 -10" fill="none" stroke="#2a2430" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+<g id="prop-signpost" transform="translate(1614 3)">
+<g id="sign-post" >
+<path d="M38 766 h20 v205 h-20 Z" fill="#997252"/>
+<path d="M38 766 l8 -8 h20 l-8 8 Z" fill="#bb9570"/>
+<path d="M58 766 l8 -8 v205 l-8 8 Z" fill="#6d5142"/>
+<path d="M38 766 l8 -8 h20 v205 l-8 8 h-20 Z M38 766 h20 v205 M58 766 l8 -8" fill="none" stroke="#2a2430" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
 </g>
-<g id="portal-slab" >
-<path d="M10 908 h45 v47 h-45 Z" fill="#a495c5"/>
-<path d="M10 908 l10 -10 h45 l-10 10 Z" fill="#c7b6e1"/>
-<path d="M55 908 l10 -10 v47 l-10 10 Z" fill="#776e9d"/>
-<rect x="18" y="916" width="5" height="5" fill="#b4a3d1"/>
-<rect x="38" y="936" width="5" height="5" fill="#b4a3d1"/>
-<path d="M10 908 l10 -10 h45 v47 l-10 10 h-45 Z M10 908 h45 v47 M55 908 l10 -10" fill="none" stroke="#2a2430" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+<g id="sign-board-lower" >
+<path d="M24 716 h88 v50 h-88 Z" fill="#f4deb2"/>
+<path d="M24 716 l8 -8 h88 l-8 8 Z" fill="#fff0ce"/>
+<path d="M112 716 l8 -8 v50 l-8 8 Z" fill="#e6cda3"/>
+<path d="M24 716 l8 -8 h88 v50 l-8 8 h-88 Z M24 716 h88 v50 M112 716 l8 -8" fill="none" stroke="#2a2430" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="36" y="732" width="12" height="12" fill="#dd725e"/>
+<rect x="54" y="732" width="12" height="12" fill="#dfb556"/>
+<rect x="72" y="732" width="12" height="12" fill="#64b5bd"/>
 </g>
-<path d="M26 918 H42 V929 H34 V943 H24 V934 H30 V926 H26 Z" fill="#98d8d8" stroke="#2a2430" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+<g id="sign-board-upper" >
+<path d="M12 800 h92 v52 h-92 Z" fill="#f4deb2"/>
+<path d="M12 800 l8 -8 h92 l-8 8 Z" fill="#fff0ce"/>
+<path d="M104 800 l8 -8 v52 l-8 8 Z" fill="#e6cda3"/>
+<path d="M12 800 l8 -8 h92 v52 l-8 8 h-92 Z M12 800 h92 v52 M104 800 l8 -8" fill="none" stroke="#2a2430" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M26 818 h50 l12 9 l-12 9 h-50 Z" fill="#dfb556" stroke="#2a2430" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
 </g>
-<text x="1650" y="990" fill="#2a2430" font-family="DejaVu Sans, sans-serif" font-size="13" font-weight="400" text-anchor="middle">Portal stone</text>
+<rect x="44" y="758" width="8" height="8" fill="#6d5142"/>
+</g>
+<text x="1650" y="990" fill="#2a2430" font-family="DejaVu Sans, sans-serif" font-size="13" font-weight="400" text-anchor="middle">Signpost</text>
 </g>
 </svg>

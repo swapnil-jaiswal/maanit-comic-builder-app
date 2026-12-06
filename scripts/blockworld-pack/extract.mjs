@@ -36,7 +36,7 @@ const MAIN = ['#ff00ff', '#ff99ff', '#990099'];
 /** Skin showing inside another part (hands in the arms). */
 const SKIN = ['#00ffff', '#99ffff', '#009999'];
 /** Colours that are never keyed even when they sit inside a block. */
-const KEEP = new Set([OUTLINE, 'none', '#fff8e9', '#df947d']);
+const KEEP = new Set([OUTLINE, 'none', '#fff8e9', '#df947d', '#f4deb2', '#fff0ce', '#e6cda3']);
 
 const COLOUR_ATTR_RE = /\b(fill|stroke)="(#[0-9a-fA-F]{3,8})"/g;
 const TAG_RE = /<[^>]+>/g;
@@ -367,10 +367,12 @@ add('hat-trader', 'hat', 'trader', keyMarkup(leaves(group('hat-3')), shadeMap(gr
 
 add('accessory-none', 'accessory', 'none', '', { default: true });
 add('accessory-builder', 'accessory', 'builder', leaves(group('accessories-2')));
+// The trader's cream apron and its badge, kept in the sample's own colours.
+add('accessory-trader', 'accessory', 'trader', leaves(group('accessories-3')));
 
 const BASE_IDS = ITEMS.map((i) => i.id);
 if (new Set(BASE_IDS).size !== BASE_IDS.length) throw new Error('duplicate item id');
-if (BASE_IDS.length !== 47) throw new Error(`expected 47 base parts, built ${BASE_IDS.length}`);
+if (BASE_IDS.length !== 48) throw new Error(`expected 48 base parts, built ${BASE_IDS.length}`);
 
 /** The 15 expression variants piece 4 draws: listed here so the index is complete. */
 const EXPRESSION_BASES = ['eyes-explorer', 'mouth-explorer', 'eyes-fox', 'eyes-golem', 'eyes-dragon'];
@@ -388,7 +390,7 @@ const PROPS = [
   ['sword', 'prop-sword'],
   ['torch', 'prop-torch'],
   ['bench', 'prop-crafting-bench'],
-  ['portal-stone', 'prop-portal-stone'],
+  ['signpost', 'prop-signpost'],
 ];
 
 /** Every number a d/x/y/width/height puts on the page, as x/y pairs. */

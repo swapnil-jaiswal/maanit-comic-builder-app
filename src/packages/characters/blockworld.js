@@ -1,9 +1,8 @@
 /**
  * The "block-world" character style (pack blockworld-basic): 14 full-figure
  * layers, each a 300 x 900 SVG drawn in the same frame, painted in
- * BLOCKWORLD_SLOTS order on top of each other — the same trick as the "modern"
- * style, so every part lines up by construction and the box is reused from
- * modern.js rather than copied.
+ * BLOCKWORLD_SLOTS order on top of each other, so every part lines up by
+ * construction: the art shares one frame and the box is worked out here.
  *
  * The art is built from little blocks, so every colour key carries three
  * shades instead of one: MAIN_KEYS (front / top / side) is the part's own
@@ -16,9 +15,7 @@
  * against these exports: do not rename or drop any.
  */
 
-import {
-  MODERN_SLOTS, modernPartRef, modernBox, MODERN_PLACE,
-} from './modern.js';
+import { modernPartRef } from './modern.js';
 
 export const BLOCKWORLD_STYLE = 'blockworld';
 export const BLOCKWORLD_PACK = 'blockworld-basic';
@@ -42,6 +39,9 @@ export const BLOCKWORLD_SLOT_COLOURS = Object.freeze({
 export const MAIN_KEYS = Object.freeze({ front: '#ff00ff', top: '#ff99ff', side: '#990099' });
 /** The three shades of skin inside another part (hands, neckline). */
 export const SKIN_KEYS = Object.freeze({ front: '#00ffff', top: '#99ffff', side: '#009999' });
+
+/** The six key colours, as one pattern for a single recolouring pass. */
+const KEY_RE = new RegExp(Object.values(MAIN_KEYS).concat(Object.values(SKIN_KEYS)).join('|'), 'gi');
 
 /** How much the top and side shades move away from the picked front colour. */
 export const SHADE_LIGHTEN = 0.22;
@@ -131,30 +131,33 @@ export function darken(hex, amount) {
   return hexOf(rgb.map((v) => v * (1 - a)));
 }
 
-/** Replace one key (either case); a null colour leaves the key alone. */
-function swap(svg, key, colour) {
-  if (!colour) return svg;
-  return svg.split(key).join(colour).split(key.toUpperCase()).join(colour);
-}
-
-/** Replace one three-shade key with the three shades of a picked colour. */
-function swapShades(svg, keys, colour) {
-  if (!colour) return svg;
-  let out = swap(svg, keys.front, colour);
-  out = swap(out, keys.top, lighten(colour, SHADE_LIGHTEN));
-  return swap(out, keys.side, darken(colour, SHADE_DARKEN));
-}
-
 /**
- * Recolour block art: the part's own colour and the skin inside it, three
- * shades each. A null colour leaves that key's art as drawn.
+ * Replace all six key colours in ONE case-insensitive pass, with the whole
+ * map worked out before the pass starts: a colour picked for the part (say a
+ * cyan #00ffff shirt) is never found again by the skin key and replaced a
+ * second time, so no chosen colour can be overwritten by the next key.
+ * A key with no chosen colour keeps its original spelling.
  * @param {string} svg
  * @param {string | null} main colour for MAIN_KEYS
  * @param {string | null} skin colour for SKIN_KEYS
  * @returns {string}
  */
 export function recolourBlock(svg, main, skin) {
-  return swapShades(swapShades(svg, MAIN_KEYS, main), SKIN_KEYS, skin);
+  const map = new Map();
+  if (main) {
+    const shades = [main, lighten(main, SHADE_LIGHTEN), darken(main, SHADE_DARKEN)];
+    map.set(MAIN_KEYS.front.toLowerCase(), shades[0]);
+    map.set(MAIN_KEYS.top.toLowerCase(), shades[1]);
+    map.set(MAIN_KEYS.side.toLowerCase(), shades[2]);
+  }
+  if (skin) {
+    const shades = [skin, lighten(skin, SHADE_LIGHTEN), darken(skin, SHADE_DARKEN)];
+    map.set(SKIN_KEYS.front.toLowerCase(), shades[0]);
+    map.set(SKIN_KEYS.top.toLowerCase(), shades[1]);
+    map.set(SKIN_KEYS.side.toLowerCase(), shades[2]);
+  }
+  if (map.size === 0) return String(svg || '');
+  return String(svg || '').replace(KEY_RE, (match) => map.get(match.toLowerCase()) ?? match);
 }
 
 /**
@@ -205,6 +208,22 @@ export function blockworldLayers(pack, character, expression) {
   return out;
 }
 
+/**
+ * What a drawn block-world figure depends on: the expression, every part it
+ * uses (in paint order, absent slots dropped) and its resolved colours. Two
+ * characters with the same signature draw the same figure, so the renderer can
+ * skip a rebuild when only the name changed.
+ * @param {object} character
+ * @param {string | null} expression
+ * @returns {string}
+ */
+export function blockworldSignature(character, expression) {
+  const parts = (character && character.parts) || {};
+  const ordered = {};
+  for (const slot of BLOCKWORLD_SLOTS) if (parts[slot]) ordered[slot] = parts[slot];
+  return `${expression || 'happy'}|${JSON.stringify(ordered)}|${JSON.stringify(blockworldColours(character))}`;
+}
+
 /** Default parts, by slot. */
 export const BLOCKWORLD_DEFAULT_PARTS = Object.freeze({
   'hair-back': 'hair-back-none', back: 'back-none', legs: 'legs-explorer', shoes: 'shoes-explorer',
@@ -241,8 +260,9 @@ export function blankBlockworld(id) {
 /** True when the character's body is a creature (body-fox, body-golem, body-dragon). */
 export function isCreature(character) {
   const body = character && character.parts && character.parts.body;
-  if (!body) return false;
-  return CREATURES.includes(String(body).split('/')[1].replace('body-', ''));
+  const item = String(body || '').split('/')[1] || '';
+  if (!item) return false;
+  return CREATURES.includes(item.replace('body-', ''));
 }
 
 /** A person built from the pack: every slot gets its own <kind> item. */
@@ -293,10 +313,14 @@ export function blockworldPresets() {
       name: 'Bonto',
       style: BLOCKWORLD_STYLE,
       parts: personParts({
-        legs: 'trader', shoes: 'trader', body: 'trader', arms: 'trader', head: 'trader',
-        'hair-front': 'trader', hat: 'trader', held: 'trader',
+        legs: 'trader', shoes: 'trader', body: 'trader', arms: 'trader',
+        // The ordinary face: a real neck, eyes and mouth, so his expressions
+        // change his face like everyone else's.
+        neck: 'explorer', head: 'explorer', eyes: 'explorer', mouth: 'explorer',
+        'hair-front': 'trader', hat: 'trader', accessory: 'trader', held: 'trader',
       }),
-      colors: { skin: '#edbd91', hair: '#c9b28e', shirt: '#a495c5', pants: '#66516d', shoes: '#413c4d', hat: '#66516d' },
+      // A warm russet robe under his cream apron; neither is purple.
+      colors: { skin: '#edbd91', hair: '#c9b28e', shirt: '#7c4037', pants: '#4a342a', shoes: '#413c4d', hat: '#66516d' },
     },
     { id: 'char_bw_pipglint', name: 'Pipglint', style: BLOCKWORLD_STYLE, parts: creatureParts('fox'), colors: { ...fresh } },
     { id: 'char_bw_wickmoss', name: 'Wickmoss', style: BLOCKWORLD_STYLE, parts: creatureParts('golem'), colors: { ...fresh } },
@@ -335,4 +359,3 @@ export function blockworldBox(w, h) {
   return { x: (w - bw) / 2, y: h * (1 - FLOOR_GAP) - BLOCKWORLD_INK_BOTTOM * s, w: bw, h: bh };
 }
 
-export { modernBox, MODERN_PLACE, MODERN_SLOTS };

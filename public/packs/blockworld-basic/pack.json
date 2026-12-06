@@ -67,6 +67,7 @@
   { "id": "hat-trader", "kind": "part", "slot": "hat", "file": "hat-trader.svg", "width": 300, "height": 900, "tags": ["trader"], "recolourable": true },
   { "id": "accessory-none", "kind": "part", "slot": "accessory", "file": "accessory-none.svg", "width": 300, "height": 900, "tags": ["default", "none"], "recolourable": false },
   { "id": "accessory-builder", "kind": "part", "slot": "accessory", "file": "accessory-builder.svg", "width": 300, "height": 900, "tags": ["builder"], "recolourable": false },
+  { "id": "accessory-trader", "kind": "part", "slot": "accessory", "file": "accessory-trader.svg", "width": 300, "height": 900, "tags": ["trader"], "recolourable": false },
   { "id": "held-explorer", "kind": "part", "slot": "held", "file": "held-explorer.svg", "width": 300, "height": 900, "tags": ["explorer"], "recolourable": false },
   { "id": "held-builder", "kind": "part", "slot": "held", "file": "held-builder.svg", "width": 300, "height": 900, "tags": ["builder"], "recolourable": false },
   { "id": "held-trader", "kind": "part", "slot": "held", "file": "held-trader.svg", "width": 300, "height": 900, "tags": ["trader"], "recolourable": false },
@@ -76,6 +77,6 @@
   { "id": "sword", "kind": "sticker", "file": "sword.svg", "width": 59, "height": 86, "tags": ["blockworld"], "recolourable": false },
   { "id": "torch", "kind": "sticker", "file": "torch.svg", "width": 62, "height": 82, "tags": ["blockworld"], "recolourable": false },
   { "id": "bench", "kind": "sticker", "file": "bench.svg", "width": 122, "height": 84, "tags": ["blockworld"], "recolourable": false },
-  { "id": "portal-stone", "kind": "sticker", "file": "portal-stone.svg", "width": 97, "height": 93, "tags": ["blockworld"], "recolourable": false }
+  { "id": "signpost", "kind": "sticker", "file": "signpost.svg", "width": 128, "height": 283, "tags": ["blockworld"], "recolourable": false }
  ]
 }

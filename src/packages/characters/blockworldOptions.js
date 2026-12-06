@@ -45,7 +45,8 @@ function freeze(options) {
  * The option rows, in display order.
  *
  * The hair labels describe the art in the sample: Tavi's raised spiky tufts,
- * Nira's short band, Bonto's side tufts and moustache. The Hat row only offers
+ * Nira's short band, Bonto's side tufts. (His face is a plain head with real
+ * eyes and a mouth, so nothing is drawn over it.) The Hat row only offers
  * hats the pack actually draws: the sample gives Tavi and Nira bare heads
  * (hat-explorer and hat-builder art is empty), so there is just Bonto's hat.
  */
@@ -56,7 +57,7 @@ export const BLOCKWORLD_GROUPS = Object.freeze([
     options: freeze([
       { value: 'explorer', label: 'Spiky' },
       { value: 'builder', label: 'Short' },
-      { value: 'trader', label: 'Sideburns' },
+      { value: 'trader', label: 'Side tufts' },
       { value: 'none', label: 'None' },
     ]),
   }),
@@ -125,6 +126,7 @@ export const BLOCKWORLD_GROUPS = Object.freeze([
     options: freeze([
       { value: 'none', label: 'No belt' },
       { value: 'builder', label: 'Tool belt' },
+      { value: 'trader', label: 'Apron' },
     ]),
   }),
   Object.freeze({
@@ -132,7 +134,7 @@ export const BLOCKWORLD_GROUPS = Object.freeze([
     label: '✋ Holding',
     options: freeze([
       { value: 'none', label: 'Nothing' },
-      { value: 'explorer', label: 'Pickaxe' },
+      { value: 'explorer', label: 'Rolled map' },
       { value: 'builder', label: 'Mallet' },
       { value: 'trader', label: 'Ticket' },
     ]),

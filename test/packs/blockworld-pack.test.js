@@ -33,14 +33,14 @@ const ART = {
   mouth: ['none', 'explorer'],
   'hair-front': ['none', 'explorer', 'builder', 'trader'],
   hat: ['none', 'explorer', 'trader'],
-  accessory: ['none', 'builder'],
+  accessory: ['none', 'builder', 'trader'],
   held: ['none', 'explorer', 'builder', 'trader'],
 };
 const BASE_IDS = SLOTS.flatMap((s) => ART[s].map((a) => `${s}-${a}`));
 const EXPRESSION_BASES = ['eyes-explorer', 'mouth-explorer', 'eyes-fox', 'eyes-golem', 'eyes-dragon'];
 const EXPRESSIONS = ['sad', 'angry', 'surprised'];
 const VARIANT_IDS = EXPRESSION_BASES.flatMap((b) => EXPRESSIONS.map((e) => `${b}-${e}`));
-const STICKERS = ['ore-crystal', 'chest', 'sword', 'torch', 'bench', 'portal-stone'];
+const STICKERS = ['ore-crystal', 'chest', 'sword', 'torch', 'bench', 'signpost'];
 const DEFAULTS = ['hair-back-none', 'back-none', 'legs-explorer', 'shoes-explorer', 'body-explorer',
   'arms-explorer', 'neck-explorer', 'head-explorer', 'eyes-explorer', 'mouth-explorer',
   'hair-front-explorer', 'hat-none', 'accessory-none', 'held-none'];
@@ -82,8 +82,8 @@ describe('blockworld-basic pack', () => {
     expect(pack.licence.id).toBe('CC0-1.0');
   });
 
-  it('lists exactly the 68 agreed items', () => {
-    expect(pack.items).toHaveLength(68);
+  it('lists exactly the 69 agreed items', () => {
+    expect(pack.items).toHaveLength(69);
     expect(pack.items.map((i) => i.id).sort()).toEqual([...BASE_IDS, ...VARIANT_IDS, ...STICKERS].sort());
   });
 
@@ -187,6 +187,17 @@ describe('blockworld-basic pack', () => {
     }
   });
 
+  it('keeps the cream the sample draws cream (a vest, an apron), never the shirt colour', () => {
+    // #f4deb2 / #fff0ce / #e6cda3 are the sample's cream: they are in the
+    // build script's KEEP list, so Tavi's cream vest and Bonto's cream apron
+    // survive the keying instead of being painted over by the slot colour.
+    expect(byId['accessory-trader'].recolourable).toBe(false);
+    for (const id of ['body-explorer', 'accessory-trader']) {
+      const svg = read(`${id}.svg`).toLowerCase();
+      expect(svg, id).toContain('#f4deb2');
+    }
+  });
+
   it('keeps the creatures own colours as whole figures', () => {
     for (const id of ['body-fox', 'body-golem', 'body-dragon']) {
       const svg = read(`${id}.svg`);
@@ -199,7 +210,7 @@ describe('blockworld-basic pack', () => {
   });
 
   it('keeps the pack and its script free of borrowed names', () => {
-    const banned = /minecraft|creeper|mojang|enderman|\bsteve\b|\bnotch\b/i;
+    const banned = /minecraft|creeper|mojang|enderman|\bsteve\b|\bnotch\b|villager|wandering trader|emerald|crafting table|obsidian|nether|pickaxe/i;
     const files = readdirSync(dir).map((f) => new URL(f, dir));
     files.push(new URL('../../scripts/blockworld-pack/extract.mjs', import.meta.url));
     expect(files.length).toBeGreaterThan(53);

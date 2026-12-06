@@ -32,7 +32,7 @@ test('a block-world kid can be built with every option group and changes express
   };
   // One choice from every group: hair, buns, face, top, legs, boots, hat,
   // backpack, belt, holding.
-  await choose('💇 Hair', 'Sideburns');
+  await choose('💇 Hair', 'Side tufts');
   await choose('🎀 Buns', 'Buns');
   await choose('🙂 Face', 'Big nose');
   await choose('🧥 Top', 'Coat');
@@ -73,7 +73,7 @@ test('a block-world kid can be built with every option group and changes express
   const change = page.getByRole('dialog', { name: '✏️ Change Kai' });
   await expect(change).toBeVisible();
   await expect(change.getByRole('button', { name: '🧊 Block world' })).toHaveAttribute('aria-pressed', 'true');
-  await expect(change.getByRole('group', { name: '💇 Hair' }).getByRole('button', { name: 'Sideburns', exact: true }))
+  await expect(change.getByRole('group', { name: '💇 Hair' }).getByRole('button', { name: 'Side tufts', exact: true }))
     .toHaveAttribute('aria-pressed', 'true');
   await expect(change.getByRole('group', { name: '🎩 Hat' }).getByRole('button', { name: 'Trader hat', exact: true }))
     .toHaveAttribute('aria-pressed', 'true');
@@ -106,7 +106,7 @@ test('a block-world kid can be built with every option group and changes express
   await page.locator('#tools button[data-tool="sticker"]').click();
   const stickers = page.getByRole('dialog', { name: 'Add a sticker' });
   await expect(stickers).toBeVisible();
-  for (const name of ['ore crystal', 'chest', 'sword', 'torch', 'bench', 'portal stone']) {
+  for (const name of ['ore crystal', 'chest', 'sword', 'torch', 'bench', 'signpost']) {
     // Two packs may draw a sword, so the name only has to be there once.
     await expect(stickers.getByRole('button', { name, exact: true }).first()).toBeVisible();
   }

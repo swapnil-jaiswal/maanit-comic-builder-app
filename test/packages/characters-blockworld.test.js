@@ -1,9 +1,10 @@
 import { describe, it, expect } from 'vitest';
+import { readFileSync } from 'node:fs';
 import {
   BLOCKWORLD_STYLE, BLOCKWORLD_PACK, BLOCKWORLD_SLOTS, BLOCKWORLD_EXPRESSIVE, BLOCKWORLD_SLOT_COLOURS,
   MAIN_KEYS, SKIN_KEYS, BLOCKWORLD_SWATCHES, CREATURES, BLOCKWORLD_DEFAULT_COLOURS, BLOCKWORLD_PLACE,
   BLOCKWORLD_INK_HEIGHT, BLOCKWORLD_INK_BOTTOM, blockworldColours, blockworldBox,
-  lighten, darken, recolourBlock, blockworldPartRef, blockworldLayers,
+  lighten, darken, SHADE_LIGHTEN, SHADE_DARKEN, recolourBlock, blockworldPartRef, blockworldLayers, blockworldSignature,
   BLOCKWORLD_DEFAULT_PARTS, blockworldDefaultParts, blankBlockworld, isCreature, blockworldPresets,
 } from '../../src/packages/characters/blockworld.js';
 import { MODERN_PLACE, MODERN_STYLE, MODERN_INK_HEIGHT, MODERN_FRAME } from '../../src/packages/characters/modern.js';
@@ -12,7 +13,7 @@ import {
 } from '../../src/packages/characters/parts.js';
 import { CHARACTER_STYLES, createComic, validateComic } from '../../src/format/comic.js';
 
-// The agreed pack, built in memory: 47 base parts, then the 15 expression
+// The agreed pack, built in memory: 48 base parts, then the 15 expression
 // variants less eyes-golem-angry (missing on purpose, so the fallback is real).
 const AGREED = [
   'hair-back-none', 'hair-back-builder', 'back-none', 'back-explorer',
@@ -25,7 +26,7 @@ const AGREED = [
   ...['none', 'explorer'].map((k) => `mouth-${k}`),
   ...['none', 'explorer', 'builder', 'trader'].map((k) => `hair-front-${k}`),
   ...['none', 'explorer', 'trader'].map((k) => `hat-${k}`),
-  ...['none', 'builder'].map((k) => `accessory-${k}`),
+  ...['none', 'builder', 'trader'].map((k) => `accessory-${k}`),
   ...['none', 'explorer', 'builder', 'trader'].map((k) => `held-${k}`),
 ];
 
@@ -287,7 +288,13 @@ describe('block-world presets', () => {
     expect(by.char_bw_nira.parts.held).toBe(`${BLOCKWORLD_PACK}/held-builder`);
     expect(by.char_bw_nira.parts.head).toBe(`${BLOCKWORLD_PACK}/head-explorer`);
     expect(by.char_bw_bonto.parts.body).toBe(`${BLOCKWORLD_PACK}/body-trader`);
-    expect(by.char_bw_bonto.parts.head).toBe(`${BLOCKWORLD_PACK}/head-trader`);
+    // The ordinary face, not the big-nosed one: a real neck, eyes and mouth.
+    expect(by.char_bw_bonto.parts.head).toBe(`${BLOCKWORLD_PACK}/head-explorer`);
+    expect(by.char_bw_bonto.parts.neck).toBe(`${BLOCKWORLD_PACK}/neck-explorer`);
+    expect(by.char_bw_bonto.parts.eyes).toBe(`${BLOCKWORLD_PACK}/eyes-explorer`);
+    expect(by.char_bw_bonto.parts.mouth).toBe(`${BLOCKWORLD_PACK}/mouth-explorer`);
+    // His cream apron and badge.
+    expect(by.char_bw_bonto.parts.accessory).toBe(`${BLOCKWORLD_PACK}/accessory-trader`);
     expect(by.char_bw_bonto.parts.hat).toBe(`${BLOCKWORLD_PACK}/hat-trader`);
     expect(by.char_bw_bonto.parts.held).toBe(`${BLOCKWORLD_PACK}/held-trader`);
   });
@@ -422,5 +429,195 @@ describe('block-world placed size', () => {
     expect(resizedAcrossStyles({ x: 100, y: 100, w: 300, h: 600 }, 'blocky', BLOCKWORLD_STYLE).y).toBe(0);
     // nothing changes between blocky and cartoon.
     expect(resizedAcrossStyles(object, 'blocky', 'cartoon')).toBe(null);
+  });
+});
+
+const PACK_DIR = new URL('../../public/packs/blockworld-basic/', import.meta.url);
+/** The pack art of one item, as the pack ships it. */
+const packArt = (id) => readFileSync(new URL(`${id}.svg`, PACK_DIR), 'utf8');
+/** The item id of a "<pack>/<item>" ref. */
+const itemOf = (ref) => String(ref).split('/')[1];
+
+/** The ink box of a small SVG: rects and the straight parts of paths. */
+function inkBox(svg) {
+  const box = { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity };
+  const see = (x, y) => {
+    box.minX = Math.min(box.minX, x); box.maxX = Math.max(box.maxX, x);
+    box.minY = Math.min(box.minY, y); box.maxY = Math.max(box.maxY, y);
+  };
+  for (const tag of svg.match(/<[^>]+>/g) || []) {
+    const attr = (name) => {
+      const m = new RegExp(`\\b${name}="([^"]*)"`).exec(tag);
+      return m ? m[1] : null;
+    };
+    if (/^<rect\b/.test(tag)) {
+      const x = Number(attr('x') || 0);
+      const y = Number(attr('y') || 0);
+      see(x, y);
+      see(x + Number(attr('width') || 0), y + Number(attr('height') || 0));
+    } else if (/^<path\b/.test(tag)) {
+      const tokens = (attr('d') || '').match(/[MmLlHhVvZz]|-?\d+(?:\.\d+)?/g) || [];
+      let x = 0;
+      let y = 0;
+      let cmd = 'M';
+      for (let i = 0; i < tokens.length; i++) {
+        const t = tokens[i];
+        if (/^[MmLlHhVvZz]$/.test(t)) { cmd = t; continue; }
+        const n = Number(t);
+        if (cmd === 'M' || cmd === 'L') { x = n; y = Number(tokens[++i]); }
+        else if (cmd === 'm' || cmd === 'l') { x += n; y += Number(tokens[++i]); }
+        else if (cmd === 'H') x = n;
+        else if (cmd === 'h') x += n;
+        else if (cmd === 'V') y = n;
+        else if (cmd === 'v') y += n;
+        see(x, y);
+      }
+    }
+  }
+  return box;
+}
+
+const inside = (inner, outer) => inner.minX >= outer.minX && inner.maxX <= outer.maxX
+  && inner.minY >= outer.minY && inner.maxY <= outer.maxY;
+
+describe('every person has a face the expressions can change', () => {
+  const presets = blockworldPresets();
+  const people = presets.filter((c) => !isCreature(c));
+  const EXPRESSIONS = ['sad', 'angry', 'surprised'];
+
+  it('gives each person a real neck, eyes and mouth', () => {
+    expect(people.map((c) => c.id)).toEqual(['char_bw_tavi', 'char_bw_nira', 'char_bw_bonto']);
+    for (const c of people) {
+      for (const slot of ['neck', 'eyes', 'mouth']) {
+        expect(c.parts[slot], `${c.name} ${slot}`).not.toBe(`${BLOCKWORLD_PACK}/${slot}-none`);
+        const svg = packArt(itemOf(c.parts[slot]));
+        expect(inkBox(svg).maxX, `${c.name} ${slot} has ink`).toBeGreaterThan(-Infinity);
+      }
+    }
+  });
+
+  it('draws a different face for each expression, for every person', () => {
+    for (const c of people) {
+      const face = (expression) => ['eyes', 'mouth']
+        .map((slot) => itemOf(blockworldPartRef(pack, c, slot, expression))).join('+');
+      expect(face('happy')).toBe('eyes-explorer+mouth-explorer');
+      for (const expression of EXPRESSIONS) {
+        expect(face(expression), `${c.name} ${expression}`).toBe(`eyes-explorer-${expression}+mouth-explorer-${expression}`);
+        for (const slot of ['eyes', 'mouth']) {
+          const art = packArt(`${slot}-explorer-${expression}`);
+          expect(art, `${slot}-explorer-${expression}`).not.toBe(packArt(`${slot}-explorer`));
+          expect(inkBox(art).maxX, `${slot}-explorer-${expression} has ink`).toBeGreaterThan(-Infinity);
+        }
+      }
+    }
+  });
+
+  it('draws nothing over the mouth that would hide it', () => {
+    for (const c of people) {
+      const mouth = inkBox(packArt(itemOf(c.parts.mouth)));
+      for (const slot of ['hair-front', 'hat']) {
+        const box = inkBox(packArt(itemOf(c.parts[slot])));
+        expect(Number.isFinite(box.minX) && inside(mouth, box), `${c.name}: ${slot} covers the mouth`).toBe(false);
+      }
+    }
+  });
+});
+
+describe('Bonto: a warm robe and his cream apron, not a copy of that villager', () => {
+  const bonto = blockworldPresets().find((c) => c.id === 'char_bw_bonto');
+  const rgb = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+
+  it('keeps the ordinary head, not the big nose', () => {
+    expect(bonto.parts.head).toBe(`${BLOCKWORLD_PACK}/head-explorer`);
+    expect(itemOf(bonto.parts.head)).not.toBe('head-trader');
+  });
+
+  it('wears a warm top and bottoms, not purple', () => {
+    for (const key of ['shirt', 'pants']) {
+      const [r, , b] = rgb(bonto.colors[key]);
+      // Warm: red above blue, so the robe never reads as the purple coat.
+      expect(r, `${key} ${bonto.colors[key]} is warm`).toBeGreaterThan(b);
+      expect(bonto.colors[key], `${key} is not a purple swatch`).not.toBe('#a495c5');
+    }
+  });
+
+  it('keeps his cream apron and badge', () => {
+    expect(bonto.parts.accessory).toBe(`${BLOCKWORLD_PACK}/accessory-trader`);
+    const apron = packArt('accessory-trader').toLowerCase();
+    expect(apron).toContain('#f4deb2');
+    expect(apron).toContain('#dfb556');
+    // Not recoloured: no key colour, so the cream is the sample's cream.
+    expect(apron).not.toContain('#ff00ff');
+  });
+});
+
+describe('isCreature', () => {
+  it('does not throw on a body ref without a slash', () => {
+    expect(() => isCreature({ parts: { body: 'body-fox' } })).not.toThrow();
+    expect(isCreature({ parts: { body: 'body-fox' } })).toBe(false);
+    expect(isCreature({ parts: { body: '' } })).toBe(false);
+    expect(isCreature({ parts: {} })).toBe(false);
+    expect(isCreature(null)).toBe(false);
+    expect(isCreature({})).toBe(false);
+  });
+});
+
+describe('recolourBlock', () => {
+  const KEYS = [...Object.values(MAIN_KEYS), ...Object.values(SKIN_KEYS)];
+  const SWATCHES = Object.values(BLOCKWORLD_SWATCHES).flat();
+  /** One element per key, so the output shows exactly what each key became. */
+  const art = `<svg>${KEYS.map((k) => `<rect fill="${k}"/>`).join('')}</svg>`;
+  const expected = (main, skin) => `<svg>${[
+    main, lighten(main, SHADE_LIGHTEN), darken(main, SHADE_DARKEN),
+    skin, lighten(skin, SHADE_LIGHTEN), darken(skin, SHADE_DARKEN),
+  ].map((c) => `<rect fill="${c}"/>`).join('')}</svg>`;
+
+  it('replaces the six keys in one pass, whatever colour was picked', () => {
+    // Every key as a picked colour, and every swatch: no choice may be
+    // replaced by the next key (a #00ffff shirt stays the shirt).
+    for (const main of [...KEYS, ...SWATCHES]) {
+      for (const skin of [...KEYS, ...SWATCHES]) {
+        expect(recolourBlock(art, main, skin), `${main} / ${skin}`).toBe(expected(main, skin));
+      }
+    }
+  });
+
+  it('replaces the keys in either case', () => {
+    const upper = `<svg>${KEYS.map((k) => `<rect fill="${k.toUpperCase()}"/>`).join('')}</svg>`;
+    expect(recolourBlock(upper, '#123456', '#abcdef')).toBe(expected('#123456', '#abcdef'));
+  });
+
+  it('leaves a key alone when it has no colour', () => {
+    expect(recolourBlock(art, null, '#abcdef')).toBe(`<svg>${[
+      ...KEYS.slice(0, 3),
+      '#abcdef', lighten('#abcdef', SHADE_LIGHTEN), darken('#abcdef', SHADE_DARKEN),
+    ].map((c) => `<rect fill="${c}"/>`).join('')}</svg>`);
+    expect(recolourBlock(art, null, null)).toBe(art);
+    expect(recolourBlock('', '#123456', '#abcdef')).toBe('');
+    expect(recolourBlock(null, null, null)).toBe('');
+  });
+});
+
+describe('blockworldSignature', () => {
+  const [tavi] = blockworldPresets();
+  const base = blockworldSignature(tavi, 'happy');
+
+  it('is the same for the same figure', () => {
+    expect(blockworldSignature(JSON.parse(JSON.stringify(tavi)), 'happy')).toBe(base);
+    // A missing expression is happy, the way the pack draws it.
+    expect(blockworldSignature(tavi, null)).toBe(base);
+  });
+
+  it('changes with the expression, a part or a colour', () => {
+    expect(blockworldSignature(tavi, 'sad')).not.toBe(base);
+    expect(blockworldSignature(tavi, 'surprised')).not.toBe(base);
+    const parts = { ...tavi.parts, hat: `${BLOCKWORLD_PACK}/hat-none` };
+    expect(blockworldSignature({ ...tavi, parts }, 'happy')).not.toBe(base);
+    expect(blockworldSignature({ ...tavi, colors: { ...tavi.colors, shirt: '#123456' } }, 'happy')).not.toBe(base);
+  });
+
+  it('reads a character without colours like the defaults', () => {
+    expect(blockworldSignature({ ...tavi, colors: {} }, 'happy'))
+      .toBe(blockworldSignature({ ...tavi, colors: BLOCKWORLD_DEFAULT_COLOURS }, 'happy'));
   });
 });
