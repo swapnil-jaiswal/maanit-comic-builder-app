@@ -67,12 +67,39 @@ export const NO_WORDS_LINE = 'Do not draw any words or speech bubbles.';
 /** The long side every picture is asked for, matching LIMITS.maxImageSide. */
 const LONG_SIDE = 1600;
 
+/**
+ * The one realism sentence each kind of flat picture asks for, so the picture
+ * has real depth, real-looking materials and a believable light. Fixed, and
+ * always in the tail, so a long story can never cut it away.
+ */
+export const REALISM_WORDS = Object.freeze({
+  scene: 'Soft natural light from one side, clear depth with a near, middle and far part, real-looking materials (wood grain, stone, grass), eye-level camera.',
+  panel: 'Camera a little above eye level, characters lit by the same light, clear depth with a near, middle and far part, real-looking materials.',
+  object: 'Studio light from the top left, soft shadow under it, real material texture, three-quarter view.',
+});
+
+/** The fixed words for the light picker, in the order the dialog shows them. */
+export const LIGHTS = Object.freeze({
+  day: 'Daylight, a soft sun from above.',
+  sunset: 'Sunset light, a warm orange glow and long shadows.',
+  night: 'Night light, deep blue moonlight and dark shadows.',
+  cave: 'Cave light, a warm glow from a fire inside the cave.',
+});
+
+/** The fixed words for the camera picker, in the order the dialog shows them. */
+export const CAMERAS = Object.freeze({
+  eye: 'Camera at eye level, looking straight ahead.',
+  above: 'Camera from above, looking a little down at the action.',
+  close: 'Camera close up, a big near view of the action.',
+  far: 'Camera far away, a wide view from far back.',
+});
+
 /** The style words, for the flat backgrounds and panels. */
 export const STYLE_WORDS = Object.freeze({
   cartoon: 'bright cartoon, round friendly shapes, flat colours, clear dark outline',
   modern: 'modern flat cartoon, clean simple shapes, flat colours, one dark outline',
   blocky: 'blocky cartoon, square heads and boxy bodies, flat colours, dark outline',
-  blockworld: 'block world, everything built from cubes like a building-block game, original design, flat colours',
+  blockworld: 'block world built from cubes like a building-block game, original design, detailed textures on each cube, soft realistic light',
 });
 
 /** The style words for objects, which are shaded, so no "flat colours". */
@@ -80,7 +107,7 @@ export const OBJECT_STYLE_WORDS = Object.freeze({
   cartoon: 'bright cartoon, round friendly shapes, clear dark outline',
   modern: 'modern cartoon, clean simple shapes, one dark outline',
   blocky: 'blocky cartoon, square boxy shapes, dark outline',
-  blockworld: 'block world, built from cubes like a building-block game, original design',
+  blockworld: 'block world, built from cubes like a building-block game, original design, detailed textures on each cube, soft realistic light',
 });
 
 /** Plain colour names to describe clothes with, in the order a tie is broken. */
@@ -600,6 +627,34 @@ function fitted(head, body, segments, tail) {
 }
 
 /**
+ * One word from a fixed table, or '' when the key is not one of its own
+ * (so an unknown pick, or 'constructor', adds nothing).
+ * @param {object} table
+ * @param {unknown} key
+ * @returns {string}
+ */
+function tableWord(table, key) {
+  return typeof key === 'string' && Object.prototype.hasOwnProperty.call(table, key) ? table[key] : '';
+}
+
+/**
+ * The realism sentence of a mode, then the chosen light and camera words.
+ * Always part of the tail, so it is never cut and never pushed out.
+ * @param {string} mode 'scene', 'panel' or 'object'
+ * @param {unknown} light a key of LIGHTS
+ * @param {unknown} camera a key of CAMERAS
+ * @returns {string}
+ */
+function lookWords(mode, light, camera) {
+  const parts = [REALISM_WORDS[mode]];
+  const lightWords = tableWord(LIGHTS, light);
+  const cameraWords = tableWord(CAMERAS, camera);
+  if (lightWords) parts.push(lightWords);
+  if (cameraWords) parts.push(cameraWords);
+  return parts.join(' ');
+}
+
+/**
  * The words to paste into ChatGPT for one request.
  * @param {object} [options]
  * @param {string} [options.mode] one of MODES; anything else is 'scene'
@@ -610,9 +665,11 @@ function fitted(head, body, segments, tail) {
  * @param {{ name: string, looks: string }[]} [options.characters]
  * @param {string} [options.kind] an OBJECT_KINDS id
  * @param {object} [options.character] the My characters picker values
+ * @param {string} [options.light] a key of LIGHTS; scenes and panels only
+ * @param {string} [options.camera] a key of CAMERAS; scenes and panels only
  * @returns {string}
  */
-export function buildRequest({ mode, what, shape, style, story, characters, kind, character } = {}) {
+export function buildRequest({ mode, what, shape, style, story, characters, kind, character, light, camera } = {}) {
   const chosen = MODES.indexOf(mode) === -1 ? 'scene' : mode;
   const words = cleanField(what, MAX_WHAT);
   const shapeText = shape && typeof shape.text === 'string' ? shape.text : '';
@@ -625,9 +682,11 @@ export function buildRequest({ mode, what, shape, style, story, characters, kind
     const pick = objectKind(kind);
     const objectStyle = OBJECT_STYLE_WORDS[styleKey] || OBJECT_STYLE_WORDS[DEFAULT_STYLE];
     const head = `${SAFETY_LINE} Please draw one ${pick.words} for a kids' comic: `;
+    // An object keeps its own fixed studio light and three-quarter view, so the
+    // light and camera pickers (which frame a whole scene) do not apply to it.
     const tail = '. Make it look 3D: smooth shading, depth and a soft shadow just under it, like a toy or a game model, but drawn, not a photo.'
       + ` Style: ${objectStyle}. Show the whole thing, centred, with a little space around it. `
-      + 'Plain white background, no text, no people, no other objects. '
+      + `Plain white background, no text, no people, no other objects. ${REALISM_WORDS.object} `
       + `${NO_WORDS_LINE} ${shapePart}. ${FRIENDLY_LINE}`;
     return fitted(head, words || pick.example, [], tail);
   }
@@ -639,7 +698,7 @@ export function buildRequest({ mode, what, shape, style, story, characters, kind
   if (chosen === 'panel') {
     const list = characterList(characters);
     const head = `${SAFETY_LINE} Please draw one panel of a kids' comic with made-up characters (not real people): `;
-    const tail = `. Style: ${styleWords}. ${shapePart}, filling the whole picture edge to edge. `
+    const tail = `. Style: ${styleWords}. ${lookWords('panel', light, camera)} ${shapePart}, filling the whole picture edge to edge. `
       + 'Leave some empty sky or wall at the top for speech bubbles. '
       + `${NO_WORDS_LINE} I will add them. ${FRIENDLY_LINE}`;
     const segments = [];
@@ -649,7 +708,7 @@ export function buildRequest({ mode, what, shape, style, story, characters, kind
   }
 
   const head = `${SAFETY_LINE} Please draw a background for a kids' comic: `;
-  const tail = `. Style: ${styleWords}. ${shapePart}, filling the whole picture edge to edge. `
+  const tail = `. Style: ${styleWords}. ${lookWords('scene', light, camera)} ${shapePart}, filling the whole picture edge to edge. `
     + `No people, no characters, no frame. ${NO_WORDS_LINE} `
     + FRIENDLY_LINE;
   return fitted(head, words || 'a fun place for an adventure', storyUnit ? [storyUnit] : [], tail);

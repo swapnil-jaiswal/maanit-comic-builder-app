@@ -1,7 +1,8 @@
 
 import { describe, it, expect } from 'vitest';
 import {
-  MAX_REQUEST, MODES, STYLE_WORDS, OBJECT_KINDS, STEPS_FOR, cleanField, describeShape, styleOf, colourName, looksOf, storyFor, storyLine,
+  MAX_REQUEST, MODES, SAFETY_LINE, FRIENDLY_LINE, NO_WORDS_LINE, STYLE_WORDS, OBJECT_STYLE_WORDS, REALISM_WORDS, LIGHTS, CAMERAS,
+  OBJECT_KINDS, STEPS_FOR, cleanField, describeShape, styleOf, colourName, looksOf, storyFor, storyLine,
   buildRequest, objectKind, objectKindIn,
 } from '../../src/packages/aipicture/request.js';
 import { buildPrompt } from '../../src/packages/mychars/prompt.js';
@@ -148,6 +149,7 @@ describe('buildRequest', () => {
       "A picture for a children's comic. All names are made-up comic characters, not real or famous people. "
       + "Please draw a background for a kids' comic: a castle on a hill. "
       + 'Style: bright cartoon, round friendly shapes, flat colours, clear dark outline. '
+      + 'Soft natural light from one side, clear depth with a near, middle and far part, real-looking materials (wood grain, stone, grass), eye-level camera. '
       + 'Shape: wide 16:9 picture, 1600 x 900, or the closest size you can, filling the whole picture edge to edge. '
       + 'No people, no characters, no frame. Do not draw any words or speech bubbles. Friendly and right for children.',
     );
@@ -163,6 +165,7 @@ describe('buildRequest', () => {
       + 'Characters: Zed (short hair, blue hoodie, green shorts, red cap), Robo. '
       + 'The story here: caption "Meanwhile at school"; someone says "Run!". '
       + 'Style: blocky cartoon, square heads and boxy bodies, flat colours, dark outline. '
+      + 'Camera a little above eye level, characters lit by the same light, clear depth with a near, middle and far part, real-looking materials. '
       + 'Shape: wide 4:3 picture, 1600 x 1200, or the closest size you can, filling the whole picture edge to edge. '
       + 'Leave some empty sky or wall at the top for speech bubbles. '
       + 'Do not draw any words or speech bubbles. I will add them. Friendly and right for children.',
@@ -227,6 +230,7 @@ describe('object and character requests', () => {
       + 'Make it look 3D: smooth shading, depth and a soft shadow just under it, like a toy or a game model, but drawn, not a photo. '
       + 'Style: blocky cartoon, square boxy shapes, dark outline. Show the whole thing, centred, with a little space around it. '
       + 'Plain white background, no text, no people, no other objects. '
+      + 'Studio light from the top left, soft shadow under it, real material texture, three-quarter view. '
       + 'Do not draw any words or speech bubbles. '
       + 'Shape: square 1:1 picture, 1600 x 1600, or the closest size you can. Friendly and right for children.',
     );
@@ -262,5 +266,109 @@ describe('object and character requests', () => {
       expect(STEPS_FOR[mode][2]).toBe('Come back here and press Ctrl+V. The picture goes into the panel you chose.');
     }
     for (const mode of MODES) expect(STEPS_FOR[mode][2]).toMatch(/^Come back here/);
+  });
+});
+
+describe('realism, light and camera', () => {
+  const shape = describeShape(1600, 900);
+  const STYLES = Object.keys(STYLE_WORDS);
+  const LIGHT_KEYS = [...Object.keys(LIGHTS), 'nope'];
+  const CAMERA_KEYS = [...Object.keys(CAMERAS), 'nope'];
+  const FLAT_MODES = ['scene', 'panel', 'object'];
+  // A 40-line story: 1 narration, 8 captions, 16 spoken lines, 15 bubbles.
+  const longStory = {
+    narration: 'n'.repeat(120),
+    captions: Array.from({ length: 8 }, (_, i) => `caption ${i} `.repeat(10)),
+    dialogue: Array.from({ length: 16 }, (_, i) => ({ speaker: `Kid${i}`, text: 'd'.repeat(60) })),
+    speech: Array.from({ length: 15 }, () => 's'.repeat(60)),
+    characters: [],
+  };
+  const times = (text, part) => text.split(part).length - 1;
+  const characters = Array.from({ length: 6 }, (_, i) => ({ name: `Kid${i}`, looks: 'z'.repeat(60) }));
+
+  it('names every light and camera choice with fixed words', () => {
+    expect(Object.keys(LIGHTS)).toEqual(['day', 'sunset', 'night', 'cave']);
+    expect(Object.keys(CAMERAS)).toEqual(['eye', 'above', 'close', 'far']);
+    expect(Object.keys(REALISM_WORDS)).toEqual(['scene', 'panel', 'object']);
+    for (const key of Object.keys(LIGHTS)) expect(LIGHTS[key]).toMatch(/\.$/);
+    for (const key of Object.keys(CAMERAS)) expect(CAMERAS[key]).toMatch(/\.$/);
+    for (const mode of FLAT_MODES) expect(REALISM_WORDS[mode]).toMatch(/\.$/);
+    expect(Object.isFrozen(LIGHTS)).toBe(true);
+    expect(Object.isFrozen(CAMERAS)).toBe(true);
+    expect(Object.isFrozen(REALISM_WORDS)).toBe(true);
+  });
+
+  it('keeps every request inside 1500 with its fixed sentences whole', () => {
+    for (const mode of FLAT_MODES) {
+      for (const style of STYLES) {
+        for (const light of [undefined, ...LIGHT_KEYS]) {
+          for (const camera of [undefined, ...CAMERA_KEYS]) {
+            const text = buildRequest({
+              mode, what: 'a'.repeat(600), shape, style, story: longStory, characters, kind: 'other', light, camera,
+            });
+            expect(text.length).toBeLessThanOrEqual(MAX_REQUEST);
+            expect(text.startsWith(SAFETY_LINE)).toBe(true);
+            expect(text.endsWith(FRIENDLY_LINE)).toBe(true);
+            expect(text).toContain(NO_WORDS_LINE);
+            expect(text).toContain(REALISM_WORDS[mode]);
+            expect(text).not.toMatch(/minecraft|photo of a real|real person/i);
+          }
+        }
+      }
+    }
+  });
+
+  it('adds the chosen light and camera words exactly once, and nothing for an unknown one', () => {
+    for (const mode of ['scene', 'panel']) {
+      for (const style of STYLES) {
+        const base = { mode, what: 'a big tree', shape, style, story: null, characters: [] };
+        const night = buildRequest({ ...base, light: 'night' });
+        expect(times(night, LIGHTS.night)).toBe(1);
+        expect(times(buildRequest({ ...base, light: 'day' }), LIGHTS.day)).toBe(1);
+        expect(times(buildRequest({ ...base, light: 'sunset' }), LIGHTS.sunset)).toBe(1);
+        expect(times(buildRequest({ ...base, light: 'cave' }), LIGHTS.cave)).toBe(1);
+        const plain = buildRequest(base);
+        for (const key of Object.keys(LIGHTS)) expect(times(plain, LIGHTS[key])).toBe(0);
+        for (const key of Object.keys(CAMERAS)) expect(times(plain, CAMERAS[key])).toBe(0);
+        expect(times(buildRequest({ ...base, light: 'nope' }), LIGHTS.night)).toBe(0);
+        for (const key of Object.keys(CAMERAS)) {
+          expect(times(buildRequest({ ...base, camera: key }), CAMERAS[key])).toBe(1);
+        }
+        expect(times(buildRequest({ ...base, camera: 'nope' }), CAMERAS.close)).toBe(0);
+        expect(times(buildRequest({ ...base, light: 'night', camera: 'far' }), LIGHTS.night)).toBe(1);
+        expect(times(buildRequest({ ...base, light: 'night', camera: 'far' }), CAMERAS.far)).toBe(1);
+      }
+    }
+  });
+
+  it('leaves the object request on its fixed studio light and three-quarter view', () => {
+    const withPickers = buildRequest({ mode: 'object', kind: 'other', what: 'a crystal', shape, style: 'cartoon', light: 'night', camera: 'close' });
+    const without = buildRequest({ mode: 'object', kind: 'other', what: 'a crystal', shape, style: 'cartoon' });
+    expect(withPickers).toBe(without);
+    for (const key of Object.keys(LIGHTS)) expect(times(withPickers, LIGHTS[key])).toBe(0);
+    for (const key of Object.keys(CAMERAS)) expect(times(withPickers, CAMERAS[key])).toBe(0);
+  });
+
+  it('asks for detailed cube textures in the block world words, with no game names', () => {
+    for (const words of [STYLE_WORDS.blockworld, OBJECT_STYLE_WORDS.blockworld]) {
+      expect(words).toContain('detailed textures on each cube, soft realistic light');
+      expect(words).toContain('original design');
+      expect(words).toMatch(/cubes/);
+      expect(words).not.toMatch(/minecraft|creeper|mojang/i);
+    }
+    const scene = buildRequest({ mode: 'scene', what: 'a village', shape, style: 'blockworld' });
+    const object = buildRequest({ mode: 'object', kind: 'building', what: 'a hut', shape, style: 'blockworld' });
+    expect(scene).toContain('detailed textures on each cube, soft realistic light');
+    expect(object).toContain('detailed textures on each cube, soft realistic light');
+  });
+
+  it('keeps even the longest character request inside 1500', () => {
+    const text = buildRequest({
+      mode: 'character',
+      character: { who: 'w'.repeat(60), clothes: 'c'.repeat(60), colours: 'x'.repeat(60), pose: 'jumping', style: 'cute' },
+    });
+    expect(text.length).toBeLessThanOrEqual(MAX_REQUEST);
+    expect(text).not.toMatch(/minecraft|photo of a real/i);
+    expect(text).toContain("not a real person");
   });
 });
