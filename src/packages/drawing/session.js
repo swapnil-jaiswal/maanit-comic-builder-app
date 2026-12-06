@@ -8,7 +8,7 @@
  * No DOM, no Fabric.js, so Vitest can test them in node.
  */
 import { LIMITS } from '../../format/comic.js';
-import { bounds, fromBox, round1, strokesHit, toBox } from './geometry.js';
+import { bounds, fromBox, round1, strokesHit, toBox, withPoints } from './geometry.js';
 import { MIRROR_CENTRE, mirrorStroke } from './symmetry.js';
 
 /**
@@ -86,7 +86,9 @@ function mirrorLine(object, centre) {
  */
 export function planStroke(object, stroke, options = {}) {
   const strokes = pageStrokes(object);
-  const own = { color: stroke.color, width: stroke.width, points: stroke.points.slice() };
+  // The new stroke keeps everything it was given (a fill, and anything else
+  // the tool put on it), with its own copy of the points.
+  const own = withPoints(stroke, stroke.points.slice());
   const next = [...strokes, own];
   if (options && options.mirror) {
     if (own.points.length < 2) return { ok: false, reason: 'That line was too short. Try again with a bigger movement.' };

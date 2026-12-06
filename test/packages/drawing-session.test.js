@@ -7,6 +7,17 @@ import {
 
 const INK = { color: '#000000', width: 4, points: [100, 100, 200, 100] };
 
+/**
+ * A closed stroke with a fill on it, in the drawing's own 0..1000 frame:
+ * page 210..250 by 102..106, so a rub at the left of the drawing misses it.
+ */
+const SQUARE = {
+  color: '#000000',
+  width: 4,
+  points: [600, 600, 800, 600, 800, 800, 600, 800, 600, 600],
+  fill: '#00c853',
+};
+
 /** A drawing object as the comic stores it. */
 function drawing(props = {}) {
   return {
@@ -118,6 +129,19 @@ describe('planStroke', () => {
     expect(copy[0]).toBeCloseTo(280, 0);
     expect(copy[2]).toBeCloseTo(180, 0);
   });
+
+  it('keeps the fill of a stroke it is given', () => {
+    const plan = planStroke(drawing(), { ...SQUARE, fill: '#00c853' });
+    expect(plan.ok).toBe(true);
+    expect(plan.strokes[plan.strokes.length - 1].fill).toBe('#00c853');
+  });
+
+  it('keeps the fill of the strokes already on the drawing', () => {
+    // Ink on the page keeps its fill when another line joins it.
+    const plan = planStroke(drawing({ strokes: [SQUARE] }), INK);
+    expect(plan.ok).toBe(true);
+    expect(plan.strokes[0].fill).toBe('#00c853');
+  });
 });
 
 describe('planErase', () => {
@@ -147,6 +171,19 @@ describe('planErase', () => {
   it('says the drawing is empty when nothing is left', () => {
     const plan = planErase(drawing(), [100, 95], 6);
     expect(plan).toEqual({ changed: true, empty: true, removed: 1 });
+  });
+
+  it('keeps the fill of the strokes it does not touch', () => {
+    // Rubbing out one line leaves the filled square exactly as it was.
+    const object = drawing({
+      strokes: [SQUARE, { color: '#e53935', width: 4, points: [50, 250, 550, 250] }],
+    });
+    const plan = planErase(object, [100, 95], 6);
+    expect(plan.changed).toBe(true);
+    expect(plan.removed).toBe(1);
+    expect(plan.strokes).toHaveLength(1);
+    expect(plan.strokes[0].fill).toBe('#00c853');
+    expect(plan.strokes[0].points).toHaveLength(SQUARE.points.length);
   });
 });
 

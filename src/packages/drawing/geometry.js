@@ -2,7 +2,10 @@
  * Pure geometry for the drawing package (plan item C1).
  *
  * A stroke is `{ color, width, points }` and `points` is a flat array
- * `[x1, y1, x2, y2, ...]`. "Page units" are the comic's own coordinates
+ * `[x1, y1, x2, y2, ...]`. A stroke may also carry a `fill` (a colour for the
+ * inside of a closed shape) and any other field the tool puts on it; toBox()
+ * and fromBox() keep those as they are, so moving ink never changes it.
+ * "Page units" are the comic's own coordinates
  * (docs/FORMAT.md section 1). A saved drawing keeps its points 0 to 1000
  * across its own box, so a drawing stretches when the box is resized; use
  * toBox() and fromBox() to move between the two.
@@ -152,6 +155,21 @@ export function bounds(strokes) {
 }
 
 /**
+ * The same stroke with new points. Everything else the stroke says - the fill
+ * a child picked, and any other field the tool puts on a line - comes along,
+ * so converting or copying a stroke never quietly changes what it means.
+ * @param {{ color: string, width: number, points: number[], fill?: string }} stroke
+ * @param {number[]} points
+ * @returns {{ color: string, width: number, points: number[], fill?: string }}
+ */
+export function withPoints(stroke, points) {
+  const out = { ...stroke, points };
+  // The format drops a default fill; a stroke without one stays without one.
+  if (stroke.fill === undefined) delete out.fill;
+  return out;
+}
+
+/**
  * Page units to the 0 to 1000 space of a drawing's own box.
  * @param {{ color: string, width: number, points: number[] }[]} strokes
  * @param {{ x: number, y: number, w: number, h: number }} box
@@ -160,15 +178,11 @@ export function bounds(strokes) {
 export function toBox(strokes, box) {
   const w = Math.max(1, box.w);
   const h = Math.max(1, box.h);
-  return strokes.map((stroke) => ({
-    color: stroke.color,
-    width: stroke.width,
-    points: stroke.points.map((v, i) => {
-      const unit = i % 2 === 0 ? w : h;
-      const origin = i % 2 === 0 ? box.x : box.y;
-      return Math.max(0, Math.min(1000, round1(((v - origin) * 1000) / unit)));
-    }),
-  }));
+  return strokes.map((stroke) => withPoints(stroke, stroke.points.map((v, i) => {
+    const unit = i % 2 === 0 ? w : h;
+    const origin = i % 2 === 0 ? box.x : box.y;
+    return Math.max(0, Math.min(1000, round1(((v - origin) * 1000) / unit)));
+  })));
 }
 
 /**
@@ -177,15 +191,11 @@ export function toBox(strokes, box) {
  * @param {{ x: number, y: number, w: number, h: number }} box
  */
 export function fromBox(strokes, box) {
-  return strokes.map((stroke) => ({
-    color: stroke.color,
-    width: stroke.width,
-    points: stroke.points.map((v, i) => {
-      const unit = i % 2 === 0 ? box.w : box.h;
-      const origin = i % 2 === 0 ? box.x : box.y;
-      return round1(origin + (v * unit) / 1000);
-    }),
-  }));
+  return strokes.map((stroke) => withPoints(stroke, stroke.points.map((v, i) => {
+    const unit = i % 2 === 0 ? box.w : box.h;
+    const origin = i % 2 === 0 ? box.x : box.y;
+    return round1(origin + (v * unit) / 1000);
+  })));
 }
 
 /**
