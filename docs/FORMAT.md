@@ -2,14 +2,15 @@
 
 These are the shared rules every feature package builds on (plan B5, B9 and B10). Change them only through a reviewed pull request.
 
-## 1. Comic format v2
+## 1. Comic format v3
 
-Code: `src/format/comic.js` (`createComic`, `createPage`, `createObject`, `validateComic`, `migrateComic`).
+Code: `src/format/comic.js` (`createComic`, `createPage`, `createObject`, `validateComic`, `migrateComic`) and `src/format/shapes.js` (`SHAPES`, `PAGE_SIZES`, `shapeOf`, `isKnownPageSize`).
 
 - The comic is plain JSON. It does not depend on Fabric.js, so the canvas library can change without changing saved files.
-- Every position and size is in **page units**. A page is 1240 x 1754 units (A4 at 150 dpi), and v1 allows only this size. The canvas view scales these units to the screen.
-- `format` is `"comic-studio"` and `version` is the whole number `2`. A file from a newer version is refused with a friendly message.
-- A version 1 file still opens: `migrateComic` upgrades it **in place** (it sets `version` to 2 and returns the same document), which is what `Editor.loadComic` and `readComicFile` rely on. No existing object is reinterpreted, so a v1 comic behaves exactly as before.
+- Every position and size is in **page units**. A page is one of three sizes: **Tall** 1240 x 1754 (A4 at 150 dpi, the default and the only size v1 and v2 have), **Wide** 1760 x 990 (16:9, made for the old laptop's screen and for printing landscape) or **Square** 1240 x 1240. The canvas view scales these units to the screen; nothing else in the format depends on the size.
+- `format` is `"comic-studio"` and `version` is the whole number `3`. A file from a newer version is refused with a friendly message.
+- A version 1 or 2 file still opens: `migrateComic` upgrades it **in place** (it raises `version` 1 → 2 → 3 and returns the same document), which is what `Editor.loadComic` and `readComicFile` rely on. No existing object is reinterpreted, so an old Tall comic behaves exactly as before.
+- **Older app, newer file.** A comic saved by this version — Tall too — does not open in an older copy of the app until that copy updates, and updating needs a network connection. The older build refuses with the existing "This comic was made with a newer version of the app" message and changes nothing, including a copy it syncs. This is the accepted cost of one format version for all three shapes.
 - `createdAt` and `updatedAt` are ISO date-time strings.
 - Art from a pack is referenced as `"<pack-id>/<item-id>"` (for example `"blocky-basic/head-01"`), because item ids are only unique inside one pack. Fonts are pack items too.
 - Build new objects with `createObject(type, props)`, which fills in every field with its default.
@@ -19,18 +20,21 @@ Code: `src/format/comic.js` (`createComic`, `createPage`, `createObject`, `valid
 ```text
 comic
 ├── format, version, id, title, createdAt, updatedAt
-├── page: { width, height }
+├── page: { width, height }          // one of the three sizes above
 ├── credits: [nickname, ...]
 ├── characters: [{ id, name, style: blocky|cartoon|picture|modern, parts: { slot: "<pack>/<item>" }, colors: { name: #rrggbb }, poses? }]
 ├── assets: { <sha256>: { hash, mime: image/png|image/jpeg, width, height, shelf?, label?, shelvedAt? } }
 └── pages: [{
-      id, kind: cover|credits|story|recap, layout: splash|1|2|3|4,
+      id, kind: cover|credits|story|recap,
+      layout: splash|1|2|3|4|w2|w3|w3b|s2,
       titleBar: null | { text, color },
       narration, dialogue: [{ speaker, text }],
       panels: [{ id, x, y, w, h }],
       objects: [ object, ... ]
     }]
 ```
+
+The nine `layout` values are the templates a page can be planned with. `splash`, `1`, `2`, `3` and `4` are the Tall ones; `w2` (two across), `w3` (three across) and `w3b` (one big on the left, two stacked on the right) are for Wide, and `s2` (two stacked) is for Square. The format accepts any of the nine on any page, because changing shape keeps a page's layout where it still fits and only the drawing code knows which templates suit which shape: `src/packages/panels/layouts.js` picks the frames for a layout and a page. A page's `panels` may be empty, in which case the layout's own frames stand in and carry no ids.
 
 Every object has `id`, `type`, `x`, `y`, `w`, `h`, `rotation` (degrees), `flipX`, `flipY`, `locked` and `panelId` (`null` or a panel on the same page). Extra fields by type:
 
@@ -69,7 +73,7 @@ A pose `name` is the label the child types in the My characters dialog, and a fi
 | `label` | a string of at most 40 characters (the name the child typed), cleaned by `shelfLabel` |
 | `shelvedAt` | an ISO date-time string, newest first in the shelf |
 
-None of the three is required, alone or together, so a comic saved before My stuff existed still validates and opens with empty shelves. `validateComic` checks each one only when it is there; an app that does not know them keeps them as they are, and the format version stays 2. A shelved picture counts as **in use** (`assetInUse` in `src/core/assetEdits.js`), so undo, a removed pose and any cleanup never take its bytes away while it is on a shelf; taking the tag off is what frees it. `shelfOf`, `shelfItems` and `shelfCommand` live in `src/packages/mychars/shelf.js`.
+None of the three is required, alone or together, so a comic saved before My stuff existed still validates and opens with empty shelves. `validateComic` checks each one only when it is there; an app that does not know them keeps them as they are, and adding them was not a format version of its own (the version went 2 → 3 for page shapes, not for My stuff). A shelved picture counts as **in use** (`assetInUse` in `src/core/assetEdits.js`), so undo, a removed pose and any cleanup never take its bytes away while it is on a shelf; taking the tag off is what frees it. `shelfOf`, `shelfItems` and `shelfCommand` live in `src/packages/mychars/shelf.js`.
 
 Limits: 60 pages, 200 objects, 12 panels and 40 dialogue lines a page, 50 characters, 500 strokes and 20,000 points a drawing, 2000 characters a text field and 300 pictures a comic, plus the flipbook limits above. A `.comic` file may be at most 60 MB, and it may unpack to at most 160 MB (8 MB for `comic.json` and 12 MB a picture); other files in the zip are ignored.
 
