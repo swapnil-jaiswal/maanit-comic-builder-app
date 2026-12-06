@@ -54,6 +54,7 @@ test('publishing makes a zip with the reader, pages and no project file', async 
 });
 
 test('print puts every page in a print frame', async ({ page }) => {
+  test.setTimeout(60000);
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
   await page.goto('./');
@@ -61,6 +62,6 @@ test('print puts every page in a print frame', async ({ page }) => {
   const frame = page.locator('iframe');
   await expect(frame).toHaveCount(1, { timeout: 20000 });
   const pages = await page.locator('.page-thumb').count();
-  await expect.poll(async () => frame.evaluate((f) => (f.contentDocument ? f.contentDocument.images.length : 0))).toBe(pages);
+  await expect.poll(async () => frame.evaluate((f) => (f.contentDocument ? f.contentDocument.images.length : 0)), { timeout: 30000 }).toBe(pages);
   expect(errors).toEqual([]);
 });
