@@ -167,7 +167,7 @@ const CSS = `
   cursor: pointer;
 }
 .drawing-btn:hover { background: #e6f0ff; }
-.drawing-btn[aria-pressed='true'] { background: #ffe680; border-width: 3px; }
+.drawing-btn[aria-pressed='true'] { background: #ffe680; color: #1d1d1d; border-width: 3px; }
 .drawing-swatch {
   width: 46px;
   height: 46px;
@@ -271,10 +271,9 @@ function buildBar() {
 
   const done = barButton('✅ Done', 'drawing-done');
   done.title = 'Finish drawing (Escape)';
-  // The app's own Escape handler leaves the tool, so this keeps the left-hand
-  // tool strip in step instead of leaving "Draw" pressed with no draw bar.
+  // Leave the tool through the app, so the tool strip stays in step.
   done.addEventListener('click', () => {
-    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    if (mode.editor && typeof mode.editor.leaveTool === 'function') mode.editor.leaveTool();
   });
 
   bar.append(tools, colors, done);

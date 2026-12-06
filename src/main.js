@@ -79,6 +79,9 @@ async function main() {
     if (tool && tool.activate) tool.activate(editor);
   }
 
+  /** Packages leave their tool this way (for example the draw bar's Done). */
+  editor.leaveTool = () => setActive(null);
+
   function renderTools() {
     const nav = /** @type {HTMLElement} */ (document.getElementById('tools'));
     nav.textContent = '';
