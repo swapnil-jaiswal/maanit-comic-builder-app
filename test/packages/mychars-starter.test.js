@@ -170,3 +170,46 @@ describe('importStarter', () => {
     expect(editor.currentPage.objects).toHaveLength(0);
   });
 });
+
+describe('the ⭐ Starter tab of 🧺 My stuff', () => {
+  it('is a real tab whose cards are the manifest\'s pictures', async () => {
+    const { registry } = await import('../../src/core/registry.js');
+    await import('../../src/packages/mychars/index.js');
+    const manifest = {
+      items: [
+        item({}),
+        item({ file: 'props/lantern.png', label: 'Lantern', shelf: 'object', width: 400, height: 600 }),
+      ],
+    };
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, status: 200, json: async () => manifest })));
+    const editor = new Editor({ comic: createComic('test') });
+    registry.get('mychars').activate(editor);
+
+    await vi.waitFor(() => expect(document.querySelector('#mychars-tab-starter')).not.toBe(null));
+    const tab = document.querySelector('#mychars-tab-starter');
+    expect(tab.textContent).toBe(STARTER_TAB_LABEL);
+    expect(tab.getAttribute('role')).toBe('tab');
+
+    tab.click();
+    const panel = document.querySelector('#mychars-panel');
+    const cards = [...panel.querySelectorAll('button.mychars-pick')];
+    expect(cards.map((card) => card.getAttribute('aria-label'))).toEqual(['Add Meadow', 'Add Lantern']);
+    expect(panel.querySelector('img.mychars-thumb').getAttribute('src')).toBe('starter/meadow.png');
+    expect(tab.getAttribute('aria-selected')).toBe('true');
+
+    registry.get('mychars').deactivate?.();
+    document.querySelectorAll('dialog.mychars-dialog').forEach((d) => d.remove());
+  });
+
+  it('is not shown at all when the site ships no pictures', async () => {
+    const { registry } = await import('../../src/core/registry.js');
+    await import('../../src/packages/mychars/index.js');
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ items: [] }) })));
+    const editor = new Editor({ comic: createComic('test') });
+    registry.get('mychars').activate(editor);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(document.querySelector('#mychars-tab-starter')).toBe(null);
+    expect(document.querySelectorAll('dialog.mychars-dialog .mychars-tab')).toHaveLength(3);
+    document.querySelectorAll('dialog.mychars-dialog').forEach((d) => d.remove());
+  });
+});
