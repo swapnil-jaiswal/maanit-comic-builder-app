@@ -4,6 +4,7 @@
  */
 import { COMICS_STORE } from '../core/assets.js';
 import { newId } from '../format/comic.js';
+import { chargeGrowth, guardGrowth, patchDelta } from '../core/sizeBudget.js';
 import { clearHistory } from '../packages/aipicture/history.js';
 
 /**
@@ -178,6 +179,13 @@ function nextUpdatedAt() {
  * takes its name from the title (drive/sync.js `driveFileName`), so the sync
  * rules still decide whether Drive may be written.
  *
+ * The whole comic is written again, so the name is part of its size too: the
+ * bytes it adds are counted with the shared size-budget helpers, and a name
+ * that would take a nearly full comic over the cap is refused before anything
+ * is changed (review fix 1). A save that fails puts the old name and stamp
+ * back, so the comic on screen never shows a name the store does not have —
+ * and asking for that name again is a real change, not a no-op (review fix 2).
+ *
  * @param {ComicStore} store
  * @param {object} comic the comic as it is now (changed in place)
  * @param {string} title the words the child typed
@@ -191,9 +199,24 @@ export async function renameComic(store, comic, title) {
     .slice(0, MAX_TITLE_CHARS)
     .trim();
   if (!name || name === comic.title) return null;
+  const previousTitle = comic.title;
+  const previousUpdatedAt = comic.updatedAt;
+  const updatedAt = nextUpdatedAt();
+  // Counted on the comic as it stands, so nothing has to be put back to work
+  // out what the change costs. A field the comic does not write counts as
+  // absent, which is exactly how compact JSON counts it.
+  const delta = patchDelta(comic, { title: name, updatedAt });
+  guardGrowth(comic, delta);
   comic.title = name;
-  comic.updatedAt = nextUpdatedAt();
-  await store.save(comic);
+  comic.updatedAt = updatedAt;
+  try {
+    await store.save(comic);
+  } catch (e) {
+    comic.title = previousTitle;
+    comic.updatedAt = previousUpdatedAt;
+    throw e;
+  }
+  chargeGrowth(comic, delta);
   return name;
 }
 
