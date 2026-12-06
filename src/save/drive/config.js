@@ -9,11 +9,16 @@
  */
 
 /**
- * Public OAuth client ID (no secret). Paste it here or set
- * VITE_DRIVE_CLIENT_ID at build time. Empty = the Drive block is hidden.
+ * The family's public OAuth client ID (no secret: Testing mode, drive.file
+ * scope). Its allowed origins are https://swapnil-jaiswal.github.io and
+ * http://localhost:4173. A fork can set VITE_DRIVE_CLIENT_ID at build time
+ * instead. Empty = the Drive block is hidden.
  * @type {string}
  */
-export const DRIVE_CLIENT_ID = (import.meta.env && import.meta.env.VITE_DRIVE_CLIENT_ID) || '';
+export const FAMILY_CLIENT_ID = '1082267864945-jl0jamj9leregn9uiqbod0jug14hsntn.apps.googleusercontent.com';
+
+/** @type {string} */
+export const DRIVE_CLIENT_ID = (import.meta.env && import.meta.env.VITE_DRIVE_CLIENT_ID) || FAMILY_CLIENT_ID;
 
 /**
  * The one Drive scope the app asks for: it lets the app create and edit only
@@ -62,12 +67,14 @@ export const TOKEN_MARGIN_MS = 60000;
 
 /**
  * The client ID the app should use. A Playwright test page may set
- * `globalThis.__COMIC_DRIVE_TEST_CLIENT_ID__` through `addInitScript`; nothing
- * in the app ever sets it, so a normal build keeps using the constant above.
+ * `globalThis.__COMIC_DRIVE_TEST_CLIENT_ID__` through `addInitScript`: an id
+ * to use instead, or 'none' for no client id at all. Nothing in the app ever
+ * sets it, so a normal build keeps using the constant above.
  * @returns {string}
  */
 export function driveClientId() {
   const test = globalThis.__COMIC_DRIVE_TEST_CLIENT_ID__;
+  if (test === 'none') return '';
   if (typeof test === 'string' && test.length > 0) return test;
   return DRIVE_CLIENT_ID;
 }

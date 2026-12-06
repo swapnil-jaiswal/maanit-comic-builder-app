@@ -13,6 +13,7 @@ import {
   CHILD_MAY_SYNC_AFTER_CONNECT,
   TOKEN_MARGIN_MS,
   driveClientId,
+  FAMILY_CLIENT_ID,
 } from '../../src/save/drive/config.js';
 
 const FF115 = 'Mozilla/5.0 (X11; Ubuntu; Linux i686; rv:115.0) Gecko/20100101 Firefox/115.0';
@@ -99,11 +100,14 @@ describe('config', () => {
     expect(TOKEN_MARGIN_MS).toBe(60000);
   });
 
-  it('the client id is empty in a normal build, and a test page may set one', () => {
+  it('a normal build uses the family id, and a test page may set another one or none', () => {
     delete globalThis.__COMIC_DRIVE_TEST_CLIENT_ID__;
-    expect(driveClientId()).toBe('');
+    expect(driveClientId()).toBe(FAMILY_CLIENT_ID);
+    expect(FAMILY_CLIENT_ID).toMatch(/^\d+-[a-z0-9]+\.apps\.googleusercontent\.com$/);
     globalThis.__COMIC_DRIVE_TEST_CLIENT_ID__ = 'e2e.apps.googleusercontent.com';
     expect(driveClientId()).toBe('e2e.apps.googleusercontent.com');
+    globalThis.__COMIC_DRIVE_TEST_CLIENT_ID__ = 'none';
+    expect(driveClientId()).toBe('');
     delete globalThis.__COMIC_DRIVE_TEST_CLIENT_ID__;
   });
 });

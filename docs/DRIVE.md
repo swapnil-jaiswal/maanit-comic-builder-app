@@ -165,6 +165,11 @@ client ID in the Google Cloud console. Paste it into
 for a build. With an empty client ID the Drive buttons are hidden, so forks and
 CI keep working. The client ID is public config; there is no client secret.
 
+The family's client ID is `FAMILY_CLIENT_ID` in `src/save/drive/config.js`.
+Its allowed origins are `https://swapnil-jaiswal.github.io` and
+`http://localhost:4173`. A test page can turn it off with
+`globalThis.__COMIC_DRIVE_TEST_CLIENT_ID__ = 'none'`.
+
 ## If a Content Security Policy is ever added
 
 There is none today. If one is added as a `<meta http-equiv="Content-Security-Policy">`
