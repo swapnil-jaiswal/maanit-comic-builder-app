@@ -48,9 +48,16 @@ function injectStyle() {
   document.head.append(style);
 }
 
-/** A short message in the app's own status bar. */
-function say(text) {
-  document.dispatchEvent(new CustomEvent('app-message', { detail: text }));
+/**
+ * A short message in the app's own status bar. A failure (a flipbook that will
+ * not go on the page) is sticky, so it waits for ✖ (review 20).
+ * @param {string} text
+ * @param {{ sticky?: boolean }} [options]
+ */
+function say(text, { sticky = false } = {}) {
+  document.dispatchEvent(new CustomEvent('app-message', {
+    detail: sticky ? { message: text, sticky: true } : text,
+  }));
 }
 
 /**
@@ -82,7 +89,7 @@ registry.register({
     try {
       editor.stack.execute(addObject(editor.comic, pageId, object));
     } catch (e) {
-      say(e && e.message ? e.message : 'A flipbook could not be added here.');
+      say(e && e.message ? e.message : 'A flipbook could not be added here.', { sticky: true });
       return;
     }
     editor.stack.sealLast();

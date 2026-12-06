@@ -763,11 +763,13 @@ function createUi(editor) {
 }
 
 /**
- * Tell the child, in one short line (the message bar in src/main.js).
+ * Tell the child, in one short line (the message bar in src/main.js), that a
+ * picture did not go in. Both callers are failures, so the line is sticky: it
+ * waits for ✖ instead of hiding while the child is still reading it (review 20).
  * @param {string} text
  */
 function tell(text) {
-  document.dispatchEvent(new CustomEvent('app-message', { detail: text }));
+  document.dispatchEvent(new CustomEvent('app-message', { detail: { message: text, sticky: true } }));
 }
 
 /** The pixel size of a decoded picture: a bitmap or an <img>. */

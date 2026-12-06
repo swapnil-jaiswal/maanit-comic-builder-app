@@ -94,9 +94,17 @@ function injectStyles() {
   document.head.append(style);
 }
 
-/** Tell the child something in the usual place, without stopping the app. */
-function say(message) {
-  document.dispatchEvent(new CustomEvent('app-message', { detail: message }));
+/**
+ * Tell the child something in the usual place, without stopping the app.
+ * A failure ("this browser cannot play sounds") is sticky, so it waits for ✖
+ * instead of vanishing after six seconds (review 20).
+ * @param {string} message
+ * @param {{ sticky?: boolean }} [options]
+ */
+function say(message, { sticky = false } = {}) {
+  document.dispatchEvent(new CustomEvent('app-message', {
+    detail: sticky ? { message, sticky: true } : message,
+  }));
 }
 
 /**
@@ -230,7 +238,7 @@ function setupBar(editor) {
       stack.execute(updateObject(editor.comic, editor.currentPageId, object.id, { sound: next }, 'change sound'));
     } catch (e) {
       console.error('The sound could not be changed:', e);
-      say('That sound could not be saved. Try another one?');
+      say('That sound could not be saved. Try another one?', { sticky: true });
     } finally {
       stack.sealLast();
     }
@@ -243,7 +251,7 @@ function setupBar(editor) {
     if (!object || !object.sound) return;
     const context = audioForTap();
     if (!context) {
-      say('This browser cannot play sounds.');
+      say('This browser cannot play sounds.', { sticky: true });
       return;
     }
     play(context, object.sound);

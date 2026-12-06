@@ -111,7 +111,7 @@ export class PageStrip {
         try {
           onClick();
         } catch (e) {
-          this.el.dispatchEvent(new CustomEvent('app-message', { bubbles: true, detail: e.message }));
+          this.tellProblem(e);
         }
       });
       this.el.append(b);
@@ -174,8 +174,25 @@ export class PageStrip {
     try {
       this.editor.stack.execute(removePage(comic, page.id));
     } catch (e) {
-      this.el.dispatchEvent(new CustomEvent('app-message', { bubbles: true, detail: e.message }));
+      this.tellProblem(e);
     }
+  }
+
+  /**
+   * Say that a page could not be added, moved or deleted. A refused change is
+   * a real failure (the page limit, a locked comic), so the line stays until
+   * the child presses ✖ instead of hiding after six seconds (review 20).
+   * @param {unknown} error
+   */
+  tellProblem(error) {
+    const text = error && typeof (/** @type {Error} */ (error).message) === 'string'
+      ? /** @type {Error} */ (error).message
+      : '';
+    const message = text || 'That page could not be changed. Please try again.';
+    this.el.dispatchEvent(new CustomEvent('app-message', {
+      bubbles: true,
+      detail: { message, sticky: true },
+    }));
   }
 
   /** Draw another page's thumbnail off-screen, one at a time. */

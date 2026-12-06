@@ -96,9 +96,17 @@ const CSS = `
 .draw-bar { max-height: calc(100vh - 110px); overflow-y: auto; }
 `;
 
-/** Give the child a short message in the app's own status bar. */
-function say(text) {
-  document.dispatchEvent(new CustomEvent('app-message', { detail: text }));
+/**
+ * Give the child a short message in the app's own status bar. A failure (a
+ * change the page refused, a drawing mode that cannot start) is sticky, so it
+ * waits for ✖; a hint about how a tool works goes by itself (review 20).
+ * @param {string} text
+ * @param {{ sticky?: boolean }} [options]
+ */
+function say(text, { sticky = false } = {}) {
+  document.dispatchEvent(new CustomEvent('app-message', {
+    detail: sticky ? { message: text, sticky: true } : text,
+  }));
 }
 
 /** Everything drawing mode needs to remember while it is on. */
@@ -411,7 +419,7 @@ function run(editor, command) {
     editor.stack.execute(command);
     return true;
   } catch (e) {
-    say(e && e.message ? e.message : 'That did not work. Please try again.');
+    say(e && e.message ? e.message : 'That did not work. Please try again.', { sticky: true });
     return false;
   }
 }
@@ -798,7 +806,7 @@ function forgetBarSize() {
 function enterDrawing(editor) {
   const canvas = canvasOf(editor);
   if (!canvas) {
-    say('Drawing needs the page to be open. Please try again in a moment.');
+    say('Drawing needs the page to be open. Please try again in a moment.', { sticky: true });
     return;
   }
   if (!mode.bar) buildBar();

@@ -352,7 +352,9 @@ function showPopover(editor) {
       applyLayout(editor, editor.currentPageId, layout, titleBar);
     } catch (e) {
       console.error('The layout could not change:', e);
-      document.dispatchEvent(new CustomEvent('app-message', { detail: 'That layout did not work. Try again?' }));
+      document.dispatchEvent(new CustomEvent('app-message', {
+        detail: { message: 'That layout did not work. Try again?', sticky: true },
+      }));
     }
     refresh();
   }
