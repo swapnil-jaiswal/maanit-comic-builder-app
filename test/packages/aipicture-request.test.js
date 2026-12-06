@@ -125,7 +125,10 @@ describe('storyFor and storyLine', () => {
       captions: ['Meanwhile at school'],
       dialogue: [{ speaker: 'Zed', text: 'Look out' }],
       speech: ['Run!'],
-      characters: [{ name: 'Zed', looks: 'short hair, blue hoodie, green shorts, red cap' }, { name: 'Robo', looks: '' }],
+      characters: [
+        { id: 'c1', name: 'Zed', looks: 'short hair, blue hoodie, green shorts, red cap' },
+        { id: 'c3', name: 'Robo', looks: '' },
+      ],
     });
     expect(storyLine(story)).toBe('narration "It was a dark night"; caption "Meanwhile at school"; Zed says "Look out"; someone says "Run!"');
   });
@@ -140,9 +143,13 @@ describe('storyFor and storyLine', () => {
 });
 
 describe('buildRequest', () => {
-  it('builds the scene request', () => {
+  it('builds the scene request with the fixed sentences first', () => {
     expect(buildRequest({ mode: 'scene', what: 'a castle on a hill.', shape: describeShape(1600, 900), style: 'cartoon', story: null, characters: [] })).toBe(
-      "Please draw a background for a kids' comic: a castle on a hill. Style: bright cartoon, round friendly shapes, flat colours, clear dark outline. Shape: wide 16:9 picture, 1600 x 900, or the closest size you can, filling the whole picture edge to edge. No people, no characters, no words, no speech bubbles, no frame. Friendly and right for children.",
+      "A picture for a children's comic. All names are made-up comic characters, not real or famous people. "
+      + "Please draw a background for a kids' comic: a castle on a hill. "
+      + 'Style: bright cartoon, round friendly shapes, flat colours, clear dark outline. '
+      + 'Shape: wide 16:9 picture, 1600 x 900, or the closest size you can, filling the whole picture edge to edge. '
+      + 'No people, no characters, no frame. Do not draw any words or speech bubbles. Friendly and right for children.',
     );
   });
   it('builds the panel request with characters and story', () => {
@@ -151,15 +158,22 @@ describe('buildRequest', () => {
       mode: 'panel', what: 'Zed jumps over a puddle', shape: describeShape(1200, 900), style: 'blocky', story,
       characters: [{ name: 'Zed', looks: 'short hair, blue hoodie, green shorts, red cap' }, { name: 'Robo', looks: '' }],
     })).toBe(
-      "Please draw one panel of a kids' comic with made-up characters (not real people): Zed jumps over a puddle. Characters: Zed (short hair, blue hoodie, green shorts, red cap), Robo. The story here: caption \"Meanwhile at school\"; someone says \"Run!\". Style: blocky cartoon, square heads and boxy bodies, flat colours, dark outline. Shape: wide 4:3 picture, 1600 x 1200, or the closest size you can, filling the whole picture edge to edge. Leave some empty sky or wall at the top for speech bubbles. Do not draw any words or speech bubbles; I will add them. Friendly and right for children.",
+      "A picture for a children's comic. All names are made-up comic characters, not real or famous people. "
+      + "Please draw one panel of a kids' comic with made-up characters (not real people): Zed jumps over a puddle. "
+      + 'Characters: Zed (short hair, blue hoodie, green shorts, red cap), Robo. '
+      + 'The story here: caption "Meanwhile at school"; someone says "Run!". '
+      + 'Style: blocky cartoon, square heads and boxy bodies, flat colours, dark outline. '
+      + 'Shape: wide 4:3 picture, 1600 x 1200, or the closest size you can, filling the whole picture edge to edge. '
+      + 'Leave some empty sky or wall at the top for speech bubbles. '
+      + 'Do not draw any words or speech bubbles. I will add them. Friendly and right for children.',
     );
   });
   it('fills in empty words, caps long ones and falls back to cartoon', () => {
     const shape = describeShape(500, 500);
     expect(buildRequest({ mode: 'scene', what: '', shape, style: 'nope', story: null, characters: [] }))
-      .toMatch(/^Please draw a background for a kids' comic: a fun place for an adventure\. Style: bright cartoon/);
+      .toMatch(/^A picture for a children's comic\. All names are made-up comic characters, not real or famous people\. Please draw a background for a kids' comic: a fun place for an adventure\. Style: bright cartoon/);
     expect(buildRequest({ mode: 'panel', what: '   ', shape, style: 'modern', story: null, characters: [] }))
-      .toMatch(/not real people\): the characters having an adventure\. Style: modern flat cartoon/);
+      .toMatch(/: the characters having an adventure\. Style: modern flat cartoon/);
     const big = buildRequest({ mode: 'scene', what: 'a'.repeat(500), shape, style: 'cartoon', story: null, characters: [] });
     expect(big).toContain('a'.repeat(200));
     expect(big).not.toContain('a'.repeat(201));
@@ -167,6 +181,35 @@ describe('buildRequest', () => {
     const huge = buildRequest({ mode: 'panel', what: 'b'.repeat(200), shape, style: 'cartoon', story: { narration: 'n'.repeat(120), captions: ['c'.repeat(120)], dialogue: [], speech: ['s'.repeat(120)], characters: [] }, characters: many });
     expect(huge.length).toBeLessThanOrEqual(MAX_REQUEST);
     expect(huge).not.toContain('Kid6');
+  });
+  it('never cuts a fixed sentence, however much the child types', () => {
+    const shape = describeShape(1600, 900);
+    const fixed = [
+      "A picture for a children's comic. All names are made-up comic characters, not real or famous people.",
+      'Style: bright cartoon, round friendly shapes, flat colours, clear dark outline.',
+      'Shape: wide 16:9 picture, 1600 x 900, or the closest size you can',
+      'Friendly and right for children.',
+    ];
+    const many = Array.from({ length: 6 }, (_, i) => ({ name: `Kid${i}`, looks: 'z'.repeat(200) }));
+    const story = { narration: 'n'.repeat(120), captions: ['c'.repeat(120), 'd'.repeat(120)], dialogue: [{ speaker: 'Zed', text: 'x'.repeat(120) }], speech: ['s'.repeat(120)], characters: [] };
+    const requests = [
+      buildRequest({ mode: 'scene', what: 'a'.repeat(200), shape, style: 'cartoon', story }),
+      buildRequest({ mode: 'panel', what: 'b'.repeat(200), shape, style: 'cartoon', story, characters: many }),
+      buildRequest({ mode: 'object', kind: 'other', what: 'c'.repeat(200), shape, style: 'cartoon' }),
+      buildRequest({ mode: 'character', character: { who: 'w'.repeat(60), clothes: 'c'.repeat(60), colours: 'x'.repeat(60), pose: 'jumping', style: 'cute' } }),
+    ];
+    for (const text of requests) {
+      expect(text.length).toBeLessThanOrEqual(MAX_REQUEST);
+      expect(text).toContain("All names are made-up comic characters, not real or famous people.");
+    }
+    for (const text of requests.slice(0, 3)) {
+      expect(text).toContain(fixed[0]);
+      expect(text).toContain(fixed[2]);
+      expect(text).toContain(fixed[3]);
+      expect(text).toContain('Do not draw any words or speech bubbles.');
+    }
+    expect(requests[0]).toContain(fixed[1]);
+    expect(requests[1]).toContain(fixed[1]);
   });
 });
 
@@ -179,13 +222,19 @@ describe('object and character requests', () => {
   });
   it('builds a 3D-looking object request on white', () => {
     expect(buildRequest({ mode: 'object', kind: 'vehicle', what: 'a flying bus!', shape: describeShape(1600, 1600), style: 'blocky' })).toBe(
-      "Please draw one vehicle for a kids' comic: a flying bus. Make it look 3D: smooth shading, depth and a soft shadow just under it, like a toy or a game model, but drawn, not a photo. Style: blocky cartoon, square boxy shapes, dark outline. Show the whole thing, centred, with a little space around it. Plain white background, no text, no people, no other objects. Shape: square 1:1 picture, 1600 x 1600, or the closest size you can. Friendly and right for children.",
+      "A picture for a children's comic. All names are made-up comic characters, not real or famous people. "
+      + "Please draw one vehicle for a kids' comic: a flying bus. "
+      + 'Make it look 3D: smooth shading, depth and a soft shadow just under it, like a toy or a game model, but drawn, not a photo. '
+      + 'Style: blocky cartoon, square boxy shapes, dark outline. Show the whole thing, centred, with a little space around it. '
+      + 'Plain white background, no text, no people, no other objects. '
+      + 'Do not draw any words or speech bubbles. '
+      + 'Shape: square 1:1 picture, 1600 x 1600, or the closest size you can. Friendly and right for children.',
     );
   });
   it('fills in an example, keeps weapons toy-like and finds the kind again', () => {
     const shape = describeShape(1600, 1600);
     const tool = buildRequest({ mode: 'object', kind: 'tool', what: '', shape, style: 'nope' });
-    expect(tool).toMatch(/^Please draw one cartoon weapon or tool \(toy-like, no blood\) for a kids' comic: a shiny cartoon sword\. /);
+    expect(tool).toMatch(/Please draw one cartoon weapon or tool \(toy-like, no blood\) for a kids' comic: a shiny cartoon sword\. /);
     expect(tool).toContain('Style: bright cartoon, round friendly shapes, clear dark outline.');
     expect(objectKindIn(tool)).toBe('tool');
     const portal = buildRequest({ mode: 'object', kind: 'other', what: 'a treasure chest', shape, style: 'blockworld' });
@@ -201,6 +250,7 @@ describe('object and character requests', () => {
     expect(text).toBe(buildPrompt(character));
     expect(text).toContain('friendly robot');
     expect(text).toContain('Plain white background');
+    expect(text).toContain('All names are made-up comic characters, not real or famous people.');
     expect(buildRequest({ mode: 'character' })).toBe(buildPrompt({}));
   });
   it('tells the child where each picture goes', () => {
@@ -208,6 +258,9 @@ describe('object and character requests', () => {
     for (const mode of MODES) expect(STEPS_FOR[mode][0]).toBe('Paste the words in ChatGPT.');
     expect(STEPS_FOR.character[2]).toMatch(/My stuff/);
     expect(STEPS_FOR.object[2]).toMatch(/Objects/);
-    expect(STEPS_FOR.panel[2]).toMatch(/Ctrl\+V/);
+    for (const mode of ['scene', 'panel']) {
+      expect(STEPS_FOR[mode][2]).toBe('Come back here and press Ctrl+V. The picture goes into the panel you chose.');
+    }
+    for (const mode of MODES) expect(STEPS_FOR[mode][2]).toMatch(/^Come back here/);
   });
 });

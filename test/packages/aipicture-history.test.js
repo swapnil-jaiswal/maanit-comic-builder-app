@@ -78,6 +78,25 @@ describe('the request history', () => {
     expect(entry.what).toHaveLength(200);
   });
 
+  it('keeps the character choices, and old entries still read with defaults (review fix 9)', () => {
+    const s = fakeStorage();
+    const character = { who: 'Robo', clothes: 'a red scarf', colours: 'silver and blue', pose: 'waving', style: 'cute' };
+    const [entry] = addToHistory(s, 'c1', { mode: 'character', what: 'Robo', text: 'P', character }, 1);
+    expect(entry.character).toEqual(character);
+    expect(readHistory(s, 'c1')[0].character).toEqual(character);
+    // A saved copy is not shared with the caller.
+    entry.character.who = 'changed';
+    expect(readHistory(s, 'c1')[0].character.who).toBe('Robo');
+
+    // An entry written before the fix has no choices: it reads back as it was.
+    const old = fakeStorage({ [HISTORY_KEY]: JSON.stringify({ v: 1, comics: { c1: [
+      { id: 'x', at: 1, mode: 'character', what: 'Old Zed', text: 'Old words' },
+    ] } }) });
+    const [back] = readHistory(old, 'c1');
+    expect(back.character).toBeUndefined();
+    expect(back.what).toBe('Old Zed');
+  });
+
   it('ignores bad input and broken storage', () => {
     const s = fakeStorage({ [HISTORY_KEY]: '{not json' });
     expect(readHistory(s, 'c1')).toEqual([]);

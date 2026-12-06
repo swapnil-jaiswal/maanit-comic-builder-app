@@ -19,7 +19,7 @@ import {
 } from './request.js';
 import { addToHistory, clearHistory, readHistory, removeFromHistory } from './history.js';
 import { panelForPaste, rememberPanel, rememberedPanel } from '../images/paste.js';
-import { COPY_MESSAGE, MAX_PROMPT_FIELD, POSES, STYLES } from '../mychars/prompt.js';
+import { MAX_PROMPT_FIELD, POSES, STYLES } from '../mychars/prompt.js';
 
 /** Where the child pastes the words. A real link, drawn as a button. */
 const CHATGPT_URL = 'https://chatgpt.com/';
@@ -83,6 +83,7 @@ function injectStyle() {
   line-height: 1.4; padding: .5rem; border: 2px solid #1d1d1d; border-radius: 10px; background: #f4f1e8;
   color: #1d1d1d; font-family: inherit; resize: vertical; }
 .aipic-actions { display: flex; flex-wrap: wrap; gap: .4rem; }
+.aipic-done { min-height: 52px; font-size: 20px; font-weight: bold; background: #2e7d32; color: #fff; border-color: #1d1d1d; }
 .aipic-steps { margin: 0; padding-left: 1.4rem; font-size: 18px; }
 .aipic-message { margin: 0; font-size: 18px; color: #a31515; }
 .aipic-tip { margin: 0; font-size: 15px; color: #555; }
@@ -131,9 +132,9 @@ function button(label, onClick) {
 
 /**
  * A real ChatGPT link, drawn as a button: the new tab is the browser's own,
- * so nothing here calls preventDefault.
+ * so nothing here calls preventDefault unless the words could not be copied.
  * @param {string} label
- * @param {() => void} onClick
+ * @param {(event: MouseEvent) => void} onClick
  * @returns {HTMLAnchorElement}
  */
 function chatGptLink(label, onClick) {
@@ -241,30 +242,59 @@ function copyNow(text, box) {
   }
 }
 
+/** Said when the browser will not copy, even the old way (review fix 5). */
+const COPY_AGAIN = 'Press Ctrl+C to copy the words, then press the button again.';
+
 /**
- * Copy first, then say what to do next. The newer clipboard API is only asked
- * when the old way said no, and its answer is never waited for: what the click
- * does afterwards must not wait on a promise.
+ * Copy first, then say what to do next. When the old way says no the link is
+ * stopped, because opening an empty ChatGPT with the words still here would
+ * only puzzle the child. The newer clipboard API is only asked next; when it
+ * copies after all, the tab is opened by hand.
+ * @param {MouseEvent} event
  * @param {string} text
  * @param {HTMLTextAreaElement} box
  * @param {() => void} onCopied
  * @param {() => void} onFailed
  */
-function copyFirst(text, box, onCopied, onFailed) {
+function copyFirst(event, text, box, onCopied, onFailed) {
   if (copyNow(text, box)) {
     onCopied();
     return;
   }
+  event.preventDefault();
   const clipboard = navigator.clipboard;
   if (!clipboard || typeof clipboard.writeText !== 'function') {
     onFailed();
     return;
   }
   // The box stays selected, so Ctrl+C still copies by hand if this is refused.
-  clipboard.writeText(text).then(onCopied, (e) => {
+  clipboard.writeText(text).then(() => {
+    if (typeof window.open === 'function') {
+      const tab = window.open(CHATGPT_URL, '_blank');
+      if (tab) tab.opener = null;
+    }
+    onCopied();
+  }, (e) => {
     console.warn('Could not copy the words to the clipboard:', e);
     onFailed();
   });
+}
+
+/**
+ * Select the words by hand, so Ctrl+C is one keystroke away.
+ * @param {HTMLTextAreaElement} box
+ * @param {string} text
+ */
+function selectWords(box, text) {
+  try {
+    if (box.value !== text) box.value = text;
+    box.hidden = false;
+    box.focus();
+    box.select();
+    if (typeof box.setSelectionRange === 'function') box.setSelectionRange(0, text.length);
+  } catch (e) {
+    console.warn('Could not select the words:', e);
+  }
 }
 
 // ---------------------------------------------------------------- dialog ---
@@ -318,6 +348,9 @@ function openDialog(editor) {
     confirmingClear: false,
   };
 
+  /** The 1.5 s wait before the closed dialog gets out of the way (0: none). */
+  let autoCloseTimer = 0;
+
   const dialog = /** @type {HTMLDialogElement} */ (el('dialog', 'aipic-dialog'));
   dialog.setAttribute('aria-label', 'Make with ChatGPT');
 
@@ -366,9 +399,12 @@ function openDialog(editor) {
     const shape = panel
       ? describeShape(panel.w, panel.h)
       : describeShape(comic.page.width, comic.page.height);
+    // "Use my story words" only decides the narration, captions and dialogue;
+    // the cast always follows the character ticks (review fix 8).
     const story = state.useStory ? storyFor(comic, page, panel) : null;
-    const characters = state.mode === 'panel' && story && Array.isArray(story.characters)
-      ? story.characters.filter((c) => state.ticked.has(c.name))
+    const cast = storyFor(comic, page, panel);
+    const characters = state.mode === 'panel' && Array.isArray(cast.characters)
+      ? cast.characters.filter((c) => state.ticked.has(c.id))
       : [];
     return buildRequest({ mode: state.mode, what: state.what, shape, style, story, characters });
   }
@@ -445,7 +481,7 @@ function openDialog(editor) {
       else state.panelId = 'whole';
       state.useStory = true;
       const story = storyFor(editor.comic, page, panelOf(state.panelId));
-      state.ticked = new Set((story && Array.isArray(story.characters) ? story.characters : []).map((c) => c.name));
+      state.ticked = new Set((story && Array.isArray(story.characters) ? story.characters : []).map((c) => c.id));
     }
     render();
   }
@@ -488,6 +524,7 @@ function openDialog(editor) {
       },
     );
     out.push(field('What should be in it?', what));
+    out.push(el('p', 'aipic-tip', "Don't type real names, your school or where you live."));
 
     const storyToggle = /** @type {HTMLInputElement} */ (el('input'));
     storyToggle.type = 'checkbox';
@@ -508,10 +545,10 @@ function openDialog(editor) {
         for (const character of names) {
           const tick = /** @type {HTMLInputElement} */ (el('input'));
           tick.type = 'checkbox';
-          tick.checked = state.ticked.has(character.name);
+          tick.checked = state.ticked.has(character.id);
           tick.addEventListener('change', () => {
-            if (tick.checked) state.ticked.add(character.name);
-            else state.ticked.delete(character.name);
+            if (tick.checked) state.ticked.add(character.id);
+            else state.ticked.delete(character.id);
             refreshWords();
           });
           const label = /** @type {HTMLLabelElement} */ (el('label', 'aipic-toggle'));
@@ -530,6 +567,7 @@ function openDialog(editor) {
       state.who = value;
       refreshWords();
     })));
+    out.push(el('p', 'aipic-tip', "Don't type real names, your school or where you live."));
     out.push(field('Clothes', textInput(state.clothes, MAX_PROMPT_FIELD, 'a blue hoodie', (value) => {
       state.clothes = value;
       refreshWords();
@@ -578,6 +616,7 @@ function openDialog(editor) {
     }
     out.push(row);
     out.push(field('What is it?', what));
+    out.push(el('p', 'aipic-tip', "Don't type real names, your school or where you live."));
     return out;
   }
 
@@ -587,33 +626,49 @@ function openDialog(editor) {
   }
 
   /**
-   * Copy the words, then save them and show the steps. The link opens by
-   * itself: nothing here calls preventDefault.
+   * Copy the words, then save them and show the steps. The panel is
+   * remembered for Ctrl+V, and a moment later the dialog steps out of the
+   * way, so the child can paste straight onto the comic (review fix 1).
+   * @param {MouseEvent} event
    * @param {HTMLTextAreaElement} box
    * @param {string} text
    * @param {'scene' | 'panel' | 'character' | 'object'} mode
    * @param {string} what
-   * @param {HTMLElement | null} status
+   * @param {HTMLElement} status
    */
-  function copyRequest(box, text, mode, what, status) {
-    copyFirst(text, box, () => {
-      addToHistory(storage, editor.comic.id, { mode, what, text });
+  function copyRequest(event, box, text, mode, what, status) {
+    copyFirst(event, text, box, () => {
+      addToHistory(storage, editor.comic.id, {
+        mode,
+        what,
+        text,
+        character: mode === 'character'
+          ? { who: state.who, clothes: state.clothes, colours: state.colours, pose: state.pose, style: state.style }
+          : undefined,
+      });
       if (mode === 'scene' || mode === 'panel') {
         const panel = panelOf(state.panelId);
         rememberPanel(editor.currentPageId, panel ? panel.id : null);
       }
       state.copied = true;
       state.message = '';
-      if (status) paintStatus(status);
+      paintStatus(status);
+      clearTimeout(autoCloseTimer);
+      autoCloseTimer = setTimeout(() => {
+        autoCloseTimer = 0;
+        if (current && current.dialog === dialog) closeDialog();
+      }, 1500);
     }, () => {
       state.copied = false;
-      state.message = COPY_MESSAGE;
-      if (status) paintStatus(status);
+      state.message = COPY_AGAIN;
+      selectWords(box, text);
+      paintStatus(status);
     });
   }
 
   /**
-   * The steps after a copy, or the line that says to press Ctrl+C.
+   * The steps after a copy, the button back to the comic, or the line that
+   * says to press Ctrl+C.
    * @param {HTMLElement} status
    */
   function paintStatus(status) {
@@ -621,7 +676,9 @@ function openDialog(editor) {
     if (state.copied) {
       const list = el('ol', 'aipic-steps');
       for (const line of STEPS_FOR[state.mode] || []) list.append(el('li', '', line));
-      status.append(list);
+      const done = button('✅ Done, back to my comic', () => closeDialog());
+      done.classList.add('aipic-done');
+      status.append(list, done);
     } else if (state.message) {
       status.append(el('p', 'aipic-message', state.message));
     }
@@ -639,9 +696,14 @@ function openDialog(editor) {
     const actions = el('div', 'aipic-actions');
     const status = el('div', 'aipic-status');
     status.setAttribute('role', 'status');
-    actions.append(chatGptLink('📋 Copy and open ChatGPT', () => {
+    actions.append(chatGptLink('📋 Copy and open ChatGPT', (event) => {
       const text = wordsBox.value;
-      copyRequest(wordsBox, text, state.mode, historyWhat(), status);
+      copyRequest(event, wordsBox, text, state.mode, historyWhat(), status);
+    }));
+    actions.append(button('🕘 My past requests', () => {
+      state.step = 'history';
+      state.confirmingClear = false;
+      render();
     }));
     actions.append(button('⬅️ Back', () => {
       state.step = 'pick';
@@ -670,28 +732,59 @@ function openDialog(editor) {
 
   /**
    * Load a past request into step 2, for the current panel, style and story.
-   * @param {{ mode: string, what: string, text: string }} entry
+   * A character request also brings its picker answers back; an old entry
+   * without them opens with the defaults (review fix 9).
+   * @param {{ mode: string, what: string, text: string, character?: object }} entry
    */
   function openFromHistory(entry) {
     const mode = /** @type {'scene' | 'panel' | 'character' | 'object'} */ (entry.mode);
     startRequest(mode);
     if (mode === 'object') state.kind = objectKindIn(entry.text || '');
-    if (mode === 'character') state.who = entry.what || '';
-    else state.what = entry.what || '';
+    if (mode === 'character') {
+      const saved = entry.character && typeof entry.character === 'object' ? entry.character : {};
+      const pick = (key) => (typeof saved[key] === 'string' ? saved[key] : '');
+      state.who = pick('who') || entry.what || '';
+      state.clothes = pick('clothes');
+      state.colours = pick('colours');
+      state.pose = POSES.includes(pick('pose')) ? pick('pose') : POSES[0];
+      state.style = STYLES.includes(pick('style')) ? pick('style') : STYLES[0];
+    } else {
+      state.what = entry.what || '';
+    }
     render();
   }
 
   /**
-   * @param {{ id: string, at: number, mode: string, what: string, text: string }} entry
+   * Copy a saved request again, with its own status line so a failure to
+   * copy shows here too (review fix 5).
+   * @param {MouseEvent} event
+   * @param {{ text: string }} entry
+   * @param {HTMLElement} status
+   */
+  function copySaved(event, entry, status) {
+    const text = entry.text || '';
+    copyFirst(event, text, savedBox, () => {
+      status.textContent = '';
+      status.append(el('p', 'aipic-tip', 'Copied ✔ Paste the words in ChatGPT.'));
+    }, () => {
+      status.textContent = '';
+      status.append(el('p', 'aipic-message', COPY_AGAIN));
+      selectWords(savedBox, text);
+    });
+  }
+
+  /**
+   * @param {{ id: string, at: number, mode: string, what: string, text: string, character?: object }} entry
+   * @param {HTMLElement} status
    * @returns {HTMLLIElement}
    */
-  function historyRow(entry) {
+  function historyRow(entry, status) {
     const li = el('li', 'aipic-row');
     li.append(el('span', 'aipic-row-emoji', MODE_EMOJI[entry.mode] || '✨'));
     li.append(el('span', 'aipic-row-words', entry.what || (entry.text || '').slice(0, 60)));
     li.append(el('span', 'aipic-row-when', whenLabel(entry.at)));
-    li.append(chatGptLink('📋 Copy again', () => {
-      copyRequest(savedBox, entry.text, /** @type {any} */ (entry.mode), entry.what, null);
+    li.append(chatGptLink('📋 Copy again', (event) => {
+      copySaved(event, entry, status);
     }));
     li.append(button('✏️ Change it', () => openFromHistory(entry)));
     const remove = button('🗑️', () => {
@@ -706,15 +799,18 @@ function openDialog(editor) {
   function historyStep() {
     const frag = document.createDocumentFragment();
     const list = readHistory(storage, editor.comic.id);
+    const status = el('div', 'aipic-status');
+    status.setAttribute('role', 'status');
     frag.append(el('h2', 'aipic-question', '🕘 My past requests'));
 
     if (list.length === 0) {
       frag.append(el('p', 'aipic-tip', 'No requests yet.'));
     } else {
       const ul = el('ul', 'aipic-history');
-      for (const entry of list) ul.append(historyRow(entry));
+      for (const entry of list) ul.append(historyRow(entry, status));
       frag.append(ul);
       frag.append(savedBox);
+      frag.append(status);
 
       if (state.confirmingClear) {
         const row = el('div', 'aipic-actions');
@@ -751,6 +847,9 @@ function openDialog(editor) {
   // ---- the whole dialog ----
 
   function render() {
+    // A new screen is a new decision: a pending auto-close must not take it away.
+    clearTimeout(autoCloseTimer);
+    autoCloseTimer = 0;
     body.textContent = '';
     if (state.step === 'history') body.append(historyStep());
     else if (state.step === 'request') body.append(requestStep());
@@ -768,7 +867,7 @@ function openDialog(editor) {
 
   dialog.addEventListener('close', () => closeDialog());
 
-  const offs = [editor.on('comic', onChanged), editor.on('page', onChanged)];
+  const offs = [editor.on('comic', onChanged), editor.on('page', onChanged), () => clearTimeout(autoCloseTimer)];
   current = { dialog, offs };
   render();
   document.body.append(dialog);

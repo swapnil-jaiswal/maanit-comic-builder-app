@@ -20,10 +20,10 @@
  * @property {string[]} captions
  * @property {{ speaker: string, text: string }[]} dialogue
  * @property {string[]} speech
- * @property {{ name: string, looks: string }[]} characters
+ * @property {{ id: string, name: string, looks: string }[]} characters
  */
 
-import { buildPrompt } from '../mychars/prompt.js';
+import { MADE_UP_NAMES, buildPrompt } from '../mychars/prompt.js';
 
 /** The longest "what to draw" a child may type. */
 export const MAX_WHAT = 200;
@@ -51,6 +51,18 @@ export const MODES = Object.freeze(['scene', 'panel', 'character', 'object']);
 
 /** What to add after the size, because ChatGPT rarely hits it exactly. */
 export const CLOSEST = 'or the closest size you can';
+
+/**
+ * The first line of every "✨ Make with ChatGPT" request: what the picture is
+ * for, and the one safety sentence a child's words must never take away.
+ */
+export const SAFETY_LINE = `A picture for a children's comic. ${MADE_UP_NAMES}`;
+
+/** The sentence every request ends with. */
+export const FRIENDLY_LINE = 'Friendly and right for children.';
+
+/** The sentence the flat pictures end with, so the app adds the words itself. */
+export const NO_WORDS_LINE = 'Do not draw any words or speech bubbles.';
 
 /** The long side every picture is asked for, matching LIMITS.maxImageSide. */
 const LONG_SIDE = 1600;
@@ -134,22 +146,22 @@ export const STEPS_FOR = Object.freeze({
   scene: Object.freeze([
     'Paste the words in ChatGPT.',
     'When the picture is ready, right-click it and choose Copy image (or download it).',
-    'Come back, click the panel and press Ctrl+V, or keep it in 🧺 My stuff → 🏞️ Backgrounds.',
+    'Come back here and press Ctrl+V. The picture goes into the panel you chose.',
   ]),
   panel: Object.freeze([
     'Paste the words in ChatGPT.',
     'When the picture is ready, right-click it and choose Copy image (or download it).',
-    'Come back, click the panel and press Ctrl+V (or use 🖼️ Picture).',
+    'Come back here and press Ctrl+V. The picture goes into the panel you chose.',
   ]),
   character: Object.freeze([
     'Paste the words in ChatGPT.',
     'Download the picture (or right-click it and choose Copy image).',
-    'Come back, open 🧺 My stuff and press ➕ New character from a picture.',
+    'Come back here, open 🧺 My stuff and press ➕ New character from a picture.',
   ]),
   object: Object.freeze([
     'Paste the words in ChatGPT.',
     'Download the picture (or right-click it and choose Copy image).',
-    'Come back, open 🧺 My stuff → 📦 Objects and press ➕ New object from a picture.',
+    'Come back here, open 🧺 My stuff → 📦 Objects and press ➕ New object from a picture.',
   ]),
 });
 
@@ -457,7 +469,7 @@ export function storyFor(comic, page, panel) {
     if (!character) continue;
     seen.push(object.characterId);
     if (cast.length >= MAX_CHARACTERS) continue;
-    cast.push({ name: cleanField(character.name, MAX_NAME), looks: looksOf(character) });
+    cast.push({ id: character.id, name: cleanField(character.name, MAX_NAME), looks: looksOf(character) });
   }
 
   return { narration, captions, dialogue, speech, characters: cast };
@@ -512,7 +524,7 @@ export function objectKind(id) {
  */
 export function objectKindIn(text) {
   const line = typeof text === 'string' ? text : '';
-  const match = OBJECT_KINDS.find((kind) => line.indexOf(`Please draw one ${kind.words} for a kids' comic`) === 0);
+  const match = OBJECT_KINDS.find((kind) => line.indexOf(`Please draw one ${kind.words} for a kids' comic`) !== -1);
   return match ? match.id : 'other';
 }
 
@@ -537,6 +549,57 @@ function characterList(characters) {
 }
 
 /**
+ * Cut words at a word boundary, never mid-word, and drop a stop or an opening
+ * bracket the cut left at the end.
+ * @param {string} text
+ * @param {number} max
+ * @returns {string}
+ */
+function fitWords(text, max) {
+  if (max <= 0) return '';
+  if (text.length <= max) return text;
+  const cut = text.slice(0, max);
+  const space = cut.lastIndexOf(' ');
+  const kept = space > 0 ? cut.slice(0, space) : cut;
+  return kept.replace(/[\s.,;:!?(]+$/, '');
+}
+
+/**
+ * The request: the fixed sentences first, then the child's own parts fitted
+ * into whatever room is left, so a cut never takes away "made-up", the size,
+ * "no words" or "friendly and right for children".
+ *
+ * Each `segments` entry is a full piece (". Characters: …", ". The story
+ * here: …"), tried in order; the last one that does not fit is shortened at a
+ * word boundary and the pieces after it are dropped.
+ * @param {string} head
+ * @param {string} body the child's "what" words (already capped)
+ * @param {string[]} segments
+ * @param {string} tail
+ * @returns {string}
+ */
+function fitted(head, body, segments, tail) {
+  const room = Math.max(0, MAX_REQUEST - head.length - tail.length);
+  let text = body.length > room ? fitWords(body, room) : body;
+  let left = room - text.length;
+  for (const segment of segments) {
+    if (left < 20) break;
+    if (segment.length <= left) {
+      text += segment;
+      left -= segment.length;
+      continue;
+    }
+    let cut = fitWords(segment, left);
+    // A story cut inside a quoted line keeps its quote closed.
+    const quotes = (cut.match(/"/g) || []).length;
+    if (quotes % 2 === 1) cut += '"';
+    text += cut;
+    break;
+  }
+  return head + text + tail;
+}
+
+/**
  * The words to paste into ChatGPT for one request.
  * @param {object} [options]
  * @param {string} [options.mode] one of MODES; anything else is 'scene'
@@ -556,36 +619,38 @@ export function buildRequest({ mode, what, shape, style, story, characters, kind
   const shapePart = `Shape: ${shapeText}${shapeText ? ', ' : ''}${CLOSEST}`;
   const styleKey = STYLE_WORDS[style] ? style : DEFAULT_STYLE;
 
-  if (chosen === 'character') return String(buildPrompt(character || {})).slice(0, MAX_REQUEST);
+  if (chosen === 'character') return String(buildPrompt(character || {}));
 
   if (chosen === 'object') {
     const pick = objectKind(kind);
     const objectStyle = OBJECT_STYLE_WORDS[styleKey] || OBJECT_STYLE_WORDS[DEFAULT_STYLE];
-    const text = `Please draw one ${pick.words} for a kids' comic: ${words || pick.example}. `
-      + 'Make it look 3D: smooth shading, depth and a soft shadow just under it, like a toy or a game model, but drawn, not a photo. '
-      + `Style: ${objectStyle}. Show the whole thing, centred, with a little space around it. `
+    const head = `${SAFETY_LINE} Please draw one ${pick.words} for a kids' comic: `;
+    const tail = '. Make it look 3D: smooth shading, depth and a soft shadow just under it, like a toy or a game model, but drawn, not a photo.'
+      + ` Style: ${objectStyle}. Show the whole thing, centred, with a little space around it. `
       + 'Plain white background, no text, no people, no other objects. '
-      + `${shapePart}. Friendly and right for children.`;
-    return text.slice(0, MAX_REQUEST);
+      + `${NO_WORDS_LINE} ${shapePart}. ${FRIENDLY_LINE}`;
+    return fitted(head, words || pick.example, [], tail);
   }
 
   const storyText = story ? storyLine(story) : '';
-  const storyPart = storyText ? `The story here: ${storyText}. ` : '';
+  const storyUnit = storyText ? `. The story here: ${storyText}` : '';
   const styleWords = STYLE_WORDS[styleKey];
 
   if (chosen === 'panel') {
     const list = characterList(characters);
-    const text = `Please draw one panel of a kids' comic with made-up characters (not real people): ${words || 'the characters having an adventure'}. `
-      + (list ? `Characters: ${list}. ` : '')
-      + storyPart
-      + `Style: ${styleWords}. ${shapePart}, filling the whole picture edge to edge. `
-      + 'Leave some empty sky or wall at the top for speech bubbles. Do not draw any words or speech bubbles; I will add them. Friendly and right for children.';
-    return text.slice(0, MAX_REQUEST);
+    const head = `${SAFETY_LINE} Please draw one panel of a kids' comic with made-up characters (not real people): `;
+    const tail = `. Style: ${styleWords}. ${shapePart}, filling the whole picture edge to edge. `
+      + 'Leave some empty sky or wall at the top for speech bubbles. '
+      + `${NO_WORDS_LINE} I will add them. ${FRIENDLY_LINE}`;
+    const segments = [];
+    if (list) segments.push(`. Characters: ${list}`);
+    if (storyUnit) segments.push(storyUnit);
+    return fitted(head, words || 'the characters having an adventure', segments, tail);
   }
 
-  const text = `Please draw a background for a kids' comic: ${words || 'a fun place for an adventure'}. `
-    + storyPart
-    + `Style: ${styleWords}. ${shapePart}, filling the whole picture edge to edge. `
-    + 'No people, no characters, no words, no speech bubbles, no frame. Friendly and right for children.';
-  return text.slice(0, MAX_REQUEST);
+  const head = `${SAFETY_LINE} Please draw a background for a kids' comic: `;
+  const tail = `. Style: ${styleWords}. ${shapePart}, filling the whole picture edge to edge. `
+    + `No people, no characters, no frame. ${NO_WORDS_LINE} `
+    + FRIENDLY_LINE;
+  return fitted(head, words || 'a fun place for an adventure', storyUnit ? [storyUnit] : [], tail);
 }

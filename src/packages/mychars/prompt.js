@@ -25,6 +25,8 @@ export const DEFAULT_PROMPT_POSE = 'standing';
 /** The closed line every picture prompt ends with, so the picture imports cleanly. */
 const CLEAN_END = 'Plain white background, no shadow, no text, no other objects.';
 const FLAT_STYLE = 'Bright flat colours, clear dark outline.';
+/** The safety sentence every request type carries (plan section 8, review 8). */
+export const MADE_UP_NAMES = 'All names are made-up comic characters, not real or famous people.';
 
 /** Where the child pastes the words. */
 export const CHATGPT_URL = 'https://chatgpt.com/';
@@ -95,7 +97,7 @@ export function buildPrompt({ who, clothes, colours, pose, style } = {}) {
   if (extras.length) head += `, ${extras.join(', ')}`;
 
   const body = cleanPose ? `Full body, ${cleanPose}, facing the viewer.` : 'Full body, facing the viewer.';
-  return `${head}. ${body} ${CLEAN_END} ${FLAT_STYLE}`;
+  return `${head}. ${body} ${CLEAN_END} ${FLAT_STYLE} ${MADE_UP_NAMES}`;
 }
 
 /**

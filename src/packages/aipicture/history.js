@@ -31,7 +31,12 @@ export const MAX_TEXT = 2000;
 /** The longest "what should be in it?" words kept. */
 export const MAX_WHAT = 200;
 
-/** The four kinds of request the dialog offers (lead step L3). */
+/** The longest one character-picker answer kept. */
+export const MAX_CHOICE = 60;
+
+/**
+ * The four kinds of request the dialog offers (lead step L3).
+ */
 export const MODES = Object.freeze(['scene', 'panel', 'character', 'object']);
 
 /**
@@ -42,6 +47,8 @@ export const MODES = Object.freeze(['scene', 'panel', 'character', 'object']);
  * @property {'scene' | 'panel' | 'character' | 'object'} mode
  * @property {string} what the child's own words, at most MAX_WHAT letters
  * @property {string} text the whole request, at most MAX_TEXT letters
+ * @property {{ who: string, clothes: string, colours: string, pose: string, style: string }} [character]
+ *   the My characters picker answers, so "Change it" opens on the same cast
  */
 
 /**
@@ -88,12 +95,33 @@ function validEntry(value) {
 }
 
 /**
+ * The character-picker answers a request keeps, or null when it has none.
+ * Every key is always present, so "Change it" can restore each picker.
+ * @param {unknown} value
+ * @returns {{ who: string, clothes: string, colours: string, pose: string, style: string } | null}
+ */
+function cleanCharacter(value) {
+  if (!isPlainObject(value)) return null;
+  /** @type {{ who: string, clothes: string, colours: string, pose: string, style: string }} */
+  const out = { who: '', clothes: '', colours: '', pose: '', style: '' };
+  for (const key of Object.keys(out)) {
+    const field = value[key];
+    if (typeof field === 'string') out[key] = field.slice(0, MAX_CHOICE);
+  }
+  return out;
+}
+
+/**
  * A fresh object, so callers cannot change what the next read returns.
  * @param {HistoryEntry} entry
  * @returns {HistoryEntry}
  */
 function copyEntry(entry) {
-  return { id: entry.id, at: entry.at, mode: entry.mode, what: entry.what, text: entry.text };
+  /** @type {HistoryEntry} */
+  const copy = { id: entry.id, at: entry.at, mode: entry.mode, what: entry.what, text: entry.text };
+  const character = cleanCharacter(entry.character);
+  if (character) copy.character = character;
+  return copy;
 }
 
 /**
@@ -257,6 +285,7 @@ export function addToHistory(storage, comicId, request, now = Date.now()) {
   const what = typeof rawWhat === 'string' ? rawWhat.slice(0, MAX_WHAT) : '';
   const text = rawText.slice(0, MAX_TEXT);
   const at = typeof now === 'number' && Number.isFinite(now) ? now : Date.now();
+  const character = isPlainObject(request) ? cleanCharacter(request.character) : null;
 
   const comics = readStore(storage);
   const existing = comics.get(comicId) || [];
@@ -264,6 +293,7 @@ export function addToHistory(storage, comicId, request, now = Date.now()) {
 
   /** @type {HistoryEntry} */
   const entry = { id: newId(at), at, mode, what, text };
+  if (character) entry.character = character;
   const list = [entry, ...kept].slice(0, MAX_PER_COMIC);
 
   comics.delete(comicId);
