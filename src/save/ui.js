@@ -2,6 +2,7 @@
  * Save and open buttons, the "keep working?" prompt and save reminders.
  */
 import { createComic } from '../format/comic.js';
+import { nextEpisodeComic } from '../packages/export/episode.js';
 import { writeComicFile, readComicFile, comicFileName } from './comicFile.js';
 import { autoSave, prepareImport } from './projects.js';
 
@@ -77,6 +78,8 @@ export async function setupSaving(editor, store, { say }) {
     }
   });
 
+  setupMyComics(editor, store, saver, say);
+
   // Remind about a backup file before switching laptops (plan B3).
   setInterval(() => {
     if (editor.stack.canUndo && Date.now() - lastDownload > REMINDER_MS) {
@@ -126,4 +129,77 @@ async function offerRecovery(editor, store, say) {
     console.error(e);
     say('That comic could not be opened. Starting a new one.');
   }
+}
+
+/**
+ * "📚 My comics": start a new comic (blank, or the next episode with the same
+ * characters) or open another comic saved in this browser. The comic being
+ * worked on is saved first, so nothing is lost.
+ * @param {import('../core/editor.js').Editor} editor
+ * @param {import('./projects.js').ComicStore} store
+ * @param {{ flush: () => Promise<void> }} saver
+ * @param {(msg: string) => void} say
+ */
+function setupMyComics(editor, store, saver, say) {
+  const button = document.getElementById('my-comics');
+  const dialog = /** @type {HTMLDialogElement | null} */ (document.getElementById('comics-dialog'));
+  if (!button || !dialog) return;
+  const nameInput = /** @type {HTMLInputElement} */ (dialog.querySelector('#new-comic-name'));
+  const list = /** @type {HTMLElement} */ (dialog.querySelector('[data-list]'));
+
+  /** Save the current comic, then show another one. */
+  async function switchTo(comic, message) {
+    try {
+      await saver.flush();
+      // Keep the comic being left, even one never changed (like the sample).
+      await store.save(editor.comic);
+      editor.loadComic(comic);
+      await store.save(comic);
+      dialog.close();
+      say(message);
+    } catch (e) {
+      console.error(e);
+      say('That did not work. Please try again.');
+    }
+  }
+
+  /** @type {HTMLButtonElement} */ (dialog.querySelector('[data-new]')).addEventListener('click', () => {
+    const name = nameInput.value.trim().slice(0, 80) || 'My comic';
+    switchTo(createComic(name), `New comic "${name}" started. It has a cover page; add more pages at the bottom.`);
+  });
+  /** @type {HTMLButtonElement} */ (dialog.querySelector('[data-episode]')).addEventListener('click', () => {
+    const next = nextEpisodeComic(editor.comic);
+    switchTo(next, `"${next.title}" started with the same characters.`);
+  });
+
+  button.addEventListener('click', async () => {
+    nameInput.value = '';
+    list.querySelectorAll('button').forEach((b) => b.remove());
+    let saved = [];
+    try {
+      await saver.flush();
+      saved = await store.list();
+    } catch (e) {
+      console.error(e);
+    }
+    for (const entry of saved) {
+      if (entry.id === editor.comic.id) continue;
+      const open = document.createElement('button');
+      open.type = 'button';
+      open.textContent = `📖 ${entry.title || 'Untitled comic'}`;
+      open.addEventListener('click', async () => {
+        try {
+          const comic = await store.load(entry.id);
+          if (comic) await switchTo(comic, '');
+        } catch (e) {
+          console.error(e);
+          say('That comic could not be opened.');
+        }
+      });
+      list.append(open);
+    }
+    list.hidden = list.querySelectorAll('button').length === 0;
+    dialog.showModal();
+    nameInput.focus();
+  });
 }

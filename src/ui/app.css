@@ -122,3 +122,7 @@ button.primary { background: var(--accent); color: #fff; }
 .recent-list button {
   text-align: left;
 }
+
+.comics-title { margin: 0 0 0.6rem; font-size: 1.3em; }
+.comics-name { width: 100%; font: inherit; font-size: 1.1em; padding: 0.4rem; min-height: 44px; box-sizing: border-box; }
+.comics-start { flex-wrap: wrap; justify-content: flex-start; }
