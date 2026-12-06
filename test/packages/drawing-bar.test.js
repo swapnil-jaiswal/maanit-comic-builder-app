@@ -173,6 +173,22 @@ describe('the second row', () => {
     expect(last()).toEqual({ keepColour: true });
   });
 
+  it('reports one colour per pick, and nothing for the colour already in use', () => {
+    const { bar, calls } = makeBar({ tool: 'pencil', color: '#000000' });
+    const picker = /** @type {HTMLInputElement} */ (bar.querySelector('input[type="color"]'));
+    expect(picker).not.toBeNull();
+    picker.value = '#1b5e20';
+    // A real colour input says 'input' while the child drags and 'change' once
+    // they let go. Both arriving must still be one colour, one undo step.
+    picker.dispatchEvent(new Event('input', { bubbles: true }));
+    picker.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(calls.filter((p) => 'color' in p)).toEqual([{ color: '#1b5e20' }]);
+    // Picking the colour that is already in use is no change at all: an empty
+    // patch would leave a do-nothing step on the Undo stack.
+    picker.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(calls.filter((p) => 'color' in p)).toHaveLength(1);
+  });
+
   it('has an empty saved row when nothing is saved yet', () => {
     const { bar } = makeBar({ tool: 'pencil', savedColours: [] });
     const row = bar.querySelector('[data-saved-colours]');

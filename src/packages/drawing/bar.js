@@ -252,6 +252,10 @@ export function buildDrawingBar(doc, state, onChange) {
   function useColour(hex) {
     const colour = cleanHex(hex);
     if (!colour) return;
+    // The same colour again is not a change: an empty patch would leave a
+    // do-nothing step on the Undo stack. The eraser still needs the call, to
+    // put the drawing tool back.
+    if (colour === view.color && view.tool !== 'eraser') return;
     view.color = colour;
     const patch = { color: colour };
     if (view.tool === 'eraser') {
@@ -352,7 +356,9 @@ export function buildDrawingBar(doc, state, onChange) {
   picker.setAttribute('aria-hidden', 'true');
   picker.tabIndex = -1;
   picker.style.cssText = 'position:absolute;left:-9999px;top:0;width:1px;height:1px;opacity:0;';
-  picker.addEventListener('input', () => useColour(picker.value));
+  // One event, not two: 'change' is the pick the child finished. Listening to
+  // 'input' as well sent { color } twice for one pick, which made a second,
+  // empty Undo step.
   picker.addEventListener('change', () => useColour(picker.value));
 
   const anyButton = makeButton(target, '🌈 Any colour');
