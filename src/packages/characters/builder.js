@@ -225,6 +225,9 @@ export async function openBuilder(start, { title, saveLabel }) {
         layers.push(img);
       }
       preview.replaceChildren(...layers);
+      // The frame that is actually drawn: the layers arrive one frame at a
+      // time, so this is the visible state a test (or a person) can wait for.
+      preview.dataset.style = draft.style;
       return;
     }
     const boxes = partBoxes(PREVIEW_W, PREVIEW_H);
@@ -249,7 +252,10 @@ export async function openBuilder(start, { title, saveLabel }) {
       Object.assign(img.style, { left: `${b.x}px`, top: `${b.y}px`, width: `${b.w}px`, height: `${b.h}px` });
       layers.push(img);
     }
-    if (mine === drawToken) preview.replaceChildren(...layers);
+    if (mine === drawToken) {
+      preview.replaceChildren(...layers);
+      preview.dataset.style = draft.style;
+    }
   }
 
   function pressed(button, on) {
