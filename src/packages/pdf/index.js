@@ -15,9 +15,10 @@
 import { registry } from '../../core/registry.js';
 import { renderPageBlob } from '../export/pages.js';
 import { safeName } from '../export/names.js';
+import { printCss } from '../export/printLayout.js';
 import { buildPdfBlob, PAPER } from './writer.js';
 
-/** Export scale: 1.5 x the 1240 x 1754 page, so 1860 x 2631 pixels. */
+/** Export scale: 1.5 x the page's own size, so a Tall page is 1860 x 2631 pixels. */
 const SCALE = 1.5;
 
 /** Printing draws at the page's own size: the picture is scaled by the paper. */
@@ -383,10 +384,12 @@ async function printComic(editor) {
 
     // Build the paper by hand: a doc written with DOM methods only. One block
     // per comic page, exactly one sheet high, centred, and never split across
-    // two sheets (plan B7: Letter and A4 alike).
+    // two sheets (plan B7: Letter and A4 alike). The paper's orientation comes
+    // from the shared print layout (plan C8), so a Wide comic prints landscape
+    // here as well as from Read -> Print.
     const style = doc.createElement('style');
     style.textContent = [
-      '@page { margin: 10mm; }',
+      printCss(comic.page),
       'html, body { margin: 0; padding: 0; background: #ffffff; }',
       '.print-page {',
       '  height: 100vh;',

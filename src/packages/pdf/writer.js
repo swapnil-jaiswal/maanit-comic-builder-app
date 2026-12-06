@@ -120,6 +120,31 @@ function num(value) {
 }
 
 /**
+ * The paper, turned sideways when the picture is wider than it is tall.
+ *
+ * A Wide comic page (1760 x 990) is printed landscape so it fills the sheet
+ * instead of sitting in a band across the middle of a tall one. A Square page
+ * keeps portrait paper: its paper is taller than it is wide, and a square
+ * picture centred on it with white above and below is what the child sees on
+ * the screen. A Tall page never changes.
+ *
+ * @param {string | { w: number, h: number }} [paper] "a4" (the default) or "letter"
+ * @param {{ width: number, height: number } | undefined | null} [imageSize]
+ *   the page's own size in page units
+ * @returns {{ w: number, h: number }} the paper as it is printed, in points
+ */
+export function orientFor(paper, imageSize) {
+  const size = paperSize(paper);
+  const wide = Boolean(
+    imageSize
+    && Number.isFinite(imageSize.width) && Number.isFinite(imageSize.height)
+    && imageSize.width > imageSize.height,
+  );
+  if (wide && size.w < size.h) return { w: size.h, h: size.w };
+  return { w: size.w, h: size.h };
+}
+
+/**
  * How big a picture is drawn on the paper: centred, keeping its shape, with
  * the margin all round.
  * @param {{ width: number, height: number }} image
@@ -139,9 +164,11 @@ export function placeImage(image, size) {
  * Build a PDF 1.4 file with one page per JPEG.
  *
  * Each page gets a JPEG drawn centred on the paper, scaled to fit inside an
- * 18 pt margin without changing its shape. The bytes are collected as chunks
- * and returned as they are, so a caller can wrap them in a Blob without the
- * file ever being copied once more (see buildPdfBlob).
+ * 18 pt margin without changing its shape. A page that is wider than it is
+ * tall gets the paper sideways (see orientFor), so a Wide comic is landscape
+ * on A4 and on Letter. The bytes are collected as chunks and returned as they
+ * are, so a caller can wrap them in a Blob without the file ever being copied
+ * once more (see buildPdfBlob).
  *
  * @param {{ bytes: Uint8Array, width?: number, height?: number }[]} pages
  *   one entry per page; width and height are read from the JPEG when missing
@@ -154,7 +181,6 @@ export function buildPdfChunks(pages, paper = 'a4', title = 'Comic') {
   if (!Array.isArray(pages) || pages.length === 0) {
     throw new Error('A PDF needs at least one page.');
   }
-  const size = paperSize(paper);
   const count = pages.length;
   // Three objects per page (page, contents, picture) after catalog, tree and info.
   const objectCount = 3 + count * 3;
@@ -207,6 +233,8 @@ export function buildPdfChunks(pages, paper = 'a4', title = 'Comic') {
     const fromHeader = Number.isFinite(page.width) && Number.isFinite(page.height) && page.width > 0 && page.height > 0
       ? { width: page.width, height: page.height }
       : jpegSize(bytes);
+    // Each page asks for its own paper: landscape for a Wide page (orientFor).
+    const size = orientFor(paper, fromHeader);
     const placed = placeImage(fromHeader, size);
     const content = encoder.encode(
       `q\n${num(placed.w)} 0 0 ${num(placed.h)} ${num(placed.x)} ${num(placed.y)} cm\n/Im0 Do\nQ\n`,
