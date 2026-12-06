@@ -1,0 +1,85 @@
+/*
+ * Block stickers picker (piece 15).
+ *
+ * Big, plain controls for a child on a small laptop: 18 px text, buttons at
+ * least 44 px tall, a 72 px picture per sticker and a thick black outline in
+ * the same style as the other popovers.
+ */
+.stickers-pop {
+  position: fixed;
+  z-index: 50; /* above the tools, below nothing else */
+  left: 12rem;
+  top: 5rem;
+  max-width: calc(100vw - 2rem);
+  max-height: calc(100vh - 6rem);
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  background: #ffffff;
+  border: 3px solid #1d1d1d;
+  border-radius: 16px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.25);
+  font: 18px/1.2 system-ui, sans-serif;
+  color: #1d1d1d;
+}
+.stickers-pop[hidden] { display: none; }
+
+.stickers-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.stickers-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.stickers-tab {
+  min-height: 44px;
+  padding: 0 10px;
+  font: 18px/1 system-ui, sans-serif;
+  border: 2px solid #1d1d1d;
+  border-radius: 12px;
+  background: #f4f4f4;
+  color: #1d1d1d;
+  cursor: pointer;
+}
+.stickers-tab:hover { background: #e6f0ff; }
+.stickers-tab[aria-selected='true'] { background: #ffe680; }
+
+.stickers-body { min-height: 88px; }
+
+.stickers-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.stickers-grid[hidden] { display: none; }
+
+.stickers-thumb {
+  min-height: 72px;
+  min-width: 72px;
+  padding: 4px;
+  border: 2px solid #b9b9b9;
+  border-radius: 12px;
+  background: #ffffff;
+  cursor: pointer;
+  line-height: 0;
+}
+.stickers-thumb:hover { border-color: #1d1d1d; background: #e6f0ff; }
+.stickers-thumb img { width: 72px; height: 72px; display: block; }
+
+.stickers-close {
+  min-height: 44px;
+  min-width: 44px;
+  font: 18px/1 system-ui, sans-serif;
+  border: 2px solid #1d1d1d;
+  border-radius: 12px;
+  background: #f4f4f4;
+  cursor: pointer;
+}
