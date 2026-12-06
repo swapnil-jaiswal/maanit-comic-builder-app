@@ -69,7 +69,7 @@ const CSS = `
   border-radius: 14px;
   cursor: pointer;
 }
-.storyboard-toggle[aria-pressed='true'] { background: #ffd23f; border-width: 4px; }
+.storyboard-toggle[aria-pressed='true'] { background: #ffd23f; color: #1d1d1d; border-width: 4px; }
 .storyboard-list {
   flex: 1 1 auto;
   min-height: 120px;

@@ -213,7 +213,7 @@ describe('pagesFromStoryboard', () => {
       expect(character.y + character.h).toBeLessThanOrEqual(panel.y + panel.h);
       expect(character.y + character.h).toBeGreaterThan(panel.y + panel.h - 80);
       // Standing in the lower part of the panel.
-      expect(character.y).toBeGreaterThan(panel.y + panel.h / 2);
+      expect(character.y).toBeGreaterThan(panel.y + panel.h * 0.4);
     }
     // Two characters do not overlap.
     expect(cast[0].x + cast[0].w).toBeLessThanOrEqual(cast[1].x);

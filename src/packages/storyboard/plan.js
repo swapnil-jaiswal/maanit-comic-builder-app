@@ -29,9 +29,9 @@ export const MAX_LINES_PER_BEAT = 4;
 const MAX_TEXT = 2000;
 
 /** Rough width of one caption character at its usual size, in page units. */
-const CAPTION_CHAR_WIDTH = 13;
+const CAPTION_CHAR_WIDTH = 20;
 /** Line height used when guessing how tall a caption needs to be. */
-const CAPTION_LINE_HEIGHT = 26;
+const CAPTION_LINE_HEIGHT = 42;
 
 /**
  * Turn typed lines such as "JJ: Look, a map!" into { who, says } pairs.
@@ -210,7 +210,8 @@ function planBeat(beat, rect, characters, panelIndex) {
   };
   const tailLength = Math.max(14, Math.min(26, Math.round(gap * 2)));
   const cast = pickCast(lines, characters);
-  const bandH = cast.length ? Math.max(60, Math.round(inner.h * 0.32)) : 0;
+  // Characters are the stars of a panel: give them a good share of it.
+  const bandH = cast.length ? Math.max(60, Math.round(inner.h * 0.42)) : 0;
 
   if (cast.length) {
     const maxW = Math.floor((inner.w - gap) / cast.length);
@@ -232,10 +233,12 @@ function planBeat(beat, rect, characters, panelIndex) {
 
   let captionH = 0;
   if (what) {
-    const w = Math.min(inner.w, Math.round(inner.w * 0.82));
+    // As wide as the words need (up to most of the panel), so short words
+    // get a small box with big, readable letters.
+    const w = Math.min(Math.round(inner.w * 0.82), Math.max(160, what.length * CAPTION_CHAR_WIDTH + 40));
     const perLine = Math.max(8, Math.floor(w / CAPTION_CHAR_WIDTH));
     const rows = Math.max(1, Math.min(8, Math.ceil(what.length / perLine)));
-    captionH = Math.max(48, Math.min(Math.floor(rect.h / 4), 16 + rows * CAPTION_LINE_HEIGHT));
+    captionH = Math.max(80, Math.min(Math.floor(rect.h / 4), 28 + rows * CAPTION_LINE_HEIGHT));
     objects.push({ type: 'caption', text: what.slice(0, MAX_TEXT), x: Math.round(inner.x), y: Math.round(inner.y), w, h: captionH });
   }
 
@@ -245,7 +248,8 @@ function planBeat(beat, rect, characters, panelIndex) {
     const room = Math.max(lines.length * 24, bottom - top - (lines.length - 1) * gap);
     const h = Math.max(28, Math.min(220, Math.floor(room / lines.length)));
     const step = h + gap;
-    const w = Math.min(inner.w, Math.round(inner.w * 0.78));
+    // Not too wide, so a short line still gets a round bubble and big words.
+    const w = Math.min(inner.w, Math.round(inner.w * 0.62), Math.round(h * 3.2));
     lines.forEach((line, i) => {
       // The tail points down-left, then down-right, so the panel reads like a chat.
       const left = i % 2 === 0;
