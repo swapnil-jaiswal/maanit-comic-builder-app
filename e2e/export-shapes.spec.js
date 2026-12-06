@@ -53,13 +53,13 @@ test('Save PDF makes a landscape A4 PDF for a Wide comic', async ({ page }) => {
   expect(errors).toEqual([]);
 });
 
-test('both Print buttons ask for landscape paper for a Wide comic', async ({ page }) => {
-  test.setTimeout(90000);
-  const errors = [];
-  page.on('pageerror', (e) => errors.push(e.message));
-  // Stub window.print everywhere: in this page for Read -> Print, and in the
-  // hidden frame the toolbar's Print draws into. Whatever CSS is on the page
-  // at the moment print() is called is kept for the assertions below.
+/**
+ * Stub window.print everywhere: in this page for Read -> Print, and in the
+ * hidden frame the toolbar's Print draws into. Whatever CSS is on the page at
+ * the moment print() is called is kept for the assertions of a test.
+ * @param {import('@playwright/test').Page} page
+ */
+async function stubPrint(page) {
   await page.addInitScript(() => {
     globalThis.__print = { frameCalls: 0, frameCss: '', pageCalls: 0, pageCss: '' };
     const cssOf = (doc) => Array.from(doc.querySelectorAll('style'))
@@ -98,6 +98,45 @@ test('both Print buttons ask for landscape paper for a Wide comic', async ({ pag
       }
     }).observe(document, { childList: true, subtree: true });
   });
+}
+
+/**
+ * The hidden frame the toolbar's Print writes into, once its pictures are in.
+ * @param {import('@playwright/test').Page} page
+ * @param {number} pages how many page blocks the frame should hold
+ * @returns {Promise<import('@playwright/test').Frame>}
+ */
+async function printFrame(page, pages) {
+  const iframe = page.locator('iframe.pdf-print-frame');
+  await expect(iframe).toHaveCount(1, { timeout: 60000 });
+  const handle = await iframe.elementHandle();
+  const frame = handle ? await handle.contentFrame() : null;
+  if (!frame) throw new Error('The print frame has no document.');
+  await expect.poll(
+    () => frame.evaluate(() => document.querySelectorAll('.print-page img[src]').length),
+    { timeout: 60000 },
+  ).toBe(pages);
+  return frame;
+}
+
+/**
+ * What a page block looks like on the paper in print media: hidden blocks
+ * print a blank sheet, so the test reads this rather than trusting app state.
+ * @param {import('@playwright/test').Frame} frame
+ */
+async function printMediaBlocks(frame) {
+  return frame.evaluate(() => Array.from(document.querySelectorAll('.print-page')).map((block) => {
+    const style = getComputedStyle(block);
+    const box = block.getBoundingClientRect();
+    return { display: style.display, visibility: style.visibility, height: box.height };
+  }));
+}
+
+test('both Print buttons ask for landscape paper for a Wide comic', async ({ page }) => {
+  test.setTimeout(90000);
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await stubPrint(page);
   await openWideComic(page);
 
   // 1. The toolbar's Print (a hidden frame written with DOM methods).
@@ -119,5 +158,73 @@ test('both Print buttons ask for landscape paper for a Wide comic', async ({ pag
   expect(pageCss).toContain('landscape');
   expect(pageCss).toContain('max-height: 194mm');
 
+  expect(errors).toEqual([]);
+});
+
+/**
+ * Finding 1 of the page-shapes review: the toolbar's Print frame was given the
+ * Read -> Print stylesheet, whose print rule hides every child of <body> but
+ * `.export-print-sheet` — and the frame's pages are `.print-page`, so a child
+ * pressing 🖨️ Print could get blank sheets. This test puts the frame in print
+ * media and looks at the page blocks themselves: a hidden block is a blank
+ * sheet, and the test fails.
+ */
+test('the toolbar Print does not print a blank sheet (Wide)', async ({ page }) => {
+  test.setTimeout(120000);
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await stubPrint(page);
+  await openWideComic(page);
+  await page.locator('#tools button[data-tool="print"]').click();
+  const frame = await printFrame(page, 3);
+
+  await page.emulateMedia({ media: 'print' });
+  const blocks = await printMediaBlocks(frame);
+  expect(blocks).toHaveLength(3);
+  for (const block of blocks) {
+    expect(block.display).not.toBe('none');
+    expect(block.visibility).not.toBe('hidden');
+    expect(block.height).toBeGreaterThan(0);
+  }
+
+  const css = await frame.evaluate(() => Array.from(document.querySelectorAll('style'))
+    .map((style) => style.textContent || '')
+    .join('\n'));
+  expect(css).toContain('@page');
+  expect(css).toContain('landscape');
+  expect(css).toContain('margin: 10mm;');
+  // The sheet-hiding rule of the Read -> Print stylesheet has no business here.
+  expect(css).not.toContain('body > *:not(');
+
+  expect(errors).toEqual([]);
+});
+
+test('the toolbar Print keeps main\'s 10 mm paper for a Tall comic, and is not blank', async ({ page }) => {
+  test.setTimeout(120000);
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await stubPrint(page);
+  // The comic the app opens with is a Tall comic (one page per its own sample).
+  await page.goto('./');
+  await expect.poll(() => page.locator('.page-thumb').count()).toBeGreaterThan(0);
+  const pages = await page.locator('.page-thumb').count();
+  await page.locator('#tools button[data-tool="print"]').click();
+  const frame = await printFrame(page, pages);
+
+  await page.emulateMedia({ media: 'print' });
+  const blocks = await printMediaBlocks(frame);
+  expect(blocks).toHaveLength(pages);
+  for (const block of blocks) {
+    expect(block.display).not.toBe('none');
+    expect(block.height).toBeGreaterThan(0);
+  }
+
+  const css = await frame.evaluate(() => Array.from(document.querySelectorAll('style'))
+    .map((style) => style.textContent || '')
+    .join('\n'));
+  // Before page shapes this button had no @page rule at all but the margin main
+  // gave it, and Tall must keep it: same 10 mm, nothing hidden.
+  expect(css).toContain('@page { margin: 10mm; }');
+  expect(css).not.toContain('body > *:not(');
   expect(errors).toEqual([]);
 });

@@ -93,3 +93,28 @@ export function printCss(pageSize) {
 export function printImageWidth(pageSize) {
   return sizeOf(pageSize).width;
 }
+
+/** The margin the toolbar's 🖨️ Print has used since before page shapes. */
+const FRAME_MARGIN = '10mm';
+
+/**
+ * The print stylesheet for the toolbar's 🖨️ Print frame, which prints a div of
+ * its own (`.print-page`) per sheet rather than the read sheet of pictures.
+ *
+ * It is NOT printCss(): that one hides every child of <body> but
+ * `.export-print-sheet`, so giving it to the frame hid every page and printed
+ * blank sheets (review fix 1). Here nothing is hidden.
+ *
+ * A Tall page gets exactly the paper it had on main, `@page { margin: 10mm; }`
+ * with no size at all; a Wide one asks for landscape A4 so the frame follows
+ * the page shape like every other way out of the app (plan C8), and Square
+ * stays portrait.
+ * @param {{ width: number, height: number } | string | undefined | null} pageSize
+ * @returns {string} CSS for a <style> element
+ */
+export function printFrameCss(pageSize) {
+  if (printOrientation(pageSize) === 'landscape') {
+    return `\n@page { size: ${PAPER} landscape; margin: ${FRAME_MARGIN}; }\n`;
+  }
+  return `\n@page { margin: ${FRAME_MARGIN}; }\n`;
+}

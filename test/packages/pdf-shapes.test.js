@@ -12,7 +12,9 @@
  */
 import { describe, it, expect } from 'vitest';
 import { PAPER, orientFor, buildPdf } from '../../src/packages/pdf/writer.js';
-import { printCss, printImageWidth } from '../../src/packages/export/printLayout.js';
+import {
+  printCss, printFrameCss, printImageWidth,
+} from '../../src/packages/export/printLayout.js';
 import { PAGE_SIZES } from '../../src/format/shapes.js';
 
 /**
@@ -148,5 +150,43 @@ describe('printImageWidth', () => {
     expect(printImageWidth(PAGE_SIZES.tall)).toBe(1240);
     expect(printImageWidth(PAGE_SIZES.square)).toBe(1240);
     expect(printImageWidth('wide')).toBe(1760);
+  });
+});
+
+/**
+ * Review fix 1: the toolbar's Print frame is not the read sheet of pictures,
+ * so it needs its own paper. printCss hides every child of <body> but
+ * `.export-print-sheet`; the frame's pages are `.print-page`, so handing that
+ * CSS to the frame printed blank sheets.
+ */
+describe('printFrameCss', () => {
+  it('hides nothing at all', () => {
+    for (const shape of ['tall', 'wide', 'square']) {
+      expect(printFrameCss(PAGE_SIZES[shape]), shape).not.toContain('display: none');
+      expect(printFrameCss(PAGE_SIZES[shape]), shape).not.toContain('body > *');
+      expect(printFrameCss(PAGE_SIZES[shape]), shape).not.toContain('.export-print-sheet');
+    }
+  });
+
+  it('keeps main\'s paper for a Tall page: 10 mm and no @page size', () => {
+    // git show origin/main:src/packages/pdf/index.js had exactly this rule.
+    expect(printFrameCss(PAGE_SIZES.tall).trim()).toBe('@page { margin: 10mm; }');
+    expect(printFrameCss('tall')).toBe(printFrameCss(PAGE_SIZES.tall));
+    // No shape, no size: the frame does what the app does and means Tall.
+    expect(printFrameCss(undefined)).toBe(printFrameCss(PAGE_SIZES.tall));
+  });
+
+  it('asks for landscape A4 for a Wide page, with the same 10 mm', () => {
+    const css = printFrameCss(PAGE_SIZES.wide);
+    expect(css).toContain('@page { size: A4 landscape; margin: 10mm; }');
+    expect(printFrameCss('wide')).toBe(css);
+  });
+
+  it('keeps a Square page portrait on main\'s paper', () => {
+    expect(printFrameCss(PAGE_SIZES.square).trim()).toBe('@page { margin: 10mm; }');
+  });
+
+  it('is not printCss: the read sheet\'s rules stay out of the frame', () => {
+    expect(printCss(PAGE_SIZES.tall)).not.toBe(printFrameCss(PAGE_SIZES.tall));
   });
 });
