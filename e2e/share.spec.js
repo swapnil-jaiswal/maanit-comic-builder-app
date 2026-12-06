@@ -37,14 +37,18 @@ test('publishing makes a zip with the reader, pages and no project file', async 
   const files = unzipSync(new Uint8Array(readFileSync(await download.path())));
   const names = Object.keys(files).sort();
   const pages = await page.locator('.page-thumb').count();
-  expect(names).toContain('index.html');
-  expect(names).toContain('cover.jpg');
-  expect(names).toContain('publication.json');
-  expect(names.filter((n) => n.startsWith('pages/'))).toHaveLength(pages);
-  expect(names.every((n) => /^(index\.html|cover\.jpg|publication\.json|pages\/page-\d+\.jpg)$/.test(n))).toBe(true);
-  const html = new TextDecoder().decode(files['index.html']);
+  // Everything sits in one folder named after the comic, ready to drag onto comics/.
+  const slug = names[0].split('/')[0];
+  expect(slug).toMatch(/^[a-z0-9-]+$/);
+  expect(names).toContain(`${slug}/index.html`);
+  expect(names).toContain(`${slug}/cover.jpg`);
+  expect(names).toContain(`${slug}/publication.json`);
+  expect(names.filter((n) => n.startsWith(`${slug}/pages/`))).toHaveLength(pages);
+  const allowed = new RegExp(`^${slug}/(index\\.html|cover\\.jpg|publication\\.json|pages/page-\\d+\\.jpg)$`);
+  expect(names.every((n) => allowed.test(n))).toBe(true);
+  const html = new TextDecoder().decode(files[`${slug}/index.html`]);
   expect(html).not.toContain('<b>');
-  const info = JSON.parse(new TextDecoder().decode(files['publication.json']));
+  const info = JSON.parse(new TextDecoder().decode(files[`${slug}/publication.json`]));
   expect(info.pages).toBe(pages);
   expect(errors).toEqual([]);
 });
