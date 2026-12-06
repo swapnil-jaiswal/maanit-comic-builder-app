@@ -232,3 +232,60 @@ describe('speedLines', () => {
     expect(speedLines({ x: 300, y: 300 }, { x: 300, y: 300 }, 8)).toEqual([]);
   });
 });
+
+describe('speedLines on a straight drag', () => {
+  const RIGHT = [{ x: 100, y: 100 }, { x: 900, y: 100 }];
+  const DOWN = [{ x: 400, y: 100 }, { x: 400, y: 700 }];
+  const LEN = 800;
+
+  it('runs every line forward along a sideways drag', () => {
+    const lines = speedLines(RIGHT[0], RIGHT[1], 8);
+    expect(lines).toHaveLength(8);
+    for (const line of lines) {
+      // From its own start towards b: x grows, and the line has real length.
+      expect(line[2]).toBeGreaterThan(line[0] + 50);
+      expect(Math.hypot(line[2] - line[0], line[3] - line[1])).toBeGreaterThan(100);
+    }
+  });
+
+  it('fans across a sideways drag instead of stacking on one line', () => {
+    const lines = speedLines(RIGHT[0], RIGHT[1], 8);
+    const near = new Set(lines.map((line) => `${line[0]},${line[1]}`));
+    const far = new Set(lines.map((line) => `${line[2]},${line[3]}`));
+    expect(near.size).toBe(8);
+    expect(far.size).toBe(8);
+    const ys = lines.flatMap((line) => [line[1], line[3]]);
+    expect(Math.max(...ys) - Math.min(...ys)).toBeGreaterThan(40);
+  });
+
+  it('keeps the fan near the drag, not across the page', () => {
+    for (const line of speedLines(RIGHT[0], RIGHT[1], 8)) {
+      for (const y of [line[1], line[3]]) expect(Math.abs(y - 100)).toBeLessThanOrEqual(LEN / 4 + 1);
+      for (const x of [line[0], line[2]]) {
+        expect(x).toBeGreaterThanOrEqual(100);
+        expect(x).toBeLessThanOrEqual(900);
+      }
+    }
+  });
+
+  it('does the same for a straight top-to-bottom drag', () => {
+    const lines = speedLines(DOWN[0], DOWN[1], 8);
+    expect(lines).toHaveLength(8);
+    const xs = lines.flatMap((line) => [line[0], line[2]]);
+    expect(Math.max(...xs) - Math.min(...xs)).toBeGreaterThan(40);
+    for (const line of lines) {
+      expect(line[3]).toBeGreaterThan(line[1] + 50);
+      expect(Math.hypot(line[2] - line[0], line[3] - line[1])).toBeGreaterThan(100);
+      for (const y of [line[1], line[3]]) {
+        expect(y).toBeGreaterThanOrEqual(100);
+        expect(y).toBeLessThanOrEqual(700);
+      }
+    }
+  });
+
+  it('still runs the right way when the drag goes left', () => {
+    for (const line of speedLines({ x: 900, y: 100 }, { x: 100, y: 100 }, 8)) {
+      expect(line[2]).toBeLessThan(line[0] - 50);
+    }
+  });
+});

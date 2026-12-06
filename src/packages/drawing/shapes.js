@@ -22,6 +22,12 @@ const HEART_STEPS = 60;
 const POLYGON_SIDES = [5, 6, 8];
 /** How far the outer speed lines lean away from the drag. */
 const FAN = 0.6;
+/** A flat drag's fan opens into a band this share of its length, each side. */
+const FLAT_BAND = 0.25;
+/** The ring of starts around the drag start, as a share of the drag length. */
+const RING = 0.02;
+/** A side thinner than this share of the drag length counts as flat. */
+const FLAT_SHARE = 0.02;
 
 /**
  * @typedef {{ x: number, y: number }} Pt
@@ -242,10 +248,18 @@ export function polygonPoints(a, b, sides = 6) {
 }
 
 /**
- * Speed lines: `count` straight two point strokes that fan out of the drag
- * start towards its end, so the child sees the motion in the drag. Each line
- * runs until it meets the edge of the drag box, so the fan fills the box and
- * never leaves it; the outer lines end up shorter than the middle one.
+ * Speed lines: `count` straight two point strokes that fan out from near the
+ * drag start towards its end, so the child sees the motion in the drag. Each
+ * line starts on a small ring and runs forward from where it starts until it
+ * meets the edge of the drag box, so the fan fills the box and never leaves
+ * it; the outer lines end up shorter than the middle one.
+ *
+ * A drag straight across the page makes a box with no thickness across it,
+ * and a fan there has nowhere to open: every line would come back on the same
+ * flat line. Such a drag lends the fan a band of its own, a share of the
+ * drag's length to each side, the way a flat drag lends an arrow a thickness
+ * (see arrowPoints). The band is only added on the flat side and only across
+ * the drag, so no line runs off either end of the drag.
  * @param {Pt} a @param {Pt} b
  * @param {number} [count] 6 to 10 lines, 8 by default
  * @returns {number[][]} one flat [x1, y1, x2, y2] per line, empty when the drag has no length
@@ -259,15 +273,26 @@ export function speedLines(a, b, count = 8) {
   const uy = (b.y - a.y) / len;
   const px = -uy;
   const py = ux;
+  // A thin side has no room for the fan, so the fan gets a band outside the
+  // box there. The band is measured across the drag, which on a straight drag
+  // is the axis that side runs along.
+  const flatX = box.w < len * FLAT_SHARE;
+  const flatY = box.h < len * FLAT_SHARE;
+  const band = len * FLAT_BAND;
+  /** The room the fan may use: the drag box, widened across a flat side. */
+  const frame = {
+    minX: box.minX - (flatX ? band : 0),
+    maxX: box.maxX + (flatX ? band : 0),
+    minY: box.minY - (flatY ? band : 0),
+    maxY: box.maxY + (flatY ? band : 0),
+  };
   // The lines leave a small ring just inside the start, not one exact point,
   // so the fan reads as motion and not as a starburst. A corner itself has no
   // room sideways, which is why the ring starts a little way along the drag.
   const startX = a.x + ux * len * 0.08;
   const startY = a.y + uy * len * 0.08;
-  const ring = Math.min(
-    Math.min(box.w, box.h) * 0.08,
-    Math.min(room(startX, startY, px, py, box), room(startX, startY, -px, -py, box)),
-  );
+  const aside = Math.min(room(startX, startY, px, py, frame), room(startX, startY, -px, -py, frame));
+  const ring = Math.min(flatX || flatY ? len * RING : Math.min(box.w, box.h) * 0.08, aside);
   /** @type {number[][]} */
   const out = [];
   for (let i = 0; i < n; i += 1) {
@@ -278,12 +303,16 @@ export function speedLines(a, b, count = 8) {
     const length = Math.hypot(dx, dy) || 1;
     const vx = dx / length;
     const vy = dy / length;
-    const reach = room(a.x, a.y, vx, vy, box);
+    // The line's own place on the ring, and its end measured from there: a
+    // fan whose ends came off the drag's start would fold back on itself.
+    const fromX = startX + px * share * ring;
+    const fromY = startY + py * share * ring;
+    const reach = room(fromX, fromY, vx, vy, frame);
     out.push([
-      fit(startX + px * share * ring, box.minX, box.maxX),
-      fit(startY + py * share * ring, box.minY, box.maxY),
-      fit(a.x + vx * reach, box.minX, box.maxX),
-      fit(a.y + vy * reach, box.minY, box.maxY),
+      fit(fromX, frame.minX, frame.maxX),
+      fit(fromY, frame.minY, frame.maxY),
+      fit(fromX + vx * reach, frame.minX, frame.maxX),
+      fit(fromY + vy * reach, frame.minY, frame.maxY),
     ]);
   }
   return out;
