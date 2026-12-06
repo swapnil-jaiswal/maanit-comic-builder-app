@@ -14,8 +14,10 @@
  *
  * A picture's stop is grown to hold the things drawn in it, bubble tails
  * included, so a tail that hangs below its bubble is never cut off. When
- * something sits in no stop at all the page is marked `uncovered`: the reader
- * then offers the whole page, instead of hiding part of the child's drawing.
+ * something sits partly outside every stop — a sticker over two pictures and
+ * the gutter between them, a bubble whose tail leaves its panel — the page is
+ * marked `uncovered`: the reader then offers the whole page, instead of hiding
+ * part of the child's drawing.
  */
 import { PAGE_SIZES } from '../../format/shapes.js';
 import { LAYOUTS_BY_SHAPE, metricsFor, storyTextBox } from '../panels/layouts.js';
@@ -26,6 +28,8 @@ import { effectivePanels, frameOf } from '../panels/effective.js';
 
 /** The stops can be no finer than this on a published page. */
 const PLACES = 4;
+/** How far apart two page-unit coordinates have to be to count as different. */
+const EPSILON = 1e-6;
 
 /** Every layout any shape offers, so an unknown one is never asked about. */
 const KNOWN_LAYOUTS = new Set();
@@ -261,8 +265,72 @@ function toStop(rect, pageSize, kind) {
 }
 
 /**
- * Mark the page `uncovered` when something on it is in no stop, so the reader
- * can offer the whole page (plan v2 section 7). The flag is set on the page
+ * Is the point inside the rectangle, edges included?
+ * @param {Rect} rect
+ * @param {number} x
+ * @param {number} y
+ * @returns {boolean}
+ */
+function pointIn(rect, x, y) {
+  return x >= rect.x && x <= rect.x + rect.w && y >= rect.y && y <= rect.y + rect.h;
+}
+
+/**
+ * Is the whole box inside the union of the pieces?
+ *
+ * The union of rectangles is not itself a rectangle, so this cuts the box into
+ * columns at every piece edge and asks, column by column, whether the pieces
+ * crossing it reach from the box's top to its bottom. A picture over two
+ * panels and the gutter between them is then covered only when a stop holds
+ * the gutter too (review fix 3).
+ * @param {Rect} box
+ * @param {Rect[]} pieces
+ * @returns {boolean}
+ */
+function coveredBy(box, pieces) {
+  const left = box.x;
+  const right = box.x + box.w;
+  const top = box.y;
+  const bottom = box.y + box.h;
+  // A box with no area is a point: one piece has to hold it.
+  if (!(box.w > 0) || !(box.h > 0)) {
+    return pieces.some((piece) => pointIn(piece, left, top));
+  }
+  /** @type {number[]} */
+  const cuts = [left, right];
+  for (const piece of pieces) {
+    if (piece.x > left && piece.x < right) cuts.push(piece.x);
+    if (piece.x + piece.w > left && piece.x + piece.w < right) cuts.push(piece.x + piece.w);
+  }
+  cuts.sort((a, b) => a - b);
+  for (let i = 0; i < cuts.length - 1; i++) {
+    const x0 = cuts[i];
+    const x1 = cuts[i + 1];
+    if (!(x1 - x0 > EPSILON)) continue;
+    const middle = (x0 + x1) / 2;
+    /** @type {[number, number][]} */
+    const spans = [];
+    for (const piece of pieces) {
+      if (piece.x > middle || piece.x + piece.w < middle) continue;
+      const from = Math.max(piece.y, top);
+      const to = Math.min(piece.y + piece.h, bottom);
+      if (to > from) spans.push([from, to]);
+    }
+    spans.sort((a, b) => a[0] - b[0]);
+    let reach = top;
+    for (const [from, to] of spans) {
+      if (from > reach + EPSILON) break;
+      if (to > reach) reach = to;
+    }
+    if (reach < bottom - EPSILON) return false;
+  }
+  return true;
+}
+
+/**
+ * Mark the page `uncovered` when something on it is not wholly inside the
+ * stops, so the reader can offer the whole page (plan v2 section 7) instead of
+ * showing the child's art cut off at a stop's edge. The flag is set on the page
  * object the caller passed in: publication.js passes a copy, so publishing
  * still never changes the comic.
  * @param {object} page
@@ -272,15 +340,7 @@ function toStop(rect, pageSize, kind) {
 function markCoverage(page, pieces) {
   if (!page) return;
   const objects = Array.isArray(page.objects) ? page.objects : [];
-  const missed = objects.some((object) => {
-    const box = objectBox(object);
-    const centreX = box.x + box.w / 2;
-    const centreY = box.y + box.h / 2;
-    return !pieces.some((piece) => (
-      centreX >= piece.x && centreX <= piece.x + piece.w &&
-      centreY >= piece.y && centreY <= piece.y + piece.h
-    ));
-  });
+  const missed = objects.some((object) => !coveredBy(objectBox(object), pieces));
   if (missed) page.uncovered = true;
   else delete page.uncovered;
 }

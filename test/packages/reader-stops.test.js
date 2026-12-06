@@ -277,6 +277,47 @@ describe('readingStops: real-world page shapes', () => {
     expect(page.uncovered).toBe(true);
   });
 
+  it('flags a page when art spills outside every stop, even though its middle is in one', () => {
+    // The review's example: a Wide w3 page and a 1760 x 990 sticker pinned to
+    // no panel. Its middle sits in the middle picture, so the centre-only
+    // check called it covered and nothing showed the child's art whole.
+    const comic = wideComic();
+    const page = comic.pages[1];
+    page.objects = [{
+      id: 'obj_wide_big', type: 'sticker', panelId: null, x: 0, y: 0, w: 1760, h: 990, rotation: 0,
+    }];
+    const stops = readingStops(comic, page);
+    expect(stops.map((s) => s.kind)).toEqual(['panel', 'panel', 'panel']);
+    expect(page.uncovered).toBe(true);
+  });
+
+  it('flags a page whose picture spans the gutter between two panels', () => {
+    // An unpinned picture over both left panels: its middle sits in the left
+    // one, but 100 units of it (the gutter) are in no stop at all.
+    const comic = comicWith({ width: 1240, height: 1754 }, {
+      layout: '1',
+      panels: [
+        { id: 'panel_left', x: 100, y: 100, w: 400, h: 300 },
+        { id: 'panel_right', x: 600, y: 100, w: 400, h: 300 },
+      ],
+      objects: [{
+        id: 'obj_across', type: 'sticker', panelId: null, x: 100, y: 100, w: 600, h: 300, rotation: 0,
+      }],
+    });
+    const page = comic.pages[0];
+    readingStops(comic, page);
+    expect(page.uncovered).toBe(true);
+  });
+
+  it('adds the whole page as the last stop when art spills outside the panels', () => {
+    const comic = wideComic();
+    comic.pages[1].objects = [{
+      id: 'obj_wide_big', type: 'sticker', panelId: null, x: 0, y: 0, w: 1760, h: 990, rotation: 0,
+    }];
+    const { stops } = publicationStops(comic);
+    expect(stops[1].at(-1)).toEqual({ x: 0, y: 0, w: 1, h: 1, kind: 'whole' });
+  });
+
   it('does not flag a page whose objects all sit in a stop', () => {
     const comic = comicWith({ width: 1240, height: 1754 }, {
       layout: '1',
