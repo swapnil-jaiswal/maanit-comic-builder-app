@@ -151,12 +151,22 @@ function splitArea(area, layout, gap) {
         { x: x + halfW + gap, y, w: w - halfW - gap, h },
       ];
     case '3':
-    case 'w3':
       return [
         { x, y, w, h: halfH },
         { x, y: y + halfH + gap, w: halfW, h: h - halfH - gap },
         { x: x + halfW + gap, y: y + halfH + gap, w: w - halfW - gap, h: h - halfH - gap },
       ];
+    case 'w3': {
+      // Three across (docs/FORMAT.md): three equal columns side by side, each
+      // the full content height, with one gutter between them. The last column
+      // takes the remainder so the row ends exactly at the content edge.
+      const colW = (w - gap * 2) / 3;
+      return [
+        { x, y, w: colW, h },
+        { x: x + colW + gap, y, w: colW, h },
+        { x: x + colW * 2 + gap * 2, y, w: w - colW * 2 - gap * 2, h },
+      ];
+    }
     case 'w3b':
       return [
         { x, y, w: halfW, h },

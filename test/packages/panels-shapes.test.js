@@ -154,6 +154,53 @@ describe('wide and square layouts', () => {
     expect(left.x).toBeCloseTo(area.x, 6);
   });
 
+  it('splits w3 into three equal columns side by side, the full content height', () => {
+    const size = PAGE_SIZES.wide;
+    const { gutter } = metricsFor(size);
+    const area = contentArea(size, { titleBar: false, storyText: false });
+    const rects = panelsForLayout('w3', size, { titleBar: false, storyText: false });
+    expect(rects).toHaveLength(3);
+    for (const r of rects) {
+      expect(r.y).toBe(area.y);
+      expect(r.h).toBe(area.h);
+    }
+    for (let i = 1; i < rects.length; i++) expect(rects[i].x).toBeGreaterThan(rects[i - 1].x);
+    const widths = rects.map((r) => r.w);
+    expect(Math.max(...widths) - Math.min(...widths)).toBeLessThanOrEqual(1);
+    expect(rects[0].x).toBeCloseTo(area.x, 6);
+    expect(rects[1].x).toBeCloseTo(rects[0].x + rects[0].w + gutter, 6);
+    expect(rects[2].x).toBeCloseTo(rects[1].x + rects[1].w + gutter, 6);
+    expect(rects[2].x + rects[2].w).toBeCloseTo(area.x + area.w, 6);
+  });
+
+  it('places the three w3 columns at 551/551/550 from x 30 with the wide metrics', () => {
+    const rects = panelsForLayout('w3', PAGE_SIZES.wide, { titleBar: false, storyText: false });
+    const wanted = [
+      { x: 30, w: 551 },
+      { x: 605, w: 551 },
+      { x: 1180, w: 550 },
+    ];
+    rects.forEach((r, i) => {
+      expect(Math.abs(r.x - wanted[i].x)).toBeLessThanOrEqual(1);
+      expect(Math.abs(r.w - wanted[i].w)).toBeLessThanOrEqual(1);
+    });
+  });
+
+  it('keeps w3 full-height columns when the title bar and story text take their room', () => {
+    const size = PAGE_SIZES.wide;
+    for (const titleBar of [false, true]) {
+      for (const storyText of [false, true]) {
+        const area = contentArea(size, { titleBar, storyText });
+        const rects = panelsForLayout('w3', size, { titleBar, storyText });
+        expect(rects).toHaveLength(3);
+        for (const r of rects) {
+          expect(r.y).toBe(area.y);
+          expect(r.h).toBe(area.h);
+        }
+      }
+    }
+  });
+
   it('splits w3b into one full-height panel on the left and two stacked on the right', () => {
     const size = PAGE_SIZES.wide;
     const { gutter } = metricsFor(size);

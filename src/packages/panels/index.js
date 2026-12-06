@@ -33,7 +33,7 @@ const LAYOUT_LOOK = Object.freeze({
   w2: { icon: '2️⃣', label: '2 across' },
   s2: { icon: '2️⃣', label: '2 across' },
   3: { icon: '3️⃣', label: '3' },
-  w3: { icon: '3️⃣', label: '3' },
+  w3: { icon: '3️⃣', label: '3 across' },
   w3b: { icon: '3️⃣', label: '1 + 2' },
   4: { icon: '4️⃣', label: '4' },
 });
