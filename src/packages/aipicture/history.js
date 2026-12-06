@@ -31,15 +31,15 @@ export const MAX_TEXT = 2000;
 /** The longest "what should be in it?" words kept. */
 export const MAX_WHAT = 200;
 
-/** The two kinds of request the dialog offers. */
-export const MODES = Object.freeze(['scene', 'panel']);
+/** The four kinds of request the dialog offers (lead step L3). */
+export const MODES = Object.freeze(['scene', 'panel', 'character', 'object']);
 
 /**
  * A request as the dialog and the history list hand it around.
  * @typedef {object} HistoryEntry
  * @property {string} id unique, non-empty
  * @property {number} at when it was made, in milliseconds
- * @property {'scene' | 'panel'} mode
+ * @property {'scene' | 'panel' | 'character' | 'object'} mode
  * @property {string} what the child's own words, at most MAX_WHAT letters
  * @property {string} text the whole request, at most MAX_TEXT letters
  */

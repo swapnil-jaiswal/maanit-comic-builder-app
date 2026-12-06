@@ -84,6 +84,8 @@ describe('the request history', () => {
     expect(addToHistory(s, 'c1', { mode: 'scene', what: '', text: 'ok' }, 1).map((e) => e.text)).toEqual(['ok']);
     expect(addToHistory(s, '', { mode: 'scene', what: '', text: 'no' }, 2)).toEqual([]);
     expect(addToHistory(s, 'c1', { mode: 'video', what: '', text: 'no' }, 3).map((e) => e.text)).toEqual(['ok']);
+    // L3: a character or object request is kept too (fresh storage: a list of 1).
+    expect(addToHistory(fakeStorage(), 'c1', { mode: 'object', what: '', text: 'O' }, 1)).toHaveLength(1);
     expect(addToHistory(s, 'c1', { mode: 'scene', what: '', text: '' }, 4).map((e) => e.text)).toEqual(['ok']);
 
     const mixed = fakeStorage({ [HISTORY_KEY]: JSON.stringify({ v: 1, comics: { c1: [
