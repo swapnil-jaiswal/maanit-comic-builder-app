@@ -319,3 +319,40 @@ function clamp(n, lo, hi) {
 function copy(v) {
   return v === undefined ? undefined : JSON.parse(JSON.stringify(v));
 }
+
+/**
+ * Add a character to the comic, or replace the one with the same id (a new
+ * look from the character builder). Every page that shows the character
+ * changes, so the command has no pageId.
+ * @param {object} comic
+ * @param {object} character a complete format v1 character
+ * @param {string} [label]
+ */
+export function putCharacter(comic, character, label) {
+  character = copy(character);
+  let before = null;
+  return {
+    label: label || 'change character',
+    do() {
+      const at = comic.characters.findIndex((c) => c.id === character.id);
+      if (at < 0) {
+        if (comic.characters.length >= LIMITS.maxCharacters) {
+          throw new Error(`A comic can have up to ${LIMITS.maxCharacters} characters.`);
+        }
+        before = null;
+        comic.characters.push(copy(character));
+      } else {
+        before = comic.characters[at];
+        comic.characters[at] = copy(character);
+      }
+      touch(comic);
+    },
+    undo() {
+      const at = comic.characters.findIndex((c) => c.id === character.id);
+      if (at < 0) return; // never touch the wrong character
+      if (before) comic.characters[at] = before;
+      else comic.characters.splice(at, 1);
+      touch(comic);
+    },
+  };
+}

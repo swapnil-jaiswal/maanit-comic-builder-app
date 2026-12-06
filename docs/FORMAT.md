@@ -52,7 +52,7 @@ Limits: 60 pages, 200 objects, 12 panels and 40 dialogue lines a page, 50 charac
 Code: `src/core/commands.js` and `src/core/edits.js`.
 
 - A tool never changes the comic directly. It builds a command (`{ label, do(), undo(), merge?, pageId?, objectId? }`) and calls `editor.stack.execute(cmd)`.
-- `edits.js` has ready-made commands: `addObject`, `removeObject`, `updateObject`, `reorderObject`, `addPage`, `removePage`, `movePage` and `updatePage`. They copy what they are given, refuse to change an `id`, refuse to go past the limits and never remove the wrong item when an id is missing.
+- `edits.js` has ready-made commands: `addObject`, `removeObject`, `updateObject`, `reorderObject`, `addPage`, `removePage`, `movePage`, `updatePage` and `putCharacter` (adds a character or replaces its look; it has no `pageId`, since every page showing the character changes). They copy what they are given, refuse to change an `id`, refuse to go past the limits and never remove the wrong item when an id is missing.
 - In a patch, a key set to `undefined` removes that field. Undo puts back exactly what was there, including removing fields that the patch added.
 - `updateObject` and `updatePage` merge repeated changes to the same keys, so a whole drag or a typed sentence is one undo step. Call `stack.sealLast()` when the gesture ends. Steps more than 1.5 seconds apart never merge, in case a tool forgets.
 - A custom `merge(next)` must return false for any command it does not recognise. If it throws, the new command is kept as its own step.

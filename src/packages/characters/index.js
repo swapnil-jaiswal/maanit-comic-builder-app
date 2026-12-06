@@ -1,15 +1,17 @@
 /**
- * Blocky characters and stickers (plan A6): renderers for "character" and
- * "sticker" objects, and tools to place them.
+ * Characters and stickers (plan A6 and B1): renderers for "character" and
+ * "sticker" objects, the character library and builder, and tools to place
+ * them. Each character style has its own art pack (parts.js STYLE_PACKS).
  */
 import { registry } from '../../core/registry.js';
 import { renderers } from '../../core/renderers.js';
-import { addObject, updateObject } from '../../core/edits.js';
-import { createObject } from '../../format/comic.js';
+import { addObject, updateObject, putCharacter } from '../../core/edits.js';
+import { createObject, newId } from '../../format/comic.js';
 import { loadPack, svgText, recolour } from '../../assets/packs.js';
-import { partBoxes, partRef, starterCharacters, EXPRESSIONS, SLOT_COLOURS } from './parts.js';
-
-const PACK = 'blocky-basic';
+import {
+  partBoxes, partRef, starterCharacters, blankCharacter, packFor, EXPRESSIONS, SLOT_COLOURS, STYLE_PACKS,
+} from './parts.js';
+import { openBuilder } from './builder.js';
 const EXPRESSION_LABELS = { happy: '😀 Happy', sad: '😢 Sad', angry: '😠 Angry', surprised: '😮 Surprised' };
 
 /** A Fabric object for an SVG, scaled to fill box (page units, relative to the group's top-left). */
@@ -36,7 +38,13 @@ async function buildCharacter(object, ctx) {
   const { fabric, comic } = ctx;
   const character = comic.characters.find((c) => c.id === object.characterId);
   if (!character) throw new Error(`No character ${object.characterId}`);
-  const pack = await loadPack(PACK);
+  let pack;
+  try {
+    pack = await loadPack(packFor(character.style));
+  } catch (e) {
+    console.warn(e); // a missing style pack falls back to blocky art
+    pack = await loadPack(packFor('blocky'));
+  }
   const boxes = partBoxes(object.w, object.h);
   const children = [];
   const skin = character.colors.skin || '#f2c9a0';
@@ -75,18 +83,39 @@ renderers.register({
   },
 });
 
-/** Make sure the comic has the starter characters, inside the current transaction. */
+/** Make sure the comic has this character, inside the current transaction. */
 function ensureCharacter(editor, character) {
   if (editor.comic.characters.some((c) => c.id === character.id)) return;
-  const comic = editor.comic;
-  editor.stack.execute({
-    label: 'add character',
-    do() { comic.characters.push(JSON.parse(JSON.stringify(character))); },
-    undo() {
-      const i = comic.characters.findIndex((c) => c.id === character.id);
-      if (i >= 0) comic.characters.splice(i, 1); // never remove the wrong one
-    },
+  editor.stack.execute(putCharacter(editor.comic, character, 'add character'));
+}
+
+/** Put a character on the current page, adding it to the comic if needed. */
+function addCharacterToPage(editor, character) {
+  editor.stack.sealLast();
+  editor.stack.transaction(`add ${character.name}`, () => {
+    ensureCharacter(editor, character);
+    placeOnPage(editor, createObject('character', { characterId: character.id, w: 300, h: 600, expression: 'happy' }));
   });
+  editor.stack.sealLast();
+}
+
+/** Make a new character with the builder, then put it on the page. */
+async function makeNewCharacter(editor) {
+  const start = blankCharacter(newId('char'));
+  start.name = `Hero ${editor.comic.characters.length + 1}`;
+  const made = await openBuilder(start, { title: '✨ Make a character', saveLabel: '✅ Add to page' });
+  if (made) addCharacterToPage(editor, made);
+}
+
+/** Change a character's look; every panel that shows it changes too. */
+export async function changeCharacter(editor, characterId) {
+  const character = editor.comic.characters.find((c) => c.id === characterId);
+  if (!character) return;
+  const changed = await openBuilder(character, { title: `✏️ Change ${character.name}`, saveLabel: '✅ Save' });
+  if (!changed) return;
+  editor.stack.sealLast();
+  editor.stack.execute(putCharacter(editor.comic, changed, `change ${changed.name}`));
+  editor.stack.sealLast();
 }
 
 function placeOnPage(editor, object) {
@@ -120,8 +149,14 @@ function openPopover(title, build) {
   build(popover);
   document.body.append(popover);
   popover.addEventListener('keydown', (e) => { if (e.key === 'Escape') closePopover(); });
+  // A click anywhere else closes it too (after this click has finished).
+  setTimeout(() => document.addEventListener('pointerdown', outsideClick, true), 0);
+}
+function outsideClick(e) {
+  if (popover && !popover.contains(/** @type {Node} */ (e.target))) closePopover();
 }
 function closePopover() {
+  document.removeEventListener('pointerdown', outsideClick, true);
   if (popover) popover.remove();
   popover = null;
 }
@@ -143,7 +178,8 @@ function injectStyle() {
   border-radius: 14px; padding: 0.6rem; display: flex; flex-wrap: wrap; gap: 0.5rem; max-width: 26rem;
   box-shadow: 0 6px 20px rgba(0,0,0,.25); }
 .characters-head { width: 100%; display: flex; justify-content: space-between; align-items: center; font-weight: bold; }
-.characters-grid img { width: 64px; height: 64px; display: block; }`;
+.characters-grid img { width: 64px; height: 64px; display: block; }
+.characters-library-row { display: flex; gap: 0.3rem; }`;
   document.head.append(s);
 }
 
@@ -157,14 +193,30 @@ registry.register({
   oneShot: true,
   activate(editor) {
     openPopover('Add a character', (el) => {
-      for (const character of starterCharacters()) {
-        el.append(button(`🧍 ${character.name}`, () => {
-          editor.stack.transaction(`add ${character.name}`, () => {
-            ensureCharacter(editor, character);
-            placeOnPage(editor, createObject('character', { characterId: character.id, w: 300, h: 600, expression: 'happy' }));
-          });
+      el.append(button('✨ Make a new one', () => {
+        closePopover();
+        makeNewCharacter(editor).catch((e) => console.error(e));
+      }));
+      // The comic's own characters first, then starters it does not have yet.
+      const own = editor.comic.characters;
+      const starters = starterCharacters().filter((s) => !own.some((c) => c.id === s.id));
+      for (const character of [...own, ...starters]) {
+        const row = document.createElement('div');
+        row.className = 'characters-library-row';
+        row.append(button(`🧍 ${character.name}`, () => {
+          addCharacterToPage(editor, character);
           closePopover();
         }));
+        if (own.includes(character)) {
+          const edit = button('✏️', () => {
+            closePopover();
+            changeCharacter(editor, character.id).catch((e) => console.error(e));
+          });
+          edit.setAttribute('aria-label', `Change ${character.name}`);
+          edit.title = `Change ${character.name}`;
+          row.append(edit);
+        }
+        el.append(row);
       }
     });
   },
@@ -179,16 +231,23 @@ registry.register({
   shortcut: 'k',
   oneShot: true,
   async activate(editor) {
-    const pack = await loadPack(PACK);
+    const packs = [];
+    for (const id of Object.values(STYLE_PACKS)) {
+      try {
+        packs.push(await loadPack(id));
+      } catch (e) {
+        console.warn(e);
+      }
+    }
     openPopover('Add a sticker', (el) => {
       el.classList.add('characters-grid');
-      for (const item of pack.items.filter((i) => i.kind === 'sticker')) {
+      for (const pack of packs) for (const item of pack.items.filter((i) => i.kind === 'sticker')) {
         const b = button('', () => {
-          placeOnPage(editor, createObject('sticker', { assetRef: `${PACK}/${item.id}`, w: 220, h: 220 }));
+          placeOnPage(editor, createObject('sticker', { assetRef: `${pack.id}/${item.id}`, w: 220, h: 220 }));
           closePopover();
         });
         const img = document.createElement('img');
-        img.src = `${import.meta.env.BASE_URL}packs/${PACK}/${item.file}`;
+        img.src = `${import.meta.env.BASE_URL}packs/${pack.id}/${item.file}`;
         img.alt = item.id.replace(/-/g, ' ');
         b.append(img);
         b.setAttribute('aria-label', img.alt);
@@ -213,8 +272,8 @@ export function setup(editor) {
       injectStyle();
       bar = document.createElement('div');
       bar.className = 'characters-pop';
-      bar.style.top = 'auto';
-      bar.style.bottom = '8.5rem';
+      // Bottom right, beside the page rather than over the comic.
+      Object.assign(bar.style, { top: 'auto', left: 'auto', right: '1rem', bottom: '8.5rem', maxWidth: '15rem' });
       bar.setAttribute('aria-label', 'Expression');
       document.body.append(bar);
     }
@@ -227,6 +286,9 @@ export function setup(editor) {
       b.setAttribute('aria-pressed', String(object.expression === e));
       bar.append(b);
     }
+    bar.append(button('✏️ Change look', () => {
+      changeCharacter(editor, object.characterId).catch((err) => console.error(err));
+    }));
   };
   editor.on('selection', refresh);
   editor.on('change', refresh);

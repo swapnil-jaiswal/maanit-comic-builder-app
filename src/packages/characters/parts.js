@@ -49,7 +49,13 @@ export function partRef(pack, character, slot, expression) {
     const match = pack.items.find((i) => i.kind === 'part' && i.slot === slot && i.tags.includes(expression));
     if (match) return `${pack.id}/${match.id}`;
   }
-  if (character.parts[slot]) return character.parts[slot];
+  const chosen = character.parts[slot];
+  if (chosen) {
+    // Both styles use the same item ids, so a choice carries over when the
+    // style changes: look the item up in this style's pack.
+    const itemId = chosen.split('/')[1];
+    if (pack.items.some((i) => i.id === itemId && i.kind === 'part' && i.slot === slot)) return `${pack.id}/${itemId}`;
+  }
   const fallback = pack.items.find((i) => i.kind === 'part' && i.slot === slot && i.tags.includes('default'));
   return fallback ? `${pack.id}/${fallback.id}` : null;
 }
@@ -78,4 +84,68 @@ export function starterCharacters() {
       colors: { skin: '#c68a5a', shirt: '#43a047', pants: '#5d4037', hat: '#ff9800' },
     },
   ];
+}
+
+/** The art pack for each character style. */
+export const STYLE_PACKS = Object.freeze({ blocky: 'blocky-basic', cartoon: 'cartoon-basic' });
+
+/** @param {string} style @returns {string} pack id */
+export function packFor(style) {
+  return STYLE_PACKS[style] || STYLE_PACKS.blocky;
+}
+
+/** The slots the builder lets the child choose (eyes and mouth follow the expression). */
+export const BUILDER_SLOTS = Object.freeze(['head', 'body', 'legs', 'accessory']);
+
+/** Colour choices for each colour key, kid-friendly and easy to tell apart. */
+export const SWATCHES = Object.freeze({
+  skin: ['#ffe0c4', '#f2c9a0', '#d9a066', '#c68a5a', '#8d5524', '#5c3a1e', '#a5d6a7', '#b39ddb'],
+  shirt: ['#e53935', '#fb8c00', '#fdd835', '#43a047', '#2f6fdf', '#8e24aa', '#ffffff', '#212121'],
+  pants: ['#37474f', '#1565c0', '#5d4037', '#2e7d32', '#6d4c41', '#9e9e9e', '#c62828', '#212121'],
+  hat: ['#e53935', '#ff9800', '#fdd835', '#43a047', '#2f6fdf', '#8e24aa', '#ffffff', '#212121'],
+});
+
+/** Longest character name. */
+export const MAX_NAME = 20;
+
+/**
+ * A fresh character to start the builder with.
+ * @param {string} id
+ * @param {string} [style]
+ */
+export function blankCharacter(id, style = 'blocky') {
+  const pack = packFor(style);
+  return {
+    id,
+    name: '',
+    style,
+    parts: {
+      head: `${pack}/head-square`, eyes: `${pack}/eyes-happy`, mouth: `${pack}/mouth-smile`,
+      body: `${pack}/body-shirt`, legs: `${pack}/legs-pants`, accessory: `${pack}/acc-none`,
+    },
+    colors: { skin: SWATCHES.skin[1], shirt: SWATCHES.shirt[4], pants: SWATCHES.pants[0], hat: SWATCHES.hat[0] },
+  };
+}
+
+/**
+ * Change a character's style, keeping every choice (the packs share item ids).
+ * @param {object} character
+ * @param {string} style
+ * @returns {object} a new character object
+ */
+export function withStyle(character, style) {
+  const pack = packFor(style);
+  const parts = {};
+  for (const [slot, ref] of Object.entries(character.parts)) parts[slot] = `${pack}/${String(ref).split('/')[1]}`;
+  return { ...character, style, parts };
+}
+
+/**
+ * Tidy a typed name: trimmed, single spaces, at most MAX_NAME letters.
+ * @param {string} name
+ * @param {string} fallback used when the name is empty
+ */
+export function cleanName(name, fallback) {
+  const tidy = String(name || '').replace(/\s+/g, ' ').trim().slice(0, MAX_NAME);
+  return tidy || fallback;
 }

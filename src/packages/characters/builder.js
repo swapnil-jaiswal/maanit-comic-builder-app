@@ -1,0 +1,273 @@
+/**
+ * The character builder (plan B1): pick a style, the parts and the colours,
+ * see the character change as you go, then save it to the comic.
+ * The preview is plain HTML images laid out like the canvas drawing, so it
+ * needs no extra Fabric canvas (plan B7: one live canvas).
+ */
+import { loadPack, svgText, recolour } from '../../assets/packs.js';
+import {
+  partBoxes, partRef, packFor, withStyle, cleanName, BUILDER_SLOTS, SWATCHES, SLOT_COLOURS, MAX_NAME,
+} from './parts.js';
+
+const SLOT_LABELS = { head: '🙂 Head', body: '👕 Body', legs: '👖 Legs', accessory: '🧢 Extra' };
+const COLOUR_LABELS = { skin: 'Skin', shirt: 'Top', pants: 'Bottom', hat: 'Hat' };
+const STYLE_LABELS = { blocky: '🧱 Blocky', cartoon: '🙂 Cartoon' };
+const PREVIEW_W = 150;
+const PREVIEW_H = 300;
+
+/** A data URL for an SVG pack item in a colour. */
+async function partUrl(ref, colour) {
+  const svg = recolour(await svgText(ref), colour || null);
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+}
+
+/** Packs that load; a missing style pack just hides that style. */
+async function availableStyles() {
+  const out = [];
+  for (const style of Object.keys(STYLE_LABELS)) {
+    try {
+      await loadPack(packFor(style));
+      out.push(style);
+    } catch (e) {
+      console.warn(e);
+    }
+  }
+  return out;
+}
+
+let styled = false;
+function injectStyle() {
+  if (styled) return;
+  styled = true;
+  const s = document.createElement('style');
+  s.textContent = `
+.characters-builder { border: 3px solid #1d1d1d; border-radius: 16px; padding: 0.8rem; max-width: min(46rem, 96vw);
+  max-height: 94vh; overflow: auto; }
+.characters-builder::backdrop { background: rgba(0,0,0,.35); }
+.characters-builder-body { display: flex; gap: 1rem; align-items: flex-start; flex-wrap: wrap; }
+.characters-preview { position: relative; width: ${PREVIEW_W}px; height: ${PREVIEW_H}px; flex: none;
+  background: #f4f7ff; border-radius: 12px; }
+.characters-preview > * { position: absolute; }
+.characters-choices { flex: 1; min-width: 16rem; display: flex; flex-direction: column; gap: 0.5rem; }
+.characters-row { display: flex; flex-wrap: wrap; gap: 0.35rem; align-items: center; }
+.characters-row-label { width: 100%; font-weight: bold; }
+.characters-option { padding: 2px; min-width: 52px; min-height: 52px; }
+.characters-option img { width: 44px; height: 44px; display: block; }
+.characters-swatch { width: 44px; height: 44px; min-width: 44px; padding: 0; border: 3px solid #fff;
+  box-shadow: 0 0 0 2px #888; }
+.characters-swatch[aria-pressed='true'] { box-shadow: 0 0 0 4px #1d1d1d; }
+.characters-option[aria-pressed='true'] { outline: 4px solid #2f6fdf; background: #e6f0ff; color: #1d1d1d; }
+.characters-name { font-size: 1.1em; padding: 0.4rem; width: 12rem; }
+`;
+  document.head.append(s);
+}
+
+/**
+ * Open the builder.
+ * @param {object} start the character to start from (a copy is edited)
+ * @param {{ title: string, saveLabel: string }} text
+ * @returns {Promise<object | null>} the finished character, or null if cancelled
+ */
+export async function openBuilder(start, { title, saveLabel }) {
+  injectStyle();
+  const styles = await availableStyles();
+  let draft = JSON.parse(JSON.stringify(start));
+  if (!styles.includes(draft.style)) draft = withStyle(draft, styles[0] || 'blocky');
+
+  const dialog = document.createElement('dialog');
+  dialog.className = 'characters-builder';
+  dialog.setAttribute('aria-label', title);
+  const form = document.createElement('form');
+  form.method = 'dialog';
+  const heading = document.createElement('h2');
+  heading.textContent = title;
+  heading.style.margin = '0 0 0.5rem';
+
+  const nameLabel = document.createElement('label');
+  nameLabel.textContent = 'Name ';
+  const name = document.createElement('input');
+  name.className = 'characters-name';
+  name.maxLength = MAX_NAME;
+  name.value = draft.name;
+  name.placeholder = 'Hero name';
+  name.autocomplete = 'off';
+  nameLabel.append(name);
+
+  const body = document.createElement('div');
+  body.className = 'characters-builder-body';
+  const preview = document.createElement('div');
+  preview.className = 'characters-preview';
+  preview.setAttribute('aria-hidden', 'true');
+  const choices = document.createElement('div');
+  choices.className = 'characters-choices';
+  body.append(preview, choices);
+
+  const buttons = document.createElement('div');
+  buttons.className = 'dialog-buttons';
+  // Cancel is not a submit button, so Enter in the name box saves.
+  const cancel = document.createElement('button');
+  cancel.type = 'button';
+  cancel.textContent = 'Cancel';
+  cancel.addEventListener('click', () => dialog.close('cancel'));
+  const save = document.createElement('button');
+  save.value = 'save';
+  save.className = 'primary';
+  save.textContent = saveLabel;
+  buttons.append(cancel, save);
+  save.type = 'submit';
+
+  form.append(heading, nameLabel, body, buttons);
+  dialog.append(form);
+  document.body.append(dialog);
+
+  let drawToken = 0;
+  async function drawPreview() {
+    const mine = ++drawToken;
+    const pack = await loadPack(packFor(draft.style));
+    const boxes = partBoxes(PREVIEW_W, PREVIEW_H);
+    const layers = [];
+    const skin = draft.colors.skin || '#f2c9a0';
+    for (const arm of [boxes.armLeft, boxes.armRight]) {
+      const div = document.createElement('div');
+      Object.assign(div.style, {
+        left: `${arm.x}px`, top: `${arm.y}px`, width: `${arm.w}px`, height: `${arm.h}px`,
+        background: skin, border: '2px solid #1d1d1d', boxSizing: 'border-box',
+      });
+      layers.push(div);
+    }
+    for (const slot of ['legs', 'body', 'head', 'eyes', 'mouth', 'accessory']) {
+      const ref = partRef(pack, draft, slot, 'happy');
+      if (!ref) continue;
+      const img = document.createElement('img');
+      img.src = await partUrl(ref, draft.colors[SLOT_COLOURS[slot]]);
+      img.alt = '';
+      const b = boxes[slot];
+      Object.assign(img.style, { left: `${b.x}px`, top: `${b.y}px`, width: `${b.w}px`, height: `${b.h}px` });
+      layers.push(img);
+    }
+    if (mine === drawToken) preview.replaceChildren(...layers);
+  }
+
+  function pressed(button, on) {
+    button.setAttribute('aria-pressed', String(on));
+  }
+
+  async function drawChoices() {
+    const pack = await loadPack(packFor(draft.style));
+    const rows = [];
+
+    if (styles.length > 1) {
+      const row = document.createElement('div');
+      row.className = 'characters-row';
+      const label = document.createElement('span');
+      label.className = 'characters-row-label';
+      label.textContent = 'Style';
+      row.append(label);
+      for (const style of styles) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'characters-option';
+        b.textContent = STYLE_LABELS[style];
+        pressed(b, draft.style === style);
+        b.addEventListener('click', () => {
+          draft = withStyle(draft, style);
+          refresh();
+        });
+        row.append(b);
+      }
+      rows.push(row);
+    }
+
+    for (const slot of BUILDER_SLOTS) {
+      const row = document.createElement('div');
+      row.className = 'characters-row';
+      row.setAttribute('role', 'group');
+      row.setAttribute('aria-label', SLOT_LABELS[slot]);
+      const label = document.createElement('span');
+      label.className = 'characters-row-label';
+      label.textContent = SLOT_LABELS[slot];
+      row.append(label);
+      const current = partRef(pack, draft, slot, null);
+      for (const item of pack.items.filter((i) => i.kind === 'part' && i.slot === slot)) {
+        const ref = `${pack.id}/${item.id}`;
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'characters-option';
+        b.setAttribute('aria-label', item.tags[0] || item.id);
+        b.title = item.tags[0] || item.id;
+        const img = document.createElement('img');
+        img.alt = '';
+        img.src = await partUrl(ref, draft.colors[SLOT_COLOURS[slot]]);
+        b.append(img);
+        pressed(b, current === ref);
+        b.addEventListener('click', () => {
+          draft.parts[slot] = ref;
+          refresh();
+        });
+        row.append(b);
+      }
+      rows.push(row);
+    }
+
+    for (const key of Object.keys(SWATCHES)) {
+      const row = document.createElement('div');
+      row.className = 'characters-row';
+      row.setAttribute('role', 'group');
+      row.setAttribute('aria-label', `${COLOUR_LABELS[key]} colour`);
+      const label = document.createElement('span');
+      label.className = 'characters-row-label';
+      label.textContent = `🎨 ${COLOUR_LABELS[key]}`;
+      row.append(label);
+      for (const colour of SWATCHES[key]) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'characters-swatch';
+        b.style.background = colour;
+        b.setAttribute('aria-label', `${COLOUR_LABELS[key]} ${colour}`);
+        pressed(b, draft.colors[key] === colour);
+        b.addEventListener('click', () => {
+          draft.colors[key] = colour;
+          refresh();
+        });
+        row.append(b);
+      }
+      const picker = document.createElement('input');
+      picker.type = 'color';
+      picker.value = draft.colors[key] || '#ffffff';
+      picker.setAttribute('aria-label', `Any ${COLOUR_LABELS[key].toLowerCase()} colour`);
+      picker.style.width = '44px';
+      picker.style.height = '44px';
+      picker.addEventListener('change', () => {
+        draft.colors[key] = picker.value.toLowerCase();
+        refresh();
+      });
+      row.append(picker);
+      rows.push(row);
+    }
+    return rows;
+  }
+
+  let choicesToken = 0;
+  async function refresh() {
+    const mine = ++choicesToken;
+    drawPreview().catch((e) => console.error(e));
+    const scroll = choices.scrollTop;
+    const rows = await drawChoices();
+    if (mine !== choicesToken) return;
+    choices.replaceChildren(...rows);
+    choices.scrollTop = scroll;
+  }
+
+  await refresh();
+  dialog.returnValue = 'cancel';
+  dialog.showModal();
+  name.focus();
+
+  const answer = await new Promise((resolve) => {
+    dialog.addEventListener('close', () => resolve(dialog.returnValue), { once: true });
+  });
+  const typed = name.value;
+  dialog.remove();
+  if (answer !== 'save') return null;
+  return { ...draft, name: cleanName(typed, start.name || 'New hero') };
+}

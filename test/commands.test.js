@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { CommandStack } from '../src/core/commands.js';
 import {
-  addObject, removeObject, updateObject, reorderObject, addPage, removePage, movePage, updatePage,
+  addObject, removeObject, updateObject, reorderObject, addPage, removePage, movePage, updatePage, putCharacter,
 } from '../src/core/edits.js';
 import { createComic, createPage, createObject, validateComic, LIMITS } from '../src/format/comic.js';
 
@@ -329,3 +329,20 @@ describe('comic edits', () => {
   });
 });
 
+
+describe('putCharacter', () => {
+  it('adds a character, changes its look and undoes both', () => {
+    const comic = createComic();
+    const stack = new CommandStack();
+    const zed = { id: 'char_zed', name: 'Zed', style: 'blocky', parts: {}, colors: { skin: '#ffe0c4' } };
+    stack.execute(putCharacter(comic, zed, 'new character'));
+    expect(comic.characters).toHaveLength(1);
+    zed.name = 'changed later'; // the command keeps its own copy
+    stack.execute(putCharacter(comic, { ...zed, name: 'Zed 2' }));
+    expect(comic.characters[0].name).toBe('Zed 2');
+    stack.undo();
+    expect(comic.characters[0].name).toBe('Zed');
+    stack.undo();
+    expect(comic.characters).toHaveLength(0);
+  });
+});

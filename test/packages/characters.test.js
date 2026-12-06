@@ -1,6 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { partBoxes, partRef, starterCharacters, EXPRESSIONS } from '../../src/packages/characters/parts.js';
+import {
+  partBoxes, partRef, starterCharacters, EXPRESSIONS, packFor, blankCharacter, withStyle, cleanName, SWATCHES, MAX_NAME,
+} from '../../src/packages/characters/parts.js';
 import { validatePackIndex } from '../../src/assets/packIndex.js';
 import { createComic, validateComic } from '../../src/format/comic.js';
 
@@ -50,5 +52,47 @@ describe('character parts', () => {
     expect(validateComic(comic).ok).toBe(true);
     const ids = new Set(pack.items.map((i) => `blocky-basic/${i.id}`));
     for (const c of comic.characters) for (const ref of Object.values(c.parts)) expect(ids.has(ref)).toBe(true);
+  });
+});
+
+describe('character builder logic', () => {
+  it('maps styles to packs, with blocky as the fallback', () => {
+    expect(packFor('blocky')).toBe('blocky-basic');
+    expect(packFor('cartoon')).toBe('cartoon-basic');
+    expect(packFor('robot')).toBe('blocky-basic');
+  });
+
+  it('a blank character is valid and uses real pack items', () => {
+    const comic = createComic();
+    comic.characters = [blankCharacter('char_new')];
+    comic.characters[0].name = 'Zed';
+    expect(validateComic(comic).ok).toBe(true);
+    const ids = new Set(pack.items.map((i) => `blocky-basic/${i.id}`));
+    for (const ref of Object.values(comic.characters[0].parts)) expect(ids.has(ref)).toBe(true);
+  });
+
+  it('keeps every choice when the style changes', () => {
+    const [jj] = starterCharacters();
+    const cartoon = withStyle(jj, 'cartoon');
+    expect(cartoon.style).toBe('cartoon');
+    expect(cartoon.parts.body).toBe('cartoon-basic/body-hoodie');
+    expect(jj.parts.body).toBe('blocky-basic/body-hoodie'); // not changed in place
+    expect(withStyle(cartoon, 'blocky').parts).toEqual(jj.parts);
+  });
+
+  it('finds the same item in the style pack when parts name another pack', () => {
+    const [jj] = starterCharacters();
+    const cartoonish = withStyle(jj, 'cartoon');
+    expect(partRef(pack, cartoonish, 'body', 'happy')).toBe('blocky-basic/body-hoodie');
+  });
+
+  it('tidies names', () => {
+    expect(cleanName('  Super   Zed  ', 'X')).toBe('Super Zed');
+    expect(cleanName('   ', 'Hero 3')).toBe('Hero 3');
+    expect(cleanName('a'.repeat(40), 'X')).toHaveLength(MAX_NAME);
+  });
+
+  it('swatches are valid colours', () => {
+    for (const list of Object.values(SWATCHES)) for (const c of list) expect(c).toMatch(/^#[0-9a-f]{6}$/);
   });
 });
