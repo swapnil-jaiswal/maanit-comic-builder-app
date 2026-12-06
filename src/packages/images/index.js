@@ -35,11 +35,14 @@ const MISSING_TEXT = '🖼️ missing picture';
  * Load a stored picture into an <img>, ready for Fabric to draw. The object
  * URL is revoked as soon as the bitmap is in memory: the decoded image stays
  * usable, and the old laptop does not keep the bytes twice.
+ *
+ * Every redraw, every copy of one pose and the picture character renderer all
+ * come through here, so one hash is read from the store and decoded once.
  * @param {import('../../core/assets.js').AssetStore | null} assets
  * @param {string} hash
  * @returns {Promise<HTMLImageElement | null>}
  */
-function loadPicture(assets, hash) {
+export function loadPicture(assets, hash) {
   if (!assets || typeof hash !== 'string' || !hash) return Promise.resolve(null);
   // Pictures are named by their bytes, so a decoded one can be reused by every
   // redraw. Keep only a few, newest last, to stay light on the old laptop.

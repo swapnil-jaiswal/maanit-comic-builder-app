@@ -12,6 +12,8 @@ import {
   partBoxes, partRef, starterCharacters, blankCharacter, packFor, EXPRESSIONS, SLOT_COLOURS, STYLE_PACKS,
 } from './parts.js';
 import { openBuilder } from './builder.js';
+import { loadPicture } from '../images/index.js';
+import { PICTURE_STYLE, poseFor } from '../mychars/poses.js';
 const EXPRESSION_LABELS = { happy: '😀 Happy', sad: '😢 Sad', angry: '😠 Angry', surprised: '😮 Surprised' };
 
 /** A Fabric object for an SVG, scaled to fill box (page units, relative to the group's top-left). */
@@ -45,28 +47,17 @@ async function buildCharacter(object, ctx) {
   if (character.style === 'picture') {
     const w = Math.max(1, Math.round(object.w));
     const h = Math.max(1, Math.round(object.h));
-    const poses = Array.isArray(character.poses) ? character.poses : [];
-    const pose = poses.find((p) => p.name === object.expression) || poses[0] || null;
+    const pose = poseFor(character, object.expression);
     /** @type {HTMLImageElement | null} */
     let picture = null;
     if (pose && ctx.assets) {
-      // Read the picture the way the image renderer does, and free the object
-      // URL as soon as the bitmap is in memory: the decoded image stays usable.
-      let url = null;
+      // The images package keeps the decoded pictures in a small bounded
+      // cache, so ten copies of one pose (and every redraw) read and decode
+      // the bytes once.
       try {
-        const blob = await ctx.assets.get(pose.hash);
-        if (blob) {
-          url = URL.createObjectURL(blob);
-          const img = document.createElement('img');
-          img.src = url;
-          if (typeof img.decode === 'function') await img.decode();
-          else await new Promise((resolve, reject) => { img.onload = resolve; img.onerror = reject; });
-          if (img.naturalWidth > 0) picture = img;
-        }
+        picture = await loadPicture(ctx.assets, pose.hash);
       } catch (e) {
         console.warn(`Could not load pose ${pose.name}:`, e);
-      } finally {
-        if (url) URL.revokeObjectURL(url);
       }
     }
     if (picture) {
@@ -158,11 +149,48 @@ async function buildSticker(object, ctx) {
   return part ? [part] : [];
 }
 
+/**
+ * The picture a picture character's object shows, or null.
+ * @param {object} character
+ * @param {string} expression
+ * @returns {string | null}
+ */
+function pictureHash(character, expression) {
+  const pose = poseFor(character, expression);
+  return pose ? pose.hash : null;
+}
+
+/**
+ * Keep an existing character group in line with the model.
+ *
+ * A picture character keeps the pixels it already decoded: a move changes
+ * neither its pose nor its box, so nothing is read from the store and nothing
+ * is decoded again. A new pose or a new size needs new pixels, so the core
+ * rebuilds the group (and the images package's cache serves the same bytes
+ * without a second decode).
+ */
+function updateCharacter(view, object, ctx) {
+  const character = (ctx.comic.characters || []).find((c) => c.id === object.characterId);
+  if (!character || character.style !== PICTURE_STYLE) return 'rebuild';
+  const samePose = view.pictureHash === pictureHash(character, object.expression);
+  const sameBox = !!view.pictureBox && view.pictureBox.w === object.w && view.pictureBox.h === object.h;
+  return samePose && sameBox ? undefined : 'rebuild';
+}
+
 renderers.register({
   type: 'character',
   async create(object, ctx) {
-    return ctx.fixedGroup(await buildCharacter(object, ctx), object.w, object.h, { objectCaching: true });
+    const view = ctx.fixedGroup(await buildCharacter(object, ctx), object.w, object.h, { objectCaching: true });
+    const character = (ctx.comic.characters || []).find((c) => c.id === object.characterId);
+    if (character && character.style === PICTURE_STYLE) {
+      // What this group was drawn from, so update() can tell a move from a
+      // change that needs new pixels.
+      view.pictureHash = pictureHash(character, object.expression);
+      view.pictureBox = { w: object.w, h: object.h };
+    }
+    return view;
   },
+  update: updateCharacter,
 });
 
 renderers.register({
