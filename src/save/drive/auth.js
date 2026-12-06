@@ -125,6 +125,8 @@ export function createAuth(options = {}) {
   let tokenClient = null;
   /** @type {((result: AuthResult) => void) | null} */
   let pending = null;
+  /** @type {Promise<AuthResult> | null} One connect in flight, shared by every caller. */
+  let connecting = null;
 
   /** @returns {any} the oauth2 namespace, or undefined before the script loads */
   function oauth2() {
@@ -215,26 +217,38 @@ export function createAuth(options = {}) {
    * the popup is opened straight after the PIN's OK click, with no other
    * await in between, because Firefox blocks a popup that is not tied to a
    * user gesture.
+   *
+   * While one connect is in flight a second call gets the same promise, so a
+   * double tap opens one popup and both callers hear the one answer.
    * @returns {Promise<AuthResult>}
    */
-  async function connect() {
-    if (!ready()) return { ok: false, message: NOT_READY_MESSAGE };
-    const allowed = await askPin(CONNECT_TITLE);
-    if (!allowed) return { ok: false, message: '' };
-    const api = oauth2();
-    if (!api) return { ok: false, message: NOT_READY_MESSAGE };
-    if (!tokenClient) {
-      tokenClient = api.initTokenClient({
-        client_id: clientId,
-        scope: DRIVE_SCOPE,
-        callback: onToken,
-        error_callback: onError,
+  function connect() {
+    if (!ready()) return Promise.resolve({ ok: false, message: NOT_READY_MESSAGE });
+    if (connecting) return connecting;
+    const started = (async () => {
+      const allowed = await askPin(CONNECT_TITLE);
+      if (!allowed) return { ok: false, message: '' };
+      const api = oauth2();
+      if (!api) return { ok: false, message: NOT_READY_MESSAGE };
+      if (!tokenClient) {
+        tokenClient = api.initTokenClient({
+          client_id: clientId,
+          scope: DRIVE_SCOPE,
+          callback: onToken,
+          error_callback: onError,
+        });
+      }
+      return new Promise((resolve) => {
+        pending = resolve;
+        tokenClient.requestAccessToken({ prompt: '' });
       });
-    }
-    return new Promise((resolve) => {
-      pending = resolve;
-      tokenClient.requestAccessToken({ prompt: '' });
-    });
+    })();
+    connecting = started;
+    const forget = () => {
+      if (connecting === started) connecting = null;
+    };
+    started.then(forget, forget);
+    return started;
   }
 
   /** @returns {boolean} a live token is held */

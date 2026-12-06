@@ -24,7 +24,7 @@ export const FOLDER_TAG = 'comic-studio-folder';
 export const CHUNK_BYTES = 8 * 1024 * 1024;
 
 const KB256 = 256 * 1024;
-const META_FIELDS = 'id,name,size,version,modifiedTime,appProperties';
+const META_FIELDS = 'id,name,size,version,modifiedTime,appProperties,trashed';
 const LIST_FIELDS = `files(${META_FIELDS})`;
 const MESSAGES = {
   auth: 'Google Drive needs a grown-up to sign in again.',
@@ -66,7 +66,7 @@ function quoted(value) {
 /**
  * Drive sends `size` and `version` as strings; the app wants numbers.
  * @param {any} raw a file resource from Drive
- * @returns {{ id: string, name: string, size: number, version: number, modifiedTime: string, appProperties: object }}
+ * @returns {{ id: string, name: string, size: number, version: number, modifiedTime: string, appProperties: object, trashed: boolean }}
  */
 function toMeta(raw) {
   const file = raw && typeof raw === 'object' ? raw : {};
@@ -78,6 +78,8 @@ function toMeta(raw) {
     version: Number(file.version || 0),
     modifiedTime: file.modifiedTime ? String(file.modifiedTime) : '',
     appProperties: { ...props },
+    // In Drive's bin. It still answers a files.get, so the app must look.
+    trashed: Boolean(file.trashed),
   };
 }
 
@@ -85,6 +87,31 @@ function toMeta(raw) {
 function offsetFromRange(range) {
   const m = /^bytes=0-(\d+)$/i.exec(String(range || ''));
   return m ? Number(m[1]) + 1 : 0;
+}
+
+/**
+ * Is the resumable session gone? Drive answers 404 "not-found" for a session
+ * it has forgotten, and any other 4xx (except a token problem or a retryable
+ * 408/429) means the session cannot be used again. One fresh upload fixes it.
+ * @param {number} status
+ * @returns {boolean}
+ */
+function deadSession(status) {
+  if (status === 404) return true;
+  return status >= 400 && status < 500 && status !== 401 && status !== 408 && status !== 429;
+}
+
+/**
+ * Should a failed chunk be tried again? Only a server problem, a timeout, a
+ * rate limit, a network failure, or a 308 that made no progress (which is
+ * counted as a failed try); a 4xx answer will not change by retrying.
+ * @param {DriveError} error
+ * @returns {boolean}
+ */
+function retryable(error) {
+  if (error.code === 'offline') return true;
+  if (error.code === 'bad-reply' && error.status === 308) return true;
+  return error.status === 408 || error.status === 429 || error.status >= 500;
 }
 
 /** Newest first by `modifiedTime`, without toSorted() (too new for Firefox 115). @param {Array<object>} metas @returns {Array<object>} */
@@ -195,15 +222,16 @@ export function createDriveApi({
     const q = `'${quoted(folderId)}' in parents and appProperties has { key='app' and value='${APP_TAG}' } and trashed=false`;
     const res = await call(`${DRIVE_API}/files?q=${encodeURIComponent(q)}&pageSize=100&fields=${encodeURIComponent(LIST_FIELDS)}`);
     if (res.status !== 200) throw failure(res);
-    return newestFirst(await listed(res));
+    return newestFirst((await listed(res)).filter((meta) => !meta.trashed));
   }
 
-  /** @param {string} fileId @returns {Promise<object | null>} the meta, or null when the file is gone */
+  /** @param {string} fileId @returns {Promise<object | null>} the meta, or null when the file is gone or in the bin */
   async function getMeta(fileId) {
     const res = await call(`${DRIVE_API}/files/${encodeURIComponent(fileId)}?fields=${encodeURIComponent(META_FIELDS)}`);
     if (res.status === 404) return null;
     if (res.status !== 200) throw failure(res);
-    return readMeta(res);
+    const meta = await readMeta(res);
+    return meta.trashed ? null : meta;
   }
 
   /**
@@ -257,7 +285,8 @@ export function createDriveApi({
       const whole = await res.blob();
       done = whole.size;
       if (done > maxBytes) throw new DriveError('too-big', 0);
-      parts.push(new Uint8Array(await whole.arrayBuffer()));
+      // A Blob is a valid part of a Blob: no ArrayBuffer copy on the old laptop.
+      parts.push(whole);
       if (onProgress) onProgress(done, Math.max(total, done));
     }
     const blob = new Blob(parts, { type: 'application/zip' });
@@ -325,9 +354,17 @@ export function createDriveApi({
       // Continue an earlier upload: ask Drive how much of the comic it has.
       const ask = await call(session, { method: 'PUT', headers: { 'Content-Range': `bytes */${size}` } }, place);
       if (ask.status === 200 || ask.status === 201) return finish(ask);
-      if (ask.status === 308) offset = Math.min(offsetFromRange(ask.headers.get('range')), size);
-      else throw failure(ask, place);
-    } else {
+      if (ask.status === 308) {
+        offset = Math.min(offsetFromRange(ask.headers.get('range')), size);
+      } else if (deadSession(ask.status)) {
+        // The session is gone. One fresh upload replaces it, so a reload or a
+        // week away never leaves a comic that cannot be saved.
+        session = undefined;
+      } else {
+        throw failure(ask, place);
+      }
+    }
+    if (!session) {
       session = await startSession({ fileId, folderId, name, blob, appProperties }, place);
     }
 
@@ -341,26 +378,36 @@ export function createDriveApi({
           const res = await put(blob.slice(offset, end), `bytes ${offset}-${end - 1}/${size}`);
           if (res.status === 200 || res.status === 201) return finish(res);
           if (res.status === 308) {
-            offset = Math.min(offsetFromRange(res.headers.get('range')), size);
-            if (onProgress) onProgress(offset, size);
-            break;
+            const next = Math.min(offsetFromRange(res.headers.get('range')), size);
+            if (next > offset) {
+              offset = next;
+              if (onProgress) onProgress(offset, size);
+              break;
+            }
+            // A 308 that says nothing arrived, or says the same offset, is not
+            // progress: count it as a failed try so the upload cannot spin.
+            failed = new DriveError('bad-reply', 308, place());
+          } else {
+            failed = res.status === 401 ? new DriveError('auth', 401, place()) : failure(res, place);
           }
-          failed = res.status === 401 ? new DriveError('auth', 401, place()) : failure(res, place);
         } catch (e) {
           if (!(e instanceof DriveError)) throw e;
-          if (e.code === 'auth') throw e;
           failed = e;
         }
         if (failed.code === 'auth') throw failed;
-        if (attempt >= retries) throw failed;
+        if (!retryable(failed) || attempt >= retries) throw failed;
         await wait(1000 * Math.pow(2, attempt));
         attempt += 1;
         // Ask Drive how much arrived; if that fails too, keep the offset we trust.
         try {
           const ask = await put(undefined, `bytes */${size}`);
           if (ask.status === 200 || ask.status === 201) return finish(ask);
-          if (ask.status === 308) offset = Math.min(offsetFromRange(ask.headers.get('range')), size);
-          else if (ask.status === 401) throw new DriveError('auth', 401, place());
+          if (ask.status === 308) {
+            const next = Math.min(offsetFromRange(ask.headers.get('range')), size);
+            if (next > offset) offset = next;
+          } else if (ask.status === 401) {
+            throw new DriveError('auth', 401, place());
+          }
         } catch (e) {
           if (e instanceof DriveError && e.code === 'auth') throw e;
         }

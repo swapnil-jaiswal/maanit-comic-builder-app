@@ -36,12 +36,26 @@ function memoryDrive() {
   const uploads = [];
   let next = 1;
   let failNext = false;
+  let failAfter = Infinity;
   let clock = Date.UTC(2026, 11, 6, 9, 0, 0);
-  const meta = (f) => ({ id: f.id, name: f.name, size: f.blob.size, version: f.version, modifiedTime: f.modifiedTime, appProperties: { ...f.appProperties } });
+  const meta = (f) => ({ id: f.id, name: f.name, size: f.blob.size, version: f.version, modifiedTime: f.modifiedTime, appProperties: { ...f.appProperties }, trashed: Boolean(f.trashed) });
+  const folders = () => [...files.values()].filter((f) => f.folder && !f.trashed);
   const drive = {
     files,
     uploads,
     failNextChunk() { failNext = true; },
+    /** Every upload after this many that worked fails, as a broken line would. */
+    failAfterUploads(n) { failAfter = n; },
+    /** Drive forgets every resumable session, as it does after about a week. */
+    killSessions() { sessions.clear(); },
+    /** Put a file in Drive's bin; a folder takes its comics with it. */
+    trash(id) {
+      const f = files.get(id);
+      if (!f) return false;
+      f.trashed = true;
+      if (f.folder) for (const child of files.values()) if (!child.folder) child.trashed = true;
+      return true;
+    },
     otherDeviceWrites(comicId, blob, updatedAt) {
       const f = [...files.values()].find((x) => x.appProperties.comicId === comicId);
       f.blob = blob;
@@ -49,36 +63,42 @@ function memoryDrive() {
       f.appProperties = { ...f.appProperties, deviceId: 'other-device', updatedAt };
       f.modifiedTime = new Date((clock += 1000)).toISOString();
     },
-    async findFolder() { return files.has('folder') ? 'folder' : null; },
+    async findFolder() { const [f] = folders(); return f ? f.id : null; },
     async ensureFolder() {
-      if (!files.has('folder')) files.set('folder', { id: 'folder', name: 'Comic Studio', folder: true, blob: new Blob([]), version: 1, appProperties: { app: 'comic-studio-folder' } });
-      return 'folder';
+      const [f] = folders();
+      if (f) return f.id;
+      const id = files.has('folder') ? `folder${next++}` : 'folder';
+      files.set(id, { id, name: 'Comic Studio', folder: true, blob: new Blob([]), version: 1, appProperties: { app: 'comic-studio-folder' }, trashed: false });
+      return id;
     },
     async list() {
-      return [...files.values()].filter((f) => !f.folder).map(meta).sort((a, b) => (a.modifiedTime < b.modifiedTime ? 1 : -1));
+      return [...files.values()].filter((f) => !f.folder && !f.trashed).map(meta).sort((a, b) => (a.modifiedTime < b.modifiedTime ? 1 : -1));
     },
-    async getMeta(id) { const f = files.get(id); return f ? meta(f) : null; },
+    async getMeta(id) { const f = files.get(id); return f && !f.trashed ? meta(f) : null; },
     async findByComicId(folderId, comicId) {
-      const f = [...files.values()].find((x) => !x.folder && x.appProperties.comicId === comicId);
+      const f = [...files.values()].find((x) => !x.folder && !x.trashed && x.appProperties.comicId === comicId);
       return f ? meta(f) : null;
     },
     async download(id, { onProgress } = {}) {
       const f = files.get(id);
+      if (!f || f.trashed) throw new DriveFailure('not-found', { status: 404 });
       if (onProgress) onProgress(f.blob.size, f.blob.size);
       return f.blob;
     },
     async upload(args) {
       uploads.push(args);
+      if (uploads.length > failAfter) throw new DriveFailure('server', { status: 503 });
       if (failNext) {
         failNext = false;
         const session = `s${next++}`;
         sessions.set(session, args.fileId || null);
-        throw new DriveFailure('server', { session, offset: 0 });
+        throw new DriveFailure('server', { session, offset: 0, status: 503 });
       }
-      if (args.resume && !sessions.has(args.resume.session)) throw new DriveFailure('server');
+      if (args.resume && !sessions.has(args.resume.session)) throw new DriveFailure('not-found', { status: 404 });
       let f = args.fileId ? files.get(args.fileId) : null;
+      if (args.fileId && (!f || f.trashed)) throw new DriveFailure('not-found', { status: 404 });
       if (!f) {
-        f = { id: `file${next++}`, version: 0, appProperties: {} };
+        f = { id: `file${next++}`, version: 0, appProperties: {}, trashed: false };
         files.set(f.id, f);
       }
       f.name = args.name;
@@ -265,6 +285,44 @@ describe('saving to Drive', () => {
     expect((await sync.saveComic(comic)).status).toBe('saved');
     expect(drive.uploads[1].resume).toBeUndefined();
   });
+
+  it('a dead session is cleared, and one fresh upload saves the comic', async () => {
+    const { sync, drive, session, storage } = setup();
+    const comic = comicAt('Space Cats', T1, 'c1');
+    drive.failNextChunk();
+    await expect(sync.saveComic(comic)).rejects.toMatchObject({ code: 'server' });
+    expect(sync.pending()).toMatchObject({ comicId: 'c1', session: 's1' });
+    // Drive forgets the session, as it does after about a week.
+    drive.killSessions();
+    expect((await sync.saveComic(comic)).status).toBe('saved');
+    expect(drive.uploads[1].resume).toEqual({ session: 's1' });
+    expect(drive.uploads[2].resume).toBeUndefined();
+    expect(sync.pending()).toBe(null);
+    expect(session.getItem(UPLOAD_KEY)).toBe(null);
+    // The comic is saved, and two more saves are ordinary updates.
+    comic.updatedAt = T2;
+    expect((await sync.saveComic(comic)).status).toBe('saved');
+    comic.updatedAt = T3;
+    expect((await sync.saveComic(comic)).status).toBe('saved');
+    expect((await drive.list()).length).toBe(1);
+    expect(readDriveState(storage).records.c1.updatedAt).toBe(T3);
+  });
+
+  it('a trashed folder is replaced by a new one and the comic is saved into it', async () => {
+    const { sync, drive, storage } = setup();
+    const comic = comicAt('Space Cats', T1, 'c1');
+    await sync.saveComic(comic);
+    const oldFolder = readDriveState(storage).folderId;
+    const oldFile = readDriveState(storage).records.c1.fileId;
+    drive.trash(oldFolder);
+    comic.updatedAt = T2;
+    expect((await sync.saveComic(comic)).status).toBe('saved');
+    const state = readDriveState(storage);
+    expect(state.folderId).not.toBe(oldFolder);
+    expect(state.records.c1.fileId).not.toBe(oldFile);
+    expect((await drive.list()).length).toBe(1);
+    expect((await drive.list())[0].appProperties.updatedAt).toBe(T2);
+  });
 });
 
 describe('the three conflict answers never lose a comic', () => {
@@ -320,6 +378,16 @@ describe('the three conflict answers never lose a comic', () => {
     expect(files.map((f) => f.appProperties.comicId).sort()).toEqual(['c1', copy.id].sort());
     expect(files.find((f) => f.appProperties.comicId === 'c1').appProperties.updatedAt).toBe(T2);
   });
+
+  it('📚 Keep both: the copy is recorded even if the second upload fails', async () => {
+    const { sync, drive, store, comic, storage } = await conflict();
+    drive.failAfterUploads(2); // the copy goes up; this laptop's upload fails
+    await expect(sync.resolve(comic, 'keep-both')).rejects.toMatchObject({ code: 'server' });
+    const copy = [...store.rows.values()].find((c) => c.id !== 'c1');
+    expect(copy.title).toBe('Space Cats (from Drive)');
+    expect(readDriveState(storage).records[copy.id]).toMatchObject({ fileId: expect.any(String) });
+    expect((await drive.list()).length).toBe(2);
+  });
 });
 
 describe('opening from Drive', () => {
@@ -363,6 +431,41 @@ describe('opening from Drive', () => {
     expect(copied).toBe(true);
     expect(comic.id).not.toBe('c1');
     expect(two.store.rows.get('c1').updatedAt).toBe(T2);
+  });
+
+  it('a newer Drive copy never overwrites an edit that was not sent', async () => {
+    const drive = memoryDrive();
+    const one = setup('dev-a', drive);
+    const comic = comicAt('Space Cats', T1, 'c1');
+    await one.store.save(comic);
+    await one.sync.saveComic(comic); // the record says T1
+    comic.updatedAt = T2;
+    await one.store.save(comic); // edited here, never sent to Drive
+    drive.otherDeviceWrites('c1', await writeComicFile(comicAt('Space Cats', T3, 'c1'), noAssets), T3);
+    const [entry] = await one.sync.listRemote();
+    const { comic: opened, copied } = await one.sync.openRemote(entry.fileId);
+    expect(copied).toBe(false);
+    expect(opened.updatedAt).toBe(T3);
+    expect(one.store.rows.get('c1').updatedAt).toBe(T3);
+    const kept = [...one.store.rows.values()].find((c) => c.id !== 'c1');
+    expect(kept.title).toBe('Space Cats (this laptop)');
+    expect(kept.updatedAt).toBe(T2);
+  });
+
+  it('the same is true when this laptop has no sync record yet', async () => {
+    const drive = memoryDrive();
+    const one = setup('dev-a', drive);
+    await one.sync.saveComic(comicAt('Space Cats', T1, 'c1'));
+    const two = setup('dev-b', drive);
+    await two.store.save(comicAt('Space Cats', T2, 'c1'));
+    drive.otherDeviceWrites('c1', await writeComicFile(comicAt('Space Cats', T3, 'c1'), noAssets), T3);
+    const [entry] = await two.sync.listRemote();
+    const { comic: opened } = await two.sync.openRemote(entry.fileId);
+    expect(opened.updatedAt).toBe(T3);
+    expect(two.store.rows.size).toBe(2);
+    const kept = [...two.store.rows.values()].find((c) => c.id !== 'c1');
+    expect(kept.title).toBe('Space Cats (this laptop)');
+    expect(kept.updatedAt).toBe(T2);
   });
 
   it('checkOnOpen says "newer" only when another laptop saved a later edit', async () => {

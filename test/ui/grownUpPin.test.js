@@ -39,7 +39,8 @@ beforeEach(() => {
 
 describe('the module stands alone', () => {
   it('does not import the AI package or use its storage key', () => {
-    const source = readFileSync(new URL('../../src/ui/grownUpPin.js', import.meta.url), 'utf8');
+    const rel = '../../src/ui/grownUpPin.js';
+    const source = readFileSync(new URL(rel, import.meta.url), 'utf8');
     expect(source).not.toMatch(/packages\/ai/);
     expect(source).not.toMatch(/comic-studio:ai/);
     expect(source).not.toMatch(/innerHTML/);
@@ -244,6 +245,20 @@ describe('after a PIN is set', () => {
     const { pin } = withPin();
     const answer = pin.askPin('Check');
     type('[data-pin]', '1234');
+    q('[data-pin]').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    expect(await answer).toBe(true);
+  });
+
+  it('Enter anywhere else is not OK', async () => {
+    const { pin } = withPin();
+    const answer = pin.askPin('Check');
+    type('[data-pin]', '1234');
+    // Enter on the dialog or on a button must not answer the question.
+    dialog().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    q('[data-ok]').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    await new Promise((done) => setTimeout(done, 0));
+    expect(dialog().open).toBe(true);
+    expect(q('[data-pin]').value).toBe('1234');
     q('[data-pin]').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
     expect(await answer).toBe(true);
   });

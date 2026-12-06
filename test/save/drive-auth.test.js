@@ -231,6 +231,32 @@ describe('connecting', () => {
     expect(result.ok).toBe(false);
     expect(auth.token()).toBe(null);
   });
+
+  it('a second connect while a popup is open shares the one promise', async () => {
+    let release = null;
+    const { auth, gis, pins } = setup({
+      reply: (config) => {
+        release = () => config.callback({ access_token: 'tok-9', expires_in: 3600, scope: DRIVE_SCOPE });
+      },
+    });
+    await auth.loadGis();
+    const first = auth.connect();
+    const second = auth.connect();
+    await new Promise((done) => setTimeout(done, 0));
+    expect(pins.length).toBe(1);
+    expect(gis.calls.request.length).toBe(1);
+    release();
+    expect(await first).toEqual({ ok: true, message: '' });
+    expect(await second).toEqual({ ok: true, message: '' });
+    expect(gis.calls.request.length).toBe(1);
+    expect(auth.token()).toBe('tok-9');
+    // Once that one has settled, the next connect opens a fresh popup.
+    const third = auth.connect();
+    await new Promise((done) => setTimeout(done, 0));
+    expect(gis.calls.request.length).toBe(2);
+    release();
+    expect(await third).toEqual({ ok: true, message: '' });
+  });
 });
 
 describe('after connecting', () => {

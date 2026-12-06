@@ -73,6 +73,9 @@ The PIN is a speed bump for a child, not real security.
   logged or put in an error message.
 - Three wrong tries lock the box for 30 seconds. Every further wrong try doubles
   the wait, up to 30 minutes, and a correct PIN clears the count.
+- The lockout lives in memory only, so a page reload clears it. It is a speed
+  bump in front of a child, not a locked door: the real gate for Drive is the
+  Google password and account chooser.
 - The dialog says, as it should: "The PIN only slows children down; it is not
   real security."
 
@@ -85,6 +88,55 @@ localStorage.removeItem('comic-studio:grown-up-pin')
 
 The comics are not touched. The next "Connect Google Drive" asks to set a new
 PIN.
+
+## Taking the app's access away
+
+A grown-up can remove Comic Studio from the Google account at any time:
+
+1. Open https://myaccount.google.com/permissions and sign in as the account
+   that holds the comics.
+2. Find "Comic Studio" in the list of third-party apps and choose
+   **Delete all connections you have with Comic Studio**, then confirm.
+
+- No comic is deleted, in Drive or in the browser. The `.comic` files stay in
+  the "Comic Studio" folder until someone deletes them there.
+- The next "☁️ Connect Google Drive" asks for the grown-up PIN and shows
+  Google's consent screen again. Nothing needs setting up a second time.
+- "Disconnect Drive" inside the app is not the same thing: it forgets the token
+  and the stored folder and records on this laptop, but leaves the Google
+  grant in place, so a later connect does not ask for consent again.
+
+## If the "Comic Studio" folder is trashed
+
+Someone can put the folder in Drive's bin (or delete one comic) from the Drive
+website or the Drive app.
+
+- A trashed folder is gone as far as the app is concerned: the next save looks
+  for it, does not find it, and makes a new "Comic Studio" folder with the same
+  app property. The old folder and its comics stay in the bin until it is
+  emptied there.
+- A file the app recorded is checked before it is used: a trashed or missing
+  file is not opened, not listed, not updated, and a new copy is uploaded
+  instead.
+- Nothing is restored, and nothing in the browser is deleted.
+
+## Before the first real sign-in: the live header check
+
+After the client ID exists (section 6 of the plan), the first check on the real
+laptops (Chromium 112 on the old one, Firefox 115) is that the browser may read
+two Google headers:
+
+- `Location`, from the request that starts a resumable upload. Without it there
+  is no session address, so a big comic cannot be sent at all.
+- `Range`, from a `308 Resume Incomplete` answer. Without it the app cannot tell
+  how much arrived, so a broken upload cannot continue; it starts again from the
+  first byte.
+
+Both must be listed by Google in `Access-Control-Expose-Headers`. In the
+browser's developer tools, Network tab, a "Save to Drive" should show a
+`location` response header on the first upload request and a `range` header on
+the 308 answers. If either cannot be read, the fallback in the plan is a
+multipart upload, which only fits comics of 5 MB or less.
 
 ## Open decisions
 

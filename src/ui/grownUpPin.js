@@ -554,7 +554,11 @@ export function createGrownUpPin({ doc = document, storage, now = () => Date.now
     okButton.addEventListener('click', onOk);
     cancelButton.addEventListener('click', () => settle(false));
     dialog.addEventListener('keydown', (event) => {
-      if (event.key === 'Enter') {
+      // Enter is OK only from a PIN box: on a button it is the button's own
+      // click, and on the dialog itself it must do nothing.
+      const target = event.target;
+      const fromInput = Boolean(target && target.tagName === 'INPUT');
+      if (event.key === 'Enter' && fromInput) {
         event.preventDefault();
         onOk();
       }

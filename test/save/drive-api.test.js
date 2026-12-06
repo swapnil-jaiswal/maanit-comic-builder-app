@@ -27,9 +27,9 @@ function driveServer() {
   const sessions = new Map();
   let next = 1;
   const json = (status, body, headers = {}) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', ...headers } });
-  const pick = (f) => ({ id: f.id, name: f.name, mimeType: f.mimeType, size: String(f.bytes.length), version: String(f.version), modifiedTime: f.modifiedTime, appProperties: { ...f.appProperties } });
+  const pick = (f) => ({ id: f.id, name: f.name, mimeType: f.mimeType, size: String(f.bytes.length), version: String(f.version), modifiedTime: f.modifiedTime, appProperties: { ...f.appProperties }, trashed: Boolean(f.trashed) });
   const stamp = () => new Date(Date.UTC(2026, 11, 6, 10, 0, next)).toISOString();
-  const state = { files, failNextChunk: 0, expired: false, requests: [] };
+  const state = { files, sessions, failNextChunk: 0, expired: false, requests: [] };
   function matches(f, q) {
     if (/trashed=false/.test(q) && f.trashed) return false;
     const mime = /mimeType='([^']+)'/.exec(q);
@@ -357,6 +357,163 @@ describe('api.js requests', () => {
   });
 });
 
+describe('a dead resumable session', () => {
+  it('is replaced by exactly one fresh upload, and the saves after it are ordinary', async () => {
+    const server = driveServer();
+    const drive = createDriveApi({ getToken: () => 'tok', fetchImpl: server.fetchImpl, chunkBytes: KB256, wait: noWait });
+    const folderId = await drive.ensureFolder();
+    const blob = blobOf(KB256 * 3 + 5);
+    server.state.failNextChunk = 4;
+    let dead = null;
+    try {
+      await drive.upload({ folderId, name: 'a.comic', blob, appProperties: props('c1') });
+    } catch (e) {
+      dead = e;
+    }
+    expect(dead).toBeInstanceOf(DriveError);
+    expect(typeof dead.session).toBe('string');
+    // Drive forgets the session, as it does after about a week.
+    server.state.sessions.clear();
+    const creates = () => server.state.requests.filter((r) => r.method === 'POST' && new URL(r.url).pathname === '/upload/drive/v3/files').length;
+    const before = creates();
+    const first = await drive.upload({ folderId, name: 'a.comic', blob, appProperties: props('c1'), resume: { session: dead.session } });
+    expect(creates() - before).toBe(1);
+    const saved = new Uint8Array(await (await drive.download(first.id, {})).arrayBuffer());
+    expect(saved).toEqual(bytes(KB256 * 3 + 5));
+    const second = await drive.upload({ fileId: first.id, folderId, name: 'a.comic', blob: blobOf(900, 4), appProperties: props('c1', { updatedAt: '2026-12-06T11:00:00.000Z' }) });
+    await drive.upload({ fileId: second.id, folderId, name: 'a.comic', blob: blobOf(700, 5), appProperties: props('c1', { updatedAt: '2026-12-06T12:00:00.000Z' }) });
+    expect(creates() - before).toBe(1);
+    expect((await drive.list(folderId)).length).toBe(1);
+  });
+
+  it('a 4xx other than 401, 408 or 429 counts as dead too', async () => {
+    const server = driveServer();
+    const real = server.fetchImpl;
+    const drive = createDriveApi({
+      getToken: () => 'tok',
+      chunkBytes: KB256,
+      wait: noWait,
+      fetchImpl: (url, init) =>
+        real(url, init).then((res) => (init && init.method === 'PUT' && res.status === 404 ? new Response(null, { status: 410 }) : res)),
+    });
+    const folderId = await drive.ensureFolder();
+    const blob = blobOf(KB256 + 20);
+    server.state.failNextChunk = 4;
+    let dead = null;
+    try {
+      await drive.upload({ folderId, name: 'a.comic', blob, appProperties: props('c2') });
+    } catch (e) {
+      dead = e;
+    }
+    server.state.sessions.clear();
+    const meta = await drive.upload({ folderId, name: 'a.comic', blob, appProperties: props('c2'), resume: { session: dead.session } });
+    expect(meta.id).toBeTruthy();
+    expect(new Uint8Array(await (await drive.download(meta.id, {})).arrayBuffer())).toEqual(bytes(KB256 + 20));
+  });
+});
+
+describe('a 308 that makes no progress', () => {
+  it('counts as a failed try and ends as "bad-reply" with the session and offset', async () => {
+    let creates = 0;
+    const ranges = [];
+    const fetchImpl = async (url, init = {}) => {
+      const method = (init.method || 'GET').toUpperCase();
+      if (method === 'POST') {
+        creates += 1;
+        return new Response(null, { status: 200, headers: { location: 'https://upload.example/session-1' } });
+      }
+      ranges.push(new Headers(init.headers).get('content-range'));
+      // Never a Range header: Drive says "Resume Incomplete" but nothing arrived.
+      return new Response(null, { status: 308 });
+    };
+    const drive = createDriveApi({ getToken: () => 'tok', fetchImpl, chunkBytes: KB256, wait: noWait });
+    const error = await drive.upload({ folderId: 'folder-1', name: 'a.comic', blob: blobOf(KB256 + 10) }).catch((e) => e);
+    expect(error).toBeInstanceOf(DriveError);
+    expect(error.code).toBe('bad-reply');
+    expect(error.session).toBe('https://upload.example/session-1');
+    expect(error.offset).toBe(0);
+    expect(creates).toBe(1);
+    expect(ranges.filter((r) => /^bytes \d/.test(String(r)))).toHaveLength(3);
+  });
+});
+
+describe('which upload failures are retried', () => {
+  it('does not retry a 400', async () => {
+    let puts = 0;
+    const waits = [];
+    const fetchImpl = async (url, init = {}) => {
+      const method = (init.method || 'GET').toUpperCase();
+      if (method === 'POST') return new Response(null, { status: 200, headers: { location: 'https://upload.example/s' } });
+      puts += 1;
+      return new Response(null, { status: 400 });
+    };
+    const drive = createDriveApi({ getToken: () => 'tok', fetchImpl, chunkBytes: KB256, wait: (ms) => { waits.push(ms); return Promise.resolve(); } });
+    const error = await drive.upload({ folderId: 'folder-1', name: 'a.comic', blob: blobOf(KB256 + 1) }).catch((e) => e);
+    expect(error).toBeInstanceOf(DriveError);
+    expect(puts).toBe(1);
+    expect(waits).toEqual([]);
+  });
+
+  it('retries a 429 twice, then succeeds', async () => {
+    const server = driveServer();
+    const real = server.fetchImpl;
+    let refusals = 2;
+    const drive = createDriveApi({
+      getToken: () => 'tok',
+      chunkBytes: KB256,
+      wait: noWait,
+      fetchImpl: (url, init) => {
+        const range = new Headers(init && init.headers).get('content-range') || '';
+        if (init && init.method === 'PUT' && refusals > 0 && /^bytes \d/.test(range)) {
+          refusals -= 1;
+          return Promise.resolve(new Response(null, { status: 429 }));
+        }
+        return real(url, init);
+      },
+    });
+    const folderId = await drive.ensureFolder();
+    const meta = await drive.upload({ folderId, name: 'a.comic', blob: blobOf(KB256 + 7), appProperties: props('c1') });
+    expect(meta.version).toBe(1);
+    expect(refusals).toBe(0);
+  });
+});
+
+describe('a response with no stream reader', () => {
+  it('is added as one Blob, with no ArrayBuffer copy', async () => {
+    const whole = new Blob([bytes(1000)], { type: 'application/zip' });
+    whole.arrayBuffer = () => {
+      throw new Error('the whole file was copied');
+    };
+    const fetchImpl = async (url) => {
+      if (String(url).includes('alt=media')) return { status: 200, headers: new Headers(), body: null, blob: async () => whole };
+      return new Response(JSON.stringify({ id: 'f1', name: 'a.comic', size: '1000', version: '1', modifiedTime: '', appProperties: {} }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    };
+    const drive = createDriveApi({ getToken: () => 'tok', fetchImpl, wait: noWait });
+    const blob = await drive.download('f1', {});
+    expect(blob.size).toBe(1000);
+  });
+});
+
+describe('trashed files', () => {
+  it('asks for trashed, answers null for a trashed file, and skips it in a list', async () => {
+    const server = driveServer();
+    const drive = createDriveApi({ getToken: () => 'tok', fetchImpl: server.fetchImpl, chunkBytes: KB256, wait: noWait });
+    const folderId = await drive.ensureFolder();
+    const a = await drive.upload({ folderId, name: 'a.comic', blob: blobOf(10), appProperties: props('c1') });
+    const b = await drive.upload({ folderId, name: 'b.comic', blob: blobOf(10), appProperties: props('c2') });
+    server.state.files.get(a.id).trashed = true;
+    expect(await drive.getMeta(a.id)).toBe(null);
+    expect((await drive.list(folderId)).map((f) => f.id)).toEqual([b.id]);
+    const fields = server.state.requests
+      .filter((r) => r.method === 'GET' && r.url.includes('/files/'))
+      .map((r) => String(new URL(r.url).searchParams.get('fields')));
+    expect(fields.some((f) => f.includes('trashed'))).toBe(true);
+  });
+});
+
 describe('fakeDrive controls', () => {
   it('can go offline, expire the token and let another device write', async () => {
     const drive = createFakeDrive({ chunkBytes: KB256 });
@@ -374,5 +531,20 @@ describe('fakeDrive controls', () => {
     await expect(drive.list(folderId)).rejects.toMatchObject({ code: 'auth' });
     drive.renewToken();
     expect((await drive.list(folderId)).length).toBe(1);
+  });
+
+  it('a trashed folder takes its comics with it, and a new folder can be made', async () => {
+    const drive = createFakeDrive({ chunkBytes: KB256 });
+    const folderId = await drive.ensureFolder();
+    const meta = await drive.upload({ folderId, name: 'a.comic', blob: blobOf(10), appProperties: props('c1') });
+    expect(drive.trash(folderId)).toBe(true);
+    expect(await drive.findFolder()).toBe(null);
+    expect(await drive.getMeta(folderId)).toBe(null);
+    expect(await drive.getMeta(meta.id)).toBe(null);
+    expect((await drive.list(folderId)).length).toBe(0);
+    await expect(drive.download(meta.id, {})).rejects.toMatchObject({ code: 'not-found' });
+    await expect(drive.upload({ fileId: meta.id, folderId, name: 'a.comic', blob: blobOf(10), appProperties: props('c1') })).rejects.toMatchObject({ code: 'not-found' });
+    const fresh = await drive.ensureFolder();
+    expect(fresh).not.toBe(folderId);
   });
 });

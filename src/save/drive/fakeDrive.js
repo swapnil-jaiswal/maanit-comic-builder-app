@@ -16,7 +16,8 @@ const START = Date.UTC(2026, 11, 6, 10, 0, 0);
  * @param {{ chunkBytes?: number }} [options] how big each upload step is
  * @returns {object} the same seven methods as api.js, plus `files` (the Map)
  *   and the controls `failNextChunk`, `setOffline`, `expireToken`,
- *   `renewToken` and `otherDeviceWrites` that the tests and the e2e build use
+ *   `renewToken`, `trash` and `otherDeviceWrites` that the tests and the e2e
+ *   build use
  */
 export function createFakeDrive({ chunkBytes = CHUNK_BYTES } = {}) {
   /** @type {Map<string, any>} every file and the one folder, by id */
@@ -38,6 +39,7 @@ export function createFakeDrive({ chunkBytes = CHUNK_BYTES } = {}) {
     version: f.version,
     modifiedTime: f.modifiedTime,
     appProperties: { ...f.appProperties },
+    trashed: Boolean(f.trashed),
   });
 
   /** Throw the same errors the real client would, in the same order. */
@@ -53,7 +55,7 @@ export function createFakeDrive({ chunkBytes = CHUNK_BYTES } = {}) {
   function commit(pendingFile, blob, onProgress) {
     const size = blob.size;
     let rec = pendingFile.fileId ? files.get(pendingFile.fileId) : null;
-    if (pendingFile.fileId && !rec) throw new DriveError('not-found', 404);
+    if (pendingFile.fileId && (!rec || rec.trashed)) throw new DriveError('not-found', 404);
     if (!rec) {
       rec = {
         id: `file-${nextId++}`,
@@ -64,6 +66,7 @@ export function createFakeDrive({ chunkBytes = CHUNK_BYTES } = {}) {
         version: 0,
         modifiedTime: '',
         size: 0,
+        trashed: false,
         bytes: new Blob([], { type: 'application/zip' }),
       };
       files.set(rec.id, rec);
@@ -84,7 +87,7 @@ export function createFakeDrive({ chunkBytes = CHUNK_BYTES } = {}) {
   async function findFolder() {
     check();
     for (const f of files.values()) {
-      if (f.mimeType === FOLDER_MIME && f.appProperties.app === FOLDER_TAG) return f.id;
+      if (f.mimeType === FOLDER_MIME && f.appProperties.app === FOLDER_TAG && !f.trashed) return f.id;
     }
     return null;
   }
@@ -102,6 +105,7 @@ export function createFakeDrive({ chunkBytes = CHUNK_BYTES } = {}) {
       version: 1,
       modifiedTime: stamp(),
       size: 0,
+      trashed: false,
       bytes: new Blob([], { type: 'application/zip' }),
     });
     return id;
@@ -111,7 +115,7 @@ export function createFakeDrive({ chunkBytes = CHUNK_BYTES } = {}) {
     check();
     const out = [];
     for (const f of files.values()) {
-      if (f.parents.includes(folderId) && f.appProperties.app === APP_TAG) out.push(toMeta(f));
+      if (f.parents.includes(folderId) && f.appProperties.app === APP_TAG && !f.trashed) out.push(toMeta(f));
     }
     out.sort((a, b) => (a.modifiedTime < b.modifiedTime ? 1 : a.modifiedTime > b.modifiedTime ? -1 : 0));
     return out;
@@ -120,13 +124,13 @@ export function createFakeDrive({ chunkBytes = CHUNK_BYTES } = {}) {
   async function getMeta(fileId) {
     check();
     const f = files.get(fileId);
-    return f ? toMeta(f) : null;
+    return f && !f.trashed ? toMeta(f) : null;
   }
 
   async function findByComicId(folderId, comicId) {
     check();
     for (const f of files.values()) {
-      if (f.parents.includes(folderId) && f.appProperties.comicId === comicId) return toMeta(f);
+      if (f.parents.includes(folderId) && f.appProperties.comicId === comicId && !f.trashed) return toMeta(f);
     }
     return null;
   }
@@ -134,7 +138,7 @@ export function createFakeDrive({ chunkBytes = CHUNK_BYTES } = {}) {
   async function download(fileId, { onProgress, maxBytes = MAX_FILE_BYTES } = {}) {
     check();
     const f = files.get(fileId);
-    if (!f) throw new DriveError('not-found', 404);
+    if (!f || f.trashed) throw new DriveError('not-found', 404);
     if (f.size > maxBytes) throw new DriveError('too-big', 0);
     if (onProgress) onProgress(f.size, f.size);
     return f.bytes.slice(0, f.size, 'application/zip');
@@ -180,6 +184,24 @@ export function createFakeDrive({ chunkBytes = CHUNK_BYTES } = {}) {
   }
 
   /**
+   * Put a file in Drive's bin, as the grown-up can do in the Drive website.
+   * Trashing a folder trashes what is inside it, as Drive does.
+   * @param {string} fileId
+   * @returns {boolean} true when that file was there
+   */
+  function trash(fileId) {
+    const file = files.get(fileId);
+    if (!file) return false;
+    file.trashed = true;
+    if (file.mimeType === FOLDER_MIME) {
+      for (const child of files.values()) {
+        if (child.parents.includes(fileId)) child.trashed = true;
+      }
+    }
+    return true;
+  }
+
+  /**
    * Pretend another laptop saved this comic: a new version, its device id and
    * time, and new bytes when given.
    * @param {string} comicId
@@ -218,6 +240,7 @@ export function createFakeDrive({ chunkBytes = CHUNK_BYTES } = {}) {
     setOffline,
     expireToken,
     renewToken,
+    trash,
     otherDeviceWrites,
   };
 }

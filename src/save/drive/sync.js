@@ -84,6 +84,33 @@ function appPropertiesFor(comic, deviceId) {
 }
 
 /**
+ * A Drive error that means the stored resumable session can never continue:
+ * Drive forgot it, or the file it was for is gone. One fresh upload fixes it.
+ * @param {any} error
+ * @returns {boolean}
+ */
+function deadSession(error) {
+  if (!error) return false;
+  if (error.code === 'not-found') return true;
+  const status = Number(error.status);
+  return status >= 400 && status < 500 && status !== 401 && status !== 408 && status !== 429;
+}
+
+/**
+ * A copy of a comic under a new id, for when two versions must both be kept.
+ * @param {object} comic
+ * @param {string} suffix the words added to the title, such as " (this laptop)"
+ * @returns {object}
+ */
+function copyOf(comic, suffix) {
+  return {
+    ...comic,
+    id: newId('comic'),
+    title: `${comic.title}${suffix}`.slice(0, MAX_TITLE_CHARS),
+  };
+}
+
+/**
  * The sync rules, wired to a Drive, a ComicStore and an asset store.
  *
  * @param {object} options
@@ -170,12 +197,17 @@ export function createSync({
   }
 
   /**
-   * Read the state and make sure it has this device's id and the folder id.
+   * Read the state and make sure it has this device's id and a folder that is
+   * still in Drive. A grown-up who trashed "Comic Studio" gets a new folder.
    * @returns {Promise<DriveState>}
    */
   async function readyState() {
     let state = readDriveState(storage);
     if (!state.deviceId) state = withDeviceId(state, makeId);
+    if (state.folderId) {
+      const folder = await drive.getMeta(state.folderId);
+      if (!folder || folder.trashed) state = { ...state, folderId: '' };
+    }
     if (!state.folderId) state = { ...state, folderId: String(await drive.ensureFolder()) };
     writeDriveState(state, storage);
     return state;
@@ -208,7 +240,8 @@ export function createSync({
   }
 
   /**
-   * Upload a comic, keeping a resumable session across failures.
+   * Upload a comic, keeping a resumable session across failures. A session
+   * that Drive has forgotten is dropped, and one fresh upload carries on.
    * @param {object} comic
    * @param {DriveState} state
    * @param {string | undefined} fileId
@@ -216,10 +249,9 @@ export function createSync({
    * @returns {Promise<RemoteMeta>}
    */
   async function uploadComic(comic, state, fileId, { onProgress } = {}) {
-    const resume = takeResume(comic);
     const blob = await writeFile(comic, assets);
-    try {
-      return await drive.upload({
+    const send = (resume) =>
+      drive.upload({
         fileId,
         folderId: state.folderId,
         name: driveFileName(comic),
@@ -228,8 +260,8 @@ export function createSync({
         onProgress,
         resume,
       });
-    } catch (error) {
-      // Any Drive error may carry the session to continue from.
+    // Any Drive error may carry the session to continue from.
+    const keep = (error) => {
       if (error && typeof error.session === 'string') {
         setPending({
           comicId: comic.id,
@@ -239,6 +271,20 @@ export function createSync({
         });
       }
       throw error;
+    };
+    const resume = takeResume(comic);
+    try {
+      return await send(resume);
+    } catch (error) {
+      if (resume && deadSession(error)) {
+        clearPending();
+        try {
+          return await send(undefined);
+        } catch (second) {
+          return keep(second);
+        }
+      }
+      return keep(error);
     }
   }
 
@@ -304,11 +350,7 @@ export function createSync({
 
     if (choice === 'use-drive') {
       // Keep this laptop's work as a copy BEFORE anything is overwritten.
-      const localCopy = {
-        ...comic,
-        id: newId('comic'),
-        title: `${comic.title} (this laptop)`.slice(0, MAX_TITLE_CHARS),
-      };
+      const localCopy = copyOf(comic, ' (this laptop)');
       await store.save(localCopy);
       const blob = await drive.download(remote.id, { onProgress });
       const fromDrive = await readFile(blob, assets);
@@ -322,14 +364,12 @@ export function createSync({
     // this laptop's comic takes the original file back.
     const blob = await drive.download(remote.id, { onProgress });
     const fromDrive = await readFile(blob, assets);
-    const driveCopy = {
-      ...fromDrive,
-      id: newId('comic'),
-      title: `${fromDrive.title} (from Drive)`.slice(0, MAX_TITLE_CHARS),
-    };
+    const driveCopy = copyOf(fromDrive, ' (from Drive)');
     await store.save(driveCopy);
     const copyMeta = await uploadComic(driveCopy, state, undefined);
     state = withRecord(state, driveCopy.id, recordFor(copyMeta, driveCopy.updatedAt));
+    // Write now: if the second upload fails, the copy's record is still kept.
+    writeDriveState(state, storage);
     const meta = await uploadComic(comic, state, remote.id, { onProgress });
     state = withRecord(state, comic.id, recordFor(meta, comic.updatedAt));
     writeDriveState(state, storage);
@@ -361,8 +401,10 @@ export function createSync({
   }
 
   /**
-   * Open a Drive comic here. If this laptop has newer work under the same id,
-   * it opens as a copy instead (prepareImport), so nothing is overwritten.
+   * Open a Drive comic here. Work this laptop has that was never sent to Drive
+   * is kept as a "(this laptop)" copy first, like "Use the Drive one", and a
+   * newer local edit opens as a copy instead (prepareImport), so nothing is
+   * overwritten.
    * @param {string} fileId
    * @param {{ onProgress?: (done: number, total: number) => void }} [options]
    * @returns {Promise<{ comic: object, copied: boolean }>}
@@ -371,6 +413,15 @@ export function createSync({
     let state = await readyState();
     const blob = await drive.download(fileId, { onProgress });
     const downloaded = await readFile(blob, assets);
+    const here = await store.info(downloaded.id);
+    const record = state.records[downloaded.id] || null;
+    // The Drive copy is about to take this comic's id. If this laptop has an
+    // edit that never reached Drive, save it as its own comic first.
+    const localIsNewer = here && here.updatedAt > downloaded.updatedAt;
+    if (here && !localIsNewer && (!record || here.updatedAt !== record.updatedAt)) {
+      const local = await store.load(downloaded.id);
+      if (local) await store.save(copyOf(local, ' (this laptop)'));
+    }
     const imported = await prepareImport(downloaded, store);
     await store.save(imported.comic);
     if (!imported.copied) {
