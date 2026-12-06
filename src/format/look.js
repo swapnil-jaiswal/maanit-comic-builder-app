@@ -76,11 +76,14 @@ export function validateLook(o, q, err) {
     }
   }
 
-  // A caption and a story box (a narrator bubble) can sit on paper.
+  // A caption and a story box (a narrator bubble) can sit on paper. A box shape
+  // left on any other bubble is ignored, not refused: changing a story box to
+  // Speech leaves `box` behind, and refusing it would make the next open call
+  // the whole comic damaged. Only a sound word may never carry one at all.
   if (o.box !== undefined) {
     if (type === 'caption' || (type === 'bubble' && o.style === 'narrator')) {
       if (!BOX_SHAPES.includes(o.box)) err(`${q}.box`, `must be ${BOX_SHAPES.join(', ')}`);
-    } else {
+    } else if (type === 'sfx') {
       err(`${q}.box`, 'only a caption or a story box has a box shape');
     }
   }
@@ -113,13 +116,17 @@ export function validateLook(o, q, err) {
  * Check the join groups of one page: each joinId names 2 to 4 bubbles, and
  * every object that carries one is a bubble with a plain id. The id syntax is
  * checked here rather than in validateLook so a broken group is reported once.
+ *
+ * A group of one, or of more than four, is simply not a join: the bubbles are
+ * drawn apart. It is never an error, because ordinary edits leave one behind —
+ * deleting a bubble of a pair, duplicating one, pasting one onto another page —
+ * and a comic the app itself wrote must always open again.
  * @param {object} page
  * @param {string} q the page's path, e.g. "pages[0]"
  * @param {(path: string, msg: string) => void} err collects one problem
  */
 export function validateJoins(page, q, err) {
   if (!isObj(page) || !Array.isArray(page.objects)) return;
-  const groups = new Map();
   page.objects.forEach((o, j) => {
     if (!isObj(o) || o.joinId === undefined) return;
     const p = `${q}.objects[${j}].joinId`;
@@ -127,17 +134,7 @@ export function validateJoins(page, q, err) {
       return err(p, `must be 1 to ${LOOK_LIMITS.maxJoinId} letters, numbers, - or _`);
     }
     if (o.type !== 'bubble') return err(p, 'only a bubble can be joined');
-    const list = groups.get(o.joinId);
-    if (list) list.push(j);
-    else groups.set(o.joinId, [j]);
   });
-  for (const [id, list] of groups) {
-    if (list.length < 2) {
-      err(`${q}.objects[${list[0]}].joinId`, `join "${id}" needs 2 to ${LOOK_LIMITS.maxJoined} bubbles`);
-    } else if (list.length > LOOK_LIMITS.maxJoined) {
-      err(`${q}.objects[${list[0]}].joinId`, `join "${id}" has more than ${LOOK_LIMITS.maxJoined} bubbles`);
-    }
-  }
 }
 
 /**

@@ -90,9 +90,12 @@ describe('the patches', () => {
   });
 
   // The check above only means something if a bad patch really fails it: a
-  // box shape on a speech bubble, and a box line on a sound word, are refused.
+  // box shape the format does not know, and a box line on a sound word, are
+  // refused. (A box shape left on a speech bubble is ignored, not refused:
+  // changing a story box to Speech must never make a comic unreadable.)
   it('would catch a patch the format refuses', () => {
-    expect(lookErrors({ ...createObject('bubble'), box: 'torn' })).not.toEqual([]);
+    expect(lookErrors({ ...createObject('bubble', { style: 'narrator' }), box: 'wavy' })).not.toEqual([]);
+    expect(lookErrors({ ...createObject('bubble', { style: 'speech' }), box: 'torn' })).toEqual([]);
     expect(lookErrors({ ...createObject('bubble', { style: 'narrator' }), box: 'torn' })).toEqual([]);
     expect(lookErrors({ ...createObject('sfx'), borderWidth: 4 })).not.toEqual([]);
     // A bubble preset that writes a box shape must also switch the style,

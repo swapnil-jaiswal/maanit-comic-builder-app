@@ -15,6 +15,7 @@ import {
 import {
   SOUND_IDS, SFX_ARTS, BOX_SHAPES, NEW_BUBBLE_STYLES,
 } from '../src/format/look.js';
+import { Editor } from '../src/core/editor.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const fixtures = join(here, 'fixtures');
@@ -125,10 +126,21 @@ describe('format 4: text look', () => {
   });
 
   it('keeps the box shape for a caption or a story box only', () => {
-    expect(hasError(
-      errorsOf(pageWith([bubble({ style: 'speech', box: 'torn' })])),
-      'pages[0].objects[0].box',
-    )).toBe(true);
+    // A box shape left behind on a bubble that is no longer a story box is
+    // ignored, not refused: changing the style must never damage the comic.
+    expect(errorsOf(pageWith([bubble({ style: 'speech', box: 'torn' })])).length).toBe(0);
+  });
+
+  it('opens a comic whose story box kept its box shape after a change to Speech', () => {
+    const comic = pageWith([]);
+    // What the old writer left behind: a story box drawn on paper, then made
+    // into a speech bubble. The next open must not call the comic damaged.
+    const changed = bubble({ style: 'speech', box: 'torn' });
+    comic.pages[0].objects.push(changed);
+    const saved = JSON.parse(JSON.stringify(comic));
+    const editor = new Editor({ comic: createComic('before') });
+    expect(() => editor.loadComic(saved)).not.toThrow();
+    expect(editor.comic.pages[0].objects[0].style).toBe('speech');
   });
 });
 
@@ -159,20 +171,35 @@ describe('format 4: sound words', () => {
 });
 
 describe('format 4: joined bubbles', () => {
-  it('joins two bubbles and refuses a group of one', () => {
+  it('joins two bubbles', () => {
     expect(errorsOf(pageWith([
       bubble({ joinId: 'pair-1' }), bubble({ joinId: 'pair-1' }),
     ])).length).toBe(0);
-    expect(hasError(
-      errorsOf(pageWith([bubble({ joinId: 'alone' })])),
-      'pages[0].objects[0].joinId',
-    )).toBe(true);
   });
 
-  it('refuses a group of five bubbles', () => {
+  it('lets a join of one bubble through: it is simply a bubble with no join', () => {
+    // Deleting one bubble of a pair, duplicating one, or pasting one onto
+    // another page leaves a lone joinId. That must never make a comic
+    // unreadable, so it is not an error.
+    expect(errorsOf(pageWith([bubble({ joinId: 'alone' })])).length).toBe(0);
+  });
+
+  it('lets a group of five through: more than four is not a join either', () => {
     const five = [];
     for (let i = 0; i < 5; i++) five.push(bubble({ joinId: 'crowd' }));
-    expect(hasError(errorsOf(pageWith(five)), 'pages[0].objects[0].joinId')).toBe(true);
+    expect(errorsOf(pageWith(five)).length).toBe(0);
+  });
+
+  it('opens a comic whose pair lost one bubble', () => {
+    // The crash-recovery and file-open path: save a pair, delete one bubble
+    // without repairing the id, and open it again.
+    const comic = pageWith([
+      bubble({ joinId: 'pair-1' }), bubble({ joinId: 'pair-1' }),
+    ]);
+    comic.pages[0].objects.splice(1, 1);
+    const saved = JSON.parse(JSON.stringify(comic));
+    const editor = new Editor({ comic: createComic('before') });
+    expect(() => editor.loadComic(saved)).not.toThrow();
   });
 
   it('refuses a caption with a joinId', () => {
