@@ -77,7 +77,7 @@ He keeps paper for planning and uses the app to avoid redrawing.
 | Images | Raster import (PNG and JPEG) from file or webcam, with photo clean-up | Auto-trace, SVG upload |
 | Drawing | Pencil, brush, line, shapes, eraser, undo | Flood fill, pen pressure |
 | Reading | Full-screen "Read my comic" mode, Print button, "Make another episode" | Animations |
-| Saving | IndexedDB auto-save, crash recovery prompt, downloadable `.comic` backup file, reminder to save before switching laptops | Cloud sync |
+| Saving | IndexedDB auto-save, crash recovery prompt, downloadable `.comic` backup file, reminder to save before switching laptops | Cloud sync (moved: Google Drive sync, see docs/DRIVE.md) |
 | Export | PNG per page, PDF, web reader | Poster image |
 | AI | Optional and last, off by default, parent-operated | Sketch-to-art |
 

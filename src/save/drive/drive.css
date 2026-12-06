@@ -1,0 +1,73 @@
+/**
+ * The Google Drive block inside "📚 My comics" (plan section 3; piece D).
+ *
+ * Plain CSS, no nesting, so it works on Firefox 115 and Chromium 112. Buttons
+ * are big enough for a child's finger: 48 px in the block, 44 px for the small
+ * links. Imported by src/save/drive/ui.js, which Vite bundles with the app.
+ */
+
+.drive-block {
+  border-top: 2px solid var(--ink, #1d2330);
+  margin: 12px 0;
+  padding-top: 12px;
+}
+
+.drive-block [hidden] {
+  display: none;
+}
+
+.drive-block h3 {
+  margin: 0 0 8px;
+  font-size: 20px;
+}
+
+.drive-block button {
+  min-height: 48px;
+  font-size: 18px;
+  padding: 8px 14px;
+}
+
+.drive-block .dialog-buttons {
+  flex-wrap: wrap;
+  justify-content: flex-start;
+  gap: 8px;
+}
+
+.drive-status {
+  margin: 0;
+  font-size: 18px;
+  min-height: 1.4em;
+}
+
+.drive-list {
+  margin: 8px 0;
+}
+
+.drive-list button {
+  text-align: left;
+  font-size: 18px;
+  min-height: 48px;
+}
+
+.drive-hint {
+  margin: 8px 0 0;
+  font-size: 16px;
+  opacity: 0.85;
+}
+
+.drive-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.drive-link {
+  min-height: 44px;
+  padding: 4px 8px;
+  font-size: 18px;
+  background: none;
+  border: 0;
+  color: #1d4ed8;
+  text-decoration: underline;
+}

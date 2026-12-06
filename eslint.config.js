@@ -30,7 +30,14 @@ export default [
     languageOptions: {
       ecmaVersion: 'latest',
       sourceType: 'module',
-      globals: { ...globals.node },
+      // Tests run in Node, and the jsdom ones use the browser's document too.
+      globals: { ...globals.node, ...globals.browser },
+    },
+    rules: {
+      // A test stub may take an argument it does not read.
+      'no-unused-vars': ['error', { args: 'none' }],
+      // Tests that name a browser global in a `/* global */` comment keep working.
+      'no-redeclare': ['error', { builtinGlobals: false }],
     },
   },
 ];
