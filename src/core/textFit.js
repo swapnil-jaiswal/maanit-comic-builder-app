@@ -61,6 +61,37 @@ export function fitText(text, { width, height, min = 8, max = 120, lineHeight = 
   return { fontSize: lo, lines: wrapLines(text, width, lo, measure), fits: true };
 }
 
+/**
+ * The font size a text object is drawn at: its own fixed size when it has one,
+ * otherwise the biggest size that fits its box. Both the renderers (bubbles,
+ * captions, sound effects) and the overflow check call this, so the words they
+ * measure are the words that are drawn.
+ * @param {string} text
+ * @param {{ width: number, height: number, min: number, max: number, lineHeight?: number }} rule
+ *   the inner box of the object and the size range its renderer allows
+ * @param {number | null | undefined} fontSize the object's own size, or null/undefined to shrink to fit
+ * @param {(s: string, fontSize: number) => number} measure
+ * @returns {number}
+ */
+export function fontSizeFor(text, rule, fontSize, measure) {
+  if (typeof fontSize === 'number' && Number.isFinite(fontSize)) return fontSize;
+  return fitText(String(text), { ...rule, measure }).fontSize;
+}
+
+/**
+ * Does a text object drawn at a fixed size still fit its inner box? A fixed
+ * size is never shrunk by the renderer, so the text wraps at that size or
+ * spills out of the bubble, caption or sound effect.
+ * @param {string} text
+ * @param {{ width: number, height: number, lineHeight?: number }} rule
+ * @param {number} fontSize
+ * @param {(s: string, fontSize: number) => number} measure
+ * @returns {boolean}
+ */
+export function fixedSizeFits(text, rule, fontSize, measure) {
+  return fitText(String(text), { ...rule, min: fontSize, max: fontSize, measure }).fits;
+}
+
 let measureCtx = null;
 
 /**

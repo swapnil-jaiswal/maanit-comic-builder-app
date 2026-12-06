@@ -7,8 +7,9 @@
  * be unit tested with a plain Editor.
  */
 import { LAYOUTS, LIMITS, newId } from '../../format/comic.js';
+import { shapeOf } from '../../format/shapes.js';
 import { updateObject, updatePage } from '../../core/edits.js';
-import { panelsForLayout, reservesStoryText } from './layouts.js';
+import { LAYOUTS_BY_SHAPE, panelsForLayout, reservesStoryText } from './layouts.js';
 
 const COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 
@@ -55,6 +56,10 @@ export function applyLayout(editor, pageId, layout, titleBar) {
   if (!comic.pages.some((p) => p.id === pageId)) throw new Error(`No page ${pageId}.`);
 
   const page = /** @type {object} */ (comic.pages.find((p) => p.id === pageId));
+  // A page only takes a layout its own shape offers: no "2" on a Wide page,
+  // whose two-panel template is w2.
+  const offered = LAYOUTS_BY_SHAPE[shapeOf(comic.page)];
+  if (!offered.includes(layout)) throw new Error(`A ${shapeOf(comic.page)} page has no "${layout}" layout.`);
   const nextTitleBar = titleBar === undefined ? normaliseTitleBar(page.titleBar) : normaliseTitleBar(titleBar);
 
   stack.transaction(`layout ${layout}`, () => {

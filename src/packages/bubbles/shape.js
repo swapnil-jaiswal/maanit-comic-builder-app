@@ -208,3 +208,28 @@ export function textBox(style, w, h) {
     height: Math.max(1, n(height * fractions[3])),
   };
 }
+
+/** The smallest size a bubble's words are drawn at when they shrink to fit. */
+export const BUBBLE_MIN_FONT = 14;
+/** The largest size a bubble's words may shrink up to. */
+export const BUBBLE_MAX_FONT = 90;
+/** Height of a line as a multiple of the font size (Fabric's Textbox default). */
+export const BUBBLE_LINE_HEIGHT = 1.16;
+
+/**
+ * The box and the font limits a bubble's words are fitted to. The renderer and
+ * the overflow check both use this, so the words that are measured are the
+ * words that are drawn.
+ * @param {'speech' | 'thought' | 'shout' | string} style
+ * @param {number} w
+ * @param {number} h
+ * @returns {{ x: number, y: number, width: number, height: number, min: number, max: number, lineHeight: number }}
+ */
+export function bubbleTextRule(style, w, h) {
+  return {
+    ...textBox(style, w, h),
+    min: BUBBLE_MIN_FONT,
+    max: BUBBLE_MAX_FONT,
+    lineHeight: BUBBLE_LINE_HEIGHT,
+  };
+}

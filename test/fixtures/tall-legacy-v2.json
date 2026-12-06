@@ -1,0 +1,219 @@
+{
+  "format": "comic-studio",
+  "version": 2,
+  "id": "comic_legacy_v2",
+  "title": "The Old Tall Comic",
+  "createdAt": "2026-01-02T03:04:05.000Z",
+  "updatedAt": "2026-01-02T03:04:05.000Z",
+  "page": {
+    "width": 1240,
+    "height": 1754
+  },
+  "credits": [
+    "A comic made before page shapes existed."
+  ],
+  "characters": [],
+  "assets": {
+    "c414cd0e204de974f73753c7e28d7638e7b3691bb8b1a2bab6b25bb7fed7ce77": {
+      "hash": "c414cd0e204de974f73753c7e28d7638e7b3691bb8b1a2bab6b25bb7fed7ce77",
+      "mime": "image/png",
+      "width": 1,
+      "height": 1
+    }
+  },
+  "pages": [
+    {
+      "id": "page_legacy_1",
+      "kind": "story",
+      "layout": "3",
+      "titleBar": {
+        "text": "The Old Tall Comic · A very long bar that has to fit a Wide page too · Page one",
+        "color": "#7fd3ff"
+      },
+      "narration": "The old app saved panels once, and this page is not one of them.",
+      "dialogue": [],
+      "panels": [],
+      "objects": [
+        {
+          "id": "obj_legacy_bubble",
+          "type": "bubble",
+          "x": 120,
+          "y": 800,
+          "w": 360,
+          "h": 160,
+          "rotation": 0,
+          "flipX": false,
+          "flipY": false,
+          "locked": false,
+          "panelId": null,
+          "style": "speech",
+          "text": "This bubble has no panelId, but it sits inside panel two.",
+          "tail": {
+            "x": 60,
+            "y": 170
+          },
+          "fill": "#ffffff",
+          "stroke": "#000000",
+          "font": "core/comic-body",
+          "fontSize": null,
+          "color": "#000000",
+          "align": "center"
+        },
+        {
+          "id": "obj_legacy_sticker",
+          "type": "sticker",
+          "x": 1225,
+          "y": 200,
+          "w": 30,
+          "h": 30,
+          "rotation": 30,
+          "flipX": false,
+          "flipY": false,
+          "locked": false,
+          "panelId": null,
+          "assetRef": "blocky-basic/star",
+          "tint": null
+        }
+      ]
+    },
+    {
+      "id": "page_legacy_2",
+      "kind": "story",
+      "layout": "4",
+      "titleBar": null,
+      "narration": "Twenty lines of talk, which only the Tall story box has room for.",
+      "dialogue": [
+        {
+          "speaker": "Mia",
+          "text": "Line 1: we keep talking until the box is full."
+        },
+        {
+          "speaker": "Sam",
+          "text": "Line 2: we keep talking until the box is full."
+        },
+        {
+          "speaker": "Mia",
+          "text": "Line 3: we keep talking until the box is full."
+        },
+        {
+          "speaker": "Sam",
+          "text": "Line 4: we keep talking until the box is full."
+        },
+        {
+          "speaker": "Mia",
+          "text": "Line 5: we keep talking until the box is full."
+        },
+        {
+          "speaker": "Sam",
+          "text": "Line 6: we keep talking until the box is full."
+        },
+        {
+          "speaker": "Mia",
+          "text": "Line 7: we keep talking until the box is full."
+        },
+        {
+          "speaker": "Sam",
+          "text": "Line 8: we keep talking until the box is full."
+        },
+        {
+          "speaker": "Mia",
+          "text": "Line 9: we keep talking until the box is full."
+        },
+        {
+          "speaker": "Sam",
+          "text": "Line 10: we keep talking until the box is full."
+        },
+        {
+          "speaker": "Mia",
+          "text": "Line 11: we keep talking until the box is full."
+        },
+        {
+          "speaker": "Sam",
+          "text": "Line 12: we keep talking until the box is full."
+        },
+        {
+          "speaker": "Mia",
+          "text": "Line 13: we keep talking until the box is full."
+        },
+        {
+          "speaker": "Sam",
+          "text": "Line 14: we keep talking until the box is full."
+        },
+        {
+          "speaker": "Mia",
+          "text": "Line 15: we keep talking until the box is full."
+        },
+        {
+          "speaker": "Sam",
+          "text": "Line 16: we keep talking until the box is full."
+        },
+        {
+          "speaker": "Mia",
+          "text": "Line 17: we keep talking until the box is full."
+        },
+        {
+          "speaker": "Sam",
+          "text": "Line 18: we keep talking until the box is full."
+        },
+        {
+          "speaker": "Mia",
+          "text": "Line 19: we keep talking until the box is full."
+        },
+        {
+          "speaker": "Sam",
+          "text": "Line 20: we keep talking until the box is full."
+        }
+      ],
+      "panels": [],
+      "objects": [
+        {
+          "id": "obj_legacy_flipbook",
+          "type": "flipbook",
+          "x": 200,
+          "y": 300,
+          "w": 400,
+          "h": 300,
+          "rotation": 30,
+          "flipX": false,
+          "flipY": false,
+          "locked": false,
+          "panelId": null,
+          "fps": 6,
+          "loop": true,
+          "frames": [
+            {
+              "id": "f1",
+              "hold": 1,
+              "strokes": [
+                {
+                  "color": "#000000",
+                  "width": 4,
+                  "points": [
+                    10,
+                    10,
+                    60,
+                    60
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "obj_legacy_pixel",
+          "type": "image",
+          "x": 800,
+          "y": 1200,
+          "w": 40,
+          "h": 40,
+          "rotation": 0,
+          "flipX": false,
+          "flipY": false,
+          "locked": false,
+          "panelId": null,
+          "assetHash": "c414cd0e204de974f73753c7e28d7638e7b3691bb8b1a2bab6b25bb7fed7ce77"
+        }
+      ]
+    }
+  ]
+}

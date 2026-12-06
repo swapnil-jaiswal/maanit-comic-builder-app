@@ -17,7 +17,8 @@
  */
 
 import { newId } from '../../format/comic.js';
-import { panelsForLayout, reservesStoryText } from '../panels/layouts.js';
+import { shapeOf } from '../../format/shapes.js';
+import { layoutFor, panelsForLayout, reservesStoryText } from '../panels/layouts.js';
 
 /** How many panels a page made by the storyboard may have. */
 export const PANEL_COUNTS = Object.freeze([1, 2, 3, 4]);
@@ -344,10 +345,13 @@ function planBeat(beat, rect, characters, panelIndex) {
 export function pagesFromStoryboard(board, pageSize, characters = []) {
   const perPage = clampPanels(board && board.panelsPerPage);
   const beats = filledBeats(board);
+  const shape = shapeOf(pageSize);
   const pages = [];
   for (let start = 0; start < beats.length; start += perPage) {
     const group = beats.slice(start, start + perPage);
-    const layout = String(group.length);
+    // The pages take the layout of the comic's own shape, so a Wide comic
+    // gets w3 rather than 3 and its panels are the wide rectangles.
+    const layout = layoutFor(String(group.length), shape);
     const rects = panelsForLayout(layout, pageSize, {
       titleBar: false,
       storyText: reservesStoryText(layout),

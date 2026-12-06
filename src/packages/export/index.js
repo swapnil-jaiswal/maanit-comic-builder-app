@@ -13,33 +13,11 @@ import { renderPageImage } from '../../canvas/view.js';
 import { DEFAULT_SCALE, exportAllPngs, renderPagePng } from './pages.js';
 import { pngFileName, zipFileName } from './names.js';
 import { nextEpisodeComic, nextEpisodeNumber } from './episode.js';
+import { printCss, printImageWidth } from './printLayout.js';
 import { openViewer } from '../flipbook/viewer.js';
 import { objectCentre } from '../flipbook/place.js';
 
-/** A4 at 150 dpi: the page's own 1240 x 1754 units, for printing. */
-const PRINT_WIDTH = 1240;
-
 const STYLE_ID = 'export-style';
-
-/** Page CSS for printing: one page per sheet, nothing else on the paper. */
-const PRINT_CSS = `
-@page { size: A4 portrait; margin: 8mm; }
-@media print {
-  body > *:not(.export-print-sheet) { display: none !important; }
-  .export-print-sheet { display: block !important; }
-  .export-print-sheet img {
-    display: block;
-    width: 100%;
-    height: auto;
-    max-height: 281mm;
-    margin: 0 auto;
-    object-fit: contain;
-    break-after: page;
-    page-break-after: always;
-  }
-  .export-print-sheet img:last-of-type { break-after: auto; page-break-after: auto; }
-}
-`;
 
 const CSS = `
 .export-popover {
@@ -439,7 +417,7 @@ function openReader(editor) {
     }
   }
 
-  // --- Print: every page at A4, one per sheet -----------------------------
+  // --- Print: every page on one sheet, portrait or landscape by its shape ---
 
   async function printAll() {
     if (busy) return;
@@ -447,9 +425,6 @@ function openReader(editor) {
     printBtn.disabled = true;
     const sheet = el('div', 'export-print-sheet');
     sheet.setAttribute('aria-hidden', 'true');
-    const style = document.createElement('style');
-    style.textContent = PRINT_CSS;
-    sheet.append(style);
     let done = false;
     const cleanUp = () => {
       if (done) return;
@@ -461,11 +436,15 @@ function openReader(editor) {
     try {
       const comic = editor.comic;
       const total = comic.pages.length;
+      // The print CSS belongs to the page shape: landscape paper for Wide.
+      const style = document.createElement('style');
+      style.textContent = printCss(comic.page);
+      sheet.append(style);
       for (let i = 0; i < total; i++) {
         note.textContent = `Making page ${i + 1} of ${total}…`;
         await breathe();
         const url = await renderPageImage(comic, comic.pages[i], {
-          width: PRINT_WIDTH,
+          width: printImageWidth(comic.page),
           assets: editor.assets,
           quality: 0.9,
         });

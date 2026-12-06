@@ -1,0 +1,219 @@
+{
+  "format": "comic-studio",
+  "version": 3,
+  "id": "comic_wide_3page",
+  "title": "Wide test comic",
+  "createdAt": "2026-12-06T00:00:00.000Z",
+  "updatedAt": "2026-12-06T00:00:00.000Z",
+  "page": {
+    "width": 1760,
+    "height": 990
+  },
+  "credits": [
+    "Made for the Wide fixture."
+  ],
+  "characters": [
+    {
+      "id": "char_wide_mia",
+      "name": "Mia",
+      "style": "blocky",
+      "parts": {},
+      "colors": {}
+    }
+  ],
+  "assets": {},
+  "pages": [
+    {
+      "id": "page_wide_1",
+      "kind": "cover",
+      "layout": "splash",
+      "titleBar": {
+        "text": "Wide test",
+        "color": "#1e88e5"
+      },
+      "narration": "",
+      "dialogue": [],
+      "panels": [],
+      "objects": []
+    },
+    {
+      "id": "page_wide_2",
+      "kind": "story",
+      "layout": "w3",
+      "titleBar": null,
+      "narration": "",
+      "dialogue": [],
+      "panels": [
+        {
+          "id": "panel_wide_w3_1",
+          "x": 30,
+          "y": 30,
+          "w": 551,
+          "h": 706
+        },
+        {
+          "id": "panel_wide_w3_2",
+          "x": 605,
+          "y": 30,
+          "w": 551,
+          "h": 706
+        },
+        {
+          "id": "panel_wide_w3_3",
+          "x": 1180,
+          "y": 30,
+          "w": 550,
+          "h": 706
+        }
+      ],
+      "objects": [
+        {
+          "id": "obj_wide_sticker_1",
+          "type": "sticker",
+          "x": 100,
+          "y": 120,
+          "w": 240,
+          "h": 240,
+          "rotation": 0,
+          "flipX": false,
+          "flipY": false,
+          "locked": false,
+          "panelId": "panel_wide_w3_1",
+          "assetRef": "blocky-basic/star",
+          "tint": "#e53935"
+        },
+        {
+          "id": "obj_wide_bubble_1",
+          "type": "bubble",
+          "x": 120,
+          "y": 430,
+          "w": 360,
+          "h": 170,
+          "rotation": 0,
+          "flipX": false,
+          "flipY": false,
+          "locked": false,
+          "panelId": "panel_wide_w3_1",
+          "style": "speech",
+          "text": "One",
+          "tail": {
+            "x": 180,
+            "y": 250
+          },
+          "fill": "#ffffff",
+          "stroke": "#000000",
+          "font": "core/comic-body",
+          "fontSize": null,
+          "color": "#000000",
+          "align": "center"
+        },
+        {
+          "id": "obj_wide_sticker_2",
+          "type": "sticker",
+          "x": 675,
+          "y": 120,
+          "w": 240,
+          "h": 240,
+          "rotation": 0,
+          "flipX": false,
+          "flipY": false,
+          "locked": false,
+          "panelId": "panel_wide_w3_2",
+          "assetRef": "blocky-basic/star",
+          "tint": "#43a047"
+        },
+        {
+          "id": "obj_wide_bubble_2",
+          "type": "bubble",
+          "x": 695,
+          "y": 430,
+          "w": 360,
+          "h": 170,
+          "rotation": 0,
+          "flipX": false,
+          "flipY": false,
+          "locked": false,
+          "panelId": "panel_wide_w3_2",
+          "style": "speech",
+          "text": "Two",
+          "tail": {
+            "x": 180,
+            "y": 250
+          },
+          "fill": "#ffffff",
+          "stroke": "#000000",
+          "font": "core/comic-body",
+          "fontSize": null,
+          "color": "#000000",
+          "align": "center"
+        },
+        {
+          "id": "obj_wide_sticker_3",
+          "type": "sticker",
+          "x": 1250,
+          "y": 120,
+          "w": 240,
+          "h": 240,
+          "rotation": 0,
+          "flipX": false,
+          "flipY": false,
+          "locked": false,
+          "panelId": "panel_wide_w3_3",
+          "assetRef": "blocky-basic/star",
+          "tint": "#1e88e5"
+        },
+        {
+          "id": "obj_wide_bubble_3",
+          "type": "bubble",
+          "x": 1270,
+          "y": 430,
+          "w": 360,
+          "h": 170,
+          "rotation": 0,
+          "flipX": false,
+          "flipY": false,
+          "locked": false,
+          "panelId": "panel_wide_w3_3",
+          "style": "speech",
+          "text": "Three",
+          "tail": {
+            "x": 180,
+            "y": 250
+          },
+          "fill": "#ffffff",
+          "stroke": "#000000",
+          "font": "core/comic-body",
+          "fontSize": null,
+          "color": "#000000",
+          "align": "center"
+        }
+      ]
+    },
+    {
+      "id": "page_wide_3",
+      "kind": "story",
+      "layout": "4",
+      "titleBar": null,
+      "narration": "Mia steps out of the pod.\nThe planet is wide open.",
+      "dialogue": [],
+      "panels": [],
+      "objects": [
+        {
+          "id": "obj_wide_mia",
+          "type": "character",
+          "x": 1102,
+          "y": 430,
+          "w": 240,
+          "h": 260,
+          "rotation": 0,
+          "flipX": false,
+          "flipY": false,
+          "locked": false,
+          "panelId": null,
+          "characterId": "char_wide_mia",
+          "expression": "happy"
+        }
+      ]
+    }
+  ]
+}

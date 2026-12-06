@@ -76,7 +76,7 @@ registry.register({
     const pageId = editor.currentPageId;
     const selectedId = editor.selection.length === 1 ? editor.selection[0] : null;
     const selected = selectedId ? page.objects.find((o) => o.id === selectedId) : null;
-    const box = newFlipbookBox(page, selected && selected.panelId ? selected.panelId : null);
+    const box = newFlipbookBox(page, selected && selected.panelId ? selected.panelId : null, editor.comic.page);
     const object = createObject('flipbook', box);
     editor.stack.sealLast();
     try {

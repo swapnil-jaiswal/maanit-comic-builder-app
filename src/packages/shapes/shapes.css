@@ -1,0 +1,229 @@
+/*
+ * The Change shape dialog (page shapes piece 14).
+ *
+ * Everything a child touches is at least 44 px tall with 18 px words, and the
+ * little rectangle on each card keeps the real proportions of the shape (the
+ * numbers are set from PAGE_SIZES in dialog.js, never written down here).
+ * Plain CSS for Chromium 112 and Firefox 115: no nesting, no container queries.
+ */
+
+.shapes-dialog {
+  box-sizing: border-box;
+  width: min(640px, 94vw);
+  max-height: 92vh;
+  padding: 20px 22px 18px;
+  border: 0;
+  border-radius: 14px;
+  background: #ffffff;
+  color: #1c1c22;
+  font-size: 18px;
+  line-height: 1.35;
+  overflow: auto;
+  box-shadow: 0 18px 48px rgba(20, 20, 30, 0.35);
+}
+
+.shapes-dialog[open] {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.shapes-dialog::backdrop {
+  background: rgba(20, 20, 30, 0.55);
+}
+
+.shapes-title {
+  margin: 0;
+  font-size: 24px;
+}
+
+.shapes-tip {
+  margin: 0;
+  font-size: 18px;
+  color: #4a4a58;
+}
+
+.shapes-cards {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.shape-card {
+  box-sizing: border-box;
+  flex: 1 1 150px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 6px;
+  position: relative;
+  min-height: 132px;
+  padding: 12px 10px;
+  border: 3px solid #cfd2dc;
+  border-radius: 12px;
+  background: #f7f8fb;
+  color: #1c1c22;
+  font-family: inherit;
+  font-size: 18px;
+  cursor: pointer;
+}
+
+.shape-card:hover {
+  border-color: #8d94a8;
+}
+
+.shape-card.is-picked {
+  border-color: #2f6fed;
+  background: #eaf1ff;
+}
+
+.shape-card.is-now {
+  border-color: #2e9e5b;
+  background: #eafaf0;
+}
+
+.shape-card:disabled {
+  cursor: default;
+}
+
+.shape-card-art {
+  display: block;
+  width: 54px;
+  max-height: 72px;
+  margin: 2px auto 6px;
+  border: 2px solid #4a4a58;
+  border-radius: 4px;
+  background: #ffffff;
+}
+
+.shape-card-name {
+  font-size: 18px;
+  font-weight: 700;
+}
+
+.shape-card-size {
+  font-size: 16px;
+  color: #5a5f70;
+}
+
+.shape-now {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #2e9e5b;
+  color: #ffffff;
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+.shapes-keep {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 44px;
+  padding: 4px 2px;
+  font-size: 18px;
+  cursor: pointer;
+}
+
+.shapes-keep-copy {
+  flex: 0 0 auto;
+  width: 26px;
+  height: 26px;
+  margin: 0;
+}
+
+.shapes-preview {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 180px;
+  padding: 10px;
+  border-radius: 12px;
+  background: #eef0f6;
+}
+
+.shapes-preview-image {
+  display: block;
+  max-width: 100%;
+  max-height: 220px;
+  border-radius: 6px;
+  background: #ffffff;
+  box-shadow: 0 2px 10px rgba(20, 20, 30, 0.18);
+}
+
+.shapes-preview-note {
+  margin: 0;
+  font-size: 18px;
+  color: #4a4a58;
+  text-align: center;
+}
+
+.shapes-warnings-area {
+  min-height: 44px;
+}
+
+.shapes-warnings {
+  margin: 0;
+  padding-left: 24px;
+  font-size: 18px;
+  color: #8a4b00;
+}
+
+.shapes-warning {
+  margin: 2px 0;
+  font-size: 18px;
+}
+
+.shapes-clear {
+  margin: 0;
+  font-size: 18px;
+  color: #2e7d4f;
+}
+
+.shapes-message {
+  margin: 0;
+  min-height: 1.4em;
+  font-size: 18px;
+  font-weight: 600;
+  color: #a31515;
+}
+
+.shapes-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 12px;
+}
+
+.shapes-buttons button {
+  box-sizing: border-box;
+  min-width: 132px;
+  height: 48px;
+  padding: 0 18px;
+  border: 0;
+  border-radius: 10px;
+  font-family: inherit;
+  font-size: 18px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.shapes-cancel {
+  background: #e4e7ee;
+  color: #1c1c22;
+}
+
+.shapes-change {
+  background: #2f6fed;
+  color: #ffffff;
+}
+
+.shapes-buttons button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}

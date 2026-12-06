@@ -1,27 +1,39 @@
 /**
- * Comic format v2: the saved shape of a comic.
+ * Comic format v3: the saved shape of a comic.
  *
  * The format is plain JSON in page coordinates and does not depend on
  * Fabric.js. Image bytes are never stored inside the JSON: an image object
  * refers to an entry in `assets` by its SHA-256 hash, and the bytes live in
  * IndexedDB (or in the `.comic` zip). See docs/FORMAT.md.
  *
- * Version 2 adds the `flipbook` object. A version 1 comic is upgraded in
- * place by migrateComic; no existing object is reinterpreted.
+ * Version 2 adds the `flipbook` object. Version 3 adds page shapes (a page is
+ * Tall, Wide or Square) and the Wide/Square layouts; it reinterprets no
+ * existing object either. A version 1 or 2 comic is upgraded in place by
+ * migrateComic.
  */
 
 import {
   FLIP_LIMITS, flipbookDefaults, comicInk, validateFlipbook,
 } from './flipbook.js';
+import {
+  SHAPES, PAGE_SIZES, shapeOf, isKnownPageSize, pageSizeChoices,
+} from './shapes.js';
+
+export { SHAPES, PAGE_SIZES, shapeOf, isKnownPageSize, pageSizeChoices };
 
 export const FORMAT_NAME = 'comic-studio';
-export const FORMAT_VERSION = 2;
+export const FORMAT_VERSION = 3;
 
-/** Page size in page units (A4 at 150 dpi). Every coordinate uses these units. */
-export const PAGE_SIZE = Object.freeze({ width: 1240, height: 1754 });
+/**
+ * The default page size in page units (A4 at 150 dpi), kept under its old name
+ * because most code still draws against Tall. Every coordinate uses these
+ * units whatever the shape is.
+ */
+export const PAGE_SIZE = PAGE_SIZES.tall;
 
 export const PAGE_KINDS = Object.freeze(['cover', 'credits', 'story', 'recap']);
-export const LAYOUTS = Object.freeze(['splash', '1', '2', '3', '4']);
+/** Layouts of every shape; any known layout validates on any page. */
+export const LAYOUTS = Object.freeze(['splash', '1', '2', '3', '4', 'w2', 'w3', 'w3b', 's2']);
 export const BUBBLE_STYLES = Object.freeze(['speech', 'thought', 'shout']);
 export const CHARACTER_STYLES = Object.freeze(['blocky', 'cartoon', 'picture', 'modern']);
 /** A picture character (style 'picture') has 1 to this many poses. */
@@ -86,9 +98,11 @@ export function newId(prefix) {
 
 /**
  * @param {string} [title]
+ * @param {'tall'|'wide'|'square'} [shape] the page shape; a name this version
+ *   does not know falls back to Tall rather than inventing a size
  * @returns {object} a new comic with one empty cover page
  */
-export function createComic(title = 'My comic') {
+export function createComic(title = 'My comic', shape = 'tall') {
   const now = new Date().toISOString();
   return {
     format: FORMAT_NAME,
@@ -97,7 +111,7 @@ export function createComic(title = 'My comic') {
     title,
     createdAt: now,
     updatedAt: now,
-    page: { ...PAGE_SIZE },
+    page: { ...(PAGE_SIZES[shape] || PAGE_SIZES.tall) },
     credits: [],
     characters: [],
     assets: {},
@@ -181,9 +195,10 @@ export function validateComic(doc) {
   checkStr(doc.title, 'title', err, true);
   checkTime(doc.createdAt, 'createdAt', err);
   checkTime(doc.updatedAt, 'updatedAt', err);
-  // v1 has one fixed page size, which keeps canvas and export memory predictable.
-  if (!isObj(doc.page) || doc.page.width !== PAGE_SIZE.width || doc.page.height !== PAGE_SIZE.height) {
-    err('page', `must be ${PAGE_SIZE.width} x ${PAGE_SIZE.height}`);
+  // A page is Tall, Wide or Square, and nothing else: a fixed set of sizes
+  // keeps canvas and export memory predictable.
+  if (!isKnownPageSize(doc.page)) {
+    err('page', `must be ${pageSizeChoices()}`);
   }
   if (!Array.isArray(doc.credits)) err('credits', 'must be an array');
   else doc.credits.forEach((c, i) => checkStr(c, `credits[${i}]`, err, true));
@@ -382,8 +397,10 @@ function validatePage(pg, p, ids, characterIds, doc, err) {
 /**
  * Bring an older comic up to the current version, IN PLACE: it sets
  * `doc.version` and returns the same object (Editor.loadComic and
- * readComicFile ignore the return value). A version 1 comic gains no fields,
- * because the flipbook type only appears in new objects.
+ * readComicFile ignore the return value). Each step only raises the version,
+ * because no added version reinterprets an existing field: v2 added the
+ * flipbook type (new objects only) and v3 added page shapes (the page size was
+ * already saved, and a Tall page keeps its size).
  * @param {object} doc
  * @returns {object} the same document
  */
@@ -393,7 +410,8 @@ export function migrateComic(doc) {
   if (doc.version > FORMAT_VERSION) {
     throw new Error('This comic was made with a newer version of the app. Please update the app.');
   }
-  if (doc.version < FORMAT_VERSION) doc.version = FORMAT_VERSION;
+  if (doc.version < 2) doc.version = 2;
+  if (doc.version < 3) doc.version = 3;
   return doc;
 }
 

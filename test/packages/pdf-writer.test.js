@@ -126,13 +126,14 @@ describe('buildPdf', () => {
   });
 
   it('uses the paper for every MediaBox and the right margin', () => {
+    // A picture wider than it is tall gets the paper sideways (orientFor).
     const a4 = asText(buildPdf([picture(100, 50)], 'a4'));
-    expect(a4).toContain('/MediaBox [0 0 595.28 841.89]');
-    expect(a4).toContain('559.28 0 0 279.64 18 ');
+    expect(a4).toContain('/MediaBox [0 0 841.89 595.28]');
+    expect(a4).toContain('805.89 0 0 402.95 18 ');
     expect(a4).toContain('/Im0 Do');
 
     const letter = asText(buildPdf([picture(100, 50)], 'letter'));
-    expect(letter).toContain('/MediaBox [0 0 612 792]');
+    expect(letter).toContain('/MediaBox [0 0 792 612]');
   });
 
   it('holds the picture bytes once, with the right length', () => {

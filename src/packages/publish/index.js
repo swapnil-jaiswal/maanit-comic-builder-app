@@ -13,7 +13,7 @@
 import { zipSync, strToU8 } from 'fflate';
 import { registry } from '../../core/registry.js';
 import { cleanCredit, pageFileNames, publishTitle, slugify, zipEntryNames } from './names.js';
-import { publicationJson } from './publication.js';
+import { publicationJson, publicationStops } from './publication.js';
 import { readerHtml } from './reader.js';
 import { breathe, DEFAULT_SCALE, renderPageJpeg } from './render.js';
 
@@ -180,9 +180,16 @@ export async function buildPublication(editor, { title, credit, onProgress = () 
   files[coverName] = [new Uint8Array(await cover.arrayBuffer()), { level: 0 }];
 
   onProgress('Writing the reader…');
-  files[htmlName] = [strToU8(readerHtml({ title, credit, pageFiles: pageNames })), { level: 6 }];
+  // The phone reader needs the page size and one list of reading stops per
+  // page; the reader page gets them too, so an upright phone can show one
+  // picture at a time (page shapes piece 10, plan v2 section 7).
+  const { pageSize, stops } = publicationStops(comic);
+  files[htmlName] = [
+    strToU8(readerHtml({ title, credit, pageFiles: pageNames, pageSize, stops })),
+    { level: 6 },
+  ];
   files[jsonName] = [
-    strToU8(publicationJson({ title, credit, pages: total, date: new Date() })),
+    strToU8(publicationJson({ title, credit, pages: total, date: new Date(), pageSize, stops })),
     { level: 6 },
   ];
 

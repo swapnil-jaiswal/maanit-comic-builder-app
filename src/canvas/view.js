@@ -13,6 +13,19 @@ import { buildDecorations, buildObject, updateObject, geometryPatch, renderConte
 /** Zoom steps, as multiples of "fit the page on screen". */
 export const ZOOM_LEVELS = Object.freeze([1, 1.5, 2, 2.5]);
 
+/**
+ * Must the canvas be fitted again? Yes the first time a page is drawn, and
+ * whenever the page size changed: opening a Wide comic, Change shape, and its
+ * undo and redo all replace `comic.page` without resizing the window (plan C2).
+ * @param {{ width: number, height: number } | null} prev size last fitted
+ * @param {{ width: number, height: number } | null | undefined} page comic.page
+ * @returns {boolean}
+ */
+export function needsRefit(prev, page) {
+  if (!prev || !page) return true;
+  return prev.width !== page.width || prev.height !== page.height;
+}
+
 export class CanvasView {
   /**
    * @param {import('../core/editor.js').Editor} editor
@@ -40,6 +53,8 @@ export class CanvasView {
     /** How much bigger than "fit the screen" the page is drawn. */
     this.zoomLevel = 1;
     this.zoomIndex = 0;
+    /** @type {{ width: number, height: number } | null} page size last fitted */
+    this.pageSize = null;
 
     this.fit();
     this.resizeObserver = new ResizeObserver(() => this.fit());
@@ -50,8 +65,14 @@ export class CanvasView {
     this.canvas.on('selection:cleared', () => this.pushSelection());
     this.canvas.on('object:modified', (e) => this.onModified(e.target));
 
-    editor.on('comic', () => this.renderPage());
-    editor.on('page', () => this.renderPage());
+    editor.on('comic', () => {
+      this.refitIfPageChanged();
+      this.renderPage();
+    });
+    editor.on('page', () => {
+      this.refitIfPageChanged();
+      this.renderPage();
+    });
     editor.on('selection', (ids) => this.pullSelection(ids));
     editor.on('change', (change) => this.onChange(change));
     editor.view = this;
@@ -68,6 +89,23 @@ export class CanvasView {
     this.canvas.setDimensions({ width: Math.round(width * this.zoom), height: Math.round(height * this.zoom) });
     this.canvas.setZoom(this.zoom);
     this.canvas.requestRenderAll();
+    this.pageSize = { width, height };
+  }
+
+  /**
+   * Fit again when the comic's page size changed since the last fit, so a Wide
+   * page is drawn Wide without the child resizing the window. Running it
+   * straight away keeps the fit before the redraw, and twice for the same size
+   * (a comic load sends "comic" then "page") fits only once.
+   * @returns {boolean} true if it refitted
+   */
+  refitIfPageChanged() {
+    // A view made without a comic yet (a bare CanvasView.prototype stub in a
+    // test, or the first onChange) has nothing to fit to.
+    const page = this.editor.comic ? this.editor.comic.page : null;
+    if (!page || !needsRefit(this.pageSize, page)) return false;
+    this.fit();
+    return true;
   }
 
   /**
@@ -147,6 +185,9 @@ export class CanvasView {
     const cmd = change.command;
     const pageId = this.editor.currentPageId;
     if (change.type === 'clear') return;
+    // Change shape (and its undo and redo) replaces comic.page; the canvas must
+    // take the new size before the page is drawn.
+    this.refitIfPageChanged();
     // A change on another page still moves the view to that page; only the
     // redraw is skipped when the command says the page picture is unchanged.
     if (cmd && cmd.pageId && cmd.pageId !== pageId) {

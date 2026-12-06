@@ -11,7 +11,13 @@ import {
   isJpegStart,
   MAX_FILE_BYTES,
   MAX_FOLDER_BYTES,
+  cleanStop,
+  cleanStops,
+  withReaderData,
 } from '../../scripts/build-gallery.mjs';
+import { PAGE_SIZES } from '../../src/format/shapes.js';
+import { pageFileNames } from '../../src/packages/publish/names.js';
+import { readerHtml, scriptJson } from '../../src/packages/publish/reader.js';
 
 /** @type {string} */
 let root;
@@ -359,5 +365,234 @@ describe('main', () => {
 describe('escapeHtml', () => {
   it('escapes the five characters that matter', () => {
     expect(escapeHtml(`<&>"'`)).toBe('&lt;&amp;&gt;&quot;&#39;');
+  });
+});
+
+describe('page shape data (page shapes piece 12)', () => {
+  const WIDE = { width: 1760, height: 990 };
+  const TITLE = { x: 0, y: 0, w: 1, h: 0.0627, kind: 'title' };
+  const PANEL = { x: 0.017, y: 0.1121, w: 0.3337, h: 0.4162, kind: 'panel' };
+  const STORY = { x: 0.017, y: 0.8998, w: 1, h: 0.1002, kind: 'story' };
+  const GOOD = [TITLE, PANEL];
+  const DATA_RE = /<script type="application\/json" id="reader-shape-data">([\s\S]*?)<\/script>/;
+
+  /** The shape data the built page carries, or null when it carries none. */
+  function shapeDataIn(html) {
+    const block = DATA_RE.exec(html);
+    return block ? JSON.parse(block[1]) : null;
+  }
+
+  /**
+   * The page carries exactly this page size and these stops. The gallery
+   * writes its own JSON block while the reader page does not embed them; once
+   * readerHtml embeds them itself (page shapes piece 11) the numbers land in
+   * the reader's script instead, and the block is not added at all.
+   */
+  function expectShapeData(html, pageSize, stops) {
+    const data = shapeDataIn(html);
+    if (data) {
+      expect(data).toEqual({ pageSize, stops });
+      return;
+    }
+    expect(html).toContain(scriptJson(stops));
+  }
+
+  /** The reader page as it was built before page shapes: no size, no stops. */
+  const basePage = () => readerHtml({
+    title: 'The Moon Rocket',
+    credit: 'Nova',
+    pageFiles: pageFileNames(3),
+  });
+
+  async function builtPage(slug) {
+    const dist = join(root, 'dist');
+    await main(join(root, 'comics'), dist);
+    return readFile(join(dist, 'comics', slug, 'index.html'), 'utf8');
+  }
+
+  it('keeps a known page size and its reading stops', async () => {
+    const dir = await makeComic('wide-one', { pageSize: WIDE, stops: [GOOD, [], [STORY]] });
+    const item = await readPublication(dir);
+    expect(item.pageSize).toEqual(WIDE);
+    expect(item.stops).toEqual([GOOD, [], [STORY]]);
+  });
+
+  it('takes each of the three page sizes', async () => {
+    for (const shape of ['tall', 'wide', 'square']) {
+      const size = PAGE_SIZES[shape];
+      const dir = await makeComic('sized', { pageSize: size, stops: [GOOD, GOOD, GOOD] });
+      const item = await readPublication(dir);
+      expect(item.pageSize, shape).toEqual({ width: size.width, height: size.height });
+      expect(item.stops, shape).toEqual([GOOD, GOOD, GOOD]);
+    }
+  });
+
+  it('drops a page size that is not one of the three, and its stops with it', async () => {
+    const sizes = [
+      { width: 1000, height: 1000 },
+      { width: 1754, height: 1240 },
+      { width: '1760', height: '990' },
+      { width: 1760 },
+      'wide',
+      null,
+    ];
+    for (const pageSize of sizes) {
+      const dir = await makeComic('bad-size', { pageSize, stops: [GOOD, GOOD, GOOD] });
+      const item = await readPublication(dir);
+      // The comic is still published; only the shape data is left out.
+      expect(item, JSON.stringify(pageSize)).not.toBeNull();
+      expect(item.pageSize, JSON.stringify(pageSize)).toBeUndefined();
+      expect(item.stops, JSON.stringify(pageSize)).toBeUndefined();
+    }
+  });
+
+  it('ignores stops that are not a list of lists', async () => {
+    for (const stops of ['soon', { 0: GOOD }, 5, null]) {
+      const dir = await makeComic('bad-stops', { pageSize: WIDE, stops });
+      const item = await readPublication(dir);
+      expect(item.pageSize, String(stops)).toBeUndefined();
+      expect(item.stops, String(stops)).toBeUndefined();
+    }
+  });
+
+  it('gives every page a list, even one the file left out', async () => {
+    const dir = await makeComic('short-stops', { pageSize: WIDE, stops: [GOOD] });
+    const item = await readPublication(dir);
+    expect(item.stops).toEqual([GOOD, [], []]);
+  });
+
+  it('passes the page size and the stops into the generated index.html', async () => {
+    const uploaded = '<!doctype html><title>mine</title><script>fetch("https://evil.example/x")</script>';
+    await makeComic(
+      'wide-three',
+      { title: 'Wide Three', pageSize: WIDE, stops: [GOOD, GOOD, [STORY]] },
+      { indexHtml: uploaded },
+    );
+
+    const html = await builtPage('wide-three');
+
+    expectShapeData(html, WIDE, [GOOD, GOOD, [STORY]]);
+    // The uploaded reader is still never published.
+    expect(html).toContain('<title>Wide Three</title>');
+    expect(html).not.toContain('<title>mine</title>');
+    expect(html).not.toContain('evil.example');
+    expect(html).not.toContain('fetch(');
+  });
+
+  it('drops a whole page of stops when one entry is not sound', async () => {
+    const cases = [
+      ['a NaN', [{ ...PANEL, x: NaN }]],
+      ['a fraction over 1', [{ ...PANEL, x: 1.5 }]],
+      ['a negative fraction', [{ ...PANEL, y: -0.1 }]],
+      ['a width of 0', [{ ...PANEL, w: 0 }]],
+      ['a negative height', [{ ...PANEL, h: -2 }]],
+      ['an unknown kind', [{ ...PANEL, kind: 'advert' }]],
+      ['no kind at all', [{ ...PANEL, kind: undefined }]],
+      ['text where a number belongs', [{ ...PANEL, w: 'wide' }]],
+      ['a stop that is not an object', ['panel']],
+      ['seventeen stops', Array.from({ length: 17 }, () => PANEL)],
+      ['a page entry that is not a list', 'soon'],
+    ];
+    for (const [label, bad] of cases) {
+      const dir = await makeComic('mixed', { pageSize: WIDE, stops: [GOOD, bad, [STORY]] });
+      const item = await readPublication(dir);
+      expect(item.pageSize, label).toEqual(WIDE);
+      // The sound pages read as before; the bad page reads whole.
+      expect(item.stops, label).toEqual([GOOD, [], [STORY]]);
+    }
+  });
+
+  it('keeps a page whole when a stop is a real NaN, not just a null', async () => {
+    const dir = await makeComic('nan-stops', { pageSize: WIDE, stops: [[PANEL], [{ ...PANEL, x: NaN }]] });
+    // JSON has no NaN, so the file can only carry null: both are refused.
+    const item = await readPublication(dir);
+    expect(item.stops).toEqual([[PANEL], [], []]);
+    // The same rule on a live value, where a NaN really is a NaN.
+    expect(cleanStops([PANEL, { ...PANEL, x: NaN }])).toBeNull();
+    expect(cleanStop({ ...PANEL, x: NaN })).toBeNull();
+    expect(cleanStop({ ...PANEL, w: 0 })).toBeNull();
+    expect(cleanStop({ ...PANEL, kind: 'advert' })).toBeNull();
+    expect(cleanStop({ ...PANEL, extra: 'x' })).toEqual(PANEL);
+  });
+
+  it('builds exactly as at base when the publication has no shape data', async () => {
+    await makeComic('tall-old');
+    const html = await builtPage('tall-old');
+    expect(html).toBe(basePage());
+    expect(shapeDataIn(html)).toBeNull();
+  });
+
+  it('builds as at base when the stops come without a known page size', async () => {
+    await makeComic('no-size', { stops: [GOOD, GOOD, GOOD] });
+    expect(await builtPage('no-size')).toBe(basePage());
+  });
+
+  it('builds as at base when the page size is not one of the three', async () => {
+    await makeComic('odd-size', { pageSize: { width: 1240, height: 1000 }, stops: [GOOD, GOOD, GOOD] });
+    expect(await builtPage('odd-size')).toBe(basePage());
+  });
+});
+
+/**
+ * Review fix 5: withReaderData() used to skip the page, stops and size when the
+ * HTML already carried the stops JSON anywhere, so a reader page built for one
+ * page size was never given another. It now finds the block by its id and
+ * replaces it.
+ */
+describe('withReaderData', () => {
+  const TALL = PAGE_SIZES.tall;
+  const WIDE = PAGE_SIZES.wide;
+  const STOPS = [[{ x: 0, y: 0, w: 1, h: 0.0627, kind: 'title' }], []];
+  const OTHER_STOPS = [[], [{ x: 0.1, y: 0.1, w: 0.2, h: 0.2, kind: 'panel' }]];
+  const DATA_RE = /<script type="application\/json" id="reader-shape-data">([\s\S]*?)<\/script>/g;
+
+  /** Every shape-data block in the page, parsed. */
+  function blocksIn(html) {
+    return [...html.matchAll(DATA_RE)].map((match) => JSON.parse(match[1]));
+  }
+
+  it('adds the block when the page has none', () => {
+    const html = withReaderData('<html><body><p>reader</p></body></html>', WIDE, STOPS);
+    expect(blocksIn(html)).toEqual([{ pageSize: WIDE, stops: STOPS }]);
+  });
+
+  it('replaces a block left by an earlier build, so a new page size lands', () => {
+    const first = withReaderData('<html><body></body></html>', TALL, STOPS);
+    expect(blocksIn(first)).toEqual([{ pageSize: TALL, stops: STOPS }]);
+
+    // The same stops and a new page size: the old check saw the stops already
+    // in the page and returned it untouched, so the size never changed.
+    const second = withReaderData(first, WIDE, STOPS);
+    expect(blocksIn(second)).toEqual([{ pageSize: WIDE, stops: STOPS }]);
+    expect(second).not.toContain('1240'); // no stale Tall size left behind
+
+    // New stops too: replaced, never added next to the old block.
+    const third = withReaderData(second, WIDE, OTHER_STOPS);
+    expect(blocksIn(third)).toEqual([{ pageSize: WIDE, stops: OTHER_STOPS }]);
+    expect(third.match(/id="reader-shape-data"/g)).toHaveLength(1);
+  });
+
+  it('replaces what the reader script carries instead of trusting it', () => {
+    // The reader page embeds the stops itself, so the old check found them
+    // here and returned the page untouched, whatever page size was asked for.
+    const page = readerHtml({ title: 'Wide', credit: 'MJ', pageFiles: pageFileNames(2), pageSize: TALL, stops: STOPS });
+    expect(page).toContain(scriptJson(STOPS));
+
+    const fixed = withReaderData(page, WIDE, OTHER_STOPS);
+
+    expect(blocksIn(fixed)).toEqual([{ pageSize: WIDE, stops: OTHER_STOPS }]);
+    expect(fixed.match(/id="reader-shape-data"/g)).toHaveLength(1);
+  });
+
+  it('never writes the block twice, however often it is given the page', () => {
+    let html = '<html><body></body></html>';
+    for (let i = 0; i < 3; i += 1) html = withReaderData(html, WIDE, STOPS);
+    expect(html.match(/id="reader-shape-data"/g)).toHaveLength(1);
+  });
+
+  it('adds the block at the end when there is no </body> to put it before', () => {
+    const html = withReaderData('<p>a fragment</p>', WIDE, STOPS);
+    expect(html.startsWith('<p>a fragment</p>')).toBe(true);
+    expect(blocksIn(html)).toEqual([{ pageSize: WIDE, stops: STOPS }]);
   });
 });

@@ -12,12 +12,10 @@ import { addObject, updateObject } from '../../core/edits.js';
 import { registry } from '../../core/registry.js';
 import { renderers } from '../../core/renderers.js';
 import { createObject } from '../../format/comic.js';
-import { canvasMeasure, fitText, needsLetterWrap } from '../../core/textFit.js';
-import { bubblePath, normalizeTail, textBox } from './shape.js';
+import { canvasMeasure, fontSizeFor, needsLetterWrap } from '../../core/textFit.js';
+import { bubblePath, bubbleTextRule, normalizeTail, textBox } from './shape.js';
 
 const STROKE = 6;
-const MIN_FONT = 14;
-const MAX_FONT = 90;
 const TAIL_SIZE = 36;
 const TAIL_COLOR = '#1d6ff2';
 
@@ -34,19 +32,11 @@ function measureFor(family) {
  * The font size to draw with: the object's own, or the biggest size that
  * fits the text box.
  * @param {object} object
- * @param {{ width: number, height: number }} box
+ * @param {{ width: number, height: number, min: number, max: number, lineHeight: number }} rule
  * @param {string} family
  */
-function fontSizeFor(object, box, family) {
-  if (typeof object.fontSize === 'number' && Number.isFinite(object.fontSize)) return object.fontSize;
-  const fit = fitText(String(object.text || ''), {
-    width: box.width,
-    height: box.height,
-    min: MIN_FONT,
-    max: MAX_FONT,
-    measure: measureFor(family),
-  });
-  return fit.fontSize;
+function fontSizeOf(object, rule, family) {
+  return fontSizeFor(String(object.text || ''), rule, object.fontSize, measureFor(family));
 }
 
 /**
@@ -77,7 +67,8 @@ function bubbleParts(ctx, object, tail) {
   });
   const box = textBox(object.style, w, h);
   const family = ctx.fontFamily(object.font);
-  const fontSize = fontSizeFor(object, box, family);
+  const rule = bubbleTextRule(object.style, w, h);
+  const fontSize = fontSizeOf(object, rule, family);
   const text = new fabric.Textbox(String(object.text || ''), {
     left: box.x,
     top: box.y,
@@ -88,7 +79,7 @@ function bubbleParts(ctx, object, tail) {
     splitByGrapheme: needsLetterWrap(String(object.text || ''), box.width, fontSize, measureFor(family)),
     fill: object.color,
     textAlign: object.align,
-    lineHeight: 1.16,
+    lineHeight: rule.lineHeight,
     objectCaching: false,
     selectable: false,
     evented: false,

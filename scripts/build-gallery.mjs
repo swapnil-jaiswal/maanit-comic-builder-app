@@ -20,7 +20,8 @@ import { readdir, readFile, mkdir, writeFile, copyFile, rm, stat, lstat, open } 
 import { join, basename } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { pageFileNames } from '../src/packages/publish/names.js';
-import { readerHtml } from '../src/packages/publish/reader.js';
+import { readerHtml, scriptJson } from '../src/packages/publish/reader.js';
+import { isKnownPageSize } from '../src/format/shapes.js';
 
 /** Folder names we accept. Keeps paths and URLs simple and safe. */
 export const SLUG_RE = /^[a-z0-9-]{1,40}$/;
@@ -36,6 +37,74 @@ const ALLOWED_FILES = new Set(['index.html', 'publication.json', 'cover.jpg']);
 const PAGE_FILE_RE = /^pages\/page-\d{1,4}\.jpg$/;
 
 const PUBLICATION_FORMAT = 'comic-studio-publication';
+
+/** The kinds of reading stop the reader knows. */
+const STOP_KINDS = new Set(['title', 'panel', 'story', 'whole']);
+
+/** No page is read in more pieces than this; more is a broken file. */
+export const MAX_STOPS = 16;
+
+/**
+ * One reading stop as the reader may see it, or null when it is not sound.
+ *
+ * A stop is a fraction of the page: x and y inside 0..1, a width and height
+ * above 0, and one of the three kinds. Only those five numbers travel on, so a
+ * hand-edited publication.json cannot smuggle anything else into the page.
+ * Numbers are checked as numbers, so a null (what JSON turns NaN into) or a
+ * string is refused rather than read as 0.
+ * @param {unknown} stop
+ * @returns {{x: number, y: number, w: number, h: number,
+ *   kind: 'title'|'panel'|'story'} | null}
+ */
+export function cleanStop(stop) {
+  if (!stop || typeof stop !== 'object' || Array.isArray(stop)) return null;
+  const numbers = [stop.x, stop.y, stop.w, stop.h];
+  if (numbers.some((value) => typeof value !== 'number' || !Number.isFinite(value))) return null;
+  const { x, y, w, h } = stop;
+  if (x < 0 || x > 1 || y < 0 || y > 1) return null;
+  if (w <= 0 || h <= 0) return null;
+  if (!STOP_KINDS.has(stop.kind)) return null;
+  return { x, y, w, h, kind: stop.kind };
+}
+
+/**
+ * One page's reading stops, or null to read the page whole.
+ *
+ * A list with one unsound stop is refused as a whole rather than trimmed: a
+ * trimmed list would silently hide part of the child's page, while a whole-page
+ * stop hides nothing (plan v2 section 7: "invalid -> dropped -> whole pages").
+ * @param {unknown} list
+ * @returns {Array<{x: number, y: number, w: number, h: number, kind: string}> | null}
+ */
+export function cleanStops(list) {
+  if (!Array.isArray(list) || list.length > MAX_STOPS) return null;
+  const stops = [];
+  for (const stop of list) {
+    const clean = cleanStop(stop);
+    if (!clean) return null;
+    stops.push(clean);
+  }
+  return stops;
+}
+
+/**
+ * The page size and the reading stops a publication.json carries, or null.
+ *
+ * The two travel together: the stops are fractions of that very page, so a
+ * size this build does not know makes them meaningless. An old publication
+ * (no size, no stops) gets null and is read page by page, as before.
+ * @param {{pageSize?: unknown, stops?: unknown, pages: number}} data
+ * @returns {{pageSize: {width: number, height: number}, stops: object[][]} | null}
+ */
+export function shapeDataOf(data) {
+  if (!isKnownPageSize(data.pageSize) || !Array.isArray(data.stops)) return null;
+  const pageSize = { width: data.pageSize.width, height: data.pageSize.height };
+  const stops = [];
+  for (let index = 0; index < data.pages; index += 1) {
+    stops.push(cleanStops(data.stops[index]) || []);
+  }
+  return { pageSize, stops };
+}
 
 const ESCAPES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
 
@@ -156,7 +225,21 @@ export async function readPublication(dir) {
     ? data.published
     : '';
 
-  return { slug, title: data.title, credit: data.credit, pages: data.pages, published, dir };
+  // Page shapes (piece 12, plan v2 section 7): the phone reader needs the size
+  // of a page and, per page, the pieces to show. Both are checked here, and
+  // the keys are only present when they are sound, so an old publication looks
+  // exactly as it did before.
+  const shape = shapeDataOf({ pageSize: data.pageSize, stops: data.stops, pages: data.pages });
+
+  return {
+    slug,
+    title: data.title,
+    credit: data.credit,
+    pages: data.pages,
+    published,
+    dir,
+    ...(shape || {}),
+  };
 }
 
 /**
@@ -348,10 +431,44 @@ ${body}
 }
 
 /**
+ * The shape-data block this file writes, found by its id so it can be replaced
+ * rather than added next to the old one (review fix 5).
+ */
+const SHAPE_DATA_BLOCK = /[ \t]*<script type="application\/json" id="reader-shape-data">[\s\S]*?<\/script>\n?/;
+
+/**
+ * A reader page that carries the page size and the reading stops.
+ *
+ * readerHtml() embeds them itself from page shapes piece 11 on. Until that
+ * lands in this build it is given them and quietly drops them, which would
+ * publish stops that never reach the phone; so the numbers are also written
+ * into the page as a JSON block, through scriptJson(), so a value can never
+ * close the tag.
+ *
+ * The block is found by its id and REPLACED (review fix 5): the old version
+ * skipped the work whenever the HTML already held the stops JSON anywhere in
+ * it, which it always does once the reader script is in the page, so a comic
+ * re-published at another page size kept the old size for ever. Replacing by id
+ * also means the block is never written twice.
+ * @param {string} html the reader page as readerHtml() made it
+ * @param {{width: number, height: number}} pageSize
+ * @param {object[][]} stops
+ * @returns {string}
+ */
+export function withReaderData(html, pageSize, stops) {
+  const block = `  <script type="application/json" id="reader-shape-data">${scriptJson({ pageSize, stops })}</script>\n`;
+  if (SHAPE_DATA_BLOCK.test(html)) return html.replace(SHAPE_DATA_BLOCK, () => block);
+  const end = html.lastIndexOf('</body>');
+  if (end < 0) return html + block;
+  return `${html.slice(0, end)}${block}${html.slice(end)}`;
+}
+
+/**
  * Publish one checked comic: cover, publication.json and the page pictures are
  * copied, and the reader page is written from the checked values. The uploaded
  * `index.html` is left behind on purpose.
- * @param {{slug: string, title: string, credit: string, pages: number, dir: string}} item
+ * @param {{slug: string, title: string, credit: string, pages: number, dir: string,
+ *   pageSize?: {width: number, height: number}, stops?: object[][]}} item
  * @param {string} distDir
  */
 async function publishComic(item, distDir) {
@@ -364,11 +481,13 @@ async function publishComic(item, distDir) {
   for (const page of pageFiles) {
     await copyFile(join(item.dir, page), join(target, page));
   }
-  await writeFile(
-    join(target, 'index.html'),
-    readerHtml({ title: item.title, credit: item.credit, pageFiles }),
-    'utf8',
-  );
+  // The gallery writes its own reader page. With a page size and stops it is a
+  // phone reader that shows one picture at a time; without them it is exactly
+  // the page it was before page shapes.
+  const shape = item.pageSize && item.stops ? { pageSize: item.pageSize, stops: item.stops } : {};
+  let html = readerHtml({ title: item.title, credit: item.credit, pageFiles, ...shape });
+  if (shape.pageSize) html = withReaderData(html, shape.pageSize, shape.stops);
+  await writeFile(join(target, 'index.html'), html, 'utf8');
 }
 
 /**

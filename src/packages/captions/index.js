@@ -18,12 +18,11 @@ import { addObject, updateObject, updatePage } from '../../core/edits.js';
 import { createObject, LIMITS } from '../../format/comic.js';
 import { fitText, canvasMeasure, needsLetterWrap } from '../../core/textFit.js';
 import { fontFamily as fontFamilyOf } from '../../core/fonts.js';
+import {
+  CAPTION_LINE_HEIGHT, captionTextBox, captionFontSize, sfxFontSize, sfxTextBox, sfxTextRule,
+} from './words.js';
 import { storyLines, storyTextBox, STORY_MIN_FONT, STORY_MAX_FONT } from './story.js';
 
-/** Space between a caption's edge and its words, in page units. */
-const CAPTION_PAD = 16;
-/** Space between a sound effect's edge and its word, in page units. */
-const SFX_PAD = 14;
 /** The bundled body font, used for the narration and dialogue layer. */
 const STORY_FONT = 'core/comic-body';
 /** Thin box around a caption, drawn on top of the object's bounds. */
@@ -66,16 +65,9 @@ function captionParts(object, ctx) {
   const h = Math.max(1, object.h);
   const family = ctx.fontFamily(object.font);
   const text = textOf(object, ' ');
-  let fontSize = object.fontSize;
-  if (!Number.isFinite(fontSize)) {
-    fontSize = fitText(text, {
-      width: Math.max(1, w - CAPTION_PAD * 2),
-      height: Math.max(1, h - CAPTION_PAD * 2),
-      min: 14,
-      max: 110,
-      measure: canvasMeasure(family),
-    }).fontSize;
-  }
+  const box = captionTextBox(w, h);
+  const measure = canvasMeasure(family);
+  const fontSize = captionFontSize(object, w, h, measure);
   // Inset by half the stroke so the frame's outline sits on the box's edge.
   const frame = new fabric.Rect({
     left: CAPTION_STROKE / 2,
@@ -89,15 +81,15 @@ function captionParts(object, ctx) {
     originY: 'top',
   });
   const words = new fabric.Textbox(text, {
-    left: CAPTION_PAD,
-    top: CAPTION_PAD,
-    width: Math.max(1, w - CAPTION_PAD * 2),
+    left: box.x,
+    top: box.y,
+    width: box.width,
     fontSize,
-    splitByGrapheme: needsLetterWrap(text, Math.max(1, w - CAPTION_PAD * 2), fontSize, canvasMeasure(family)),
+    splitByGrapheme: needsLetterWrap(text, box.width, fontSize, measure),
     fontFamily: family,
     fill: object.color,
     textAlign: object.align,
-    lineHeight: 1.16,
+    lineHeight: CAPTION_LINE_HEIGHT,
     originX: 'left',
     originY: 'top',
   });
@@ -117,13 +109,10 @@ function sfxParts(object, ctx) {
   const h = Math.max(1, object.h);
   const family = ctx.fontFamily(object.font);
   const text = textOf(object, 'BANG!');
-  const innerW = Math.max(1, w - SFX_PAD * 2);
-  const innerH = Math.max(1, h - SFX_PAD * 2);
-  let fontSize = object.fontSize;
-  if (!Number.isFinite(fontSize)) {
-    fontSize = fitText(text, { width: innerW, height: innerH, min: 24, max: 200, measure: canvasMeasure(family, 'bold') })
-      .fontSize;
-  }
+  const box = sfxTextBox(w, h);
+  const bold = canvasMeasure(family, 'bold');
+  const rule = sfxTextRule(w, h);
+  const fontSize = sfxFontSize(object, w, h, bold);
   const frame = new fabric.Rect({
     left: 0,
     top: 0,
@@ -137,8 +126,8 @@ function sfxParts(object, ctx) {
   const word = new fabric.Textbox(text, {
     left: w / 2,
     top: h / 2,
-    width: innerW,
-    splitByGrapheme: needsLetterWrap(text, innerW, fontSize, canvasMeasure(family, 'bold')),
+    width: box.width,
+    splitByGrapheme: needsLetterWrap(text, box.width, fontSize, bold),
     originX: 'center',
     originY: 'center',
     textAlign: 'center',
@@ -149,7 +138,7 @@ function sfxParts(object, ctx) {
     stroke: object.stroke,
     strokeWidth: Math.max(1, Math.round(fontSize * 0.08)),
     paintFirst: 'stroke',
-    lineHeight: 1.05,
+    lineHeight: rule.lineHeight,
   });
   return { parts: [frame, word], w, h };
 }

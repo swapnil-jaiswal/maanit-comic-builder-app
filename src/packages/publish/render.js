@@ -7,7 +7,10 @@
  */
 import { renderPageBlob } from '../export/pages.js';
 
-/** Default: 1.5 x the 1240 x 1754 page, so 1860 x 2631 px. */
+/** Default: 1.5 x the page size. On a Tall page that is 1860 x 2631 px, on a
+ * Wide page 2640 x 1485 px and on a Square one 1860 x 1860 px: the scale is
+ * the same for every shape, so a Wide page is not drawn small (page shapes
+ * piece 10). */
 export const DEFAULT_SCALE = 1.5;
 
 /**
