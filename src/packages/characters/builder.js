@@ -12,6 +12,13 @@ import {
 const SLOT_LABELS = { head: '🙂 Head', body: '👕 Body', legs: '👖 Legs', accessory: '🧢 Extra' };
 const COLOUR_LABELS = { skin: 'Skin', shirt: 'Top', pants: 'Bottom', hat: 'Hat' };
 const STYLE_LABELS = { blocky: '🧱 Blocky', cartoon: '🙂 Cartoon' };
+/** Names a child understands, by item id (both styles share the ids). */
+const PART_NAMES = {
+  'head-square': 'Plain head', 'head-hair': 'Hair', 'head-helmet': 'Helmet',
+  'body-shirt': 'T-shirt', 'body-hoodie': 'Hoodie', 'body-armour': 'Armour',
+  'legs-pants': 'Trousers', 'legs-shorts': 'Shorts',
+  'acc-none': 'No extra', 'acc-cap': 'Cap', 'acc-headphones': 'Headphones',
+};
 const PREVIEW_W = 150;
 const PREVIEW_H = 300;
 
@@ -194,8 +201,9 @@ export async function openBuilder(start, { title, saveLabel }) {
         const b = document.createElement('button');
         b.type = 'button';
         b.className = 'characters-option';
-        b.setAttribute('aria-label', item.tags[0] || item.id);
-        b.title = item.tags[0] || item.id;
+        const partName = PART_NAMES[item.id] || item.tags[0] || item.id;
+        b.setAttribute('aria-label', partName);
+        b.title = partName;
         const img = document.createElement('img');
         img.alt = '';
         img.src = await partUrl(ref, draft.colors[SLOT_COLOURS[slot]]);

@@ -50,6 +50,13 @@ export function addObject(comic, pageId, object, index) {
         throw new Error(`A page can hold up to ${LIMITS.maxObjectsPerPage} things.`);
       }
       if (page.objects.some((o) => o.id === object.id)) throw new Error(`Object ${object.id} is already on this page.`);
+      // A dangling picture or character would make the whole comic fail to open.
+      if (object.type === 'image' && !Object.prototype.hasOwnProperty.call(comic.assets, object.assetHash)) {
+        throw new Error('That picture is no longer in this comic.');
+      }
+      if (object.type === 'character' && !comic.characters.some((c) => c.id === object.characterId)) {
+        throw new Error('That character is no longer in this comic.');
+      }
       const at = index === undefined ? page.objects.length : index;
       page.objects.splice(at, 0, object);
       touch(comic);
@@ -333,6 +340,7 @@ export function putCharacter(comic, character, label) {
   let before = null;
   return {
     label: label || 'change character',
+    affectsAllPages: true,
     do() {
       const at = comic.characters.findIndex((c) => c.id === character.id);
       if (at < 0) {

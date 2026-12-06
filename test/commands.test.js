@@ -346,3 +346,33 @@ describe('putCharacter', () => {
     expect(comic.characters).toHaveLength(0);
   });
 });
+
+describe('transactions and references', () => {
+  it('a transaction carries the page its commands share', () => {
+    const comic = createComic();
+    const stack = new CommandStack();
+    const pageId = comic.pages[0].id;
+    let last = null;
+    stack.subscribe((s, change) => { last = change.command; });
+    stack.transaction('two captions', () => {
+      stack.execute(addObject(comic, pageId, createObject('caption')));
+      stack.execute(addObject(comic, pageId, createObject('caption')));
+    });
+    expect(last.pageId).toBe(pageId);
+    expect(last.affectsAllPages).toBe(false);
+    stack.transaction('new hero', () => {
+      stack.execute(putCharacter(comic, { id: 'char_z', name: 'Z', style: 'blocky', parts: {}, colors: {} }));
+      stack.execute(addObject(comic, pageId, createObject('character', { characterId: 'char_z' })));
+    });
+    expect(last.pageId).toBe(undefined);
+    expect(last.affectsAllPages).toBe(true);
+  });
+
+  it('refuses pictures and characters the comic does not have', () => {
+    const comic = createComic();
+    const pageId = comic.pages[0].id;
+    expect(() => addObject(comic, pageId, createObject('image', { assetHash: 'a'.repeat(64) })).do()).toThrow(/picture/);
+    expect(() => addObject(comic, pageId, createObject('character', { characterId: 'nobody' })).do()).toThrow(/character/);
+    expect(validateComic(comic).ok).toBe(true);
+  });
+});

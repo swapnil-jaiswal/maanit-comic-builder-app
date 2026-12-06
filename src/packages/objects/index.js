@@ -12,9 +12,10 @@
  *
  * The pure parts (new ids, offsets, panel snapping) live in ops.js.
  */
-import { addObject, removeObject, reorderObject, updateObject } from '../../core/edits.js';
+import { addObject, removeObject, reorderObject, updateObject, putCharacter } from '../../core/edits.js';
+import { addAssetCommand } from '../../core/assetEdits.js';
 import { registry } from '../../core/registry.js';
-import { duplicateObject, pasteObjects, snapToPanel, flipPatch } from './ops.js';
+import { duplicateObject, pasteObjects, snapToPanel, flipPatch, clipboardNeeds, pasteable } from './ops.js';
 
 /** Page units a copy is moved by when it is duplicated or pasted. */
 const OFFSET = 30;
@@ -25,6 +26,8 @@ const OFFSET = 30;
  * @type {object[]}
  */
 let clipboard = [];
+/** The characters and picture entries the clipboard's objects need. */
+let clipboardExtras = { characters: [], assets: [] };
 
 /** The bar and its buttons. Class names start with "objects-". */
 const STYLES = `
@@ -153,19 +156,43 @@ export function setup(editor) {
     const chosen = selected();
     if (chosen.length === 0) return;
     clipboard = JSON.parse(JSON.stringify(chosen));
+    clipboardExtras = clipboardNeeds(chosen, editor.comic);
   }
 
-  /** Add the clipboard's objects to the current page and select them. */
-  function pasteClipboard() {
+  /**
+   * Add the clipboard's objects to the current page and select them. A
+   * character or picture the comic no longer has (after an undo, or in
+   * another comic) is added back in the same step; an object that cannot be
+   * repaired is left out, so the comic always stays valid.
+   */
+  async function pasteClipboard() {
     if (clipboard.length === 0) return;
+    const comic = editor.comic;
+    // Which pictures can come back: their bytes must still be in this browser.
+    const restorable = [];
+    for (const entry of clipboardExtras.assets) {
+      if (comic.assets[entry.hash] || (editor.assets && await editor.assets.has(entry.hash))) restorable.push(entry);
+    }
+    if (editor.comic !== comic) return; // another comic was opened meanwhile
     const pageId = editor.currentPageId;
-    const size = editor.comic.page;
+    const size = comic.page;
     const copies = [];
     act('paste', () => {
-      const pasted = pasteObjects(clipboard, pageId, size);
+      const characterIds = new Set([...comic.characters, ...clipboardExtras.characters].map((c) => c.id));
+      const hashes = new Set([...Object.keys(comic.assets), ...restorable.map((e) => e.hash)]);
+      const pasted = pasteObjects(clipboard.filter((o) => pasteable(o, characterIds, hashes)), pageId, size);
+      if (pasted.length < clipboard.length) say('Some copied things could not be pasted here.');
       editor.stack.transaction('paste', () => {
+        for (const character of clipboardExtras.characters) {
+          if (!comic.characters.some((c) => c.id === character.id) && pasted.some((o) => o.characterId === character.id)) {
+            editor.stack.execute(putCharacter(comic, character, 'add character'));
+          }
+        }
+        for (const entry of restorable) {
+          if (pasted.some((o) => o.assetHash === entry.hash)) editor.stack.execute(addAssetCommand(comic, entry));
+        }
         for (const object of pasted) {
-          editor.stack.execute(addObject(editor.comic, pageId, object));
+          editor.stack.execute(addObject(comic, pageId, object));
           copies.push(object.id);
         }
       });
@@ -183,7 +210,7 @@ export function setup(editor) {
     const page = editor.currentPage;
     act('flip', () => {
       editor.stack.transaction('flip', () => {
-        for (const object of selected()) {
+        for (const object of selected().filter((o) => !o.locked)) { // locked things stay put
           const patch = flipPatch(object);
           if (patch) editor.stack.execute(updateObject(editor.comic, page.id, object.id, patch, 'flip'));
         }
@@ -250,7 +277,7 @@ export function setup(editor) {
     if (!page.panels || page.panels.length === 0) return;
     act('snap to panel', () => {
       editor.stack.transaction('snap to panel', () => {
-        for (const object of selected()) {
+        for (const object of selected().filter((o) => !o.locked)) { // locked things stay put
           const patch = snapToPanel(object, page.panels);
           if (!patch) continue;
           editor.stack.execute(updateObject(editor.comic, page.id, object.id, patch, 'snap to panel'));
@@ -288,7 +315,7 @@ export function setup(editor) {
     return button;
   }
 
-  addButton('📄 Copy', duplicateSelection);
+  addButton('📄 Make a copy', duplicateSelection);
   const flipButton = addButton('↔️ Flip', flipSelection);
   addButton('⬆️ Front', () => stepOrder(1));
   addButton('⬇️ Back', () => stepOrder(-1));
@@ -308,20 +335,29 @@ export function setup(editor) {
     const stage = document.getElementById('stage');
     const area = stage
       ? stage.getBoundingClientRect()
-      : { left: 0, top: 0, width: window.innerWidth, bottom: window.innerHeight };
+      : { left: 0, top: 0, right: window.innerWidth, width: window.innerWidth, bottom: window.innerHeight };
     const width = bar.offsetWidth || 460;
     const height = bar.offsetHeight || 56;
+    const view = editor.view;
+    const chosen = selected();
+    // Sit just below the selection (bubble popovers sit above it), or above
+    // it when there is no room below, so the bar never hides what is chosen.
     let left = area.left + (area.width - width) / 2;
-    left = Math.max(8, Math.min(left, window.innerWidth - width - 8));
-    let top = area.top + 8;
-    const bubblePop = document.querySelector('.bubbles-pop');
-    if (bubblePop && !bubblePop.hidden) {
-      const r = bubblePop.getBoundingClientRect();
-      const overlaps = left < r.right && r.left < left + width && top < r.bottom && r.top < top + height;
-      if (overlaps) top = r.bottom + 8;
+    let top = area.bottom - height - 8;
+    if (view && typeof view.pageToScreen === 'function' && chosen.length) {
+      const x1 = Math.min(...chosen.map((o) => o.x));
+      const y1 = Math.min(...chosen.map((o) => o.y));
+      const x2 = Math.max(...chosen.map((o) => o.x + o.w));
+      const y2 = Math.max(...chosen.map((o) => o.y + o.h));
+      const a = view.pageToScreen({ x: x1, y: y1 });
+      const b = view.pageToScreen({ x: x2, y: y2 });
+      left = (a.x + b.x) / 2 - width / 2;
+      const gap = 28; // room for the rotate handle and big corners
+      if (b.y + gap + height <= area.bottom) top = b.y + gap;
+      else if (a.y - gap - height >= area.top) top = a.y - gap - height;
     }
-    const lowest = Math.min(window.innerHeight, area.bottom) - height - 8;
-    top = Math.max(area.top + 8, Math.min(top, lowest));
+    left = Math.max(area.left + 8, Math.min(left, window.innerWidth - width - 8));
+    top = Math.max(area.top + 8, Math.min(top, Math.min(window.innerHeight, area.bottom) - height - 8));
     bar.style.left = `${Math.round(left)}px`;
     bar.style.top = `${Math.round(top)}px`;
   }
@@ -352,6 +388,7 @@ export function setup(editor) {
     const target = event.target;
     if (target instanceof Element &&
         target.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])')) return;
+    if (document.querySelector('dialog[open]')) return; // keys belong to the open dialog
     if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
     const key = event.key.toLowerCase();
     if (key === 'c') {
@@ -363,7 +400,7 @@ export function setup(editor) {
     if (key === 'v') {
       if (clipboard.length === 0) return;
       event.preventDefault();
-      pasteClipboard();
+      pasteClipboard().catch((e) => console.error(e));
       return;
     }
     if (key === 'd') {
@@ -380,6 +417,13 @@ export function setup(editor) {
     editor.on('comic', refresh),
   ];
   window.addEventListener('resize', place);
+  // Follow the selection when the page is zoomed or scrolled.
+  const stageEl = document.getElementById('stage');
+  const follow = () => { if (!bar.hidden) place(); };
+  if (stageEl) {
+    stageEl.addEventListener('scroll', follow);
+    stageEl.addEventListener('zoom-changed', follow);
+  }
   document.addEventListener('keydown', onKeyDown);
   refresh();
 
@@ -387,6 +431,10 @@ export function setup(editor) {
     for (const off of offs) off();
     document.removeEventListener('keydown', onKeyDown);
     window.removeEventListener('resize', place);
+    if (stageEl) {
+      stageEl.removeEventListener('scroll', follow);
+      stageEl.removeEventListener('zoom-changed', follow);
+    }
     bar.remove();
   };
 }

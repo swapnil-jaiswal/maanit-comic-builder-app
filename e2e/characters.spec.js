@@ -37,8 +37,8 @@ test('a new character can be built, used and changed', async ({ page }) => {
   const builder = page.getByRole('dialog', { name: '✨ Make a character' });
   await expect(builder).toBeVisible();
   await builder.getByPlaceholder('Hero name').fill('Zed');
-  await builder.getByRole('group', { name: '🙂 Head' }).getByRole('button', { name: 'helmet' }).click();
-  await expect(builder.getByRole('group', { name: '🙂 Head' }).getByRole('button', { name: 'helmet' })).toHaveAttribute('aria-pressed', 'true');
+  await builder.getByRole('group', { name: '🙂 Head' }).getByRole('button', { name: 'Helmet' }).click();
+  await expect(builder.getByRole('group', { name: '🙂 Head' }).getByRole('button', { name: 'Helmet' })).toHaveAttribute('aria-pressed', 'true');
   await builder.getByRole('button', { name: 'Top #8e24aa' }).click();
   await page.screenshot({ path: 'test-results/builder.png' });
   await builder.getByRole('button', { name: '✅ Add to page' }).click();
@@ -51,7 +51,7 @@ test('a new character can be built, used and changed', async ({ page }) => {
 
   await page.getByRole('button', { name: '✏️ Change look' }).click();
   const change = page.getByRole('dialog', { name: '✏️ Change Zed' });
-  await change.getByRole('group', { name: '👕 Body' }).getByRole('button', { name: 'armour' }).click();
+  await change.getByRole('group', { name: '👕 Body' }).getByRole('button', { name: 'Armour' }).click();
   await change.getByRole('button', { name: '✅ Save' }).click();
   await expect(page.locator('#undo')).toHaveAttribute('title', 'Undo change Zed');
   await page.keyboard.press('Control+z');

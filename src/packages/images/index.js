@@ -16,7 +16,7 @@ import { renderers } from '../../core/renderers.js';
 import { createObject } from '../../format/comic.js';
 import { addAssetCommand } from '../../core/assetEdits.js';
 import { makePaperTransparent, paperToWhite } from './cleanup.js';
-import { checkPictureFile } from './files.js';
+import { checkPictureFile, pictureSize, sizeAllowed } from './files.js';
 import { fitInside, placeOnPage } from './resize.js';
 
 /** How much the "Clean paper" button whitens the paper. */
@@ -472,7 +472,11 @@ function createUi(editor) {
     if (next !== 'original') {
       const frame = context.getImageData(0, 0, work.width, work.height);
       if (next === 'clean') paperToWhite(frame.data, { strength: CLEAN_STRENGTH });
-      else makePaperTransparent(frame.data, TRANSPARENT_LEVEL);
+      else {
+        // Photos of paper are grey, not white: whiten first, then clear it.
+        paperToWhite(frame.data, { strength: CLEAN_STRENGTH });
+        makePaperTransparent(frame.data, TRANSPARENT_LEVEL);
+      }
       context.putImageData(frame, 0, 0);
     }
     mode = next;
@@ -504,6 +508,12 @@ function createUi(editor) {
    */
   async function openFile(file) {
     try {
+      const head = new Uint8Array(await file.slice(0, 65536).arrayBuffer());
+      if (!sizeAllowed(pictureSize(head))) {
+        warn('That picture has too many pixels for this laptop. Try a smaller photo.');
+        pop.hidden = false;
+        return;
+      }
       const drawn =
         typeof createImageBitmap === 'function'
           ? await createImageBitmap(file, { imageOrientation: 'from-image' })
@@ -569,7 +579,7 @@ function createUi(editor) {
       await video.play().catch(() => {});
       if (!video.videoWidth) await new Promise((resolve) => setTimeout(resolve, 300));
       takeButton.disabled = false;
-      say('Smile! Then press “📸 Take picture”.');
+      say('Hold your drawing up to the camera, then press “📸 Take picture”.');
     } catch (e) {
       console.error('The camera did not start:', e);
       note.textContent =

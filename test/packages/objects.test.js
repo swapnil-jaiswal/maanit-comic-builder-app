@@ -213,3 +213,24 @@ describe('flipPatch', () => {
     expect(flipPatch({ type: 'sfx' })).toBe(null);
   });
 });
+
+describe('clipboard needs', () => {
+  it('keeps the characters and pictures copied objects need', async () => {
+    const { clipboardNeeds, pasteable } = await import('../../src/packages/objects/ops.js');
+    const comic = createComic();
+    comic.characters.push({ id: 'char_a', name: 'A', style: 'blocky', parts: {}, colors: {} });
+    const hash = 'b'.repeat(64);
+    comic.assets[hash] = { hash, mime: 'image/png', width: 4, height: 4 };
+    const objects = [
+      createObject('character', { characterId: 'char_a' }),
+      createObject('image', { assetHash: hash }),
+      createObject('caption'),
+    ];
+    const needs = clipboardNeeds(objects, comic);
+    expect(needs.characters.map((c) => c.id)).toEqual(['char_a']);
+    expect(needs.assets.map((a) => a.hash)).toEqual([hash]);
+    expect(pasteable(objects[0], new Set(), new Set())).toBe(false);
+    expect(pasteable(objects[1], new Set(), new Set([hash]))).toBe(true);
+    expect(pasteable(objects[2], new Set(), new Set())).toBe(true);
+  });
+});

@@ -52,13 +52,13 @@ Limits: 60 pages, 200 objects, 12 panels and 40 dialogue lines a page, 50 charac
 Code: `src/core/commands.js` and `src/core/edits.js`.
 
 - A tool never changes the comic directly. It builds a command (`{ label, do(), undo(), merge?, pageId?, objectId? }`) and calls `editor.stack.execute(cmd)`.
-- `edits.js` has ready-made commands: `addObject`, `removeObject`, `updateObject`, `reorderObject`, `addPage`, `removePage`, `movePage`, `updatePage` and `putCharacter` (adds a character or replaces its look; it has no `pageId`, since every page showing the character changes). `src/core/assetEdits.js` has `addAssetCommand(comic, entry)`, which adds a picture entry to `comic.assets` (undo removes it only if no image still uses it); add the entry and the image object in one transaction. They copy what they are given, refuse to change an `id`, refuse to go past the limits and never remove the wrong item when an id is missing.
+- `edits.js` has ready-made commands: `addObject`, `removeObject`, `updateObject`, `reorderObject`, `addPage`, `removePage`, `movePage`, `updatePage` and `putCharacter` (adds a character or replaces its look; it has no `pageId`, since every page showing the character changes). `src/core/assetEdits.js` has `addAssetCommand(comic, entry)`, which adds a picture entry to `comic.assets` (undo removes it only if no image still uses it); add the entry and the image object in one transaction. They copy what they are given, refuse to change an `id`, refuse to go past the limits and never remove the wrong item when an id is missing. `addObject` also refuses an image whose picture is not in `comic.assets` and a character that is not in `comic.characters`, so add those first, in the same transaction.
 - In a patch, a key set to `undefined` removes that field. Undo puts back exactly what was there, including removing fields that the patch added.
 - `updateObject` and `updatePage` merge repeated changes to the same keys, so a whole drag or a typed sentence is one undo step. Call `stack.sealLast()` when the gesture ends. Steps more than 1.5 seconds apart never merge, in case a tool forgets.
 - A custom `merge(next)` must return false for any command it does not recognise. If it throws, the new command is kept as its own step.
 - `stack.transaction(label, fn)` groups several commands into one undo step and rolls them back if `fn` throws. A nested transaction that throws rolls back only its own part.
 - If a command's `undo()` or `do()` throws during undo or redo, the history stays as it was.
-- Subscribers get `(stack, { type, command })`, where `type` is execute, undo, redo or clear, so the view can redraw only `command.pageId`.
+- Subscribers get `(stack, { type, command })`, where `type` is execute, undo, redo or clear, so the view can redraw only `command.pageId`. A transaction's group command has the `pageId` its commands share (or none), and `affectsAllPages: true` when it holds a command marked so, such as `putCharacter`.
 
 ## 2a. Editor, images and renderers
 

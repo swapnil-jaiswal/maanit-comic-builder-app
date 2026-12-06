@@ -92,8 +92,13 @@ export class CommandStack {
     }
     if (group.length === 0) return;
     // The commands already ran inside fn(), so record the group without running it again.
+    // A group that touches one page says so, so the view can redraw just
+    // that page; affectsAllPages marks a change such as a character's look.
+    const pageIds = new Set(group.map((c) => c.pageId));
     this.record({
       label,
+      pageId: pageIds.size === 1 ? group[0].pageId : undefined,
+      affectsAllPages: group.some((c) => c.affectsAllPages === true),
       do() { for (const c of group) c.do(); },
       undo() { for (let i = group.length - 1; i >= 0; i--) group[i].undo(); },
     });

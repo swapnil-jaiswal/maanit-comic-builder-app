@@ -212,6 +212,8 @@ export class CanvasView {
 
   /** Save the new place of each moved object as one undo step. */
   commitMove(targets) {
+    // Belt and braces: a locked object never saves a new place.
+    targets = targets.filter((t) => !t.lockMovementX);
     const page = this.editor.currentPage;
     const ids = targets.map((t) => t.comicId).filter(Boolean);
     const { stack } = this.editor;
@@ -226,7 +228,19 @@ export class CanvasView {
     this.editor.select(ids);
   }
 
+  /** A group that holds a locked object cannot move, turn or resize. */
+  lockGroup() {
+    const active = this.canvas.getActiveObject();
+    if (!(active instanceof fabric.ActiveSelection)) return;
+    const locked = active.getObjects().some((o) => o.lockMovementX);
+    active.set({
+      lockMovementX: locked, lockMovementY: locked, lockScalingX: locked, lockScalingY: locked,
+      lockRotation: locked, hasControls: !locked,
+    });
+  }
+
   pushSelection() {
+    this.lockGroup();
     if (this.syncingSelection) return;
     const ids = this.canvas.getActiveObjects().map((o) => o.comicId).filter(Boolean);
     this.syncingSelection = true;
@@ -248,6 +262,7 @@ export class CanvasView {
       this.canvas.discardActiveObject();
       if (objs.length === 1) this.canvas.setActiveObject(objs[0]);
       else if (objs.length > 1) this.canvas.setActiveObject(new fabric.ActiveSelection(objs, { canvas: this.canvas }));
+      this.lockGroup();
       this.canvas.requestRenderAll();
     } finally {
       this.syncingSelection = false;

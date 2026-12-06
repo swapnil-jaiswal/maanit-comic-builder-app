@@ -31,7 +31,7 @@ function setupZoom(view) {
   zoomOut.addEventListener('click', () => { view.zoomStep(-1); show(); });
   /** @type {HTMLElement} */ (document.getElementById('zoom-fit')).addEventListener('click', () => { view.zoomStep(0); show(); });
   document.addEventListener('keydown', (e) => {
-    if (!(e.ctrlKey || e.metaKey)) return;
+    if (!(e.ctrlKey || e.metaKey) || document.querySelector('dialog[open]')) return;
     if (e.key === '+' || e.key === '=') { e.preventDefault(); view.zoomStep(1); show(); }
     if (e.key === '-') { e.preventDefault(); view.zoomStep(-1); show(); }
     if (e.key === '0') { e.preventDefault(); view.zoomStep(0); show(); }
@@ -99,6 +99,7 @@ async function main() {
     const target = e.target;
     if (target instanceof Element &&
         target.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])')) return;
+    if (document.querySelector('dialog[open]')) return; // keys belong to the open dialog
     const key = e.key.toLowerCase();
     const mod = e.ctrlKey || e.metaKey;
     if (mod && key === 'z' && !e.shiftKey) { e.preventDefault(); editor.stack.undo(); return; }

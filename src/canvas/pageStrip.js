@@ -29,7 +29,7 @@ export class PageStrip {
     editor.on('page', () => this.render());
     editor.on('change', (change) => {
       // A change to a character can show on every page.
-      if (change && change.command && !change.command.pageId && change.type !== 'clear') {
+      if (change && change.command && change.command.affectsAllPages && change.type !== 'clear') {
         for (const id of [...this.thumbs.keys()]) if (id !== editor.currentPageId) this.thumbs.delete(id);
       }
       this.render();

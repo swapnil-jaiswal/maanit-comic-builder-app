@@ -156,3 +156,31 @@ export function flipPatch(object) {
   }
   return { flipX: !object.flipX };
 }
+
+/**
+ * The characters and picture entries that copied objects need, so a paste
+ * into another comic (or after an undo) can bring them back.
+ * @param {object[]} objects
+ * @param {object} comic
+ * @returns {{ characters: object[], assets: object[] }}
+ */
+export function clipboardNeeds(objects, comic) {
+  const characterIds = new Set(objects.filter((o) => o.type === 'character').map((o) => o.characterId));
+  const hashes = new Set(objects.filter((o) => o.type === 'image').map((o) => o.assetHash));
+  return JSON.parse(JSON.stringify({
+    characters: comic.characters.filter((c) => characterIds.has(c.id)),
+    assets: [...hashes].map((h) => comic.assets[h]).filter(Boolean),
+  }));
+}
+
+/**
+ * Can this object be pasted, given what the comic has or will get?
+ * @param {object} object
+ * @param {Set<string>} characterIds characters the comic will have
+ * @param {Set<string>} hashes pictures the comic will have
+ */
+export function pasteable(object, characterIds, hashes) {
+  if (object.type === 'character') return characterIds.has(object.characterId);
+  if (object.type === 'image') return hashes.has(object.assetHash);
+  return true;
+}

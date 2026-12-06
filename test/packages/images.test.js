@@ -301,3 +301,24 @@ describe('checkPictureFile', () => {
     expect(checkPictureFile(null).ok).toBe(false);
   });
 });
+
+describe('pictureSize', () => {
+  it('reads PNG and JPEG sizes without decoding', async () => {
+    const { pictureSize, sizeAllowed } = await import('../../src/packages/images/files.js');
+    const png = new Uint8Array(24);
+    png.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    png.set([0, 0, 0x4e, 0x20], 16); // 20000
+    png.set([0, 0, 0x4e, 0x20], 20);
+    expect(pictureSize(png)).toEqual({ width: 20000, height: 20000 });
+    expect(sizeAllowed(pictureSize(png))).toBe(false);
+    // JPEG: SOI, an APP0 segment, then SOF0 with height 1000 and width 2000.
+    const jpeg = new Uint8Array([
+      0xff, 0xd8, 0xff, 0xe0, 0x00, 0x04, 0x00, 0x00,
+      0xff, 0xc0, 0x00, 0x11, 0x08, 0x03, 0xe8, 0x07, 0xd0, 0x03, 0, 0, 0,
+    ]);
+    expect(pictureSize(jpeg)).toEqual({ width: 2000, height: 1000 });
+    expect(sizeAllowed(pictureSize(jpeg))).toBe(true);
+    expect(pictureSize(new Uint8Array([1, 2, 3]))).toBe(null);
+    expect(sizeAllowed(null)).toBe(true);
+  });
+});

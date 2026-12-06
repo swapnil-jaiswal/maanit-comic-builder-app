@@ -53,3 +53,45 @@ export function checkPictureFile(file) {
 
 /** The longest side an imported picture keeps (docs/FORMAT.md limits). */
 export const MAX_PICTURE_SIDE = LIMITS.maxImageSide;
+
+/** The most pixels a picture may have before it is decoded (about 24 MP). */
+export const MAX_PICTURE_PIXELS = 24 * 1000 * 1000;
+
+/**
+ * Read a PNG's or JPEG's width and height from its first bytes, without
+ * decoding it, so a huge picture can be refused before it fills the memory
+ * of the old laptop.
+ * @param {Uint8Array} bytes the start of the file (64 KB is plenty)
+ * @returns {{ width: number, height: number } | null} null if unknown
+ */
+export function pictureSize(bytes) {
+  const b = bytes;
+  if (b.length >= 24 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47) {
+    const u32 = (i) => ((b[i] << 24) >>> 0) + (b[i + 1] << 16) + (b[i + 2] << 8) + b[i + 3];
+    return { width: u32(16), height: u32(20) };
+  }
+  if (b.length >= 4 && b[0] === 0xff && b[1] === 0xd8) {
+    let i = 2;
+    while (i + 9 < b.length) {
+      if (b[i] !== 0xff) { i += 1; continue; }
+      const marker = b[i + 1];
+      if (marker === 0xff) { i += 1; continue; }
+      const length = (b[i + 2] << 8) + b[i + 3];
+      // Start-of-frame markers hold the size (not DHT c4, JPG c8 or DAC cc).
+      if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
+        return { height: (b[i + 5] << 8) + b[i + 6], width: (b[i + 7] << 8) + b[i + 8] };
+      }
+      i += 2 + length;
+    }
+  }
+  return null;
+}
+
+/**
+ * Is this picture small enough to decode?
+ * @param {{ width: number, height: number } | null} size
+ */
+export function sizeAllowed(size) {
+  if (!size) return true; // unknown: the decoder's own limits apply
+  return size.width > 0 && size.height > 0 && size.width * size.height <= MAX_PICTURE_PIXELS;
+}
