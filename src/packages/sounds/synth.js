@@ -23,8 +23,10 @@ const DEFAULT_VOLUME = 0.6;
 /**
  * One layer of a recipe: a noise burst or an oscillator sweep.
  * @typedef {object} Layer
- * @property {'noise'|'sine'|'square'|'saw'|'triangle'} src
- *   a waveform name, or 'noise' for the seeded buffer
+ * @property {'noise'|'sine'|'square'|'sawtooth'|'triangle'} src
+ *   an OscillatorNode waveform name, or 'noise' for the seeded buffer.
+ *   Exactly the four names WebAudio accepts: a browser throws for any other,
+ *   so 'saw' would make the sound silent.
  * @property {number} f0 start frequency in Hz (noise: filter cutoff)
  * @property {number} [f1] end frequency; a sweep when present
  * @property {'lowpass'|'highpass'|'bandpass'} [filter] noise only
@@ -57,7 +59,7 @@ export const RECIPES = {
   },
   zap: {
     dur: 0.25,
-    layers: [{ src: 'saw', f0: 1800, f1: 200, gain: 0.5 }],
+    layers: [{ src: 'sawtooth', f0: 1800, f1: 200, gain: 0.5 }],
   },
   crash: {
     dur: 0.45,
@@ -156,6 +158,7 @@ function scheduleLayer(ctx, layer, start, dur, gain, all, sources) {
   }
 
   const source = ctx.createOscillator();
+  // A WebAudio waveform name, straight from the recipe ('sawtooth', not 'saw').
   source.type = layer.src;
   source.frequency.setValueAtTime(Math.max(1, layer.f0), start);
   if (layer.f1) source.frequency.exponentialRampToValueAtTime(Math.max(1, layer.f1), start + dur);

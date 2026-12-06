@@ -41,6 +41,13 @@ async function soundIds() {
 }
 
 /**
+ * The only waveforms an OscillatorNode accepts. A browser throws a TypeError
+ * for anything else, so the fake does too: a recipe that says 'saw' makes no
+ * sound at all, and a mock that took any string would hide that.
+ */
+const WAVEFORMS = ['sine', 'square', 'sawtooth', 'triangle'];
+
+/**
  * A fake AudioContext that records every node it makes. Nodes remember their
  * start/stop times and whether they were connected and disconnected, so the
  * tests can check the schedule and the cleanup without real audio.
@@ -79,9 +86,8 @@ function fakeContext() {
     sampleRate: 44100,
     destination: { connect() {}, disconnect() {} },
     createOscillator() {
-      return track({
+      const node = track({
         kind: 'oscillator',
-        type: 'sine',
         frequency: param(),
         onended: null,
         startTime: null,
@@ -89,6 +95,16 @@ function fakeContext() {
         start(time) { this.startTime = time; },
         stop(time) { this.stopTime = time; },
       });
+      // `type` is a WebAudio enum: a browser refuses a name it does not know.
+      let waveform = 'sine';
+      Object.defineProperty(node, 'type', {
+        get() { return waveform; },
+        set(value) {
+          if (!WAVEFORMS.includes(value)) throw new TypeError(`OscillatorNode.type: '${value}' is not a valid waveform`);
+          waveform = value;
+        },
+      });
+      return node;
     },
     createBufferSource() {
       return track({
@@ -137,6 +153,17 @@ describe('sound recipes', () => {
     const text = readFileSync(join(process.cwd(), 'src/packages/sounds/synth.js'), 'utf8');
     expect(text).not.toMatch(/Math\s*\.\s*random/);
   });
+
+  it('names every tone with a waveform an OscillatorNode accepts', () => {
+    // 'saw' is the name of the Python idea of a sawtooth, not WebAudio's: a
+    // recipe that says it throws inside createOscillator and plays nothing.
+    for (const [id, recipe] of Object.entries(RECIPES)) {
+      for (const layer of recipe.layers) {
+        if (layer.src === 'noise') continue;
+        expect(WAVEFORMS, `${id} layer uses '${layer.src}'`).toContain(layer.src);
+      }
+    }
+  });
 });
 
 describe('play', () => {
@@ -168,6 +195,14 @@ describe('play', () => {
     const { ctx, created } = fakeContext();
     expect(play(ctx, 'not-a-sound')).toBe(0);
     expect(created).toHaveLength(0);
+  });
+
+  it('gives ZAP its sawtooth oscillator, the waveform a browser can make', () => {
+    const { ctx, created } = fakeContext();
+    expect(play(ctx, 'zap')).toBeGreaterThan(0);
+    const oscillators = sourcesOf(created).filter((node) => node.kind === 'oscillator');
+    expect(oscillators).toHaveLength(1);
+    expect(oscillators[0].type).toBe('sawtooth');
   });
 
   it('returns 0 for a name that only Object.prototype has', () => {
@@ -203,6 +238,19 @@ describe('SYNTH_SOURCE', () => {
     expect(win.csPlaySound(ctx, 'boom')).toBeGreaterThan(0);
     expect(created.length).toBeGreaterThan(0);
     expect(sourcesOf(created).length).toBeGreaterThan(0);
+  });
+
+  it('plays every id in the reader, ZAP included, with a waveform a browser accepts', () => {
+    const win = {};
+    new Function('window', SYNTH_SOURCE)(win);
+    for (const id of Object.keys(RECIPES)) {
+      expect(() => win.csPlaySound(fakeContext().ctx, id), id).not.toThrow();
+    }
+    const { ctx, created } = fakeContext();
+    win.csPlaySound(ctx, 'zap');
+    const oscillators = sourcesOf(created).filter((node) => node.kind === 'oscillator');
+    expect(oscillators).toHaveLength(1);
+    expect(oscillators[0].type).toBe('sawtooth');
   });
 
   it('gives every id the same duration as the module', () => {
