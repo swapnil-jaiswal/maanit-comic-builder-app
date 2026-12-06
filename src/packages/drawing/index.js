@@ -179,14 +179,24 @@ function polylineFor(fabric, points, stroke) {
  * @param {string} hex `#rrggbb`
  */
 function fillPathFor(fabric, points, hex) {
+  // The path is built from its own corner and placed at that corner, the way
+  // polylineFor places its line: a Path left at (0, 0) would paint its whole
+  // shape in the drawing's top-left instead of under its outline.
+  let minX = Infinity;
+  let minY = Infinity;
+  for (const p of points) {
+    if (p.x < minX) minX = p.x;
+    if (p.y < minY) minY = p.y;
+  }
+  const round = (v) => Math.round(v * 10) / 10;
   let data = '';
   for (let i = 0; i < points.length; i += 1) {
     const p = points[i];
-    data += `${i === 0 ? 'M' : 'L'} ${Math.round(p.x * 10) / 10} ${Math.round(p.y * 10) / 10} `;
+    data += `${i === 0 ? 'M' : 'L'} ${round(p.x - minX)} ${round(p.y - minY)} `;
   }
   return new fabric.Path(`${data}Z`, {
-    left: 0,
-    top: 0,
+    left: minX,
+    top: minY,
     fill: hex,
     fillRule: 'evenodd',
     stroke: '',
