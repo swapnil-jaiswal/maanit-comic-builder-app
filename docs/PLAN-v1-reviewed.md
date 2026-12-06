@@ -1,5 +1,7 @@
 # Comic Studio: Background and Complete Plan (v1, for review)
 
+The AI section here was replaced in PR 14: see PLAN.md B6.
+
 Date: 6 December 2026. Status: draft v1, sent for review to two AI models before the final plan.
 
 ---
