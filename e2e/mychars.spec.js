@@ -196,3 +196,58 @@ test('a character from a picture keeps its background off, gets a second pose, a
 
   expect(errors).toEqual([]);
 });
+
+test('Make with ChatGPT builds the words, copies them and opens ChatGPT', async ({ page, context }) => {
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
+  // The clipboard needs a permission on Chromium; older headless builds may
+  // still refuse to read it back, which the check below allows for.
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await page.goto('./');
+  await page.locator('.page-add').click();
+
+  await page.locator('#tools button[data-tool="mychars"]').click();
+  const dialog = page.getByRole('dialog', { name: 'My characters' });
+  await expect(dialog).toBeVisible();
+
+  // The helper sits next to "New character from a picture".
+  await dialog.getByRole('button', { name: '🤖 Make with ChatGPT' }).click();
+  await expect(dialog.locator('.mychars-title')).toHaveText('🤖 Make with ChatGPT');
+  // The safety tip stays in front of the child.
+  await expect(dialog.getByText('Use made-up characters, not photos of real children.')).toBeVisible();
+
+  await dialog.getByLabel('Who is it?').fill('a friendly robot');
+  await dialog.getByLabel('Pose').selectOption('waving');
+
+  // The preview follows the fields, without a single double space.
+  const preview = dialog.getByLabel('The words to give ChatGPT');
+  await expect(preview).toHaveValue(/friendly robot/);
+  const words = await preview.inputValue();
+  expect(words).toContain('friendly robot');
+  expect(words).toContain('waving');
+  expect(words).toContain('Plain white background');
+  expect(words).not.toMatch(/ {2}/);
+
+  // A new tab is opened by the app, and its address is recorded here.
+  await page.evaluate(() => {
+    globalThis.__opened = [];
+    globalThis.window.open = (...args) => { globalThis.__opened.push(args); return {}; };
+  });
+  await dialog.getByRole('button', { name: '📋 Copy and open ChatGPT' }).click();
+  await expect(dialog.getByText('1. Paste the words in ChatGPT.')).toBeVisible();
+
+  const opened = await page.evaluate(() => globalThis.__opened.map((args) => args.slice(0, 3)));
+  expect(opened).toEqual([['https://chatgpt.com/', '_blank', 'noopener']]);
+
+  // The clipboard holds exactly those words. Chromium 112 headless reads it
+  // back once the permission is granted; if a build ever refuses, this line is
+  // the one to relax, as the brief allows.
+  const copied = await page.evaluate(() => globalThis.navigator.clipboard.readText());
+  expect(copied).toBe(words);
+
+  await dialog.getByRole('button', { name: '⬅️ Back' }).click();
+  await expect(dialog.locator('.mychars-title')).toHaveText('🧑‍🎨 My characters');
+
+  expect(errors).toEqual([]);
+});

@@ -25,6 +25,9 @@ import {
   DEFAULT_POSE, MAX_NAME, MAX_POSE_NAME, PICTURE_STYLE, characterNameProblem, freePoseName, placeSize, poseNameProblem,
 } from './poses.js';
 import { addCharacterPose, addPictureCharacter, removeCharacterPose } from './save.js';
+import {
+  POSES, STYLES, MAX_PROMPT_FIELD, CHATGPT_URL, COPY_MESSAGE, STEPS_LINE, buildPrompt, buildPosePrompt,
+} from './prompt.js';
 
 /** The tip line that makes background removal work well. */
 const TIP = 'Tip: in any AI tool, ask for \'full body, plain white background\' so the background comes off cleanly.';
@@ -235,6 +238,14 @@ function injectStyle() {
 .mychars-field { display: flex; flex-direction: column; gap: .25rem; font-size: 18px; }
 .mychars-text { min-height: 44px; font-size: 18px; padding: .2rem .5rem; border: 2px solid #1d1d1d;
   border-radius: 10px; font-family: inherit; }
+.mychars-select { min-height: 44px; font-size: 18px; padding: .2rem .5rem; border: 2px solid #1d1d1d;
+  border-radius: 10px; background: #fff; color: #1d1d1d; font-family: inherit; }
+.mychars-preview-box { display: block; width: 100%; box-sizing: border-box; min-height: 7rem; font-size: 17px;
+  line-height: 1.4; padding: .5rem; border: 2px solid #1d1d1d; border-radius: 10px; background: #f4f1e8;
+  color: #1d1d1d; font-family: inherit; resize: vertical; }
+.mychars-steps { margin: 0; font-size: 18px; }
+.mychars-pair { display: grid; grid-template-columns: 1fr 1fr; gap: .6rem; }
+.mychars-pair > * { min-width: 0; }
 .mychars-toggle { display: flex; align-items: center; gap: .5rem; min-height: 44px; font-size: 18px; }
 .mychars-toggle input { width: 28px; height: 28px; }
 .mychars-btn { min-height: 44px; font-size: 18px; padding: .3rem .8rem; border: 2px solid #1d1d1d;
@@ -278,6 +289,110 @@ function tipLine(text) {
   p.className = 'mychars-tip';
   p.textContent = text;
   return p;
+}
+
+/** A one-word label as a child reads it: "standing" → "Standing". */
+function capitalise(word) {
+  return word.charAt(0).toUpperCase() + word.slice(1);
+}
+
+/**
+ * A picker holding one of a fixed list. The value is the plain word ("waving",
+ * "pixel art"), because that is what the prompt is built from.
+ * @param {string} labelText
+ * @param {string[]} options
+ * @returns {{ wrap: HTMLLabelElement, select: HTMLSelectElement }}
+ */
+function selectField(labelText, options) {
+  const wrap = document.createElement('label');
+  wrap.className = 'mychars-field';
+  const caption = document.createElement('span');
+  caption.textContent = labelText;
+  const select = document.createElement('select');
+  select.className = 'mychars-select';
+  for (const option of options) {
+    const item = document.createElement('option');
+    item.value = option;
+    item.textContent = capitalise(option);
+    select.append(item);
+  }
+  wrap.append(caption, select);
+  return { wrap, select };
+}
+
+/**
+ * A read-only box of words the child can still select by hand when the
+ * browser will not copy for us.
+ * @param {string} label
+ * @returns {HTMLTextAreaElement}
+ */
+function wordsBox(label) {
+  const box = document.createElement('textarea');
+  box.className = 'mychars-preview-box';
+  box.readOnly = true;
+  box.rows = 5;
+  box.setAttribute('aria-label', label);
+  return box;
+}
+
+/**
+ * Put text on the clipboard, with two fallbacks: the older execCommand on a
+ * selected box, and then the words themselves, which the child copies by hand.
+ * @param {string} text
+ * @param {HTMLTextAreaElement} box the visible box holding the same words
+ * @returns {Promise<boolean>} true when a browser copy went through
+ */
+async function copyText(text, box) {
+  if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch (e) {
+      // A browser may refuse the clipboard (no permission, not a secure page):
+      // the old way still works in both of the browsers we support.
+      console.warn('Could not copy the words to the clipboard:', e);
+    }
+  }
+  try {
+    if (box.value !== text) box.value = text;
+    box.hidden = false;
+    box.focus();
+    box.select();
+    if (typeof box.setSelectionRange === 'function') box.setSelectionRange(0, text.length);
+    return document.execCommand('copy') === true;
+  } catch (e) {
+    console.warn('Could not copy the words the old way either:', e);
+    return false;
+  }
+}
+
+/**
+ * Open ChatGPT in a new tab. Nothing is signed in or sent by the app: the
+ * child pastes the words into their own chat.
+ * @returns {Window | null} null when the browser blocks the new tab
+ */
+function openChatGpt() {
+  try {
+    return window.open(CHATGPT_URL, '_blank', 'noopener');
+  } catch (e) {
+    console.warn('Could not open ChatGPT:', e);
+    return null;
+  }
+}
+
+/**
+ * Copy a prompt and open ChatGPT, telling the child what to do next. The tab
+ * opens first, while the click is still fresh, so the browser does not block
+ * it while the clipboard call is being made.
+ * @param {string} text
+ * @param {HTMLTextAreaElement} box
+ */
+async function letChatGptHave(text, box) {
+  const tab = openChatGpt();
+  if (!tab) say('The browser would not open ChatGPT. Open https://chatgpt.com yourself.');
+  const copied = await copyText(text, box);
+  if (!copied) say(COPY_MESSAGE);
+  else if (!tab) say('The words are copied. Open https://chatgpt.com yourself and paste them.');
 }
 
 // --------------------------------------------------------------- dialog ---
@@ -375,6 +490,7 @@ function showLibrary() {
   const row = document.createElement('div');
   row.className = 'mychars-row';
   row.append(button('➕ New character from a picture', () => showPictureStep('new')));
+  row.append(button('🤖 Make with ChatGPT', () => showChatGptStep()));
   if (current.drawing) row.append(button('✏️ Make this drawing a character', () => fromDrawing()));
   body.append(row);
   body.append(tipLine(TIP), tipLine(SAFETY));
@@ -425,6 +541,70 @@ function characterCard(editor, character) {
   row.append(remove);
   card.append(pick, row);
   return card;
+}
+
+/**
+ * The "🤖 Make with ChatGPT" step (handoff task 2): the pickers build the
+ * words, one button copies them and opens ChatGPT, and the child brings the
+ * picture back through "New character from a picture".
+ *
+ * No key, no account and no request of our own: Swapnil's own ChatGPT
+ * subscription does the drawing, and nothing is sent anywhere by the app.
+ */
+function showChatGptStep() {
+  if (!current) return;
+  const { body, title } = current;
+  releaseStep();
+  say('');
+  title.textContent = '🤖 Make with ChatGPT';
+  body.textContent = '';
+
+  const who = textField('Who is it?', '', MAX_PROMPT_FIELD);
+  who.input.placeholder = 'a friendly robot';
+  const clothes = textField('Clothes', '', MAX_PROMPT_FIELD);
+  const colours = textField('Colours', '', MAX_PROMPT_FIELD);
+  const pose = selectField('Pose', POSES);
+  const style = selectField('Style', STYLES);
+  const words = wordsBox('The words to give ChatGPT');
+
+  /** What the pickers say right now. */
+  const chosen = () => ({
+    who: who.input.value,
+    clothes: clothes.input.value,
+    colours: colours.input.value,
+    pose: pose.select.value,
+    style: style.select.value,
+  });
+  const refresh = () => { words.value = buildPrompt(chosen()); };
+
+  const pair = document.createElement('div');
+  pair.className = 'mychars-pair';
+  pair.append(pose.wrap, style.wrap);
+
+  const steps = document.createElement('p');
+  steps.className = 'mychars-steps';
+  steps.textContent = STEPS_LINE;
+  steps.setAttribute('role', 'status');
+  steps.hidden = true;
+
+  const row = document.createElement('div');
+  row.className = 'mychars-row';
+  row.append(
+    button('📋 Copy and open ChatGPT', async () => {
+      const text = buildPrompt(chosen());
+      words.value = text;
+      steps.hidden = false;
+      await letChatGptHave(text, words);
+    }),
+    button('⬅️ Back', () => showLibrary()),
+  );
+
+  for (const field of [who, clothes, colours]) field.input.addEventListener('input', refresh);
+  pose.select.addEventListener('change', refresh);
+  style.select.addEventListener('change', refresh);
+
+  body.append(who.wrap, clothes.wrap, colours.wrap, pair, words, row, steps, tipLine(SAFETY));
+  refresh();
 }
 
 function showRemovePose(character) {
@@ -559,11 +739,25 @@ function showPictureStep(mode, character = null, startingBlob = null) {
   const poseField = textField('Pose name', step.poseName, MAX_POSE_NAME);
   const saveButton = button(makingNew ? '✅ Save character' : '✅ Add pose', () => savePicture());
   saveButton.disabled = true;
+
+  // For an existing character, ChatGPT can draw the next pose in the same
+  // look: one click copies the words and opens the chat.
+  const poseWords = wordsBox('The words to give ChatGPT for this pose');
+  poseWords.hidden = true;
+  const askForPose = button('🤖 Ask ChatGPT for this pose', async () => {
+    const text = buildPosePrompt(poseField.input.value);
+    poseWords.value = text;
+    poseWords.hidden = false;
+    await letChatGptHave(text, poseWords);
+  });
+
   const row = document.createElement('div');
   row.className = 'mychars-row';
   row.append(saveButton, button('↩️ Back', () => showLibrary()));
 
-  body.append(stage, cutLabel, nameField.wrap, poseField.wrap, row, tipLine(SAFETY));
+  body.append(stage, cutLabel, nameField.wrap, poseField.wrap);
+  if (!makingNew) body.append(askForPose, poseWords);
+  body.append(row, tipLine(SAFETY));
   if (!makingNew) body.append(tipLine(TIP));
 
   /** Show the picture the child is about to save, on a checkerboard. */
