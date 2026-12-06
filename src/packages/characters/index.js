@@ -16,6 +16,9 @@ import {
   MODERN_STYLE, MODERN_PLACE, modernBox, modernLayers, modernColours, modernSignature, isEmptyLayer, recolourModern,
 } from './modern.js';
 import { makeLayerCache, LAYER_CACHE_LIMIT } from './layerCache.js';
+import {
+  BLOCKWORLD_STYLE, blockworldLayers, recolourBlock, blockworldPresets,
+} from './blockworld.js';
 import { openBuilder } from './builder.js';
 import { loadPicture } from '../images/index.js';
 import { PICTURE_STYLE, poseFor, libraryPlacement } from '../mychars/poses.js';
@@ -169,6 +172,32 @@ async function buildCharacter(object, ctx) {
       return pictured.filter(Boolean);
     }
   }
+  // The block-world style: 14 full-figure layers in the same 300 x 900 frame,
+  // all drawn in one box, so the voxels line up by construction.
+  if (character.style === BLOCKWORLD_STYLE) {
+    /** @type {object | null} */
+    let blockPack = null;
+    try {
+      blockPack = await loadPack(packFor(BLOCKWORLD_STYLE));
+    } catch (e) {
+      console.warn(e);
+    }
+    if (blockPack) {
+      const box = modernBox(object.w, object.h);
+      const layers = blockworldLayers(blockPack, character, object.expression);
+      const skin = (character.colors || {}).skin || null;
+      const pictured = await Promise.all(layers.map(async (layer) => {
+        try {
+          const svg = recolourBlock(await svgText(layer.ref), layer.colour, skin);
+          return await svgInBox(fabric, svg, box);
+        } catch (e) {
+          console.warn(`Could not draw ${layer.ref}:`, e);
+          return null;
+        }
+      }));
+      return pictured.filter(Boolean);
+    }
+  }
   let pack;
   try {
     pack = await loadPack(packFor(character.style));
@@ -292,8 +321,10 @@ function addCharacterToPage(editor, character) {
   editor.stack.transaction(`add ${character.name}`, () => {
     ensureCharacter(editor, character);
     // A picture character starts in its first pose, in the picture's own shape;
-    // a modern kid is a tall 1 : 3 figure (MODERN_PLACE), standing happy.
-    const placement = character.style === MODERN_STYLE
+    // a modern kid or a block-world figure is a tall 1 : 3 drawing
+    // (MODERN_PLACE), standing happy.
+    const tall = character.style === MODERN_STYLE || character.style === BLOCKWORLD_STYLE;
+    const placement = tall
       ? { expression: 'happy', w: MODERN_PLACE.w, h: MODERN_PLACE.h }
       : libraryPlacement(character, editor.comic.assets, editor.comic.page);
     placeOnPage(editor, createObject('character', {
@@ -418,10 +449,13 @@ registry.register({
         closePopover();
         makeNewCharacter(editor).catch((e) => console.error(e));
       }));
-      // The comic's own characters first, then starters it does not have yet.
+      // The comic's own characters first, then the ready-made ones it does
+      // not have yet: the blocky starters, then the block-world six.
       const own = editor.comic.characters;
-      const starters = starterCharacters().filter((s) => !own.some((c) => c.id === s.id));
-      for (const character of [...own, ...starters]) {
+      const missing = (c) => !own.some((o) => o.id === c.id);
+      const starters = starterCharacters().filter(missing);
+      const blockworld = blockworldPresets().filter(missing);
+      for (const character of [...own, ...starters, ...blockworld]) {
         const row = document.createElement('div');
         row.className = 'characters-library-row';
         row.append(button(`🧍 ${character.name}`, () => {

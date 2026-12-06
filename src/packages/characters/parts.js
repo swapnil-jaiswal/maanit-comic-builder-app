@@ -5,6 +5,9 @@
  */
 
 import { MODERN_STYLE, MODERN_PACK, MODERN_PLACE, blankModern, modernDefaultParts } from './modern.js';
+import {
+  BLOCKWORLD_STYLE, BLOCKWORLD_PACK, blankBlockworld, blockworldDefaultParts,
+} from './blockworld.js';
 import { PLACE_W, PLACE_H } from '../mychars/poses.js';
 
 export const EXPRESSIONS = Object.freeze(['happy', 'sad', 'angry', 'surprised']);
@@ -93,6 +96,7 @@ export function starterCharacters() {
 /** The art pack for each character style. */
 export const STYLE_PACKS = Object.freeze({
   blocky: 'blocky-basic', cartoon: 'cartoon-basic', [MODERN_STYLE]: MODERN_PACK,
+  [BLOCKWORLD_STYLE]: BLOCKWORLD_PACK,
 });
 
 /** @param {string} style @returns {string} pack id */
@@ -134,27 +138,38 @@ export function blankCharacter(id, style = 'blocky') {
 }
 
 /**
+ * The styles with their own layer layout (its own slot names and item ids).
+ * They share the rule of "keep skin, shirt and pants", nothing else.
+ */
+const OWN_LAYOUT_STYLES = Object.freeze([MODERN_STYLE, BLOCKWORLD_STYLE]);
+const OWN_LAYOUT_PARTS = Object.freeze({
+  [MODERN_STYLE]: { blank: blankModern, parts: modernDefaultParts },
+  [BLOCKWORLD_STYLE]: { blank: blankBlockworld, parts: blockworldDefaultParts },
+});
+
+/**
  * Change a character's style, keeping every choice (the packs share item ids).
  *
- * The modern style has its own slots and item ids, so the ids are not mapped
- * across the boundary: going modern keeps skin, shirt and pants colours and
- * takes modern defaults for the rest; coming back from modern starts from the
- * old pack's defaults and keeps skin, shirt and pants (+ a hat colour).
+ * The modern and block-world styles have their own slots and item ids, so the
+ * ids are not mapped across the boundary: going to one of them keeps skin,
+ * shirt and pants colours and takes that style's defaults for the rest;
+ * coming back to blocky or cartoon starts from the old pack's defaults and
+ * keeps skin, shirt and pants (+ a hat colour).
  * @param {object} character
  * @param {string} style
  * @returns {object} a new character object
  */
 export function withStyle(character, style) {
-  if (style === MODERN_STYLE || character.style === MODERN_STYLE) {
+  if (OWN_LAYOUT_STYLES.includes(style) || OWN_LAYOUT_STYLES.includes(character.style)) {
     const colors = character.colors || {};
-    if (style === MODERN_STYLE) {
-      const fresh = blankModern(character.id);
+    if (OWN_LAYOUT_STYLES.includes(style)) {
+      const fresh = OWN_LAYOUT_PARTS[style].blank(character.id);
       const kept = {};
       for (const key of ['skin', 'shirt', 'pants']) kept[key] = colors[key] || fresh.colors[key];
       return {
         ...character,
         style,
-        parts: modernDefaultParts(),
+        parts: OWN_LAYOUT_PARTS[style].parts(),
         colors: { ...fresh.colors, ...kept },
       };
     }
