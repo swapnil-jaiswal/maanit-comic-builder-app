@@ -196,7 +196,7 @@ function screamPath(w, h, tail, seed) {
   const points = [{ x: tail.x, y: tail.y }];
   for (let i = 1; i < spikes * 2; i++) {
     const a = t0 + (i * Math.PI) / spikes;
-    // Every tip and every notch gets its own reach plus a small sideways
+    // Every tip and every inward dip gets its own reach plus a small sideways
     // wobble; the tail takes the place of one tip, as in a shout.
     const reach = i % 2 === 0 ? 0.82 + random() * 0.3 : 0.52 + random() * 0.16;
     const wobble = (random() - 0.5) * 0.2;
