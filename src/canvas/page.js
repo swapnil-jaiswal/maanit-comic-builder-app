@@ -5,10 +5,23 @@
 import * as fabric from 'fabric';
 import { renderers, pageLayers } from '../core/renderers.js';
 import { fontFamily } from '../core/fonts.js';
+import { fixedGroup } from './fixedGroup.js';
 
 // Every object is placed by its top-left corner, matching the comic format.
 fabric.FabricObject.ownDefaults.originX = 'left';
 fabric.FabricObject.ownDefaults.originY = 'top';
+// Big, easy-to-grab handles for a child using a mouse (plan B4).
+Object.assign(fabric.InteractiveFabricObject.ownDefaults, {
+  cornerSize: 22,
+  touchCornerSize: 34,
+  transparentCorners: false,
+  cornerColor: '#2f6fdf',
+  cornerStrokeColor: '#ffffff',
+  cornerStyle: 'circle',
+  borderColor: '#2f6fdf',
+  borderScaleFactor: 2.5,
+  padding: 6,
+});
 
 /**
  * @param {object} comic
@@ -21,6 +34,7 @@ export function renderContext(comic, assets) {
     assets,
     comic,
     fontFamily,
+    fixedGroup,
     packUrl: (ref) => `${import.meta.env.BASE_URL}packs/${ref.split('/')[0]}/`,
   };
 }
@@ -109,12 +123,17 @@ export async function buildObject(object, ctx) {
   return fo;
 }
 
-/** Update an existing Fabric object; returns false if it must be rebuilt. */
+/**
+ * Update an existing Fabric object in place.
+ * @returns {boolean} false if it must be rebuilt with buildObject()
+ */
 export function updateObject(fo, object, ctx) {
   const renderer = renderers.get(object.type);
-  if (!renderer) return false;
+  if (!renderer || !renderer.update) return false;
+  // A resize must redraw at the new size, so geometry-only fast paths are
+  // fine only when w and h did not change.
   try {
-    renderer.update(fo, object, ctx);
+    if (renderer.update(fo, object, ctx) === 'rebuild') return false;
   } catch (e) {
     console.error(`Could not update ${object.type} ${object.id}:`, e);
     return false;

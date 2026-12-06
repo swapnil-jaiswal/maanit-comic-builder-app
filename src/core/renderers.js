@@ -18,14 +18,20 @@
  * @property {import('./assets.js').AssetStore} assets
  * @property {(ref: string) => string} packUrl       "<pack>/<item>" to the pack folder URL.
  * @property {(ref: string) => string} fontFamily    Font reference to a CSS font-family.
+ * @property {(children: object[], w: number, h: number, options?: object) => object} fixedGroup
+ *   A Group exactly w x h with children placed by top-left coordinates in it,
+ *   even when some stick out (src/canvas/fixedGroup.js). Use it for every
+ *   renderer that returns a group.
  * @property {object} comic
  *
  * @typedef {object} ObjectRenderer
  * @property {string} type    One of OBJECT_TYPES in src/format/comic.js.
  * @property {(object: object, ctx: RenderContext) => Promise<object> | object} create
  *   Make the Fabric object for a model object.
- * @property {(view: object, object: object, ctx: RenderContext) => void} update
- *   Bring an existing Fabric object in line with the model after a change.
+ * @property {(view: object, object: object, ctx: RenderContext) => (void | 'rebuild')} [update]
+ *   Optional. Bring an existing Fabric object in line with the model after a
+ *   change and return nothing, or return 'rebuild' (or leave update out) to
+ *   have the core call create() again and swap the new object in.
  * @property {(view: object, object: object) => object} [toPatch]
  *   Optional. Extra model fields to save after the user changes the Fabric
  *   object (for example a bubble's tail). Geometry is handled by the core.
@@ -45,8 +51,9 @@ export class RendererRegistry {
       throw new Error('A renderer needs a known object type.');
     }
     if (this.renderers.has(renderer.type)) throw new Error(`A renderer for "${renderer.type}" is already registered.`);
-    if (typeof renderer.create !== 'function' || typeof renderer.update !== 'function') {
-      throw new Error(`The "${renderer.type}" renderer needs create() and update().`);
+    if (typeof renderer.create !== 'function') throw new Error(`The "${renderer.type}" renderer needs create().`);
+    if (renderer.update !== undefined && typeof renderer.update !== 'function') {
+      throw new Error(`The "${renderer.type}" renderer's update must be a function.`);
     }
     this.renderers.set(renderer.type, Object.freeze({ ...renderer }));
   }

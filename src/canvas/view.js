@@ -110,17 +110,40 @@ export class CanvasView {
       this.stage.dispatchEvent(new CustomEvent('page-changed', { detail: { pageId: cmd.pageId } }));
       return;
     }
-    // Fast path: one existing object changed in place.
+    // Fast path: one existing object changed. Update it in place, or rebuild
+    // just that object and swap it in.
     if (cmd && cmd.objectId && cmd.kind === 'updateObject') {
       const object = this.editor.currentPage.objects.find((o) => o.id === cmd.objectId);
       const fo = this.byId.get(cmd.objectId);
-      if (object && fo && updateObject(fo, object, renderContext(this.editor.comic, this.editor.assets))) {
+      if (object && fo) {
+        const ctx = renderContext(this.editor.comic, this.editor.assets);
+        if (!updateObject(fo, object, ctx)) await this.swapObject(fo, object, ctx);
         this.canvas.requestRenderAll();
         this.stage.dispatchEvent(new CustomEvent('page-rendered', { detail: { pageId } }));
         return;
       }
     }
     await this.renderPage();
+  }
+
+  /** Rebuild one object and put it where the old one was. */
+  async swapObject(fo, object, ctx) {
+    const token = this.renderToken;
+    await ensureFonts(object.font ? [object.font] : []);
+    const fresh = await buildObject(object, ctx);
+    if (token !== this.renderToken || this.byId.get(object.id) !== fo) return; // page redrawn meanwhile
+    const wasSelected = this.canvas.getActiveObjects().includes(fo);
+    const index = this.canvas.getObjects().indexOf(fo);
+    this.syncingSelection = true;
+    try {
+      if (wasSelected) this.canvas.discardActiveObject();
+      this.canvas.remove(fo);
+      this.canvas.insertAt(index, fresh);
+      this.byId.set(object.id, fresh);
+      if (wasSelected) this.canvas.setActiveObject(fresh);
+    } finally {
+      this.syncingSelection = false;
+    }
   }
 
   onModified(target) {

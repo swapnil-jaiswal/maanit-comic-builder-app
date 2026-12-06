@@ -1,0 +1,340 @@
+{
+ "formatVersion": 1,
+ "id": "blocky-basic",
+ "name": "Blocky basics",
+ "style": "blocky",
+ "licence": {
+  "id": "CC0-1.0",
+  "author": "Comic Studio contributors",
+  "url": "https://creativecommons.org/publicdomain/zero/1.0/"
+ },
+ "items": [
+  {
+   "id": "head-square",
+   "kind": "part",
+   "slot": "head",
+   "file": "head-square.svg",
+   "width": 256,
+   "height": 256,
+   "tags": [
+    "default"
+   ],
+   "recolourable": true
+  },
+  {
+   "id": "head-hair",
+   "kind": "part",
+   "slot": "head",
+   "file": "head-hair.svg",
+   "width": 256,
+   "height": 256,
+   "tags": [
+    "hair"
+   ],
+   "recolourable": true
+  },
+  {
+   "id": "head-helmet",
+   "kind": "part",
+   "slot": "head",
+   "file": "head-helmet.svg",
+   "width": 256,
+   "height": 256,
+   "tags": [
+    "helmet"
+   ],
+   "recolourable": true
+  },
+  {
+   "id": "eyes-happy",
+   "kind": "part",
+   "slot": "eyes",
+   "file": "eyes-happy.svg",
+   "width": 256,
+   "height": 256,
+   "tags": [
+    "happy",
+    "default"
+   ],
+   "recolourable": false
+  },
+  {
+   "id": "eyes-sad",
+   "kind": "part",
+   "slot": "eyes",
+   "file": "eyes-sad.svg",
+   "width": 256,
+   "height": 256,
+   "tags": [
+    "sad"
+   ],
+   "recolourable": false
+  },
+  {
+   "id": "eyes-angry",
+   "kind": "part",
+   "slot": "eyes",
+   "file": "eyes-angry.svg",
+   "width": 256,
+   "height": 256,
+   "tags": [
+    "angry"
+   ],
+   "recolourable": false
+  },
+  {
+   "id": "eyes-surprised",
+   "kind": "part",
+   "slot": "eyes",
+   "file": "eyes-surprised.svg",
+   "width": 256,
+   "height": 256,
+   "tags": [
+    "surprised"
+   ],
+   "recolourable": false
+  },
+  {
+   "id": "mouth-smile",
+   "kind": "part",
+   "slot": "mouth",
+   "file": "mouth-smile.svg",
+   "width": 256,
+   "height": 256,
+   "tags": [
+    "happy",
+    "default"
+   ],
+   "recolourable": false
+  },
+  {
+   "id": "mouth-sad",
+   "kind": "part",
+   "slot": "mouth",
+   "file": "mouth-sad.svg",
+   "width": 256,
+   "height": 256,
+   "tags": [
+    "sad"
+   ],
+   "recolourable": false
+  },
+  {
+   "id": "mouth-angry",
+   "kind": "part",
+   "slot": "mouth",
+   "file": "mouth-angry.svg",
+   "width": 256,
+   "height": 256,
+   "tags": [
+    "angry"
+   ],
+   "recolourable": false
+  },
+  {
+   "id": "mouth-surprised",
+   "kind": "part",
+   "slot": "mouth",
+   "file": "mouth-surprised.svg",
+   "width": 256,
+   "height": 256,
+   "tags": [
+    "surprised"
+   ],
+   "recolourable": false
+  },
+  {
+   "id": "body-shirt",
+   "kind": "part",
+   "slot": "body",
+   "file": "body-shirt.svg",
+   "width": 256,
+   "height": 256,
+   "tags": [
+    "default"
+   ],
+   "recolourable": true
+  },
+  {
+   "id": "body-hoodie",
+   "kind": "part",
+   "slot": "body",
+   "file": "body-hoodie.svg",
+   "width": 256,
+   "height": 256,
+   "tags": [
+    "hoodie"
+   ],
+   "recolourable": true
+  },
+  {
+   "id": "body-armour",
+   "kind": "part",
+   "slot": "body",
+   "file": "body-armour.svg",
+   "width": 256,
+   "height": 256,
+   "tags": [
+    "armour"
+   ],
+   "recolourable": true
+  },
+  {
+   "id": "legs-pants",
+   "kind": "part",
+   "slot": "legs",
+   "file": "legs-pants.svg",
+   "width": 256,
+   "height": 256,
+   "tags": [
+    "default"
+   ],
+   "recolourable": true
+  },
+  {
+   "id": "legs-shorts",
+   "kind": "part",
+   "slot": "legs",
+   "file": "legs-shorts.svg",
+   "width": 256,
+   "height": 256,
+   "tags": [
+    "shorts"
+   ],
+   "recolourable": true
+  },
+  {
+   "id": "acc-none",
+   "kind": "part",
+   "slot": "accessory",
+   "file": "acc-none.svg",
+   "width": 256,
+   "height": 256,
+   "tags": [
+    "none",
+    "default"
+   ],
+   "recolourable": false
+  },
+  {
+   "id": "acc-cap",
+   "kind": "part",
+   "slot": "accessory",
+   "file": "acc-cap.svg",
+   "width": 256,
+   "height": 256,
+   "tags": [
+    "cap"
+   ],
+   "recolourable": true
+  },
+  {
+   "id": "acc-headphones",
+   "kind": "part",
+   "slot": "accessory",
+   "file": "acc-headphones.svg",
+   "width": 256,
+   "height": 256,
+   "tags": [
+    "headphones"
+   ],
+   "recolourable": false
+  },
+  {
+   "id": "star",
+   "kind": "sticker",
+   "slot": null,
+   "file": "star.svg",
+   "width": 256,
+   "height": 256,
+   "tags": [
+    "star"
+   ],
+   "recolourable": true
+  },
+  {
+   "id": "heart",
+   "kind": "sticker",
+   "slot": null,
+   "file": "heart.svg",
+   "width": 256,
+   "height": 256,
+   "tags": [
+    "heart"
+   ],
+   "recolourable": true
+  },
+  {
+   "id": "sword",
+   "kind": "sticker",
+   "slot": null,
+   "file": "sword.svg",
+   "width": 256,
+   "height": 256,
+   "tags": [
+    "sword"
+   ],
+   "recolourable": false
+  },
+  {
+   "id": "block-grass",
+   "kind": "sticker",
+   "slot": null,
+   "file": "block-grass.svg",
+   "width": 256,
+   "height": 256,
+   "tags": [
+    "block"
+   ],
+   "recolourable": false
+  },
+  {
+   "id": "block-stone",
+   "kind": "sticker",
+   "slot": null,
+   "file": "block-stone.svg",
+   "width": 256,
+   "height": 256,
+   "tags": [
+    "block"
+   ],
+   "recolourable": false
+  },
+  {
+   "id": "tree",
+   "kind": "sticker",
+   "slot": null,
+   "file": "tree.svg",
+   "width": 256,
+   "height": 256,
+   "tags": [
+    "tree"
+   ],
+   "recolourable": false
+  },
+  {
+   "id": "coin",
+   "kind": "sticker",
+   "slot": null,
+   "file": "coin.svg",
+   "width": 256,
+   "height": 256,
+   "tags": [
+    "coin"
+   ],
+   "recolourable": false
+  },
+  {
+   "id": "treasure",
+   "kind": "sticker",
+   "slot": null,
+   "file": "treasure.svg",
+   "width": 256,
+   "height": 256,
+   "tags": [
+    "chest"
+   ],
+   "recolourable": false
+  }
+ ]
+}

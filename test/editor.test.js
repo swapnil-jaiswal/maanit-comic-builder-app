@@ -130,7 +130,8 @@ describe('RendererRegistry', () => {
     expect(r.get('caption')).toBeNull();
     expect(() => r.register(renderer)).toThrow(/already/);
     expect(() => r.register({ type: 'laser', create() {}, update() {} })).toThrow(/known/);
-    expect(() => r.register({ type: 'sfx', create() {} })).toThrow(/update/);
+    expect(() => r.register({ type: 'sfx', update() {} })).toThrow(/create/);
+    expect(() => r.register({ type: 'sfx', create() {}, update: 5 })).toThrow(/update/);
   });
 });
 
