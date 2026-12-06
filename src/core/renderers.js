@@ -7,11 +7,17 @@
  * canvas, so a page looks the same on screen and in a PNG or PDF.
  *
  * Coordinates are page units (docs/FORMAT.md); the canvas core scales them.
+ * A renderer draws the object at its full size, w x h, with its top-left
+ * corner at (0, 0). The canvas core then sets position, rotation and flips
+ * itself, and turns the user's moves and resizes into { x, y, w, h, rotation }.
+ * After a resize the object is redrawn at the new size (scale back to 1), so
+ * text never stretches.
  *
  * @typedef {object} RenderContext
  * @property {object} fabric                         The Fabric.js module.
  * @property {import('./assets.js').AssetStore} assets
- * @property {(ref: string) => string} packUrl       "<pack>/<item>" to a URL.
+ * @property {(ref: string) => string} packUrl       "<pack>/<item>" to the pack folder URL.
+ * @property {(ref: string) => string} fontFamily    Font reference to a CSS font-family.
  * @property {object} comic
  *
  * @typedef {object} ObjectRenderer
@@ -21,8 +27,8 @@
  * @property {(view: object, object: object, ctx: RenderContext) => void} update
  *   Bring an existing Fabric object in line with the model after a change.
  * @property {(view: object, object: object) => object} [toPatch]
- *   After the user moves or resizes the Fabric object, return the model
- *   patch for updateObject (for example { x, y, w, h, rotation }).
+ *   Optional. Extra model fields to save after the user changes the Fabric
+ *   object (for example a bubble's tail). Geometry is handled by the core.
  */
 
 import { OBJECT_TYPES } from '../format/comic.js';
@@ -51,5 +57,40 @@ export class RendererRegistry {
   }
 }
 
+/**
+ * Page layers draw page-level parts that are not objects: panel frames, the
+ * title bar, the narration box and dialogue lines. They sit under every
+ * object, are not selectable, and are drawn in `order` (low first).
+ *
+ * @typedef {object} PageLayer
+ * @property {string} id
+ * @property {number} order
+ * @property {(page: object, ctx: RenderContext) => object[]} build  Fabric objects to draw.
+ */
+export class PageLayerRegistry {
+  constructor() {
+    /** @type {Map<string, PageLayer>} */
+    this.layers = new Map();
+  }
+
+  /** @param {PageLayer} layer */
+  register(layer) {
+    if (!layer || typeof layer.id !== 'string' || typeof layer.build !== 'function') {
+      throw new Error('A page layer needs an id and build().');
+    }
+    if (this.layers.has(layer.id)) throw new Error(`Page layer "${layer.id}" is already registered.`);
+    if (!Number.isFinite(layer.order)) throw new Error(`Page layer "${layer.id}" needs a number order.`);
+    this.layers.set(layer.id, Object.freeze({ ...layer }));
+  }
+
+  /** @returns {PageLayer[]} */
+  list() {
+    return [...this.layers.values()].sort((a, b) => a.order - b.order);
+  }
+}
+
 /** The single renderer registry the canvas core, export and packages share. */
 export const renderers = new RendererRegistry();
+
+/** The single page layer registry. */
+export const pageLayers = new PageLayerRegistry();
