@@ -1,5 +1,5 @@
-import { createComic } from './format/comic.js';
 import { Editor } from './core/editor.js';
+import { sampleComic } from './sample/sample.js';
 import { AssetStore } from './core/assets.js';
 import { registry } from './core/registry.js';
 import { loadPackages } from './core/packages.js';
@@ -26,7 +26,8 @@ async function main() {
     say('Pictures cannot be saved in this browser window. Check that private browsing is off.');
   }
 
-  const editor = new Editor({ comic: createComic(), assets });
+  // A first visit opens the ready-made adventure to remix (plan B2).
+  const editor = new Editor({ comic: sampleComic(), assets });
 
   const undoBtn = /** @type {HTMLButtonElement} */ (document.getElementById('undo'));
   const redoBtn = /** @type {HTMLButtonElement} */ (document.getElementById('redo'));

@@ -13,19 +13,20 @@ test('the page canvas draws and pages can be added', async ({ page }) => {
   expect(box.height / box.width).toBeGreaterThan(1.35);
   expect(box.height / box.width).toBeLessThan(1.48);
 
-  await expect(page.locator('.page-thumb')).toHaveCount(1);
+  // The first visit opens the 3-page sample adventure.
+  await expect(page.locator('.page-thumb')).toHaveCount(3);
   await page.locator('.page-add').click();
-  await expect(page.locator('.page-thumb')).toHaveCount(2);
+  await expect(page.locator('.page-thumb')).toHaveCount(4);
   await expect(page.locator('.page-thumb[aria-current="true"] span')).toHaveText('2');
   await expect(page.locator('#undo')).toBeEnabled();
 
-  // Both thumbnails become pictures.
-  await expect(page.locator('.page-thumb img')).toHaveCount(2, { timeout: 5000 });
+  // Every thumbnail becomes a picture.
+  await expect(page.locator('.page-thumb img')).toHaveCount(4, { timeout: 8000 });
 
   await page.locator('.page-thumb').first().click();
   await expect(page.locator('.page-thumb[aria-current="true"] span')).toHaveText('1');
 
   await page.keyboard.press('Control+z');
-  await expect(page.locator('.page-thumb')).toHaveCount(1);
+  await expect(page.locator('.page-thumb')).toHaveCount(3);
   expect(errors).toEqual([]);
 });
