@@ -143,6 +143,12 @@ export function heartPoints(a, b) {
  * at the end: one closed outline of 7 points and the closing one. The
  * outline is shrunk about the box centre if a thin drag would push it past
  * the box, so a child always gets the whole arrow.
+ *
+ * Thickness comes from the drag's own length, not only from the drag box: a
+ * straight sideways drag is a box of no height, and an arrow taken from that
+ * box alone would have no width at all. On a flat side the arrow is allowed
+ * to sit half a thickness outside the drag box for the same reason; anything
+ * with room of its own keeps every point inside it.
  * @param {Pt} a @param {Pt} b
  * @returns {number[]} flat points, closed, empty when the drag has no length
  */
@@ -154,7 +160,7 @@ export function arrowPoints(a, b) {
   const uy = (b.y - a.y) / len;
   const px = -uy;
   const py = ux;
-  const thin = Math.min(box.w, box.h);
+  const thin = Math.max(Math.min(box.w, box.h), len * 0.12);
   const shaft = thin * 0.18;
   const head = thin * 0.42;
   const headLen = len * 0.38;
@@ -170,6 +176,11 @@ export function arrowPoints(a, b) {
     [baseX - px * shaft, baseY - py * shaft],
     [a.x - px * shaft, a.y - py * shaft],
   ];
+  // A drag with no width or no height has no room on that side for a line, so
+  // it lends the arrow half a thickness there. Half is more than the head's
+  // 0.42 of a thickness, so the head never gets cut off.
+  const roomX = box.w > 0 ? 0 : thin / 2;
+  const roomY = box.h > 0 ? 0 : thin / 2;
   // Shrink about the box centre, but never grow: that keeps the head shape.
   let farX = 0;
   let farY = 0;
@@ -177,11 +188,15 @@ export function arrowPoints(a, b) {
     farX = Math.max(farX, Math.abs(x - box.cx));
     farY = Math.max(farY, Math.abs(y - box.cy));
   }
-  const scale = Math.min(1, farX > 0 ? box.w / 2 / farX : 1, farY > 0 ? box.h / 2 / farY : 1);
+  const scale = Math.min(
+    1,
+    farX > 0 ? (box.w / 2 + roomX) / farX : 1,
+    farY > 0 ? (box.h / 2 + roomY) / farY : 1,
+  );
   const out = [];
   for (const [x, y] of outline) {
-    out.push(fit(box.cx + (x - box.cx) * scale, box.minX, box.maxX));
-    out.push(fit(box.cy + (y - box.cy) * scale, box.minY, box.maxY));
+    out.push(fit(box.cx + (x - box.cx) * scale, box.minX - roomX, box.maxX + roomX));
+    out.push(fit(box.cy + (y - box.cy) * scale, box.minY - roomY, box.maxY + roomY));
   }
   out.push(out[0], out[1]);
   return out;

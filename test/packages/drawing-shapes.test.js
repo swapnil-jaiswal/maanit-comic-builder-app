@@ -123,11 +123,36 @@ describe('trianglePoints', () => {
   });
 });
 
+/** The area inside a flat closed point list, by the shoelace rule. */
+function area(flat) {
+  const pts = pairs(flat);
+  let sum = 0;
+  for (let i = 0; i < pts.length - 1; i += 1) sum += pts[i][0] * pts[i + 1][1] - pts[i + 1][0] * pts[i][1];
+  return Math.abs(sum) / 2;
+}
+
 describe('arrowPoints', () => {
   it('is one closed outline', () => {
     const arrow = arrowPoints({ x: 100, y: 300 }, { x: 700, y: 380 });
     expect(isClosed(arrow)).toBe(true);
     expect(pointCount(arrow)).toBeGreaterThanOrEqual(6);
+  });
+
+  it('keeps its thickness on a flat drag, so the arrow has area', () => {
+    // Straight sideways: the drag box is 800 by 0, and a width taken from the
+    // shorter side of that box would be zero. The drag's own length decides.
+    const arrow = arrowPoints({ x: 100, y: 400 }, { x: 900, y: 400 });
+    expect(isClosed(arrow)).toBe(true);
+    expect(area(arrow)).toBeGreaterThan(1000);
+    const ys = pairs(arrow).map(([, y]) => y);
+    expect(Math.max(...ys) - Math.min(...ys)).toBeGreaterThan(20);
+  });
+
+  it('keeps its thickness on a flat upward drag too', () => {
+    const arrow = arrowPoints({ x: 400, y: 900 }, { x: 400, y: 100 });
+    expect(area(arrow)).toBeGreaterThan(1000);
+    const xs = pairs(arrow).map(([x]) => x);
+    expect(Math.max(...xs) - Math.min(...xs)).toBeGreaterThan(20);
   });
 });
 
