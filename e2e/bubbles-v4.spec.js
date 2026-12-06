@@ -43,22 +43,71 @@ async function mapper(page, comic) {
 /**
  * How many dark pixels the page draws inside a rectangle given in page units.
  * Used to see a dashed outline next to a solid one.
+ *
+ * A style tap makes the view redraw the whole page, which clears the canvas
+ * for a frame before Fabric paints it again (src/canvas/view.js renderPage).
+ * An unpainted pixel is transparent black, so a count taken inside that window
+ * used to read "every pixel is dark" (12780 in CI against 1016 for the real
+ * outline). Two fixes, both in this measurement: only pixels the page actually
+ * painted (alpha above zero) count as dark, and the read waits until two
+ * animation frames in a row give the same count, so it is always a drawn,
+ * settled page that is measured.
  */
-function darkPixels(page, rect) {
-  return page.evaluate((r) => {
+async function darkPixels(page, rect) {
+  return page.evaluate(async (r) => {
     const c = document.querySelector('#stage canvas.lower-canvas');
     const scale = c.width / r.pageWidth;
     const x = Math.round(r.x * scale);
     const y = Math.round(r.y * scale);
     const w = Math.max(1, Math.round(r.w * scale));
     const h = Math.max(1, Math.round(r.h * scale));
-    const data = c.getContext('2d').getImageData(x, y, w, h).data;
-    let dark = 0;
-    for (let i = 0; i < data.length; i += 4) {
-      if (data[i] + data[i + 1] + data[i + 2] < 300) dark += 1;
+    if (x < 0 || y < 0 || x + w > c.width || y + h > c.height) {
+      throw new Error(`The box to measure (${x}, ${y}, ${w}x${h}) is outside the ${c.width} x ${c.height} page.`);
     }
-    return dark;
+    /** Dark painted pixels, plus a fingerprint of the same box. */
+    const sample = () => {
+      const data = c.getContext('2d').getImageData(x, y, w, h).data;
+      let dark = 0;
+      let stamp = 0;
+      for (let i = 0; i < data.length; i += 4) {
+        stamp = (stamp * 31 + data[i] + data[i + 1] * 3 + data[i + 2] * 7 + data[i + 3]) % 2147483647;
+        if (data[i + 3] > 0 && data[i] + data[i + 1] + data[i + 2] < 300) dark += 1;
+      }
+      return { dark, stamp };
+    };
+    let last = sample();
+    for (let frames = 0; frames < 60; frames += 1) {
+      // Fabric paints on animation frames: two reads that agree mean it has
+      // stopped changing, whichever of them is the drawn page.
+      await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+      const now = sample();
+      if (now.stamp === last.stamp && now.stamp !== 0) return now.dark;
+      last = now;
+    }
+    throw new Error('The page never stopped changing, so it could not be measured.');
   }, rect);
+}
+
+/**
+ * Put the app in one known state before a measurement: the Style popover
+ * closed and nothing selected, so both readings see the page alone.
+ */
+async function unselected(page, comic) {
+  const look = page.locator('.bubbles-pop .bubbles-look');
+  if (await look.getAttribute('aria-expanded') === 'true') await look.click();
+  // A tap on an empty part of the page clears the selection (canvas/view.js).
+  const toScreen = await mapper(page, comic);
+  const empty = toScreen({ x: 30, y: comic.page.height - 30 });
+  await page.mouse.click(empty.x, empty.y);
+  await expect(page.locator('.bubbles-pop')).toBeHidden();
+}
+
+/** Select the page's bubble by tapping it, the way a child would. */
+async function selected(page, comic, bubble) {
+  const toScreen = await mapper(page, comic);
+  const at = toScreen({ x: bubble.x + bubble.w / 2, y: bubble.y + bubble.h / 2 });
+  await page.mouse.click(at.x, at.y);
+  await expect(page.locator('.bubbles-pop')).toBeVisible();
 }
 
 /** A fresh blank page with one bubble on it, selected. */
@@ -87,11 +136,17 @@ test('every style button saves its own style, and Whisper is drawn dashed', asyn
   const { comic, bubble } = await oneBubble(page);
 
   // The solid outline of the starting speech bubble, for the dash comparison.
+  // It is measured with nothing selected and no popover open, exactly like the
+  // dashed one below, so the two readings differ only in the style.
   const box = {
     pageWidth: comic.page.width,
     x: bubble.x - 8, y: bubble.y - 8, w: bubble.w + 16, h: bubble.h + 16,
   };
+  await unselected(page, comic);
   const solid = await darkPixels(page, box);
+  // A drawn outline really is there: an undrawn page must never pass the
+  // "dashed is fewer" check by accident.
+  expect(solid).toBeGreaterThan(200);
 
   const styles = [
     ['whisper', 'Whisper'],
@@ -102,6 +157,7 @@ test('every style button saves its own style, and Whisper is drawn dashed', asyn
     ['narrator', 'Story box'],
     ['speech', 'Talk'],
   ];
+  await selected(page, comic, bubble);
   for (const [style, label] of styles) {
     const button = page.locator(`.bubbles-pop button[data-style="${style}"]`);
     await expect(button).toContainText(label);
@@ -112,9 +168,15 @@ test('every style button saves its own style, and Whisper is drawn dashed', asyn
   }
 
   // Back to Whisper, and its outline is drawn with gaps: the dashed pen
-  // (bubbleStroke) paints clearly fewer dark pixels than the solid one.
+  // (bubbleStroke) paints clearly fewer dark pixels than the solid one. The
+  // dashes are counted in the same state as the solid outline, and only once
+  // the canvas has stopped redrawing, so a cleared or half-drawn frame can
+  // never be measured (it reads as every pixel dark).
   await page.locator('.bubbles-pop button[data-style="whisper"]').click();
+  await expect(page.locator('.bubbles-pop button[data-style="whisper"]')).toHaveAttribute('aria-pressed', 'true');
+  await unselected(page, comic);
   const dashed = await darkPixels(page, box);
+  expect(dashed).toBeGreaterThan(200);
   expect(dashed).toBeLessThan(solid * 0.92);
   expect(await savedComic(page)).toBeTruthy();
 
