@@ -1,5 +1,4 @@
 import { describe, it, expect } from 'vitest';
-import { readFileSync } from 'node:fs';
 import {
   PALETTE,
   MAX_SAVED,
@@ -13,17 +12,12 @@ import {
 const HEX = /^#[0-9a-f]{6}$/;
 
 /**
- * The colours drawing/index.js already offers, read from its source because
- * that file keeps COLORS private. The palette must contain every one of them,
- * so a child who liked a colour does not lose it (old 12 per the brief; the
- * base actually ships 8).
+ * The eight colours the first drawing bar offered. They are written out here
+ * as literals on purpose: the palette is data and this list is the promise it
+ * keeps, so the test must not read them back out of a source file that a later
+ * piece can rewrite.
  */
-const OLD_COLORS = (() => {
-  const source = readFileSync(new URL('../../src/packages/drawing/index.js', import.meta.url), 'utf8');
-  const block = source.match(/const COLORS = \[([\s\S]*?)\n\];/);
-  if (!block) throw new Error('drawing/index.js no longer has a COLORS array');
-  return [...block[1].matchAll(/#([0-9a-fA-F]{6})/g)].map((m) => `#${m[1].toLowerCase()}`);
-})();
+const OLD_COLORS = ['#000000', '#e53935', '#1e88e5', '#43a047', '#fdd835', '#8e24aa', '#fb8c00', '#6d4c41'];
 
 /** A storage stub like window.localStorage. */
 function storage(initial) {
@@ -72,8 +66,8 @@ describe('PALETTE', () => {
     expect(PALETTE.map((c) => c.color)).toContain('#ffffff');
   });
 
-  it('keeps every colour drawing/index.js already offers', () => {
-    expect(OLD_COLORS.length).toBeGreaterThanOrEqual(8);
+  it('keeps every colour the first drawing bar offered', () => {
+    expect(OLD_COLORS).toHaveLength(8);
     const colors = PALETTE.map((c) => c.color);
     for (const old of OLD_COLORS) expect(colors).toContain(old);
   });
