@@ -71,11 +71,26 @@ const LONG_SIDE = 1600;
  * The one realism sentence each kind of flat picture asks for, so the picture
  * has real depth, real-looking materials and a believable light. Fixed, and
  * always in the tail, so a long story can never cut it away.
+ *
+ * Each sentence names a camera of its own; when the child picks a camera that
+ * clause is dropped and the picked words take its place, so a request never
+ * holds two camera sentences that disagree.
  */
 export const REALISM_WORDS = Object.freeze({
   scene: 'Soft natural light from one side, clear depth with a near, middle and far part, real-looking materials (wood grain, stone, grass), eye-level camera.',
   panel: 'Camera a little above eye level, characters lit by the same light, clear depth with a near, middle and far part, real-looking materials.',
   object: 'Studio light from the top left, soft shadow under it, real material texture, three-quarter view.',
+});
+
+/**
+ * The same realism words with their own camera clause left out, for when the
+ * child picked a camera. Objects keep their fixed three-quarter view, so theirs
+ * is the one sentence unchanged.
+ */
+export const REALISM_WORDS_NO_CAMERA = Object.freeze({
+  scene: 'Soft natural light from one side, clear depth with a near, middle and far part, real-looking materials (wood grain, stone, grass).',
+  panel: 'Characters lit by the same light, clear depth with a near, middle and far part, real-looking materials.',
+  object: REALISM_WORDS.object,
 });
 
 /** The fixed words for the light picker, in the order the dialog shows them. */
@@ -639,16 +654,19 @@ function tableWord(table, key) {
 
 /**
  * The realism sentence of a mode, then the chosen light and camera words.
- * Always part of the tail, so it is never cut and never pushed out.
+ * A picked camera replaces the mode's own camera clause, so the tail never
+ * asks for two different cameras. Always part of the tail, so it is never cut
+ * and never pushed out.
  * @param {string} mode 'scene', 'panel' or 'object'
  * @param {unknown} light a key of LIGHTS
  * @param {unknown} camera a key of CAMERAS
  * @returns {string}
  */
 function lookWords(mode, light, camera) {
-  const parts = [REALISM_WORDS[mode]];
   const lightWords = tableWord(LIGHTS, light);
   const cameraWords = tableWord(CAMERAS, camera);
+  const realism = cameraWords ? REALISM_WORDS_NO_CAMERA[mode] : REALISM_WORDS[mode];
+  const parts = [realism];
   if (lightWords) parts.push(lightWords);
   if (cameraWords) parts.push(cameraWords);
   return parts.join(' ');
@@ -676,7 +694,10 @@ export function buildRequest({ mode, what, shape, style, story, characters, kind
   const shapePart = `Shape: ${shapeText}${shapeText ? ', ' : ''}${CLOSEST}`;
   const styleKey = STYLE_WORDS[style] ? style : DEFAULT_STYLE;
 
-  if (chosen === 'character') return String(buildPrompt(character || {}));
+  // The My characters words, unchanged, but wrapped like every other request:
+  // the safety line first (a child's picture words never take it away) and the
+  // friendly line last.
+  if (chosen === 'character') return `${SAFETY_LINE} ${buildPrompt(character || {})} ${FRIENDLY_LINE}`;
 
   if (chosen === 'object') {
     const pick = objectKind(kind);

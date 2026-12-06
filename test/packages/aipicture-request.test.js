@@ -1,7 +1,8 @@
 
 import { describe, it, expect } from 'vitest';
 import {
-  MAX_REQUEST, MODES, SAFETY_LINE, FRIENDLY_LINE, NO_WORDS_LINE, STYLE_WORDS, OBJECT_STYLE_WORDS, REALISM_WORDS, LIGHTS, CAMERAS,
+  MAX_REQUEST, MODES, SAFETY_LINE, FRIENDLY_LINE, NO_WORDS_LINE, STYLE_WORDS, OBJECT_STYLE_WORDS, REALISM_WORDS,
+  REALISM_WORDS_NO_CAMERA, LIGHTS, CAMERAS,
   OBJECT_KINDS, STEPS_FOR, cleanField, describeShape, styleOf, colourName, looksOf, storyFor, storyLine,
   buildRequest, objectKind, objectKindIn,
 } from '../../src/packages/aipicture/request.js';
@@ -248,14 +249,16 @@ describe('object and character requests', () => {
     for (const k of OBJECT_KINDS) expect(objectKindIn(buildRequest({ mode: 'object', kind: k.id, what: 'x', shape, style: 'cartoon' }))).toBe(k.id);
     expect(objectKindIn('something else')).toBe('other');
   });
-  it('asks for a character with the My characters words, unchanged', () => {
+  it('asks for a character with the My characters words, wrapped like every request', () => {
     const character = { who: 'a friendly robot', clothes: 'a red scarf', colours: 'silver and blue', pose: 'waving', style: 'cute' };
     const text = buildRequest({ mode: 'character', character });
-    expect(text).toBe(buildPrompt(character));
+    expect(text).toBe(`${SAFETY_LINE} ${buildPrompt(character)} ${FRIENDLY_LINE}`);
+    expect(text.startsWith(SAFETY_LINE)).toBe(true);
+    expect(text.endsWith(FRIENDLY_LINE)).toBe(true);
     expect(text).toContain('friendly robot');
     expect(text).toContain('Plain white background');
     expect(text).toContain('All names are made-up comic characters, not real or famous people.');
-    expect(buildRequest({ mode: 'character' })).toBe(buildPrompt({}));
+    expect(buildRequest({ mode: 'character' })).toBe(`${SAFETY_LINE} ${buildPrompt({})} ${FRIENDLY_LINE}`);
   });
   it('tells the child where each picture goes', () => {
     expect(Object.keys(STEPS_FOR)).toEqual(['scene', 'panel', 'character', 'object']);
@@ -298,24 +301,66 @@ describe('realism, light and camera', () => {
     expect(Object.isFrozen(REALISM_WORDS)).toBe(true);
   });
 
-  it('keeps every request inside 1500 with its fixed sentences whole', () => {
-    for (const mode of FLAT_MODES) {
+  it('keeps every request inside 1500 with its fixed sentences whole, in every mode', () => {
+    const picker = { who: 'a friendly robot', clothes: 'a red scarf', colours: 'silver and blue', pose: 'jumping', style: 'cute' };
+    for (const mode of MODES) {
       for (const style of STYLES) {
         for (const light of [undefined, ...LIGHT_KEYS]) {
           for (const camera of [undefined, ...CAMERA_KEYS]) {
             const text = buildRequest({
-              mode, what: 'a'.repeat(600), shape, style, story: longStory, characters, kind: 'other', light, camera,
+              mode, what: 'a'.repeat(600), shape, style, story: longStory, characters, kind: 'other', light, camera, character: picker,
             });
             expect(text.length).toBeLessThanOrEqual(MAX_REQUEST);
+            // Every mode, the character one too, starts with the safety line and
+            // ends with the friendly line.
             expect(text.startsWith(SAFETY_LINE)).toBe(true);
             expect(text.endsWith(FRIENDLY_LINE)).toBe(true);
-            expect(text).toContain(NO_WORDS_LINE);
-            expect(text).toContain(REALISM_WORDS[mode]);
-            expect(text).not.toMatch(/minecraft|photo of a real|real person/i);
+            expect(text).not.toMatch(/minecraft|photo of a real/i);
+            // The picture modes keep the no-words line and the realism words,
+            // the character words are the My characters prompt's own.
+            if (mode !== 'character') {
+              expect(text).toContain(NO_WORDS_LINE);
+              // A picked camera replaces the realism sentence's own camera
+              // clause; an unknown one adds nothing, so the sentence stays whole.
+              const picked = Object.prototype.hasOwnProperty.call(CAMERAS, camera);
+              const realism = picked ? REALISM_WORDS_NO_CAMERA[mode] : REALISM_WORDS[mode];
+              expect(text).toContain(realism);
+              expect(text).not.toMatch(/real person/i);
+            } else {
+              expect(text).toContain('Plain white background');
+            }
           }
         }
       }
     }
+  });
+
+  it('never says two camera sentences: a picked camera replaces the default one', () => {
+    const seen = (text) => times(text.toLowerCase(), 'camera');
+    // With no camera picked, the realism sentence's own camera is the only one.
+    for (const mode of ['scene', 'panel']) {
+      expect(seen(buildRequest({ mode, what: 'a big tree', shape, style: 'cartoon' }))).toBe(1);
+      for (const style of STYLES) {
+        for (const camera of Object.keys(CAMERAS)) {
+          const text = buildRequest({ mode, what: 'a big tree', shape, style, story: longStory, characters, camera });
+          expect(seen(text)).toBe(1);
+          expect(text).toContain(CAMERAS[camera]);
+        }
+      }
+    }
+    // The two pairs the review found contradicting each other.
+    const scene = buildRequest({ mode: 'scene', what: 'a village', shape, style: 'cartoon', camera: 'above' });
+    expect(scene).toContain(CAMERAS.above);
+    expect(scene).not.toContain('eye-level camera');
+    const panel = buildRequest({ mode: 'panel', what: 'a race', shape, style: 'cartoon', camera: 'eye' });
+    expect(panel).toContain(CAMERAS.eye);
+    expect(panel).not.toContain('Camera a little above eye level');
+    // An unknown camera adds nothing, so the realism sentence keeps its own.
+    const unknown = buildRequest({ mode: 'panel', what: 'a race', shape, style: 'cartoon', camera: 'nope' });
+    expect(unknown).toContain(REALISM_WORDS.panel);
+    expect(seen(unknown)).toBe(1);
+    // The object request never has a camera picker at all.
+    expect(seen(buildRequest({ mode: 'object', kind: 'other', what: 'a crystal', shape, style: 'cartoon', camera: 'close' }))).toBe(0);
   });
 
   it('adds the chosen light and camera words exactly once, and nothing for an unknown one', () => {
