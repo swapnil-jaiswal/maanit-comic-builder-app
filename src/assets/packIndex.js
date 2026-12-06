@@ -10,8 +10,8 @@
 export const PACK_FORMAT_VERSION = 1;
 
 export const PACK_KINDS = Object.freeze(['part', 'sticker', 'background', 'font']);
-export const PART_SLOTS = Object.freeze(['head', 'eyes', 'mouth', 'body', 'legs', 'accessory']);
-export const PACK_STYLES = Object.freeze(['blocky', 'cartoon', 'any']);
+export const PART_SLOTS = Object.freeze(['head', 'eyes', 'mouth', 'body', 'legs', 'accessory', 'hair-back', 'bottoms', 'shoes', 'shirt', 'ears', 'eyebrows', 'nose', 'hair-front', 'glasses']);
+export const PACK_STYLES = Object.freeze(['blocky', 'cartoon', 'modern', 'any']);
 export const ALLOWED_LICENCES = Object.freeze(['CC0-1.0', 'CC-BY-4.0', 'OFL-1.1', 'MIT']);
 
 const IMAGE_EXTENSIONS = Object.freeze(['.svg', '.png', '.jpg']);

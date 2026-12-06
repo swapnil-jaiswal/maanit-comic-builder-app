@@ -161,8 +161,8 @@ describe('constants', () => {
   it('match the format doc', () => {
     expect(PACK_FORMAT_VERSION).toBe(1);
     expect([...PACK_KINDS]).toEqual(['part', 'sticker', 'background', 'font']);
-    expect([...PART_SLOTS]).toEqual(['head', 'eyes', 'mouth', 'body', 'legs', 'accessory']);
-    expect([...PACK_STYLES]).toEqual(['blocky', 'cartoon', 'any']);
+    expect([...PART_SLOTS]).toEqual(['head', 'eyes', 'mouth', 'body', 'legs', 'accessory', 'hair-back', 'bottoms', 'shoes', 'shirt', 'ears', 'eyebrows', 'nose', 'hair-front', 'glasses']);
+    expect([...PACK_STYLES]).toEqual(['blocky', 'cartoon', 'modern', 'any']);
     expect([...ALLOWED_LICENCES]).toEqual(['CC0-1.0', 'CC-BY-4.0', 'OFL-1.1', 'MIT']);
     expect(Object.isFrozen(PART_SLOTS)).toBe(true);
     expect(Object.isFrozen(ALLOWED_LICENCES)).toBe(true);

@@ -21,7 +21,7 @@ comic
 ├── format, version, id, title, createdAt, updatedAt
 ├── page: { width, height }
 ├── credits: [nickname, ...]
-├── characters: [{ id, name, style: blocky|cartoon|picture, parts: { slot: "<pack>/<item>" }, colors: { name: #rrggbb }, poses? }]
+├── characters: [{ id, name, style: blocky|cartoon|picture|modern, parts: { slot: "<pack>/<item>" }, colors: { name: #rrggbb }, poses? }]
 ├── assets: { <sha256>: { hash, mime: image/png|image/jpeg, width, height } }
 └── pages: [{
       id, kind: cover|credits|story|recap, layout: splash|1|2|3|4,
@@ -54,6 +54,8 @@ A drawing's points are not page units: each x and y is from 0 to 1000 across the
 The text fields are `text`, `font` (`"<pack>/<item>"`, default `core/comic-body`), `fontSize` (`null` means "shrink to fit the box", otherwise 8 to 400), `color`, `align` (left, center or right), `fill` and `stroke`. Colours are `#rrggbb` strings.
 
 A **picture character** (`style: "picture"`) is one made outside the packs: in any AI tool, drawn on paper or drawn in the app. It has `parts: {}`, `colors: {}` and `poses: [{ name, hash }]` (1 to 12), where each `hash` names a picture in `assets`. A picture used by a pose counts as in use, and the next episode copies it.
+
+A **modern character** (`style: "modern"`, pack `modern-basic`) has 13 layered parts. Each part is a 300 x 900 SVG drawn in one shared frame, painted back to front in the order `hair-back`, `body`, `bottoms`, `shoes`, `shirt`, `ears`, `head`, `eyes`, `eyebrows`, `nose`, `mouth`, `hair-front`, `glasses`. A character's colours are `skin`, `hair`, `shirt`, `pants` and `shoes`. In the art `#ff00ff` is the part's own colour and `#00ffff` is skin showing inside another part (a shirt neckline). A face part has an item `<base>-<expression>` for each expression; the base item itself is the happy face.
 
 A pose `name` is the label the child types in the My characters dialog, and a file must be as strict as the dialog: 1 to 24 characters (the field's own limit), no control characters, not blank after the spaces are tidied, and no two poses of one character with the same name once case and the spaces around it are ignored (`Standing` and ` standing ` clash). The object's `expression` holds the name of the pose it shows.
 
@@ -120,9 +122,9 @@ Art packs (characters, stickers, backgrounds and fonts) live in `public/packs/<p
 Rules:
 
 - `formatVersion` is `1`. `id` and every item `id` use lowercase letters, digits and dashes, and item ids are unique within the pack.
-- `style` is `blocky`, `cartoon` or `any`.
+- `style` is `blocky`, `cartoon`, `modern` or `any`.
 - `licence.id` is an SPDX id from an allow-list: `CC0-1.0`, `CC-BY-4.0`, `OFL-1.1` or `MIT`. `licence.author` is required. `CC-BY-4.0` items need credit in the app's credits screen.
-- `kind` is `part`, `sticker`, `background` or `font`. `slot` is required for `part` (one of `head`, `eyes`, `mouth`, `body`, `legs` or `accessory`) and must be absent or `null` otherwise.
+- `kind` is `part`, `sticker`, `background` or `font`. `slot` is required for `part` (one of `head`, `eyes`, `mouth`, `body`, `legs`, `accessory`, `hair-back`, `bottoms`, `shoes`, `shirt`, `ears`, `eyebrows`, `nose`, `hair-front` or `glasses`) and must be absent or `null` otherwise.
 - `file` is a plain file name inside the pack folder: letters, digits, `_`, `-` and dots between parts only (so no `/`, `\`, `..`, `%`, `?`, `#` or spaces), ending in `.svg`, `.png`, `.jpg`, `.woff2` or `.woff`. Fonts use `.woff2` or `.woff`; other kinds use images.
 - `width` and `height` are positive and at most 1600 (not needed for fonts).
 - `name` is optional display text of up to 80 characters and must not be blank when present.
