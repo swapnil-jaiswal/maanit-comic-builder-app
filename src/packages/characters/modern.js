@@ -33,6 +33,7 @@ export const MODERN_SLOT_COLOURS = Object.freeze({
 export const MAIN_KEY = '#ff00ff';
 export const SKIN_KEY = '#00ffff';
 
+
 /** Colour choices. Skin: natural tones, light to deep. */
 export const MODERN_SWATCHES = Object.freeze({
   skin: Object.freeze(['#f7dac6', '#efc7a0', '#dba77c', '#c08558', '#9b623c', '#66402a', '#4a2c1d']),
@@ -41,6 +42,21 @@ export const MODERN_SWATCHES = Object.freeze({
   pants: Object.freeze(['#34495e', '#3b4a8f', '#5b3a8c', '#3f8f5a', '#7c4037', '#9e9e9e', '#c62828', '#212121']),
   shoes: Object.freeze(['#e84a5f', '#4a90e2', '#ffd23f', '#3f8f5a', '#ffffff', '#212121']),
 });
+
+/** The colour each key falls back to: the defaults of a fresh modern kid. */
+export const MODERN_DEFAULT_COLOURS = Object.freeze({
+  skin: MODERN_SWATCHES.skin[2], hair: MODERN_SWATCHES.hair[1], shirt: MODERN_SWATCHES.shirt[0],
+  pants: MODERN_SWATCHES.pants[0], shoes: MODERN_SWATCHES.shoes[0],
+});
+
+/**
+ * A character's colours, every key filled in: a character saved without a
+ * colour (or with only some of them) still draws in the default ones.
+ * @param {object | null | undefined} character
+ */
+export function modernColours(character) {
+  return { ...MODERN_DEFAULT_COLOURS, ...((character && character.colors) || {}) };
+}
 
 /**
  * How much of the 300 x 900 art frame the drawn figure covers, top to toe.
@@ -101,30 +117,56 @@ export function modernPartRef(pack, character, slot, expression) {
  */
 export function modernLayers(pack, character, expression) {
   const out = [];
+  const colours = modernColours(character);
   for (const slot of MODERN_SLOTS) {
     const ref = modernPartRef(pack, character, slot, expression);
     if (!ref) continue;
     const key = MODERN_SLOT_COLOURS[slot];
-    // A character saved without colours still draws: the art's own keys stay.
-    const colours = character.colors || {};
     out.push({ slot, ref, colour: key ? (colours[key] || null) : null });
   }
   return out;
 }
 
-/** Replace one key (either case); a null colour leaves the key alone. */
-function swap(svg, key, colour) {
-  if (!colour) return svg;
-  return svg.split(key).join(colour).split(key.toUpperCase()).join(colour);
+/**
+ * What a drawn modern figure depends on: the expression, the part of every
+ * slot and every colour. A move or a resize changes none of it, so the
+ * renderer can keep the 13 layers it already parsed.
+ * @param {object} character
+ * @param {string | null} expression
+ * @returns {string}
+ */
+export function modernSignature(character, expression) {
+  const parts = character.parts || {};
+  const ordered = {};
+  for (const slot of MODERN_SLOTS) if (parts[slot]) ordered[slot] = parts[slot];
+  return `${expression || 'happy'}|${JSON.stringify(ordered)}|${JSON.stringify(modernColours(character))}`;
+}
+
+/** Drawing elements an SVG can hold; a pack layer with none of them is blank. */
+const DRAWING = /<(path|rect|circle|ellipse|polygon|polyline|line|text|image)[\s/>]/i;
+
+/**
+ * Is this pack art an empty layer (glasses-none, an empty hair-back)?
+ * @param {string} svg
+ */
+export function isEmptyLayer(svg) {
+  return !DRAWING.test(String(svg || ''));
 }
 
 /**
+ * Replace both colour keys in ONE case-insensitive pass, so a chosen colour
+ * that happens to be #00ffff (or #ff00ff) is never replaced a second time.
+ * A key with no chosen colour keeps its original spelling.
  * @param {string} svg
  * @param {string | null} main colour for MAIN_KEY
  * @param {string | null} skin colour for SKIN_KEY
  */
 export function recolourModern(svg, main, skin) {
-  return swap(swap(svg, MAIN_KEY, main), SKIN_KEY, skin);
+  return String(svg || '').replace(/#ff00ff|#00ffff/gi, (match) => {
+    const isMain = match.toLowerCase() === MAIN_KEY;
+    const colour = isMain ? main : skin;
+    return colour || match;
+  });
 }
 
 /** Default parts, by slot. */

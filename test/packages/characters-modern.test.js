@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   MODERN_SLOTS, MODERN_PACK, MODERN_SLOT_COLOURS, MODERN_SWATCHES, MODERN_PLACE, MODERN_INK_HEIGHT, MODERN_FRAME,
   MAIN_KEY, SKIN_KEY,
-  modernBox, modernPartRef, modernLayers, recolourModern, blankModern, modernDefaultParts,
+  modernBox, modernPartRef, modernLayers, recolourModern, blankModern, modernDefaultParts, modernColours,
 } from '../../src/packages/characters/modern.js';
 import { packFor, withStyle, STYLE_PACKS, starterCharacters } from '../../src/packages/characters/parts.js';
 import { PLACE_H } from '../../src/packages/mychars/poses.js';
@@ -110,13 +110,18 @@ describe('modern colours', () => {
   });
 
   it('draws a character saved without colours', () => {
-    // Old or hand-edited saves can have no colours at all: the art's own
-    // colour keys stay, rather than the renderer throwing.
+    // Old or hand-edited saves can have no colours at all. (Review fix 3
+    // changed this: every key used to stay at the art's loud colour keys;
+    // now each missing key takes the modern default colour instead.)
+    const defaults = modernColours({});
     for (const colors of [undefined, null, {}]) {
       const bare = { ...blankModern('char_bare'), colors };
       const layers = modernLayers(pack, bare, 'happy');
       expect(layers.map((l) => l.slot)).toEqual([...MODERN_SLOTS]);
-      expect(layers.every((l) => l.colour === null)).toBe(true);
+      for (const layer of layers) {
+        const key = MODERN_SLOT_COLOURS[layer.slot];
+        expect(layer.colour).toBe(key ? defaults[key] : null);
+      }
     }
   });
 

@@ -4,7 +4,8 @@
  * has its own 13-slot layout and its own defaults (modern.js).
  */
 
-import { MODERN_STYLE, MODERN_PACK, blankModern, modernDefaultParts } from './modern.js';
+import { MODERN_STYLE, MODERN_PACK, MODERN_PLACE, blankModern, modernDefaultParts } from './modern.js';
+import { PLACE_W, PLACE_H } from '../mychars/poses.js';
 
 export const EXPRESSIONS = Object.freeze(['happy', 'sad', 'angry', 'surprised']);
 
@@ -173,6 +174,63 @@ export function withStyle(character, style) {
   const parts = {};
   for (const [slot, ref] of Object.entries(character.parts)) parts[slot] = `${pack}/${String(ref).split('/')[1]}`;
   return { ...character, style, parts };
+}
+
+/**
+ * Switch a draft to a style, keeping what the child chose in every style.
+ *
+ * The builder remembers the draft it had in each style (memory), so coming
+ * back to a style restores every part and colour exactly; a style the child
+ * has not been in yet is reached with withStyle. Choosing the style that is
+ * already selected changes nothing at all.
+ * @param {object} memory drafts by style (never mutated)
+ * @param {object} draft
+ * @param {string} style
+ * @returns {{ draft: object, memory: object }}
+ */
+export function chooseStyle(memory, draft, style) {
+  if (!style || style === draft.style) return { draft, memory };
+  const copy = (c) => JSON.parse(JSON.stringify(c));
+  const next = { ...memory, [draft.style]: copy(draft) };
+  return { draft: memory[style] ? copy(memory[style]) : withStyle(draft, style), memory: next };
+}
+
+/**
+ * The box a character of this style is placed in, by default: a modern kid is
+ * a 1 : 3 figure (MODERN_PLACE, 250 x 750) so its *figure* is as tall as a
+ * blocky kid's in its 300 x 600 box.
+ * @param {string} style
+ */
+export function placedSize(style) {
+  return style === MODERN_STYLE ? { w: MODERN_PLACE.w, h: MODERN_PLACE.h } : { w: PLACE_W, h: PLACE_H };
+}
+
+/** @param {string} a @param {string} b */
+export function crossesModern(a, b) {
+  return (a === MODERN_STYLE) !== (b === MODERN_STYLE);
+}
+
+/**
+ * A placed character's new box after a style change across the modern
+ * boundary: the object keeps its share of the default box, and its
+ * bottom-centre point stays exactly where it was (the feet stay on the floor).
+ * @param {object} object the placed character object
+ * @param {string} fromStyle
+ * @param {string} toStyle
+ * @returns {{ w: number, h: number, x: number, y: number } | null} null when nothing changes
+ */
+export function resizedAcrossStyles(object, fromStyle, toStyle) {
+  const from = placedSize(fromStyle);
+  const to = placedSize(toStyle);
+  const w = Math.max(1, Math.round((object.w * to.w) / from.w));
+  const h = Math.max(1, Math.round((object.h * to.h) / from.h));
+  if (w === object.w && h === object.h) return null;
+  return {
+    w,
+    h,
+    x: Math.round(object.x + (object.w - w) / 2),
+    y: Math.round(object.y + (object.h - h)),
+  };
 }
 
 /**
