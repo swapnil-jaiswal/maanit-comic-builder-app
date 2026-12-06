@@ -9,13 +9,18 @@
  *
  * The order of a change is the promise of plan C10:
  *
- *   1. If "Keep a copy of the old one" is ticked (it is, by default), the kept
+ *   1. The plan is worked out from the comic as it is now (not from the
+ *      preview) and the command's size check is made FIRST: a comic too big to
+ *      change writes nothing and leaves nothing behind (review fix 2).
+ *   2. If "Keep a copy of the old one" is ticked (it is, by default), the kept
  *      copy is saved and awaited BEFORE anything is touched, through
  *      `editor.services.backup` (piece 13, injected by piece 15). No service,
  *      or a copy that could not be saved: stop, say so, change nothing.
- *   2. The plan is worked out again from the comic as it is now (not from the
- *      preview), and the command of piece 6 changes every page in one undo step.
- *   3. A comic that is too big is refused by the command's byte check; the
+ *   3. The command of piece 6 changes every page in one undo step.
+ *   4. A copy kept for a change that did not happen is taken back again
+ *      (`editor.services.discardBackup`), so My comics never fills with one
+ *      "My comic (Tall)" per retry (review fix 2).
+ *   5. A comic that is too big is refused by the command's byte check; the
  *      child reads one plain sentence, not an error.
  *
  * The preview is a real picture, not a sketch: the plan is applied to a throw-
@@ -298,6 +303,42 @@ export function createShapeDialog(editor) {
   }
 
   /**
+   * Work the conversion out from the comic as it is now and check that it fits.
+   * `null` means there is nothing to do (the comic already has that shape).
+   * Throws ComicFullError when the comic is too big, before anything is saved.
+   * @param {string} wanted
+   * @returns {ReturnType<typeof changeShapeCommand> | null}
+   */
+  function prepare(wanted) {
+    const fresh = planConversion(editor.comic, wanted, (context) =>
+      checkOverflow(context.comic, context, measure ? { measure } : {}),
+    );
+    if (!fresh) return null;
+    const command = changeShapeCommand(editor.comic, fresh);
+    // The refusal the command would make in do(), made here first: a comic too
+    // big to change writes no kept copy either (review fix 2).
+    command.check();
+    return command;
+  }
+
+  /**
+   * Take back a kept copy whose conversion did not happen, so My comics does
+   * not fill with one "My comic (Tall)" per retry (review fix 2). Never throws:
+   * the comic itself is unchanged, and a copy that cannot be removed is not
+   * worth a second error on top of the first.
+   * @param {string} id
+   */
+  async function dropCopy(id) {
+    const discard = editor.services && editor.services.discardBackup;
+    if (typeof discard !== 'function') return;
+    try {
+      await discard(id);
+    } catch {
+      // Nothing more can be done from here.
+    }
+  }
+
+  /**
    * Change the shape. Guarded against a double click: the button is disabled
    * and `busy` is set before the first await, so the second click is not a
    * second conversion.
@@ -310,27 +351,35 @@ export function createShapeDialog(editor) {
     busy = true;
     message.textContent = '';
     paint();
+    /** The kept copy, until the conversion has really happened (fix 2). */
+    let kept = null;
     try {
-      if (keepBox.checked) {
-        const backup = editor.services && editor.services.backup;
-        if (typeof backup !== 'function') {
-          message.textContent = NO_COPY;
-          return;
-        }
+      const keep = keepBox.checked;
+      const backup = editor.services && editor.services.backup;
+      if (keep && typeof backup !== 'function') {
+        message.textContent = NO_COPY;
+        return;
+      }
+      // 1. The plan and the size check, before the copy: a comic that cannot
+      //    change must not leave a copy behind.
+      if (!prepare(wanted)) return; // it already has that shape: nothing to do
+      // 2. The copy, awaited: it is on disk (and read back) before one page moves.
+      if (keep) {
         try {
-          // Awaited: the copy is on disk (and read back) before one page moves.
-          await backup();
+          const id = await backup();
+          if (typeof id === 'string' && id) kept = id;
         } catch {
           message.textContent = NO_COPY;
           return;
         }
       }
-      // The comic may have changed while the copy was being saved.
-      const fresh = planConversion(editor.comic, wanted, (context) =>
-        checkOverflow(context.comic, context, measure ? { measure } : {}),
-      );
-      if (!fresh) return; // it already has that shape: nothing to do
-      editor.stack.execute(changeShapeCommand(editor.comic, fresh));
+      // 3. The comic may have changed while the copy was being saved.
+      const command = prepare(wanted);
+      if (!command) return; // it already has that shape now: nothing to do
+      editor.stack.execute(command);
+      // The conversion happened, so the copy stays in My comics with nothing
+      // left to tidy up here.
+      kept = null;
       const label = SHAPE_LABELS[wanted];
       close();
       document.dispatchEvent(
@@ -346,6 +395,7 @@ export function createShapeDialog(editor) {
         message.textContent = FAILED;
       }
     } finally {
+      if (kept) await dropCopy(kept);
       busy = false;
       paint();
     }

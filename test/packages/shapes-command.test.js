@@ -192,6 +192,33 @@ describe('changeShapeCommand: the 8,000,000-byte limit', () => {
     expect(stack.undone.length).toBe(undone);
   });
 
+  it('can be checked before anything is written, and checks what do() checks', () => {
+    const f = comicWithTwoPages();
+    padTo(f.comic, FLIP_LIMITS.maxComicBytes - 20);
+    const before = structuredClone(f.comic);
+    const plan = {
+      pageSize: { ...PAGE_SIZES.wide },
+      pages: [{
+        pageId: f.first.id,
+        layout: 'w3',
+        panels: Array.from({ length: 12 }, (_, i) => ({ x: 30, y: 120 + i * 40, w: 500.5, h: 39.5 })),
+        objects: [],
+      }],
+      warnings: [],
+    };
+    const command = changeShapeCommand(f.comic, plan);
+
+    // The Change shape dialog asks this before it keeps a copy of the comic
+    // (review fix 2), so a refused conversion leaves no copy behind.
+    expect(() => command.check()).toThrow(ComicFullError);
+    expect(f.comic).toStrictEqual(before);
+
+    const stack = new CommandStack();
+    expect(() => stack.execute(command)).toThrow(ComicFullError);
+    expect(f.comic).toStrictEqual(before);
+    expect(stack.done.length).toBe(0);
+  });
+
   it('allows zero and negative growth on a comic that is already over the cap', () => {
     const f = comicWithTwoPages();
     const stack = new CommandStack();

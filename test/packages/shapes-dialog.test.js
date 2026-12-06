@@ -15,7 +15,8 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Editor } from '../../src/core/editor.js';
 import { registry } from '../../src/core/registry.js';
-import { ComicFullError } from '../../src/core/sizeBudget.js';
+import { ComicFullError, chargeGrowth } from '../../src/core/sizeBudget.js';
+import { FLIP_LIMITS } from '../../src/format/flipbook.js';
 import { createComic, createPage } from '../../src/format/comic.js';
 import { shapeOf } from '../../src/format/shapes.js';
 import { BackupFailed } from '../../src/save/backup.js';
@@ -246,6 +247,118 @@ describe('Change shape dialog', () => {
     });
     expect(shapeOf(editor.comic.page)).toBe('tall');
     expect(shapeDialog().open).toBe(true);
+  });
+
+  /**
+   * A comic whose conversion to Wide grows it by a few bytes, and a budget
+   * total pushed over the ceiling: any conversion is refused from here on,
+   * exactly as a comic too big for the browser is refused.
+   * @param {Editor} target
+   */
+  function fillUp(target) {
+    target.comic.pages[0].objects = [{
+      id: 'object_bubble',
+      type: 'bubble',
+      x: 100, y: 200, w: 300, h: 200,
+      text: 'hi',
+      fontSize: 20,
+      tail: { x: 10, y: 20 },
+    }];
+    chargeGrowth(target.comic, FLIP_LIMITS.maxComicBytes);
+  }
+
+  it('checks the size before it writes a copy, so a full comic keeps nothing', async () => {
+    start();
+    fillUp(editor);
+    const backup = vi.fn(async () => 'comic_copy');
+    const discardBackup = vi.fn(async () => {});
+    editor.services = { backup, discardBackup };
+    const execute = vi.spyOn(editor.stack, 'execute');
+
+    card('wide').click();
+    changeButton().click();
+
+    await vi.waitFor(() => {
+      expect(message().textContent).toBe('This comic is too big to change. Remove a picture first.');
+    });
+    expect(backup, 'no copy is written for a conversion that cannot happen').not.toHaveBeenCalled();
+    expect(discardBackup).not.toHaveBeenCalled();
+    expect(execute).not.toHaveBeenCalled();
+    expect(shapeOf(editor.comic.page)).toBe('tall');
+    expect(shapeDialog().open).toBe(true);
+  });
+
+  it('takes the kept copy back when the conversion is refused as too big', async () => {
+    start();
+    const discardBackup = vi.fn(async () => {});
+    editor.services = { backup: async () => 'comic_copy', discardBackup };
+    vi.spyOn(editor.stack, 'execute').mockImplementation(() => {
+      throw new ComicFullError();
+    });
+
+    card('wide').click();
+    changeButton().click();
+
+    await vi.waitFor(() => {
+      expect(discardBackup).toHaveBeenCalledWith('comic_copy');
+    });
+    expect(message().textContent).toBe('This comic is too big to change. Remove a picture first.');
+    expect(shapeOf(editor.comic.page)).toBe('tall');
+  });
+
+  it('takes the kept copy back when the conversion throws anything else', async () => {
+    start();
+    const discardBackup = vi.fn(async () => {});
+    editor.services = { backup: async () => 'comic_copy', discardBackup };
+    vi.spyOn(editor.stack, 'execute').mockImplementation(() => {
+      throw new Error('the browser said no');
+    });
+
+    card('wide').click();
+    changeButton().click();
+
+    await vi.waitFor(() => {
+      expect(discardBackup).toHaveBeenCalledWith('comic_copy');
+    });
+    expect(message().textContent).toBe('Something went wrong, so nothing was changed. Try again.');
+  });
+
+  it('takes the kept copy back when the comic got that shape while the copy was saved', async () => {
+    start();
+    const discardBackup = vi.fn(async () => {});
+    editor.services = {
+      // The child pressed Undo in another window, say: by the time the copy is
+      // on disk the comic already is Wide, so there is nothing left to do.
+      backup: async () => {
+        editor.comic.page.width = 1760;
+        editor.comic.page.height = 990;
+        return 'comic_copy';
+      },
+      discardBackup,
+    };
+    const execute = vi.spyOn(editor.stack, 'execute');
+
+    card('wide').click();
+    changeButton().click();
+
+    await vi.waitFor(() => {
+      expect(discardBackup).toHaveBeenCalledWith('comic_copy');
+    });
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it('keeps the copy when the conversion does happen', async () => {
+    start();
+    const discardBackup = vi.fn(async () => {});
+    editor.services = { backup: async () => 'comic_copy', discardBackup };
+
+    card('wide').click();
+    changeButton().click();
+
+    await vi.waitFor(() => {
+      expect(shapeOf(editor.comic.page)).toBe('wide');
+    });
+    expect(discardBackup).not.toHaveBeenCalled();
   });
 
   it('closes on Esc', () => {

@@ -158,18 +158,30 @@ export function changeShapeCommand(comic, plan) {
     return page;
   };
 
+  /**
+   * Count the comic and refuse a conversion that would pass the byte ceiling.
+   * `do()` calls this itself, so a refusal never half-happens; the Change shape
+   * dialog calls it before it writes the kept copy, so a comic that cannot
+   * change leaves no copy behind either (review fix 2).
+   * @throws {ComicFullError}
+   */
+  const check = () => {
+    // Count the comic before anything moves. A total that was never built is
+    // recounted lazily by chargeGrowth from the comic as it is *then*, which
+    // after a shrinking conversion would be wrong by the whole delta.
+    comicBytes(comic);
+    // One refusal, before the first change: the comic and both stacks stay as they were.
+    guardGrowth(comic, delta);
+  };
+
   return {
     label: 'Change shape',
     affectsAllPages: true,
     delta,
     changes,
+    check,
     do() {
-      // Count the comic before anything moves. A total that was never built is
-      // recounted lazily by chargeGrowth from the comic as it is *then*, which
-      // after a shrinking conversion would be wrong by the whole delta.
-      comicBytes(comic);
-      // One refusal, before the first change: the comic and both stacks stay as they were.
-      guardGrowth(comic, delta);
+      check();
       comic.page.width = toSize.width;
       comic.page.height = toSize.height;
       for (const entry of pages) {

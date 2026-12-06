@@ -65,8 +65,12 @@ export async function setupSaving(editor, store, { say }) {
   // touches a page (plan C10). This is the only place that has the store and
   // the editor at once, so the service is handed in here; the shapes package
   // never imports this file (piece 13 makes the copy).
+  //
+  // discardBackup takes back a kept copy whose conversion did not happen, so
+  // My comics never fills with one "My comic (Tall)" per retry (review fix 2).
   editor.services = Object.assign(/** @type {object} */ (editor.services || {}), {
     backup: (comic = editor.comic) => keepCopy(store, comic),
+    discardBackup: (id) => store.delete(id),
   });
 
   await offerRecovery(editor, store, say);
