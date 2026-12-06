@@ -305,6 +305,20 @@ test('the phone reader shows one picture at a time, and a swipe turns it', async
   await reader.touchscreen.tap(4, box.y + box.height / 2);
   await expect(reader.locator('#reader-count')).toHaveText('Page 3 · picture 1 of 4');
 
+  // Nor is a tap in the dark band above or below the picture, even though it is
+  // as far across the screen as the picture is: the band is the stage, not the
+  // page, and a stray thumb there must not turn anything (review fix 5).
+  const stage = await reader.locator('#reader-stage').boundingBox();
+  box = await reader.locator('#reader-crop').boundingBox();
+  const abovePicture = box.y - 3;
+  const belowPicture = box.y + box.height + 3;
+  expect(abovePicture - stage.y).toBeGreaterThan(2);
+  expect(stage.y + stage.height - belowPicture).toBeGreaterThan(2);
+  await reader.touchscreen.tap(box.x + box.width * 0.8, abovePicture);
+  await expect(reader.locator('#reader-count')).toHaveText('Page 3 · picture 1 of 4');
+  await reader.touchscreen.tap(box.x + box.width * 0.2, belowPicture);
+  await expect(reader.locator('#reader-count')).toHaveText('Page 3 · picture 1 of 4');
+
   // The Whole page button shows the whole page, in the page's own shape.
   await reader.getByRole('button', { name: /Whole page/ }).click();
   await expect(reader.locator('#reader-count')).toHaveText('Page 3 · whole page');

@@ -372,12 +372,16 @@ const SCRIPT = `
 
   // A tap on the picture turns the page the way it was tapped: the right half
   // on, the left half back, as on a phone in a comic app (design review 13).
-  // A tap outside the picture is nobody's; a tap on a 🔊 button never reaches
-  // here, because the button stops its own pointerdown (see the sounds' code),
-  // so no swipe is started and the tap stays the sound's.
+  // Only a tap inside the picture's own box counts: the dark band above and
+  // below it is the stage, and a thumb resting there must turn nothing
+  // (review fix 5). A tap outside the picture is nobody's; a tap on a 🔊 button
+  // never reaches here, because the button stops its own pointerdown (see the
+  // sounds' code), so no swipe is started and the tap stays the sound's.
   function tapAt(event) {
     var box = crop.getBoundingClientRect();
-    if (!box.width || event.clientX < box.left || event.clientX > box.left + box.width) return;
+    if (!box.width || !box.height) return;
+    if (event.clientX < box.left || event.clientX > box.left + box.width) return;
+    if (event.clientY < box.top || event.clientY > box.top + box.height) return;
     if (event.clientX < box.left + box.width / 2) {
       if (canBack()) backward();
     } else if (canNext()) {
