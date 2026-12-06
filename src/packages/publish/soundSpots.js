@@ -78,7 +78,9 @@ function rotatedBounds(object) {
   const ys = [];
   for (const [px, py] of [[0, 0], [w, 0], [w, h], [0, h]]) {
     xs.push(x + px * cos - py * sin);
-    ys.push(x + px * sin + py * cos);
+    // Each corner's y comes from y, not from x: reading x here put a rotated
+    // word's button up to a whole page away from the word.
+    ys.push(y + px * sin + py * cos);
   }
   const minX = Math.min(...xs);
   const minY = Math.min(...ys);

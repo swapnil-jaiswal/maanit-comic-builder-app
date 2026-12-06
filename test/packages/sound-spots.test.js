@@ -72,6 +72,17 @@ describe('soundSpots', () => {
     expect(hanging).toEqual([{ page: 0, x: 0, y: 0, w: 0.5, h: 0.057, sound: 'ding' }]);
   });
 
+  it('uses each corner\'s own y for a rotated sfx, not its x', () => {
+    // x and y differ, so a corner list that puts x where y belongs shows up:
+    // a 200 x 100 box at (800, 100) turned 10 degrees covers y 100..233.21 and
+    // x 782.64..996.96. Reading y from x gives a top of 800 (0.4561), so the
+    // child would tap a spot 0.4 pages below the word.
+    const comic = comicWith([sfx({ x: 800, y: 100, w: 200, h: 100, rotation: 10, sound: 'boom' })]);
+    expect(soundSpots(comic, 0)).toEqual([
+      { page: 0, x: 0.6312, y: 0.057, w: 0.1728, h: 0.0759, sound: 'boom' },
+    ]);
+  });
+
   it('has no keys other than page, x, y, w, h, sound', () => {
     const comic = comicWith([
       sfx({ x: 124, y: 877, w: 248, h: 175.4, sound: 'boom', art: 'burst', fill2: '#ff0000', text: 'BOOM!' }),
