@@ -1,0 +1,210 @@
+/**
+ * Bubble shapes: pure path geometry for speech, thought and shout bubbles.
+ *
+ * No DOM and no Fabric.js in this file, so it can be unit tested in Node.
+ * A shape is drawn inside the box (0, 0)-(w, h) in page units; the tail may
+ * point outside the box. `bubblePath` returns SVG path data, which is what
+ * `fabric.Path` takes.
+ *
+ * @typedef {{ x: number, y: number }} Point
+ */
+
+/** Round to 2 decimals and never return -0, so paths stay short and clean. */
+function n(value) {
+  const r = Math.round(value * 100) / 100;
+  return Object.is(r, -0) ? 0 : r;
+}
+
+/** One point as path data ("x y"). @param {Point} p */
+function pt(p) {
+  return `${n(p.x)} ${n(p.y)}`;
+}
+
+/** @param {Point[]} points */
+function polygonPath(points) {
+  let d = `M ${pt(points[0])}`;
+  for (let i = 1; i < points.length; i++) d += ` L ${pt(points[i])}`;
+  return `${d} Z`;
+}
+
+/**
+ * A smooth curve through the points (Catmull-Rom turned into cubic Béziers).
+ * The curve is open: it starts at points[0] and ends at the last point.
+ * @param {Point[]} points
+ */
+function curveThrough(points) {
+  const last = points.length - 1;
+  let d = '';
+  for (let i = 0; i < last; i++) {
+    const p0 = points[i === 0 ? 0 : i - 1];
+    const p1 = points[i];
+    const p2 = points[i + 1];
+    const p3 = points[i + 2 > last ? last : i + 2];
+    const c1 = { x: p1.x + (p2.x - p0.x) / 6, y: p1.y + (p2.y - p0.y) / 6 };
+    const c2 = { x: p2.x - (p3.x - p1.x) / 6, y: p2.y - (p3.y - p1.y) / 6 };
+    d += ` C ${pt(c1)} ${pt(c2)} ${pt(p2)}`;
+  }
+  return d;
+}
+
+/** @param {number} v @param {number} lo @param {number} hi */
+function clamp(v, lo, hi) {
+  return Math.max(lo, Math.min(hi, v));
+}
+
+/**
+ * A usable tail even for a damaged or brand new object: below the box, a
+ * little left of centre, where a speaker's mouth usually is.
+ * @param {Point | null | undefined} tail
+ * @param {number} w
+ * @param {number} h
+ * @returns {Point}
+ */
+export function normalizeTail(tail, w, h) {
+  const x = tail && Number.isFinite(tail.x) ? tail.x : w * 0.3;
+  const y = tail && Number.isFinite(tail.y) ? tail.y : h * 1.25;
+  return { x, y };
+}
+
+/**
+ * Speech bubble: a smooth rounded outline with a triangular tail joined to it.
+ * The tail replaces a short piece of the outline, so a shaped path can be
+ * filled in one go.
+ * @param {number} w @param {number} h @param {Point} tail
+ */
+function speechPath(w, h, tail) {
+  const cx = w / 2;
+  const cy = h / 2;
+  // Keep the outline inside the box, so a 6-unit stroke stays inside too.
+  const rx = Math.max(1, w / 2 - 4);
+  const ry = Math.max(1, h / 2 - 4);
+  // Where the tail leaves the outline, as an ellipse parameter angle.
+  const t0 = Math.atan2((tail.y - cy) / ry, (tail.x - cx) / rx);
+  const halfBase = 0.16; // half the tail's width on the outline, in radians
+  const at = (a) => ({ x: cx + rx * Math.cos(a), y: cy + ry * Math.sin(a) });
+  const first = at(t0 + halfBase);
+  const last = at(t0 - halfBase);
+  // The outline goes the long way round from one side of the tail to the
+  // other, so the tail is part of the same closed shape and no slice is lost.
+  const steps = 36;
+  /** @type {Point[]} */
+  const outline = [];
+  for (let i = 0; i <= steps; i++) {
+    outline.push(at(t0 - halfBase + ((Math.PI * 2 - halfBase * 2) * i) / steps));
+  }
+  return `M ${pt(first)} L ${pt(tail)} L ${pt(last)}${curveThrough(outline)} Z`;
+}
+
+/**
+ * Shout bubble: a jagged star-burst with a sharp tail. The tail takes the
+ * place of one outer spike, so it is always sharp and always on the outline.
+ * @param {number} w @param {number} h @param {Point} tail
+ */
+function shoutPath(w, h, tail) {
+  const cx = w / 2;
+  const cy = h / 2;
+  const rx = Math.max(1, w / 2 - 4);
+  const ry = Math.max(1, h / 2 - 4);
+  const spikes = 16;
+  const inner = 0.66;
+  const t0 = Math.atan2((tail.y - cy) / ry, (tail.x - cx) / rx);
+  /** @type {Point[]} */
+  const points = [{ x: tail.x, y: tail.y }];
+  for (let i = 1; i < spikes * 2; i++) {
+    const a = t0 + (i * Math.PI) / spikes;
+    const k = i % 2 === 0 ? 1 : inner;
+    points.push({ x: cx + rx * k * Math.cos(a), y: cy + ry * k * Math.sin(a) });
+  }
+  return polygonPath(points);
+}
+
+/**
+ * Thought bubble: a cloud of bumpy arcs, plus two or three small circles that
+ * shrink from the cloud toward the tail point (each its own subpath).
+ * @param {number} w @param {number} h @param {Point} tail
+ */
+function thoughtPath(w, h, tail) {
+  const cx = w / 2;
+  const cy = h / 2;
+  const rx = Math.max(2, w / 2 - 6);
+  const ry = Math.max(2, h / 2 - 6);
+  const bumps = 9;
+  /** @type {Point[]} */
+  const edge = [];
+  for (let k = 0; k <= bumps; k++) {
+    const a = -Math.PI / 2 + (Math.PI * 2 * k) / bumps;
+    edge.push({ x: cx + rx * Math.cos(a), y: cy + ry * Math.sin(a) });
+  }
+  let d = `M ${pt(edge[0])}`;
+  for (let k = 0; k < bumps; k++) {
+    const a = edge[k];
+    const b = edge[k + 1];
+    const chord = Math.hypot(b.x - a.x, b.y - a.y);
+    const r = Math.max(1, (chord / 2) * 1.15);
+    d += ` A ${n(r)} ${n(r)} 0 0 1 ${pt(b)}`;
+  }
+  d += ' Z';
+
+  // The tail: 3 small circles, shrinking toward the tail point.
+  const dir = Math.atan2((tail.y - cy) / ry, (tail.x - cx) / rx);
+  const from = { x: cx + rx * Math.cos(dir), y: cy + ry * Math.sin(dir) };
+  const biggest = Math.max(10, Math.min(w, h) * 0.06);
+  const count = 3;
+  for (let i = 1; i <= count; i++) {
+    const f = i / count;
+    const c = { x: from.x + (tail.x - from.x) * f, y: from.y + (tail.y - from.y) * f };
+    const r = n(biggest * (1 - f * 0.55));
+    const l = n(c.x - r);
+    const rr = n(c.x + r);
+    const y = n(c.y);
+    d += ` M ${l} ${y} A ${r} ${r} 0 1 0 ${rr} ${y} A ${r} ${r} 0 1 0 ${l} ${y} Z`;
+  }
+  return d;
+}
+
+/**
+ * SVG path data for a bubble of one style, drawn in the box (0, 0)-(w, h).
+ * @param {'speech' | 'thought' | 'shout' | string} style
+ * @param {number} w
+ * @param {number} h
+ * @param {Point} tail point the tail points at, relative to the box's top-left; may be outside the box
+ * @returns {string} path data starting with "M" and ending with "Z"
+ */
+export function bubblePath(style, w, h, tail) {
+  const width = Math.max(1, Number.isFinite(w) ? w : 1);
+  const height = Math.max(1, Number.isFinite(h) ? h : 1);
+  const t = normalizeTail(tail, width, height);
+  if (style === 'shout') return shoutPath(width, height, t);
+  if (style === 'thought') return thoughtPath(width, height, t);
+  return speechPath(width, height, t);
+}
+
+/**
+ * How much of the box the text may use for a style. Shout bubbles keep a
+ * bigger margin so words stay clear of the spikes.
+ * @type {Record<string, [number, number, number, number]>}
+ */
+const TEXT_BOX = Object.freeze({
+  speech: [0.15, 0.16, 0.7, 0.62],
+  shout: [0.19, 0.21, 0.62, 0.52],
+  thought: [0.16, 0.17, 0.68, 0.58],
+});
+
+/**
+ * The inner rectangle where text fits, in box coordinates.
+ * @param {'speech' | 'thought' | 'shout' | string} style
+ * @param {number} w
+ * @param {number} h
+ * @returns {{ x: number, y: number, width: number, height: number }}
+ */
+export function textBox(style, w, h) {
+  const width = Math.max(1, Number.isFinite(w) ? w : 1);
+  const height = Math.max(1, Number.isFinite(h) ? h : 1);
+  const fractions = TEXT_BOX[style] || TEXT_BOX.speech;
+  return {
+    x: n(clamp(width * fractions[0], 0, width - 1)),
+    y: n(clamp(height * fractions[1], 0, height - 1)),
+    width: Math.max(1, n(width * fractions[2])),
+    height: Math.max(1, n(height * fractions[3])),
+  };
+}
