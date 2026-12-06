@@ -38,21 +38,38 @@ const MAX_TITLE_CHARS = 120;
  * last synced on this device. The order matters (section 4 table):
  * the newest edit always wins, and anything that could overwrite someone
  * else's work becomes a question.
+ *
+ * `base` is what this tab itself last saw on Drive for the comic (kept in
+ * memory, never in storage). A shared sync record can be newer than the one
+ * this tab remembers, because a second tab on the same laptop wrote it, so a
+ * matching `deviceId` alone proves nothing: if Drive's `updatedAt` is later
+ * than the `base`, the answer is always `ask`.
  * @param {{ id: string, updatedAt: string }} local
  * @param {RemoteMeta | null} remote
  * @param {SyncRecord | null} record
  * @param {string} deviceId
+ * @param {{ version: number, updatedAt: string } | null} [base]
  * @returns {'create' | 'update' | 'ask' | 'same'}
  */
-export function decide(local, remote, record, deviceId) {
+export function decide(local, remote, record, deviceId, base = null) {
   if (!remote) return 'create';
   const props = remote.appProperties || {};
   // Drive holds exactly this edit already (for example after a failed save).
   if (props.updatedAt === local.updatedAt) return 'same';
-  if (!record) return 'ask';
-  if (remote.version === record.version) return 'update';
-  // The record lost a race, but the file on Drive is still this device's own.
-  if (props.deviceId === deviceId) return 'update';
+  if (!record) {
+    // A record was forgotten (a disconnect keeps the device id). The Drive file
+    // is still this device's own, so update it when it is not newer.
+    if (props.deviceId === deviceId && (!props.updatedAt || props.updatedAt <= local.updatedAt)) return 'update';
+    return 'ask';
+  }
+  // A later Drive save than the one this tab last saw is never overwritten
+  // without asking, even when the device id matches (two tabs, one laptop).
+  if (base && props.updatedAt && props.updatedAt > base.updatedAt) return 'ask';
+  const seen = base || record;
+  if (remote.version === seen.version) return 'update';
+  // The record lost a race, but the file on Drive is still this device's own
+  // and not newer than this edit.
+  if (props.deviceId === deviceId && (!props.updatedAt || props.updatedAt <= local.updatedAt)) return 'update';
   return 'ask';
 }
 
@@ -97,6 +114,17 @@ function deadSession(error) {
 }
 
 /**
+ * A deep copy of the comic's JSON, taken before any await so an edit made while
+ * a save is in flight cannot change what the zip, the app properties, the
+ * resumable session or the sync record describe.
+ * @param {object} comic
+ * @returns {object}
+ */
+function snapshotOf(comic) {
+  return JSON.parse(JSON.stringify(comic));
+}
+
+/**
  * A copy of a comic under a new id, for when two versions must both be kept.
  * @param {object} comic
  * @param {string} suffix the words added to the title, such as " (this laptop)"
@@ -135,13 +163,33 @@ export function createSync({
   makeId = () => crypto.randomUUID(),
   now = () => new Date().toISOString(),
 } = {}) {
-  /** @type {{ comicId: string, updatedAt: string, session: string, fileId: string } | null} */
+  /** @type {{ comicId: string, updatedAt: string, session: string, fileId: string, size: number } | null} */
   let pending = readPending();
+  /**
+   * What this tab last saw on Drive for each open comic, in memory only:
+   * `{ version, updatedAt }`. A second tab shares localStorage but not this map,
+   * so a newer Drive copy written by the other tab is never silently replaced.
+   * @type {Map<string, { version: number, updatedAt: string }>}
+   */
+  const bases = new Map();
+
+  /**
+   * Remember that, as far as this tab knows, Drive now holds `version` for the
+   * comic at `updatedAt`. Used by `decide()` to catch a stale tab.
+   * @param {string} comicId
+   * @param {number} version
+   * @param {string} updatedAt
+   */
+  function rememberBase(comicId, version, updatedAt) {
+    bases.set(comicId, { version: Number(version), updatedAt: String(updatedAt) });
+  }
 
   /**
    * A half-finished upload survives a reload through sessionStorage, so the
    * next save can ask Drive to carry on instead of sending everything again.
-   * @returns {{ comicId: string, updatedAt: string, session: string, fileId: string } | null}
+   * The blob size is stored too: a resumed session is only safe when the comic
+   * zips to exactly the same number of bytes.
+   * @returns {{ comicId: string, updatedAt: string, session: string, fileId: string, size: number } | null}
    */
   function readPending() {
     try {
@@ -156,13 +204,14 @@ export function createSync({
         updatedAt: saved.updatedAt,
         session: saved.session,
         fileId: typeof saved.fileId === 'string' ? saved.fileId : '',
+        size: typeof saved.size === 'number' && Number.isFinite(saved.size) ? saved.size : -1,
       };
     } catch {
       return null;
     }
   }
 
-  /** @param {{ comicId: string, updatedAt: string, session: string, fileId: string }} upload */
+  /** @param {{ comicId: string, updatedAt: string, session: string, fileId: string, size: number }} upload */
   function setPending(upload) {
     pending = upload;
     try {
@@ -183,17 +232,29 @@ export function createSync({
 
   /**
    * The resume token for this save, if the last upload of the same comic
-   * stopped on the same edit. A newer edit starts a fresh upload instead.
+   * stopped on the same edit and the new zip is the same size. A newer edit (or
+   * any other size, which a changed comic can produce) starts a fresh upload.
    * @param {object} comic
+   * @param {number} size the size of the zip that is about to be sent
    * @returns {{ session: string } | undefined}
    */
-  function takeResume(comic) {
+  function takeResume(comic, size) {
     if (!pending || pending.comicId !== comic.id) return undefined;
-    if (pending.updatedAt !== comic.updatedAt) {
+    if (pending.updatedAt !== comic.updatedAt || pending.size !== size) {
       clearPending();
       return undefined;
     }
     return { session: pending.session };
+  }
+
+  /**
+   * Store one comic's sync record. The state is read again right before the
+   * write so another tab's records (written since this save began) are kept.
+   * @param {string} comicId
+   * @param {SyncRecord} record
+   */
+  function writeRecord(comicId, record) {
+    writeDriveState(withRecord(readDriveState(storage), comicId, record), storage);
   }
 
   /**
@@ -209,8 +270,11 @@ export function createSync({
       if (!folder || folder.trashed) state = { ...state, folderId: '' };
     }
     if (!state.folderId) state = { ...state, folderId: String(await drive.ensureFolder()) };
-    writeDriveState(state, storage);
-    return state;
+    // Re-read so records another tab wrote while we waited for Drive are kept.
+    const latest = readDriveState(storage);
+    const merged = { ...latest, folderId: state.folderId, deviceId: state.deviceId || latest.deviceId };
+    writeDriveState(merged, storage);
+    return merged;
   }
 
   /**
@@ -268,11 +332,12 @@ export function createSync({
           updatedAt: comic.updatedAt,
           session: error.session,
           fileId: fileId || '',
+          size: blob.size,
         });
       }
       throw error;
     };
-    const resume = takeResume(comic);
+    const resume = takeResume(comic, blob.size);
     try {
       return await send(resume);
     } catch (error) {
@@ -289,37 +354,56 @@ export function createSync({
   }
 
   /**
+   * Download a Drive comic and unpack it. The up-to-60 MB Blob lives only for
+   * this call, so it is released as soon as readFile() returns.
+   * @param {string} fileId
+   * @param {((done: number, total: number) => void) | undefined} onProgress
+   * @returns {Promise<object>}
+   */
+  async function readRemote(fileId, onProgress) {
+    const blob = await drive.download(fileId, { onProgress });
+    return readFile(blob, assets);
+  }
+
+  /**
    * Save the open comic to Drive.
    * @param {object} comic
    * @param {{ onProgress?: (done: number, total: number) => void }} [options]
    * @returns {Promise<{ status: 'saved' | 'same' | 'ask', meta?: RemoteMeta, remote?: RemoteMeta | null }>}
    */
   async function saveComic(comic, { onProgress } = {}) {
-    let state = await readyState();
-    const remote = await findRemote(state, comic.id);
-    const record = state.records[comic.id] || null;
+    // Snapshot before any await: an edit made while this save runs must not
+    // leak into the zip, the app properties, the session or the record.
+    const snap = snapshotOf(comic);
+    const state = await readyState();
+    const remote = await findRemote(state, snap.id);
+    const record = state.records[snap.id] || null;
+    const base = bases.get(snap.id) || null;
 
-    switch (decide(comic, remote, record, state.deviceId)) {
+    switch (decide(snap, remote, record, state.deviceId, base)) {
       case 'ask':
         return { status: 'ask', remote };
       case 'same': {
         // Drive already holds this edit: only the version number is out of date.
         const refreshed = record
-          ? { ...record, version: remote.version, updatedAt: comic.updatedAt }
-          : recordFor(remote, comic.updatedAt);
-        writeDriveState(withRecord(state, comic.id, refreshed), storage);
+          ? { ...record, version: remote.version, updatedAt: snap.updatedAt }
+          : recordFor(remote, snap.updatedAt);
+        writeRecord(snap.id, refreshed);
+        rememberBase(snap.id, remote.version, snap.updatedAt);
         return { status: 'same', meta: remote };
       }
       case 'update': {
-        const meta = await uploadComic(comic, state, remote.id, { onProgress });
+        const meta = await uploadComic(snap, state, remote.id, { onProgress });
         clearPending();
-        writeDriveState(withRecord(state, comic.id, recordFor(meta, comic.updatedAt)), storage);
+        writeRecord(snap.id, recordFor(meta, snap.updatedAt));
+        rememberBase(snap.id, meta.version, snap.updatedAt);
         return { status: 'saved', meta };
       }
       default: {
-        const meta = await uploadComic(comic, state, undefined, { onProgress });
+        const meta = await uploadComic(snap, state, undefined, { onProgress });
         clearPending();
-        writeDriveState(withRecord(state, comic.id, recordFor(meta, comic.updatedAt)), storage);
+        writeRecord(snap.id, recordFor(meta, snap.updatedAt));
+        rememberBase(snap.id, meta.version, snap.updatedAt);
         return { status: 'saved', meta };
       }
     }
@@ -334,45 +418,50 @@ export function createSync({
    * @returns {Promise<{ open: object | null }>}
    */
   async function resolve(comic, choice, { onProgress } = {}) {
-    let state = await readyState();
-    const remote = await findRemote(state, comic.id);
+    // As with saveComic: a snapshot taken before the first await, so what is
+    // uploaded and recorded is one edit, not whatever changed meanwhile.
+    const snap = snapshotOf(comic);
+    const state = await readyState();
+    const remote = await findRemote(state, snap.id);
     if (!remote && choice !== 'keep-local') {
       throw new Error('There is no copy of this comic on Drive any more.');
     }
+    const record = state.records[snap.id] || null;
 
     if (choice === 'keep-local') {
       // This laptop's comic wins: upload it over the app's own Drive file.
-      const meta = await uploadComic(comic, state, remote ? remote.id : undefined, { onProgress });
+      const meta = await uploadComic(snap, state, remote ? remote.id : undefined, { onProgress });
       clearPending();
-      writeDriveState(withRecord(state, comic.id, recordFor(meta, comic.updatedAt)), storage);
+      writeRecord(snap.id, recordFor(meta, snap.updatedAt));
+      rememberBase(snap.id, meta.version, snap.updatedAt);
       return { open: null };
     }
 
     if (choice === 'use-drive') {
-      // Keep this laptop's work as a copy BEFORE anything is overwritten.
-      const localCopy = copyOf(comic, ' (this laptop)');
-      await store.save(localCopy);
-      const blob = await drive.download(remote.id, { onProgress });
-      const fromDrive = await readFile(blob, assets);
+      // Keep this laptop's work as a copy BEFORE anything is overwritten, but
+      // only when there is work that never reached Drive.
+      const baseAt = record
+        ? record.updatedAt
+        : (remote.appProperties && remote.appProperties.updatedAt) || '';
+      if (snap.updatedAt !== baseAt) await store.save(copyOf(snap, ' (this laptop)'));
+      const fromDrive = await readRemote(remote.id, onProgress);
       await store.save(fromDrive);
-      state = withRecord(state, fromDrive.id, recordFor(remote, fromDrive.updatedAt));
-      writeDriveState(state, storage);
+      writeRecord(fromDrive.id, recordFor(remote, fromDrive.updatedAt));
+      rememberBase(fromDrive.id, remote.version, fromDrive.updatedAt);
       return { open: fromDrive };
     }
 
     // 'keep-both': the Drive comic becomes a copy (a second Drive file), and
     // this laptop's comic takes the original file back.
-    const blob = await drive.download(remote.id, { onProgress });
-    const fromDrive = await readFile(blob, assets);
+    const fromDrive = await readRemote(remote.id, onProgress);
     const driveCopy = copyOf(fromDrive, ' (from Drive)');
     await store.save(driveCopy);
     const copyMeta = await uploadComic(driveCopy, state, undefined);
-    state = withRecord(state, driveCopy.id, recordFor(copyMeta, driveCopy.updatedAt));
-    // Write now: if the second upload fails, the copy's record is still kept.
-    writeDriveState(state, storage);
-    const meta = await uploadComic(comic, state, remote.id, { onProgress });
-    state = withRecord(state, comic.id, recordFor(meta, comic.updatedAt));
-    writeDriveState(state, storage);
+    writeRecord(driveCopy.id, recordFor(copyMeta, driveCopy.updatedAt));
+    rememberBase(driveCopy.id, copyMeta.version, driveCopy.updatedAt);
+    const meta = await uploadComic(snap, state, remote.id, { onProgress });
+    writeRecord(snap.id, recordFor(meta, snap.updatedAt));
+    rememberBase(snap.id, meta.version, snap.updatedAt);
     return { open: null };
   }
 
@@ -410,15 +499,15 @@ export function createSync({
    * @returns {Promise<{ comic: object, copied: boolean }>}
    */
   async function openRemote(fileId, { onProgress } = {}) {
-    let state = await readyState();
-    const blob = await drive.download(fileId, { onProgress });
-    const downloaded = await readFile(blob, assets);
+    const state = await readyState();
+    const downloaded = await readRemote(fileId, onProgress);
     const here = await store.info(downloaded.id);
     const record = state.records[downloaded.id] || null;
     // The Drive copy is about to take this comic's id. If this laptop has an
     // edit that never reached Drive, save it as its own comic first.
     const localIsNewer = here && here.updatedAt > downloaded.updatedAt;
-    if (here && !localIsNewer && (!record || here.updatedAt !== record.updatedAt)) {
+    const baseHere = record ? record.updatedAt : downloaded.updatedAt;
+    if (here && !localIsNewer && here.updatedAt !== baseHere) {
       const local = await store.load(downloaded.id);
       if (local) await store.save(copyOf(local, ' (this laptop)'));
     }
@@ -429,8 +518,8 @@ export function createSync({
       // until it is saved to Drive itself.
       const meta = await drive.getMeta(fileId);
       if (meta) {
-        state = withRecord(state, imported.comic.id, recordFor(meta, imported.comic.updatedAt));
-        writeDriveState(state, storage);
+        writeRecord(imported.comic.id, recordFor(meta, imported.comic.updatedAt));
+        rememberBase(imported.comic.id, meta.version, imported.comic.updatedAt);
       }
     }
     return { comic: imported.comic, copied: imported.copied };
@@ -463,9 +552,13 @@ export function createSync({
     return pending ? { ...pending } : null;
   }
 
-  /** Forget the folder, device and records. Comics are untouched. */
+  /** Forget the folder and records, but keep this laptop's device id so a
+   * later save is recognised as an update of its own files. Comics are untouched. */
   function forget() {
+    const deviceId = readDriveState(storage).deviceId;
     clearDriveState(storage, session);
+    if (deviceId) writeDriveState({ folderId: '', deviceId, records: {} }, storage);
+    bases.clear();
     pending = null;
   }
 

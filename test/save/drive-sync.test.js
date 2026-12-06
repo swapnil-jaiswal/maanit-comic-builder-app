@@ -179,6 +179,16 @@ describe('decide()', () => {
   it('Drive changed but holds the same edit: same', () => expect(decide(local, remote(5, { updatedAt: T2 }), record, 'dev-a')).toBe('same'));
   it('the same edit and no record: same', () => expect(decide(local, remote(5, { updatedAt: T2 }), null, 'dev-a')).toBe('same'));
   it('this device wrote it last (record lost the race): update', () => expect(decide(local, remote(5, { deviceId: 'dev-a' }), record, 'dev-a')).toBe('update'));
+  it('this device wrote a NEWER Drive copy: ask, never overwrite', () =>
+    expect(decide(local, remote(5, { deviceId: 'dev-a', updatedAt: T3 }), record, 'dev-a')).toBe('ask'));
+  it('a base older than Drive asks even when the device id matches (two tabs)', () =>
+    expect(decide(local, remote(5, { deviceId: 'dev-a', updatedAt: T3 }), record, 'dev-a', { version: 1, updatedAt: T1 })).toBe('ask'));
+  it('a base equal to Drive is an ordinary update', () =>
+    expect(decide(local, remote(5, { deviceId: 'dev-a', updatedAt: T1 }), record, 'dev-a', { version: 1, updatedAt: T1 })).toBe('update'));
+  it('no record, this device owns a not-newer Drive copy: update (after a disconnect)', () =>
+    expect(decide(local, remote(5, { deviceId: 'dev-a', updatedAt: T1 }), null, 'dev-a')).toBe('update'));
+  it('no record, this device owns a newer Drive copy: ask', () =>
+    expect(decide(local, remote(5, { deviceId: 'dev-a', updatedAt: T3 }), null, 'dev-a')).toBe('ask'));
 });
 
 describe('syncState', () => {
@@ -323,6 +333,83 @@ describe('saving to Drive', () => {
     expect((await drive.list()).length).toBe(1);
     expect((await drive.list())[0].appProperties.updatedAt).toBe(T2);
   });
+
+  it('an edit made during a slow upload is not recorded; the next save sends it', async () => {
+    const drive = memoryDrive();
+    const storage = memoryStorage();
+    let began;
+    const started = new Promise((resolve) => { began = resolve; });
+    let release;
+    const gate = new Promise((resolve) => { release = resolve; });
+    const sync = createSync({
+      drive,
+      store: memoryStore(),
+      assets: noAssets,
+      writeFile: async (c, a) => { began(); await gate; return writeComicFile(c, a); },
+      readFile: readComicFile,
+      storage,
+      session: memoryStorage(),
+      makeId: () => 'dev-a',
+      now: () => '2026-12-06T12:00:00.000Z',
+    });
+    const comic = comicAt('Space Cats', T1, 'c1');
+    const saving = sync.saveComic(comic);
+    await started;
+    // The child keeps drawing while the zip is being made.
+    comic.updatedAt = T2;
+    comic.title = 'Changed while saving';
+    release();
+    expect((await saving).status).toBe('saved');
+    // The record and the Drive file hold the snapshot, not the live comic.
+    expect(readDriveState(storage).records.c1.updatedAt).toBe(T1);
+    const [file] = await drive.list();
+    expect(file.appProperties.updatedAt).toBe(T1);
+    expect(file.name).toBe('Space Cats.comic');
+    // The next save sends the new edit.
+    expect((await sync.saveComic(comic)).status).toBe('saved');
+    expect((await drive.list())[0].appProperties.updatedAt).toBe(T2);
+  });
+
+  it('a stale tab never overwrites a newer Drive save by another tab', async () => {
+    const drive = memoryDrive();
+    const storage = memoryStorage();
+    const one = setup('dev-a', drive, storage);
+    const two = setup('dev-a', drive, storage);
+    await one.sync.saveComic(comicAt('Space Cats', T1, 'c1'));
+    // Tab two loaded the same edit, so its own base is T1.
+    expect((await two.sync.saveComic(comicAt('Space Cats', T1, 'c1'))).status).toBe('same');
+    // Tab one saves a newer edit.
+    expect((await one.sync.saveComic(comicAt('Space Cats', T2, 'c1'))).status).toBe('saved');
+    // Tab two still holds the old comic. Its save must ask, not overwrite.
+    const result = await two.sync.saveComic(comicAt('Space Cats', T1, 'c1'));
+    expect(result.status).toBe('ask');
+    expect((await drive.list())[0].appProperties.updatedAt).toBe(T2);
+  });
+
+  it('a resumed session is only reused when the zip size still matches', async () => {
+    const { sync, drive } = setup();
+    const comic = comicAt('Space Cats', T1, 'c1');
+    drive.failNextChunk();
+    await expect(sync.saveComic(comic)).rejects.toMatchObject({ code: 'server' });
+    expect(sync.pending()).toMatchObject({ comicId: 'c1', updatedAt: T1, size: expect.any(Number) });
+    // The comic zips to a different size but still claims the same edit.
+    comic.title = 'A much longer title for the very same edit';
+    expect((await sync.saveComic(comic)).status).toBe('saved');
+    expect(drive.uploads[1].resume).toBeUndefined();
+    expect(sync.pending()).toBe(null);
+  });
+});
+
+describe('the .comic zip is deterministic', () => {
+  it('the same comic zipped twice gives identical bytes (mtime from updatedAt)', async () => {
+    const comic = comicAt('Space Cats', T1, 'c1');
+    const first = await writeComicFile(comic, noAssets);
+    // Without a fixed mtime, fflate stamps the current time (2-second steps).
+    await new Promise((resolve) => setTimeout(resolve, 2100));
+    const second = await writeComicFile(comic, noAssets);
+    const [a, b] = await Promise.all([first.arrayBuffer(), second.arrayBuffer()]);
+    expect(new Uint8Array(a)).toEqual(new Uint8Array(b));
+  });
 });
 
 describe('the three conflict answers never lose a comic', () => {
@@ -363,6 +450,16 @@ describe('the three conflict answers never lose a comic', () => {
     expect(copy.updatedAt).toBe(T2);
     expect(store.rows.get('c1').updatedAt).toBe(T3);
     expect((await drive.list()).length).toBe(1);
+  });
+
+  it('☁️ Use the Drive one makes no "(this laptop)" copy when nothing was unsynced', async () => {
+    const { sync, store } = setup();
+    const comic = comicAt('Space Cats', T1, 'c1');
+    await store.save(comic);
+    await sync.saveComic(comic); // the record matches T1: nothing extra to keep
+    const result = await sync.resolve(comic, 'use-drive');
+    expect(result.open.id).toBe('c1');
+    expect(store.rows.size).toBe(1);
   });
 
   it('📚 Keep both: the Drive one becomes a copy, both are on Drive and here', async () => {
@@ -468,6 +565,18 @@ describe('opening from Drive', () => {
     expect(kept.updatedAt).toBe(T2);
   });
 
+  it('opening a Drive copy over an identical local copy makes no extra copy', async () => {
+    const drive = memoryDrive();
+    const one = setup('dev-a', drive);
+    await one.sync.saveComic(comicAt('Space Cats', T1, 'c1'));
+    const two = setup('dev-b', drive);
+    await two.store.save(comicAt('Space Cats', T1, 'c1')); // same edit, no record here
+    const [entry] = await two.sync.listRemote();
+    const { copied } = await two.sync.openRemote(entry.fileId);
+    expect(copied).toBe(false);
+    expect(two.store.rows.size).toBe(1);
+  });
+
   it('checkOnOpen says "newer" only when another laptop saved a later edit', async () => {
     const { sync, drive } = setup();
     const comic = comicAt('Space Cats', T1, 'c1');
@@ -478,10 +587,14 @@ describe('opening from Drive', () => {
     expect(await sync.checkOnOpen(comic)).toBe('newer');
   });
 
-  it('forget() clears the folder and records', async () => {
+  it('forget() clears the folder and records but keeps the device id', async () => {
     const { sync, storage } = setup();
     await sync.saveComic(comicAt('Space Cats', T1, 'c1'));
+    const deviceId = readDriveState(storage).deviceId;
     sync.forget();
-    expect(storage.getItem(DRIVE_STATE_KEY)).toBe(null);
+    const state = readDriveState(storage);
+    expect(state.deviceId).toBe(deviceId);
+    expect(state.folderId).toBe('');
+    expect(state.records).toEqual({});
   });
 });

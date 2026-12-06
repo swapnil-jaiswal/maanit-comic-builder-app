@@ -49,14 +49,25 @@ export async function writeComicFile(comic, assets) {
   if (utf8Length(json) > MAX_JSON_BYTES) {
     throw new Error('This comic is too big to save as a file. Delete a page or some frames and try again.');
   }
+  // Every entry takes its mtime from comic.updatedAt and the pictures go in a
+  // fixed order, so the same comic always gives the same bytes. That makes a
+  // resumed Drive upload safe to compare by size.
+  const mtime = comicDate(comic.updatedAt);
   const files = { 'comic.json': strToU8(json) };
-  for (const [hash, entry] of Object.entries(comic.assets)) {
+  for (const hash of Object.keys(comic.assets).sort()) {
+    const entry = comic.assets[hash];
     const blob = await assets.get(hash);
     if (!blob) throw new Error('A picture in this comic is missing, so the file cannot be made.');
     // Images are already compressed, so store them without zipping again.
     files[`images/${hash}.${EXT[entry.mime]}`] = [new Uint8Array(await blob.arrayBuffer()), { level: 0 }];
   }
-  return new Blob([zipSync(files, { level: 6 })], { type: 'application/zip' });
+  return new Blob([zipSync(files, { level: 6, mtime })], { type: 'application/zip' });
+}
+
+/** A valid zip mtime from the comic's updatedAt, or a fixed fallback for a broken date. */
+function comicDate(iso) {
+  const when = new Date(iso);
+  return Number.isFinite(when.getTime()) ? when : new Date(Date.UTC(2026, 0, 1));
 }
 
 /**
