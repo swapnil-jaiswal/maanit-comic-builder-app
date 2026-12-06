@@ -61,3 +61,22 @@ test('pages can be copied, moved and deleted, and all of it undone', async ({ pa
   await expect(thumbs).toHaveCount(3);
   await expect(page.locator('#undo')).toBeDisabled();
 });
+
+test('the page can be zoomed in and back to fit', async ({ page }) => {
+  await page.goto('./');
+  const canvas = page.locator('#stage canvas.lower-canvas');
+  await expect(canvas).toBeVisible();
+  const fitWidth = (await canvas.boundingBox()).width;
+  await page.getByRole('button', { name: 'Zoom in' }).click();
+  await page.getByRole('button', { name: 'Zoom in' }).click();
+  await expect(page.locator('#zoom-level')).toHaveText('200%');
+  expect((await canvas.boundingBox()).width).toBeCloseTo(fitWidth * 2, -1);
+  // The top-left of a zoomed page can still be scrolled into view.
+  await page.locator('#stage').evaluate((el) => { el.scrollLeft = 0; el.scrollTop = 0; });
+  const box = await canvas.boundingBox();
+  const stage = await page.locator('#stage').boundingBox();
+  expect(box.y).toBeGreaterThanOrEqual(stage.y - 1);
+  await page.getByRole('button', { name: 'Fit the page' }).click();
+  await expect(page.locator('#zoom-level')).toHaveText('100%');
+  await expect(page.getByRole('button', { name: 'Zoom out' })).toBeDisabled();
+});

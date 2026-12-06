@@ -10,6 +10,9 @@ import { updateObject as updateObjectCmd } from '../core/edits.js';
 import { ensureFonts } from '../core/fonts.js';
 import { buildDecorations, buildObject, updateObject, geometryPatch, renderContext } from './page.js';
 
+/** Zoom steps, as multiples of "fit the page on screen". */
+export const ZOOM_LEVELS = Object.freeze([1, 1.5, 2, 2.5]);
+
 export class CanvasView {
   /**
    * @param {import('../core/editor.js').Editor} editor
@@ -34,6 +37,8 @@ export class CanvasView {
     this.renderToken = 0;
     this.syncingSelection = false;
     this.zoom = 1;
+    /** How much bigger than "fit the screen" the page is drawn. */
+    this.zoomLevel = 1;
 
     this.fit();
     this.resizeObserver = new ResizeObserver(() => this.fit());
@@ -58,10 +63,24 @@ export class CanvasView {
     const pad = 24;
     const availW = Math.max(100, this.stage.clientWidth - pad);
     const availH = Math.max(100, this.stage.clientHeight - pad);
-    this.zoom = Math.min(availW / width, availH / height);
+    this.zoom = Math.min(availW / width, availH / height) * this.zoomLevel;
     this.canvas.setDimensions({ width: Math.round(width * this.zoom), height: Math.round(height * this.zoom) });
     this.canvas.setZoom(this.zoom);
     this.canvas.requestRenderAll();
+  }
+
+  /**
+   * Zoom in or out in steps; 1 fits the page on screen. The biggest step is
+   * kept small enough for the old laptop's memory.
+   * @param {number} direction 1 for in, -1 for out, 0 to fit
+   */
+  zoomStep(direction) {
+    const i = ZOOM_LEVELS.indexOf(this.zoomLevel);
+    const next = direction === 0 ? 0 : Math.max(0, Math.min(ZOOM_LEVELS.length - 1, i + direction));
+    this.zoomLevel = ZOOM_LEVELS[next];
+    this.fit();
+    this.stage.dispatchEvent(new CustomEvent('zoom-changed', { detail: { level: this.zoomLevel } }));
+    return this.zoomLevel;
   }
 
   /** @param {{ x: number, y: number }} p */
