@@ -137,8 +137,11 @@ describe('the patches', () => {
     expect(byId('quiet')).toMatchObject({ italic: true, color: '#7a7a7a' });
     expect(byId('robot')).toMatchObject({ font: 'core/blocky', fill: '#1d2b1d', color: '#7dff8a' });
     expect(byId('spooky')).toMatchObject({ style: 'narrator', box: 'torn', fill: '#4b2a72' });
-    // "Normal" is the plain look: it changes nothing and costs no bytes.
-    expect(byId('normal')).toEqual({});
+    // "Normal" writes no fields of its own: its patch is built per object by
+    // normalPatch(), which the tests below check field by field.
+    const normal = BUBBLE_PRESETS.find((p) => p.id === 'normal');
+    expect(normal.patch).toEqual({});
+    expect(normal.reset).toBe(true);
   });
 
   it('gives the scary, narrator and sign captions their promised look', () => {
@@ -203,5 +206,113 @@ describe('applyPreset', () => {
     expect(lookErrors(patch)).toEqual([]);
     expect(next.text).toBe('Meanwhile...');
     expect(next.box).toBe('square');
+  });
+});
+
+describe('the "Normal" reset', () => {
+  const normal = BUBBLE_PRESETS.find((p) => p.id === 'normal');
+  /** The fields a preset may leave behind; Normal must leave none of them. */
+  const OPTIONAL = ['bold', 'italic', 'outlineColor', 'outlineWidth', 'borderWidth', 'box'];
+
+  /** A bubble after "Robot", as the Robot preset leaves it. */
+  const robotBubble = () => ({
+    ...createObject('bubble', { text: 'BEEP BOOP', style: 'shout' }),
+    ...applyPreset(createObject('bubble'), BUBBLE_PRESETS.find((p) => p.id === 'robot')),
+  });
+
+  it('puts a Robot-styled bubble back to the legacy look', () => {
+    const bubble = robotBubble();
+    expect(bubble.font).toBe('core/blocky');
+    const patch = applyPreset(bubble, normal);
+    expect(patch).toEqual({
+      bold: undefined,
+      italic: undefined,
+      outlineColor: undefined,
+      outlineWidth: undefined,
+      borderWidth: undefined,
+      box: undefined,
+      style: 'speech',
+      fill: '#ffffff',
+      stroke: '#000000',
+      color: '#000000',
+      font: 'core/comic-body',
+      fontSize: null,
+    });
+    const next = { ...bubble, ...patch };
+    // Nothing a fancy preset wrote is left over.
+    OPTIONAL.forEach((field) => expect(Object.prototype.hasOwnProperty.call(patch, field)).toBe(true));
+    expect(next.font).toBe('core/comic-body');
+    expect(next.fill).toBe('#ffffff');
+    expect(next.color).toBe('#000000');
+    expect(next.bold).toBeUndefined();
+  });
+
+  it('writes back exactly what createObject() starts a bubble with', () => {
+    const fresh = createObject('bubble');
+    const patch = applyPreset(robotBubble(), normal);
+    for (const field of Object.keys(patch)) {
+      if (patch[field] === undefined) continue;
+      expect({ field, value: patch[field] }).toEqual({ field, value: fresh[field] });
+    }
+  });
+
+  it('keeps the words the child typed', () => {
+    const bubble = robotBubble();
+    const patch = applyPreset(bubble, normal);
+    expect(Object.prototype.hasOwnProperty.call(patch, 'text')).toBe(false);
+    expect(bubble.text).toBe('BEEP BOOP');
+    // ... and never writes the reset's own words into an empty one either.
+    const empty = createObject('bubble');
+    expect(Object.prototype.hasOwnProperty.call(applyPreset(empty, normal), 'text')).toBe(false);
+  });
+
+  it('undoes a story box: a Spooky bubble is a speech bubble again', () => {
+    const spooky = BUBBLE_PRESETS.find((p) => p.id === 'spooky');
+    const bubble = { ...createObject('bubble', { text: 'Boo' }), ...applyPreset(createObject('bubble'), spooky) };
+    expect(bubble.style).toBe('narrator');
+    expect(bubble.box).toBe('torn');
+    const patch = applyPreset(bubble, normal);
+    const next = { ...bubble, ...patch };
+    expect(next.style).toBe('speech');
+    expect(next.box).toBeUndefined();
+    expect(lookErrors(next)).toEqual([]);
+  });
+
+  it('leaves a valid comic on a bubble, a caption and a sound word', () => {
+    const kinds = ['bubble', 'caption', 'sfx'];
+    for (const kind of kinds) {
+      const dressed = {
+        ...createObject(kind, { text: 'Wow', bold: true, italic: true, outlineColor: '#ff0000', outlineWidth: 6 }),
+        ...(kind === 'sfx' ? { art: 'burst', fill2: '#ffffff' } : {}),
+        ...(kind === 'bubble' ? { style: 'robot', borderWidth: 5 } : {}),
+      };
+      const patch = applyPreset(dressed, normal);
+      const next = { ...dressed, ...patch };
+      expect({ kind, errors: lookErrors(next) }).toEqual({ kind, errors: [] });
+      expect(next.font).toBe('core/comic-body');
+      expect(next.text).toBe('Wow');
+    }
+  });
+
+  it('gives each kind of object its own legacy paper and no field it cannot hold', () => {
+    const caption = applyPreset(createObject('caption'), normal);
+    expect(caption.fill).toBe('#fff6c8');
+    expect(caption).not.toHaveProperty('style');
+    const sfx = applyPreset(createObject('sfx'), normal);
+    expect(sfx.fill).toBe('#ffdd00');
+    expect(sfx).not.toHaveProperty('style');
+    // A sound word has no box line, so the reset only removes it.
+    expect(sfx.borderWidth).toBeUndefined();
+    expect(Object.keys(sfx)).toContain('borderWidth');
+    const bubble = applyPreset(createObject('bubble'), normal);
+    expect(bubble.fill).toBe('#ffffff');
+    expect(bubble.style).toBe('speech');
+  });
+
+  it('returns a fresh patch, so a caller cannot change the reset', () => {
+    const bubble = createObject('bubble');
+    const first = applyPreset(bubble, normal);
+    first.fill = '#000000';
+    expect(applyPreset(bubble, normal).fill).toBe('#ffffff');
   });
 });

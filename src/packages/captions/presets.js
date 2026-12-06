@@ -92,9 +92,12 @@ export const CAPTION_PRESETS = Object.freeze([
  * @type {ReadonlyArray<object>}
  */
 export const BUBBLE_PRESETS = Object.freeze([
-  // The plain look: changes nothing, so a child can undo a fancy preset by
-  // tapping it. Writing defaults back would cost bytes for no effect.
-  preset('normal', 'Normal', '💬', {}),
+  // The plain look, and the way back from any fancy one: its patch is built
+  // per object by normalPatch() (see `reset` below), because the legacy look
+  // of a bubble, a caption and a sound word is not the same.
+  Object.freeze({
+    id: 'normal', label: 'Normal', emoji: '💬', patch: Object.freeze({}), reset: true,
+  }),
   preset('loud', 'Loud', '📢', {
     bold: true, stroke: '#e01b2b', borderWidth: 6,
   }),
@@ -119,6 +122,66 @@ function hasWords(object) {
   return !!object && typeof object.text === 'string' && object.text.trim().length > 0;
 }
 
+/** The font every text object starts with (DEFAULT_FONT in src/format/comic.js). */
+const LEGACY_FONT = 'core/comic-body';
+
+/**
+ * Every optional version 4 look field, written as a removal: a patch key set to
+ * undefined deletes it (src/core/edits.js applyPatch), so the field goes back
+ * to being absent and the object costs the bytes it did before any preset.
+ * A sound word cannot hold `borderWidth` and a speech bubble cannot hold `box`,
+ * so removing them is the only way a reset can mention them on every kind of
+ * object and stay valid.
+ * @type {Readonly<Record<string, undefined>>}
+ */
+const NO_LOOK = Object.freeze({
+  bold: undefined,
+  italic: undefined,
+  outlineColor: undefined,
+  outlineWidth: undefined,
+  borderWidth: undefined,
+  box: undefined,
+});
+
+/**
+ * The plain look a "Normal" tap puts back, by kind of text object: the values
+ * createObject() gives these fields (TYPE_DEFAULTS in src/format/comic.js), so
+ * the object reads exactly like one the child has never restyled. The paper
+ * colour differs per kind, which is why this is a table and not one patch; the
+ * words themselves are never in it, so the child's own words always stay.
+ * @type {Readonly<Record<string, Readonly<Record<string, unknown>>>>}
+ */
+const LEGACY_LOOK = Object.freeze({
+  bubble: Object.freeze({
+    style: 'speech', fill: '#ffffff', stroke: '#000000', color: '#000000',
+    font: LEGACY_FONT, fontSize: null,
+  }),
+  caption: Object.freeze({
+    fill: '#fff6c8', stroke: '#000000', color: '#000000',
+    font: LEGACY_FONT, fontSize: null,
+  }),
+  sfx: Object.freeze({
+    fill: '#ffdd00', stroke: '#000000', color: '#000000',
+    font: LEGACY_FONT, fontSize: null,
+  }),
+});
+
+/**
+ * The reset patch a "Normal" tap writes onto one text object: the legacy
+ * fields back at their old values, every optional look field removed, and no
+ * `text` key at all - so a bubble styled by "Robot" or "Spooky" goes back to
+ * being a plain black-on-white speech bubble, and the words the child typed
+ * are still there.
+ *
+ * A fresh object every time, so a caller can never change the table.
+ * @param {string} [type] 'bubble', 'caption' or 'sfx'; anything else is a bubble
+ * @returns {object} a patch for one updateObject() command
+ */
+export function normalPatch(type) {
+  const legacy = LEGACY_LOOK[type] || LEGACY_LOOK.bubble;
+  return { ...NO_LOOK, ...legacy };
+}
+
 /**
  * The patch to apply for one preset on one object. A fresh object each time,
  * so a caller can never change the presets by changing what it gets back.
@@ -127,15 +190,21 @@ function hasWords(object) {
  * typed "Look out!" and then taps "Meanwhile..." keeps their words and gets
  * the look. Presets without words ("Narrator", "Loud"...) never touch text.
  *
+ * A preset marked `reset` ("Normal") has no patch of its own: normalPatch()
+ * builds one for the kind of object in front of the child, so the same button
+ * undoes a fancy look on a bubble, a caption or a sound word.
+ *
  * @param {object} object the caption or bubble about to be restyled
- * @param {{ patch: object, text?: string }} preset a ready-made preset
+ * @param {{ patch: object, text?: string, reset?: boolean }} preset a ready-made preset
  * @returns {object} a patch for one updateObject() command
  */
 export function applyPreset(object, preset) {
   if (!preset || !preset.patch || typeof preset.patch !== 'object') {
     throw new TypeError('applyPreset needs a preset with a patch');
   }
-  const patch = { ...preset.patch };
+  const patch = preset.reset === true
+    ? { ...normalPatch(object && object.type), ...preset.patch }
+    : { ...preset.patch };
   const words = typeof preset.text === 'string' && preset.text.length > 0
     ? preset.text
     : (typeof patch.text === 'string' ? patch.text : '');
