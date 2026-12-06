@@ -19,6 +19,8 @@ export const BUBBLE_STYLES = Object.freeze(['speech', 'thought', 'shout']);
 export const CHARACTER_STYLES = Object.freeze(['blocky', 'cartoon', 'picture']);
 /** A picture character (style 'picture') has 1 to this many poses. */
 export const MAX_POSES = 12;
+/** The longest pose name, in characters (the same rule the dialog applies). */
+export const MAX_POSE_NAME = 24;
 export const OBJECT_TYPES = Object.freeze([
   'bubble',
   'caption',
@@ -188,12 +190,19 @@ export function validateComic(doc) {
         // A character drawn or made anywhere: each pose is a stored picture.
         if (!Array.isArray(c.poses) || c.poses.length < 1 || c.poses.length > MAX_POSES) {
           err(`${p}.poses`, `must hold 1 to ${MAX_POSES} poses`);
-        } else c.poses.forEach((pose, j) => {
-          if (!isObj(pose)) return err(`${p}.poses[${j}]`, 'not an object');
-          checkStr(pose.name, `${p}.poses[${j}].name`, err, true);
-          if (typeof pose.hash !== 'string' || !HASH_RE.test(pose.hash)) err(`${p}.poses[${j}].hash`, 'must be a picture hash');
-          else if (!isObj(doc.assets) || !doc.assets[pose.hash]) err(`${p}.poses[${j}].hash`, 'picture missing from assets');
-        });
+        } else {
+          // A pose name is a label the child types: the dialog and the file
+          // agree on what a usable one is.
+          const seen = new Set();
+          c.poses.forEach((pose, j) => {
+            if (!isObj(pose)) return err(`${p}.poses[${j}]`, 'not an object');
+            const where = `${p}.poses[${j}].name`;
+            checkStr(pose.name, where, err, true);
+            if (typeof pose.name === 'string') checkPoseName(pose.name, where, seen, err);
+            if (typeof pose.hash !== 'string' || !HASH_RE.test(pose.hash)) err(`${p}.poses[${j}].hash`, 'must be a picture hash');
+            else if (!isObj(doc.assets) || !doc.assets[pose.hash]) err(`${p}.poses[${j}].hash`, 'picture missing from assets');
+          });
+        }
       } else if (c.poses !== undefined) err(`${p}.poses`, 'only picture characters have poses');
       if (!isObj(c.parts)) err(`${p}.parts`, 'must be an object of slot to asset reference');
       else for (const [slot, ref] of Object.entries(c.parts)) {
@@ -374,6 +383,30 @@ function checkText(o, q, err) {
   checkColor(o.fill, `${q}.fill`, err);
   checkColor(o.stroke, `${q}.stroke`, err);
 }
+/**
+ * Check one pose name the way the dialog does: it is a label the child types,
+ * so it must not be blank, must fit the field, must not carry control
+ * characters, and must differ from the character's other poses (ignoring
+ * case and the spaces around it).
+ * @param {string} name
+ * @param {string} path
+ * @param {Set<string>} seen names already used by this character, lower case
+ * @param {(path: string, msg: string) => void} err
+ */
+function checkPoseName(name, path, seen, err) {
+  // A real control character is a broken file, not a label.
+  for (let i = 0; i < name.length; i++) {
+    const code = name.charCodeAt(i);
+    if (code < 32 || code === 127) return err(path, 'must not hold control characters');
+  }
+  const clean = name.replace(/\s+/g, ' ').trim();
+  if (!clean) return err(path, 'must not be blank');
+  if (clean.length > MAX_POSE_NAME) return err(path, `longer than ${MAX_POSE_NAME} characters`);
+  const key = clean.toLowerCase();
+  if (seen.has(key)) return err(path, `duplicate pose name "${clean}"`);
+  seen.add(key);
+}
+
 function checkStr(v, path, err, allowEmpty = false) {
   if (typeof v !== 'string') return err(path, 'must be text');
   if (!allowEmpty && v.length === 0) err(path, 'must not be empty');

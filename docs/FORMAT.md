@@ -49,6 +49,8 @@ The text fields are `text`, `font` (`"<pack>/<item>"`, default `core/comic-body`
 
 A **picture character** (`style: "picture"`) is one made outside the packs: in any AI tool, drawn on paper or drawn in the app. It has `parts: {}`, `colors: {}` and `poses: [{ name, hash }]` (1 to 12), where each `hash` names a picture in `assets`. A picture used by a pose counts as in use, and the next episode copies it.
 
+A pose `name` is the label the child types in the My characters dialog, and a file must be as strict as the dialog: 1 to 24 characters (the field's own limit), no control characters, not blank after the spaces are tidied, and no two poses of one character with the same name once case and the spaces around it are ignored (`Standing` and ` standing ` clash). The object's `expression` holds the name of the pose it shows.
+
 Limits: 60 pages, 200 objects, 12 panels and 40 dialogue lines a page, 50 characters, 500 strokes and 20,000 points a drawing, 2000 characters a text field and 300 pictures a comic. A `.comic` file may be at most 60 MB, and it may unpack to at most 160 MB (8 MB for `comic.json` and 12 MB a picture); other files in the zip are ignored.
 
 ## 2. Commands and undo

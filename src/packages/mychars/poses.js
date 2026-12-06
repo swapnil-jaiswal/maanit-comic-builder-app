@@ -5,7 +5,7 @@
  * Pure, so test/packages/mychars.test.js can check them in a node
  * environment. The dialog and the renderer only wire these to elements.
  */
-import { MAX_POSES, PAGE_SIZE } from '../../format/comic.js';
+import { MAX_POSES, MAX_POSE_NAME, PAGE_SIZE } from '../../format/comic.js';
 
 /** A character made outside the packs. */
 export const PICTURE_STYLE = 'picture';
@@ -14,9 +14,11 @@ export const DEFAULT_POSE = 'standing';
 /** The box a new picture character is given on the page, in page units. */
 export const PLACE_W = 300;
 export const PLACE_H = 600;
-/** The longest name, and the longest pose name, in characters. */
+/** The longest character name, in characters. */
 export const MAX_NAME = 40;
-export const MAX_POSE_NAME = 24;
+// The pose name limit lives in the format, so the dialog and the file check
+// agree on it; the dialog imports it from here with the rest of the rules.
+export { MAX_POSE_NAME };
 
 /** A real page copy of a name: one space between words, no ends. */
 export function cleanLabel(value) {
