@@ -1,7 +1,9 @@
 import { describe, it, expect } from 'vitest';
 import { LIMITS } from '../../src/format/comic.js';
 import { fromBox } from '../../src/packages/drawing/geometry.js';
-import { pageStrokes, planErase, planStroke, pointCount, topmostDrawing, unturn } from '../../src/packages/drawing/session.js';
+import {
+  ERASER_SIZES, eraserRadius, pageStrokes, planErase, planStroke, pointCount, topmostDrawing, unturn,
+} from '../../src/packages/drawing/session.js';
 
 const INK = { color: '#000000', width: 4, points: [100, 100, 200, 100] };
 
@@ -116,6 +118,31 @@ describe('planErase', () => {
   it('says the drawing is empty when nothing is left', () => {
     const plan = planErase(drawing(), [100, 95], 6);
     expect(plan).toEqual({ changed: true, empty: true, removed: 1 });
+  });
+});
+
+describe('eraser sizes', () => {
+  it('offers small, medium and large in page units', () => {
+    expect(ERASER_SIZES).toEqual({ S: 12, M: 24, L: 48 });
+    expect(eraserRadius('S')).toBe(12);
+    expect(eraserRadius('M')).toBe(24);
+    expect(eraserRadius('L')).toBe(48);
+    expect(eraserRadius('nonsense')).toBe(ERASER_SIZES.M);
+    expect(eraserRadius(30)).toBe(30);
+  });
+
+  it('a large rub takes out a stroke 40 units away, a small one does not', () => {
+    const object = drawing();
+    // The stroke's page line is y 95, x 100 to 200; the rub is 40 below it.
+    const rub = [150, 135];
+    const big = planErase(object, rub, ERASER_SIZES.L);
+    expect(big.changed).toBe(true);
+    expect(big.removed).toBe(1);
+    const small = planErase(object, rub, ERASER_SIZES.S);
+    expect(small).toEqual({ changed: false });
+    // The size name is accepted where a radius is.
+    expect(planErase(object, rub, 'L').removed).toBe(1);
+    expect(planErase(object, rub, 'S')).toEqual({ changed: false });
   });
 });
 

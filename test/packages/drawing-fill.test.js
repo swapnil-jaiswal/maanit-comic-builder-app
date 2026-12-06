@@ -1,0 +1,186 @@
+/**
+ * Fill and mirror for the drawing tool (wave 18, piece 18).
+ *
+ * Fill only works inside a stroke whose ends meet, the way the format decides
+ * it (src/format/look.js, closeDistance 20). Mirror stores a second stroke in
+ * the same one-undo plan, so both strokes arrive together and the point limit
+ * is counted for both.
+ */
+import { describe, it, expect } from 'vitest';
+import { LIMITS, createComic, createObject, validateComic } from '../../src/format/comic.js';
+import { closeStroke, isClosed, planFill, strokeUnder } from '../../src/packages/drawing/fill.js';
+import { fromBox } from '../../src/packages/drawing/geometry.js';
+import { mirrorStroke } from '../../src/packages/drawing/symmetry.js';
+import { planStroke, pointCount } from '../../src/packages/drawing/session.js';
+
+/** A square whose last point stops 200 units short of its first: open. */
+const OPEN = [100, 100, 300, 100, 300, 300, 100, 300];
+/** The same square, closed by hand. */
+const SQUARE = [100, 100, 300, 100, 300, 300, 100, 300, 100, 100];
+
+/** A five point star as a stroke list, centre (500, 500), ends on its start. */
+function starPoints() {
+  const out = [];
+  for (let i = 0; i <= 10; i += 1) {
+    const r = i % 2 === 0 ? 400 : 160;
+    const a = (-90 + i * 36) * (Math.PI / 180);
+    out.push(Math.round((500 + Math.cos(a) * r) * 10) / 10, Math.round((500 + Math.sin(a) * r) * 10) / 10);
+  }
+  return out;
+}
+const STAR = starPoints();
+
+/** A drawing object whose page units are its own 0 to 1000 units. */
+function unitDrawing(strokes = []) {
+  return {
+    id: 'obj_1',
+    type: 'drawing',
+    x: 0,
+    y: 0,
+    w: 1000,
+    h: 1000,
+    rotation: 0,
+    flipX: false,
+    flipY: false,
+    locked: false,
+    panelId: null,
+    strokes,
+  };
+}
+const ink = (points) => ({ color: '#000000', width: 4, points });
+
+describe('isClosed', () => {
+  it('says no to a stroke whose ends do not meet', () => {
+    expect(isClosed(OPEN)).toBe(false);
+  });
+
+  it('says yes to a closed list and to a gap under 20 units', () => {
+    expect(isClosed(SQUARE)).toBe(true);
+    expect(isClosed([100, 100, 300, 100, 300, 300, 110, 100])).toBe(true);
+    expect(isClosed([100, 100, 300, 100, 300, 300, 140, 100])).toBe(false);
+    expect(isClosed([1, 2, 3])).toBe(false);
+  });
+
+  it('takes its own tolerance', () => {
+    expect(isClosed([100, 100, 300, 100, 300, 300, 140, 100], 60)).toBe(true);
+  });
+
+  it('leaves a closed stroke alone and closes an open one at its first point', () => {
+    expect(closeStroke(SQUARE)).toEqual(SQUARE);
+    const closed = closeStroke(OPEN);
+    expect(isClosed(closed)).toBe(true);
+    expect(closed.slice(-2)).toEqual([100, 100]);
+    expect(closed).toHaveLength(OPEN.length + 2);
+  });
+});
+
+/** A square whose ends never meet: 3 points, 200 units short. */
+const OPEN_LINE = [100, 100, 300, 100, 300, 300];
+
+describe('strokeUnder', () => {
+  it('finds a closed stroke under the point', () => {
+    expect(strokeUnder(unitDrawing([ink(STAR)]), { x: 500, y: 500 })).toBe(0);
+  });
+
+  it('has nothing for a point outside the star', () => {
+    expect(strokeUnder(unitDrawing([ink(STAR)]), { x: 980, y: 980 })).toBe(-1);
+  });
+
+  it('skips an open stroke and picks the stroke on top', () => {
+    const open = unitDrawing([ink(OPEN_LINE)]);
+    expect(strokeUnder(open, { x: 200, y: 200 })).toBe(-1);
+    const two = unitDrawing([ink(STAR), ink(SQUARE)]);
+    expect(strokeUnder(two, { x: 200, y: 200 })).toBe(1);
+  });
+});
+
+describe('planFill', () => {
+  it('refuses an open stroke', () => {
+    const plan = planFill(unitDrawing([ink(OPEN)]), 0, '#e53935');
+    expect(plan.ok).toBe(false);
+    expect(plan.reason).toBeTruthy();
+  });
+
+  it('fills a closed star in one patch and keeps the box alone', () => {
+    const object = unitDrawing([ink(STAR)]);
+    const plan = planFill(object, 0, '#e53935');
+    expect(plan.ok).toBe(true);
+    expect(plan.patch.strokes).toHaveLength(1);
+    expect(plan.patch.strokes[0].fill).toBe('#e53935');
+    expect(plan.patch.strokes[0].points).toEqual(STAR);
+    expect(plan.patch).not.toHaveProperty('x');
+    // A fill never touches the ink, so the bytes it adds are the colour only.
+    expect(object.strokes[0].fill).toBeUndefined();
+  });
+
+  it('refuses a stroke that is not there', () => {
+    expect(planFill(unitDrawing([ink(STAR)]), 3, '#e53935').ok).toBe(false);
+    expect(planFill(null, 0, '#e53935').ok).toBe(false);
+  });
+
+  it('makes a comic the format 4 validator accepts', () => {
+    const comic = createComic('Fill');
+    const object = createObject('drawing', { x: 10, y: 10, w: 200, h: 100, strokes: [ink(STAR)] });
+    comic.pages[0].objects.push(object);
+    expect(validateComic(comic)).toEqual({ ok: true, errors: [] });
+    const plan = planFill(object, 0, '#e53935');
+    expect(plan.ok).toBe(true);
+    Object.assign(object, plan.patch);
+    expect(object.strokes[0].fill).toBe('#e53935');
+    expect(validateComic(comic)).toEqual({ ok: true, errors: [] });
+  });
+});
+
+describe('mirrorStroke', () => {
+  it('turns x into 1000 minus x and keeps y', () => {
+    const out = mirrorStroke({ color: '#111111', width: 6, points: [100, 200, 300, 400] });
+    expect(out.points).toEqual([900, 200, 700, 400]);
+    expect(out.color).toBe('#111111');
+    expect(out.width).toBe(6);
+  });
+
+  it('keeps a fill on the mirrored copy', () => {
+    const out = mirrorStroke({ color: '#111111', width: 4, points: [100, 0, 0, 100], fill: '#00b0ff' });
+    expect(out.points).toEqual([900, 0, 1000, 100]);
+    expect(out.fill).toBe('#00b0ff');
+  });
+});
+
+describe('planStroke with mirror', () => {
+  it('adds the stroke and its mirror in one plan', () => {
+    const object = unitDrawing();
+    const stroke = ink([100, 100, 200, 100]);
+    const plan = planStroke(object, stroke, { mirror: true });
+    expect(plan.ok).toBe(true);
+    expect(plan.strokes).toHaveLength(2);
+    const page = fromBox(plan.strokes, plan.box);
+    // The object's box centre is x 500, so 100 lands on 900.
+    expect(page[0].points[0]).toBeCloseTo(100, 0);
+    expect(page[1].points[0]).toBeCloseTo(900, 0);
+    expect(page[1].points[2]).toBeCloseTo(800, 0);
+    expect(page[1].points[1]).toBeCloseTo(100, 0);
+  });
+
+  it('adds no mirror when the tool does not ask for one', () => {
+    const plan = planStroke(unitDrawing(), ink([100, 100, 200, 100]));
+    expect(plan.strokes).toHaveLength(1);
+  });
+
+  it('counts both strokes against the point limit and refuses at it', () => {
+    const budget = LIMITS.maxPointsPerDrawing - 20;
+    const fat = new Array(budget * 2).fill(1);
+    const object = unitDrawing([ink(fat)]);
+    // 6 points: (100,100) (200,100) (200,200) (300,200) (300,300) (100,100).
+    const ink6 = ink([100, 100, 200, 100, 200, 200, 300, 200, 300, 300, 100, 100]);
+    expect(pointCount([ink6])).toBe(6);
+    const fits = planStroke(object, ink6, { mirror: true });
+    expect(fits.ok).toBe(true);
+    expect(fits.strokes).toHaveLength(3); // the old stroke plus the pair
+    expect(pointCount(fits.strokes)).toBe(budget + 12);
+
+    const tight = planStroke(unitDrawing([ink(new Array((budget + 10) * 2).fill(1))]), ink6, { mirror: true });
+    expect(tight.ok).toBe(false);
+    expect(tight.reason).toContain('full');
+    expect(budget + 10 + 12).toBeGreaterThan(LIMITS.maxPointsPerDrawing);
+  });
+});
