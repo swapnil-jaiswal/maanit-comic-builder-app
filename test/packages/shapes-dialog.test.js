@@ -1,0 +1,271 @@
+// @vitest-environment jsdom
+/* global document, window -- this test runs in the jsdom environment */
+/**
+ * The Change shape dialog itself (page shapes piece 14).
+ *
+ * The geometry is tested in shapes-convert.test.js, the warnings in
+ * shapes-overflow.test.js and the one undo step in shapes-command.test.js.
+ * This file checks only what the child sees and touches: the three cards with
+ * "now" on the current one, the warnings named by page, the kept copy that
+ * must finish before anything changes, one change per double click, the plain
+ * words a refusal uses, Esc, and buttons big enough for a 10-year-old's hand.
+ */
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Editor } from '../../src/core/editor.js';
+import { registry } from '../../src/core/registry.js';
+import { ComicFullError } from '../../src/core/sizeBudget.js';
+import { createComic, createPage } from '../../src/format/comic.js';
+import { shapeOf } from '../../src/format/shapes.js';
+import { BackupFailed } from '../../src/save/backup.js';
+import { planConversion } from '../../src/packages/shapes/convert.js';
+import { checkOverflow } from '../../src/packages/shapes/overflow.js';
+import { setup } from '../../src/packages/shapes/index.js';
+
+/**
+ * The real stylesheet, because jsdom does not apply an imported CSS file.
+ * (A path, not import.meta.url: in the jsdom environment that URL is not a file.)
+ */
+const CSS = readFileSync(join(process.cwd(), 'src/packages/shapes/shapes.css'), 'utf8');
+
+/** Enough narration that it does not fit the Wide page's story box at 16. */
+const LONG_STORY_WORDS = 800;
+
+/**
+ * An editor on a Tall comic. With `storyWords`, page 1 is a one-panel story
+ * page with that many words of narration, which Wide cannot hold.
+ * @param {{ storyWords?: number }} [options]
+ * @returns {Editor}
+ */
+function makeEditor({ storyWords = 0 } = {}) {
+  const comic = createComic('Shape test');
+  if (storyWords > 0) {
+    const page = createPage('story', '1');
+    page.narration = 'word '.repeat(storyWords).trim();
+    comic.pages = [page];
+  }
+  return new Editor({ comic });
+}
+
+/**
+ * Set the package up for this editor and open it through its tool button.
+ * @param {Editor} editor
+ * @returns {() => void} the package's clean-up
+ */
+function openTool(editor) {
+  const cleanUp = setup(editor);
+  registry.get('change-shape').activate(editor);
+  return cleanUp;
+}
+
+/** The dialog the package appends to the body. */
+function shapeDialog() {
+  return document.querySelector('dialog.shapes-dialog');
+}
+
+/** @param {string} shape */
+function card(shape) {
+  return shapeDialog().querySelector(`.shape-card[data-shape="${shape}"]`);
+}
+
+function changeButton() {
+  return shapeDialog().querySelector('.shapes-change');
+}
+
+function cancelButton() {
+  return shapeDialog().querySelector('.shapes-cancel');
+}
+
+function message() {
+  return shapeDialog().querySelector('.shapes-message');
+}
+
+/** The warning lines as a child reads them. */
+function warnings() {
+  return [...shapeDialog().querySelectorAll('.shapes-warning')].map((item) => item.textContent);
+}
+
+describe('Change shape dialog', () => {
+  /** @type {null | (() => void)} */
+  let cleanUp = null;
+  /** @type {Editor} */
+  let editor = null;
+
+  beforeEach(() => {
+    while (document.body.firstChild) document.body.removeChild(document.body.firstChild);
+    while (document.head.firstChild) document.head.removeChild(document.head.firstChild);
+    const style = document.createElement('style');
+    style.textContent = CSS;
+    document.head.append(style);
+  });
+
+  afterEach(() => {
+    if (cleanUp) cleanUp();
+    cleanUp = null;
+    vi.restoreAllMocks();
+  });
+
+  /** Open the tool on a fresh comic and hand the editor back. */
+  function start(options = {}) {
+    editor = makeEditor(options);
+    cleanUp = openTool(editor);
+    return editor;
+  }
+
+  it('marks the current shape "now" and keeps Change off while it is picked', () => {
+    start();
+    expect(shapeDialog()).not.toBeNull();
+    expect(shapeDialog().open).toBe(true);
+
+    // One card per shape, and the Tall one says it is the page's shape.
+    expect(shapeDialog().querySelectorAll('.shape-card')).toHaveLength(3);
+    expect(card('tall').classList.contains('is-now')).toBe(true);
+    expect(card('tall').querySelector('.shape-now').textContent).toBe('now');
+    expect(card('tall').querySelector('.shape-now').hidden).toBe(false);
+    expect(card('wide').querySelector('.shape-now').hidden).toBe(true);
+    expect(changeButton().disabled).toBe(true);
+
+    // Picking another shape turns Change on, and the page's own card stays "now".
+    card('wide').click();
+    expect(changeButton().disabled).toBe(false);
+    expect(card('tall').classList.contains('is-now')).toBe(true);
+    expect(card('wide').classList.contains('is-picked')).toBe(true);
+
+    // Picking the page's own shape again turns it back off: it is a no-op.
+    card('tall').click();
+    expect(changeButton().disabled).toBe(true);
+  });
+
+  it('names the page of every warning it shows', () => {
+    start({ storyWords: LONG_STORY_WORDS });
+    // The plan really does have a warning, so this test is not passing on nothing.
+    const plan = planConversion(editor.comic, 'wide', (context) => checkOverflow(context.comic, context));
+    expect(plan.warnings.length).toBeGreaterThan(0);
+
+    card('wide').click();
+    expect(warnings()).toContain("Page 1: some words won't fit");
+    expect(shapeDialog().querySelector('.shapes-warnings')).toBeTruthy();
+
+    // A shape with nothing to report says so instead of leaving a blank space.
+    card('square').click();
+    card('wide').click();
+    expect(warnings().length).toBeGreaterThan(0);
+  });
+
+  it('says so and changes nothing when no copy can be kept', async () => {
+    start();
+    editor.services = { backup: () => Promise.reject(new BackupFailed()) };
+    const execute = vi.spyOn(editor.stack, 'execute');
+
+    card('wide').click();
+    changeButton().click();
+
+    await vi.waitFor(() => {
+      expect(message().textContent).toBe("I couldn't keep a copy, so nothing was changed.");
+    });
+    expect(execute).not.toHaveBeenCalled();
+    expect(shapeOf(editor.comic.page)).toBe('tall');
+    expect(shapeDialog().open).toBe(true);
+  });
+
+  it('stops with the same words when there is no backup service at all', async () => {
+    start();
+    const execute = vi.spyOn(editor.stack, 'execute');
+
+    card('wide').click();
+    changeButton().click();
+
+    await vi.waitFor(() => {
+      expect(message().textContent).toBe("I couldn't keep a copy, so nothing was changed.");
+    });
+    expect(execute).not.toHaveBeenCalled();
+    expect(shapeOf(editor.comic.page)).toBe('tall');
+  });
+
+  it('waits for the kept copy before it changes anything', async () => {
+    start();
+    const order = [];
+    editor.services = {
+      backup: async () => {
+        order.push('backup');
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        return 'comic_copy';
+      },
+    };
+    const realExecute = editor.stack.execute.bind(editor.stack);
+    vi.spyOn(editor.stack, 'execute').mockImplementation((command) => {
+      order.push('execute');
+      return realExecute(command);
+    });
+
+    card('wide').click();
+    changeButton().click();
+
+    await vi.waitFor(() => {
+      expect(shapeOf(editor.comic.page)).toBe('wide');
+    });
+    expect(order).toEqual(['backup', 'execute']);
+    expect(shapeDialog().open).toBe(false);
+  });
+
+  it('changes the comic once when Change is clicked twice', async () => {
+    start();
+    const backup = vi.fn(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      return 'comic_copy';
+    });
+    editor.services = { backup };
+    const execute = vi.spyOn(editor.stack, 'execute');
+
+    card('wide').click();
+    changeButton().click();
+    expect(changeButton().disabled).toBe(true); // busy: the second click does nothing
+    changeButton().click();
+    cancelButton().click();
+
+    await vi.waitFor(() => {
+      expect(shapeOf(editor.comic.page)).toBe('wide');
+    });
+    expect(backup).toHaveBeenCalledTimes(1);
+    expect(execute).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses a comic that is too big in plain words', async () => {
+    start();
+    editor.services = { backup: async () => 'comic_copy' };
+    vi.spyOn(editor.stack, 'execute').mockImplementation(() => {
+      throw new ComicFullError();
+    });
+
+    card('wide').click();
+    changeButton().click();
+
+    await vi.waitFor(() => {
+      expect(message().textContent).toBe('This comic is too big to change. Remove a picture first.');
+    });
+    expect(shapeOf(editor.comic.page)).toBe('tall');
+    expect(shapeDialog().open).toBe(true);
+  });
+
+  it('closes on Esc', () => {
+    start();
+    expect(shapeDialog().open).toBe(true);
+    shapeDialog().dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(shapeDialog().open).toBe(false);
+  });
+
+  it('gives every button a 44 px height and 18 px words', () => {
+    start();
+    const buttons = [...shapeDialog().querySelectorAll('button')];
+    expect(buttons.length).toBeGreaterThanOrEqual(5); // 3 cards, Cancel, Change
+    for (const button of buttons) {
+      const style = window.getComputedStyle(button);
+      const height = Number.parseFloat(style.height);
+      const minHeight = Number.parseFloat(style.minHeight);
+      const tall = Math.max(Number.isFinite(height) ? height : 0, Number.isFinite(minHeight) ? minHeight : 0);
+      expect(tall, `${button.className} height`).toBeGreaterThanOrEqual(44);
+      expect(Number.parseFloat(style.fontSize), `${button.className} font`).toBeGreaterThanOrEqual(18);
+    }
+  });
+});

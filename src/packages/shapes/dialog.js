@@ -1,0 +1,410 @@
+/**
+ * The Change shape dialog (page shapes piece 14).
+ *
+ * One tool, 📐 Change shape, in the page group. It shows the three shapes as
+ * cards with the page's own shape marked "now", a preview of the current page
+ * drawn as the new shape, and the warnings of piece 5 named by page, so nothing
+ * on the page goes unreadable without the child being told first (plan v2
+ * section 5).
+ *
+ * The order of a change is the promise of plan C10:
+ *
+ *   1. If "Keep a copy of the old one" is ticked (it is, by default), the kept
+ *      copy is saved and awaited BEFORE anything is touched, through
+ *      `editor.services.backup` (piece 13, injected by piece 15). No service,
+ *      or a copy that could not be saved: stop, say so, change nothing.
+ *   2. The plan is worked out again from the comic as it is now (not from the
+ *      preview), and the command of piece 6 changes every page in one undo step.
+ *   3. A comic that is too big is refused by the command's byte check; the
+ *      child reads one plain sentence, not an error.
+ *
+ * The preview is a real picture, not a sketch: the plan is applied to a throw-
+ * away copy of the comic and drawn with the same renderer the page strip uses
+ * (renderPageImage). It is only a picture: nothing is ever changed by it, and a
+ * browser that cannot draw it (a test, an old canvas-less window) loses the
+ * picture, not the tool.
+ *
+ * Warnings are measured with the real comic font through a canvas measure, so
+ * the dialog agrees with what the renderer will do; a window without a canvas
+ * falls back to the plain per-letter estimate of shapes/overflow.js.
+ */
+import { CommandStack } from '../../core/commands.js';
+import { fontFamily } from '../../core/fonts.js';
+import { canvasMeasure } from '../../core/textFit.js';
+import { DEFAULT_FONT } from '../../format/comic.js';
+import { PAGE_SIZES, SHAPES, shapeOf } from '../../format/shapes.js';
+import { changeShapeCommand } from './command.js';
+import { planConversion } from './convert.js';
+import { checkOverflow, estimateTextWidth } from './overflow.js';
+
+/** How the child reads each shape's name. */
+const SHAPE_LABELS = Object.freeze({ tall: 'Tall', wide: 'Wide', square: 'Square' });
+
+/** The one sentence a failed kept copy gets. Nothing was changed, so it is true. */
+const NO_COPY = "I couldn't keep a copy, so nothing was changed.";
+/** The one sentence a comic that is too big gets (plan v2 section 5). */
+const TOO_BIG = 'This comic is too big to change. Remove a picture first.';
+/** Anything else that went wrong: still plain words, still nothing changed. */
+const FAILED = 'Something went wrong, so nothing was changed. Try again.';
+
+/** The warning kinds of piece 5 in a child's words. */
+const WARNING_TEXT = Object.freeze({
+  'story-text': "some words won't fit",
+  title: "the title won't fit",
+  'text-object': "some words won't fit in their bubble",
+});
+
+/** The preview picture's width, in device pixels. A thumbnail is plenty. */
+const PREVIEW_WIDTH = 360;
+
+/** @typedef {{ kind: string, pageNumber: number, pageId: string, objectId?: string }} Warning */
+
+/**
+ * A small element. Text always goes through textContent, never innerHTML.
+ * @param {string} tag
+ * @param {string} [className]
+ * @param {string} [text]
+ * @returns {HTMLElement}
+ */
+function el(tag, className, text) {
+  const node = /** @type {HTMLElement} */ (document.createElement(tag));
+  if (className) node.className = className;
+  if (text) node.textContent = text;
+  return node;
+}
+
+/**
+ * The measure function the warnings use: the real letter widths of the comic
+ * font when a canvas answers, the overflow module's estimate when it does not.
+ * Probed once for the whole page, so a canvas-less window is never asked twice.
+ * @returns {((text: string, fontSize: number) => number) | null} null when no canvas works
+ */
+function makeMeasure() {
+  let real = null;
+  try {
+    real = canvasMeasure(fontFamily(DEFAULT_FONT));
+    real('x', 10); // a canvas that exists but cannot measure throws here, not later
+  } catch {
+    real = null;
+  }
+  if (!real) return null;
+  return (text, fontSize) => {
+    if (real) {
+      try {
+        return real(text, fontSize);
+      } catch {
+        real = null; // the canvas gave up mid-dialog: keep the dialog working
+      }
+    }
+    return estimateTextWidth(text, fontSize);
+  };
+}
+
+/** The probe result, kept so the canvas is asked once per page, not per dialog. */
+let probedMeasure;
+
+/**
+ * The warnings' measure, probed at most once.
+ * @returns {((text: string, fontSize: number) => number) | null}
+ */
+function measureFor() {
+  if (probedMeasure === undefined) probedMeasure = makeMeasure();
+  return probedMeasure;
+}
+
+/**
+ * Build the dialog and hand back what the tool and the tests use.
+ * @param {import('../../core/editor.js').Editor} editor
+ * @returns {{ open: () => void, close: () => void, destroy: () => void }}
+ */
+export function createShapeDialog(editor) {
+  const measure = measureFor();
+  let selected = shapeOf(editor.comic.page);
+  let plan = null;
+  let busy = false;
+  let previewToken = 0;
+
+  const dialog = /** @type {HTMLDialogElement} */ (el('dialog', 'shapes-dialog'));
+  dialog.setAttribute('aria-labelledby', 'shapes-title');
+
+  const title = el('h2', 'shapes-title', '📐 Change shape');
+  title.id = 'shapes-title';
+  const tip = el('p', 'shapes-tip', 'Every page becomes the new shape. You can press ↩️ Undo after.');
+
+  const cards = el('div', 'shapes-cards');
+  /** @type {Map<string, HTMLElement>} */
+  const cardOf = new Map();
+  for (const shape of SHAPES) {
+    const size = PAGE_SIZES[shape];
+    const card = el('button', 'shape-card');
+    card.setAttribute('type', 'button');
+    card.setAttribute('data-shape', shape);
+    card.setAttribute('aria-pressed', 'false');
+    const art = el('span', 'shape-card-art');
+    // The little rectangle keeps the shape's own proportions; the numbers come
+    // from PAGE_SIZES so no page size is ever written down here.
+    art.style.aspectRatio = `${size.width} / ${size.height}`;
+    const name = el('span', 'shape-card-name', SHAPE_LABELS[shape]);
+    const sizeText = el('span', 'shape-card-size', `${size.width} × ${size.height}`);
+    const now = el('span', 'shape-now', 'now');
+    now.hidden = true;
+    card.append(art, name, sizeText, now);
+    card.addEventListener('click', () => pick(shape));
+    cards.append(card);
+    cardOf.set(shape, card);
+  }
+
+  const keepLabel = el('label', 'shapes-keep');
+  const keepBox = /** @type {HTMLInputElement} */ (el('input', 'shapes-keep-copy'));
+  keepBox.setAttribute('type', 'checkbox');
+  keepBox.checked = true;
+  keepLabel.append(keepBox, el('span', 'shapes-keep-text', 'Keep a copy of the old one'));
+
+  const preview = el('div', 'shapes-preview');
+  const picture = /** @type {HTMLImageElement} */ (el('img', 'shapes-preview-image'));
+  picture.alt = '';
+  picture.hidden = true;
+  const previewNote = el('p', 'shapes-preview-note', '');
+  preview.append(picture, previewNote);
+
+  const warningArea = el('div', 'shapes-warnings-area');
+  const warningList = el('ul', 'shapes-warnings');
+  const warningClear = el('p', 'shapes-clear', 'Nothing to worry about here. ✔');
+  warningArea.append(warningList, warningClear);
+
+  const message = el('p', 'shapes-message', '');
+  message.setAttribute('role', 'status');
+
+  const buttons = el('div', 'shapes-buttons');
+  const cancel = el('button', 'shapes-cancel', 'Cancel');
+  cancel.setAttribute('type', 'button');
+  cancel.addEventListener('click', () => close());
+  const change = el('button', 'shapes-change', '📐 Change');
+  change.setAttribute('type', 'button');
+  change.addEventListener('click', () => {
+    void run();
+  });
+  buttons.append(cancel, change);
+
+  dialog.append(title, tip, cards, keepLabel, preview, warningArea, message, buttons);
+
+  /**
+   * Draw the dialog's own state: which card is the page's shape ("now"), which
+   * is picked, and whether Change may be pressed.
+   */
+  function paint() {
+    const current = shapeOf(editor.comic.page);
+    for (const [shape, card] of cardOf) {
+      const isNow = shape === current;
+      card.classList.toggle('is-now', isNow);
+      card.classList.toggle('is-picked', shape === selected && !isNow);
+      card.setAttribute('aria-pressed', shape === selected ? 'true' : 'false');
+      const now = card.querySelector('.shape-now');
+      if (now) now.hidden = !isNow;
+    }
+    change.disabled = busy || selected === current;
+    cancel.disabled = busy;
+  }
+
+  /**
+   * Show the warnings of the picked shape, one line per page and kind, as
+   * "Page 3: some words won't fit".
+   * @param {Warning[]} list
+   */
+  function showWarnings(list) {
+    warningList.textContent = '';
+    const seen = new Set();
+    for (const warning of list) {
+      const text = WARNING_TEXT[warning.kind] || "something won't fit";
+      const key = `${warning.pageNumber}:${warning.kind}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const line = el('li', 'shapes-warning', `Page ${warning.pageNumber}: ${text}`);
+      warningList.append(line);
+    }
+    const any = seen.size > 0;
+    warningList.hidden = !any;
+    warningClear.hidden = any;
+    warningArea.classList.toggle('has-warnings', any);
+  }
+
+  /** Work the picked shape out from the comic as it is now, warnings included. */
+  function refreshPlan() {
+    const current = shapeOf(editor.comic.page);
+    if (selected === current) {
+      plan = null;
+      showWarnings([]);
+      return;
+    }
+    plan = planConversion(editor.comic, selected, (context) =>
+      checkOverflow(context.comic, context, measure ? { measure } : {}),
+    );
+    showWarnings(plan ? plan.warnings : []);
+  }
+
+  /**
+   * Draw the current page as the picked shape, from a throw-away converted
+   * copy. Never touches the comic; a failure leaves the words in place of the
+   * picture.
+   */
+  async function showPreview() {
+    const token = ++previewToken;
+    picture.hidden = true;
+    picture.removeAttribute('src');
+    if (!plan) {
+      previewNote.textContent = 'Pick another shape to see your page.';
+      return;
+    }
+    if (!measure) {
+      // No canvas in this window: no picture, but the warnings still work.
+      previewNote.textContent = 'This window cannot draw the picture. Change still works.';
+      return;
+    }
+    previewNote.textContent = 'Making the picture…';
+    const shown = plan;
+    const shape = selected;
+    try {
+      const copy = structuredClone(editor.comic);
+      const stack = new CommandStack();
+      stack.execute(changeShapeCommand(copy, structuredClone(shown)));
+      const pageIndex = Math.max(0, copy.pages.findIndex((page) => page.id === editor.currentPageId));
+      // Loaded only now, so a window without a canvas never pays for the renderer.
+      const view = await import('../../canvas/view.js');
+      const url = await view.renderPageImage(copy, copy.pages[pageIndex], {
+        width: PREVIEW_WIDTH,
+        assets: editor.assets,
+      });
+      if (token !== previewToken) return;
+      picture.src = url;
+      picture.alt = `Your page as ${SHAPE_LABELS[shape]}`;
+      picture.hidden = false;
+      previewNote.textContent = '';
+    } catch (error) {
+      if (token !== previewToken) return;
+      console.error(error);
+      picture.hidden = true;
+      previewNote.textContent = 'The picture could not be made, but Change still works.';
+    }
+  }
+
+  /** @param {string} shape */
+  function pick(shape) {
+    if (busy || !SHAPES.includes(shape)) return;
+    selected = shape;
+    message.textContent = '';
+    refreshPlan();
+    paint();
+    void showPreview();
+  }
+
+  /**
+   * Change the shape. Guarded against a double click: the button is disabled
+   * and `busy` is set before the first await, so the second click is not a
+   * second conversion.
+   */
+  async function run() {
+    if (busy) return;
+    const current = shapeOf(editor.comic.page);
+    if (selected === current) return;
+    const wanted = selected;
+    busy = true;
+    message.textContent = '';
+    paint();
+    try {
+      if (keepBox.checked) {
+        const backup = editor.services && editor.services.backup;
+        if (typeof backup !== 'function') {
+          message.textContent = NO_COPY;
+          return;
+        }
+        try {
+          // Awaited: the copy is on disk (and read back) before one page moves.
+          await backup();
+        } catch {
+          message.textContent = NO_COPY;
+          return;
+        }
+      }
+      // The comic may have changed while the copy was being saved.
+      const fresh = planConversion(editor.comic, wanted, (context) =>
+        checkOverflow(context.comic, context, measure ? { measure } : {}),
+      );
+      if (!fresh) return; // it already has that shape: nothing to do
+      editor.stack.execute(changeShapeCommand(editor.comic, fresh));
+      const label = SHAPE_LABELS[wanted];
+      close();
+      document.dispatchEvent(
+        new CustomEvent('app-message', {
+          detail: `Changed to ${label}. Press ↩️ Undo if you don't like it.`,
+        }),
+      );
+    } catch (error) {
+      if (error && error.name === 'ComicFullError') {
+        message.textContent = TOO_BIG;
+      } else {
+        console.error(error);
+        message.textContent = FAILED;
+      }
+    } finally {
+      busy = false;
+      paint();
+    }
+  }
+
+  function open() {
+    selected = shapeOf(editor.comic.page);
+    busy = false;
+    message.textContent = '';
+    keepBox.checked = true;
+    refreshPlan();
+    paint();
+    if (!dialog.open) {
+      if (typeof dialog.showModal === 'function') {
+        try {
+          dialog.showModal();
+        } catch {
+          dialog.setAttribute('open', '');
+        }
+      } else {
+        dialog.setAttribute('open', '');
+      }
+    }
+    void showPreview();
+  }
+
+  function close() {
+    previewToken += 1;
+    if (typeof dialog.close === 'function' && dialog.open) dialog.close();
+    else dialog.removeAttribute('open');
+  }
+
+  // Esc closes, in every browser: the dialog's own cancel event where there is
+  // one, and the key itself for the windows that do not send it.
+  dialog.addEventListener('cancel', (event) => {
+    if (busy) {
+      event.preventDefault();
+      return;
+    }
+    close();
+  });
+  dialog.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape' || busy) return;
+    event.preventDefault();
+    close();
+  });
+
+  document.body.append(dialog);
+
+  // Another comic was opened: this dialog belongs to the old one.
+  const stopWatching = editor.on('comic', () => close());
+
+  return {
+    open,
+    close,
+    destroy() {
+      stopWatching();
+      close();
+      dialog.remove();
+    },
+  };
+}
