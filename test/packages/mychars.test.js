@@ -172,6 +172,63 @@ describe('removeBackground', () => {
     expect(alpha(data, w, 0, 0)).toBe(0); // the white came off
   });
 
+  it('keeps a wide character that stands on the bottom edge', () => {
+    const w = 40;
+    const h = 40;
+    const data = filled(w, h, [255, 255, 255]);
+    // 20 of the 40 pixels wide, running off the bottom: a waist-up character.
+    // Those 20 pixels are 12.5 per cent of the border, but they all lie on the
+    // one edge, so that colour is not a background.
+    for (let y = 20; y < h; y++) for (let x = 10; x < 30; x++) put(data, w, x, y, [200, 30, 30]);
+    const result = removeBackground(data, w, h);
+    expect(alpha(data, w, 20, 39)).toBe(255); // still standing on the bottom
+    expect(alpha(data, w, 10, 39)).toBe(255);
+    expect(alpha(data, w, 20, 20)).toBe(255);
+    expect(alpha(data, w, 0, 0)).toBe(0); // the white came off
+    expect(alpha(data, w, 39, 0)).toBe(0);
+    expect(result.filled).toBeGreaterThan(0);
+    expect(backgroundProblem(result, trimTransparent(data, w, h))).toBe(null);
+  });
+
+  it('keeps a character that stands on the bottom and left edges', () => {
+    const w = 40;
+    const h = 40;
+    const data = filled(w, h, [255, 255, 255]);
+    // The same figure pushed into the corner: two edges and one corner, so it
+    // is still not a background colour.
+    for (let y = 20; y < h; y++) for (let x = 0; x < 20; x++) put(data, w, x, y, [200, 30, 30]);
+    const result = removeBackground(data, w, h);
+    expect(alpha(data, w, 0, 39)).toBe(255); // the corner it owns
+    expect(alpha(data, w, 0, 20)).toBe(255);
+    expect(alpha(data, w, 19, 30)).toBe(255);
+    expect(alpha(data, w, 39, 0)).toBe(0);
+    expect(alpha(data, w, 39, 39)).toBe(0); // the white came off the bottom too
+    expect(result.filled).toBeGreaterThan(0);
+    expect(backgroundProblem(result, trimTransparent(data, w, h))).toBe(null);
+  });
+
+  it('calls a picture of noise a photo, even though nothing came off', () => {
+    const w = 40;
+    const h = 40;
+    const data = new Uint8ClampedArray(w * h * 4);
+    let seed = 20251206;
+    const next = () => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return seed >>> 24;
+    };
+    for (let i = 0; i < w * h; i++) {
+      data[i * 4] = next();
+      data[i * 4 + 1] = next();
+      data[i * 4 + 2] = next();
+      data[i * 4 + 3] = 255;
+    }
+    const result = removeBackground(data, w, h);
+    expect(result.dominant).toBe(0); // no plain colour to start a fill from
+    expect(result.filled).toBe(0);
+    expect(result.groups).toBeGreaterThan(3); // every border colour counts
+    expect(backgroundProblem(result, trimTransparent(data, w, h))).toBe(PHOTO_MESSAGE);
+  });
+
   it('takes a whole picture of one colour away, and reports it', () => {
     const w = 4;
     const h = 4;

@@ -20,6 +20,16 @@ export const QUANT_LEVELS = 16;
 export const DOMINANT_SHARE = 0.1;
 /** The most border colours a fill may start from. */
 export const MAX_DOMINANT = 3;
+/** How many of the four edges a background colour must reach. */
+export const EDGE_REACH = 3;
+/** How many of the four corners a background colour must own, instead. */
+export const CORNER_REACH = 2;
+
+/** One bit per edge of the picture, so a group's edges fit in a byte. */
+const TOP = 1;
+const BOTTOM = 2;
+const LEFT = 4;
+const RIGHT = 8;
 
 /** The messages the wand gives a child when it cannot do a good job. */
 export const NO_BACKGROUND_MESSAGE = 'The background could not come off that picture. Try a plain white background, or switch the wand off.';
@@ -37,39 +47,68 @@ function isClear(data, i) {
 
 /**
  * The colours the border is mostly made of: every opaque border pixel is
- * cut to QUANT_LEVELS steps per channel, groups holding at least
- * DOMINANT_SHARE of the opaque border are kept, biggest first, at most
+ * cut to QUANT_LEVELS steps per channel. A group is a plain background only
+ * when it holds at least DOMINANT_SHARE of the opaque border *and* reaches
+ * EDGE_REACH of the four edges or CORNER_REACH of the four corners, which a
+ * colour that merely runs along one edge (a character standing on the bottom
+ * of the picture) never does. The biggest such groups come first, at most
  * MAX_DOMINANT of them.
  * @param {Uint8ClampedArray | Uint8Array} data
  * @param {number} w
  * @param {number} h
  * @returns {{ dominant: { r: number, g: number, b: number }[], groups: number }}
- *   `groups` counts every group that passed the share test, before the cap
+ *   `groups` counts every border colour, so a busy border (a photo) is
+ *   visible even when no group is plain enough to fill from
  */
 export function borderColours(data, w, h) {
-  const counts = new Int32Array(QUANT_LEVELS ** 3);
+  const size = QUANT_LEVELS ** 3;
+  const counts = new Int32Array(size);
+  const edges = new Uint8Array(size);
+  const corners = new Uint8Array(size);
   let border = 0;
-  /** Count one border pixel, unless it has no colour to speak of. */
-  const add = (i) => {
-    if (isClear(data, i)) return;
+  /** The colour group of one pixel, or -1 when it has no colour to speak of. */
+  const groupAt = (i) => {
+    if (isClear(data, i)) return -1;
     const at = i * 4;
+    return ((data[at] >> 4) << 8) | ((data[at + 1] >> 4) << 4) | (data[at + 2] >> 4);
+  };
+  /** Count one border pixel, and the edges it stands on. */
+  const add = (x, y) => {
+    const key = groupAt(y * w + x);
+    if (key < 0) return;
     border++;
-    const key = ((data[at] >> 4) << 8) | ((data[at + 1] >> 4) << 4) | (data[at + 2] >> 4);
     counts[key]++;
+    let mask = 0;
+    if (y === 0) mask |= TOP;
+    if (y === h - 1) mask |= BOTTOM;
+    if (x === 0) mask |= LEFT;
+    if (x === w - 1) mask |= RIGHT;
+    edges[key] |= mask;
   };
   for (let x = 0; x < w; x++) {
-    add(x);
-    if (h > 1) add((h - 1) * w + x);
+    add(x, 0);
+    if (h > 1) add(x, h - 1);
   }
   for (let y = 0; y < h; y++) {
-    add(y * w);
-    if (w > 1) add(y * w + w - 1);
+    add(0, y);
+    if (w > 1) add(w - 1, y);
+  }
+  // The corners are read on their own, so a corner pixel counts once per
+  // corner it fills rather than once per edge it happens to lie on.
+  for (const [x, y] of [[0, 0], [w - 1, 0], [0, h - 1], [w - 1, h - 1]]) {
+    const key = groupAt(y * w + x);
+    if (key >= 0) corners[key]++;
   }
   if (border === 0) return { dominant: [], groups: 0 };
   const need = border * DOMINANT_SHARE;
+  let groups = 0;
   const qualifying = [];
-  for (let key = 0; key < counts.length; key++) {
-    if (counts[key] > 0 && counts[key] >= need) qualifying.push({ key, count: counts[key] });
+  for (let key = 0; key < size; key++) {
+    if (counts[key] === 0) continue;
+    groups++;
+    if (counts[key] < need) continue;
+    if (edgeCount(edges[key]) < EDGE_REACH && corners[key] < CORNER_REACH) continue;
+    qualifying.push({ key, count: counts[key] });
   }
   qualifying.sort((a, b) => b.count - a.count);
   const dominant = qualifying.slice(0, MAX_DOMINANT).map(({ key }) => ({
@@ -78,7 +117,12 @@ export function borderColours(data, w, h) {
     g: ((key >> 4) & 15) * 16 + 8,
     b: (key & 15) * 16 + 8,
   }));
-  return { dominant, groups: qualifying.length };
+  return { dominant, groups };
+}
+
+/** How many of the four edges this mask covers. */
+function edgeCount(mask) {
+  return (mask & TOP ? 1 : 0) + (mask & BOTTOM ? 1 : 0) + (mask & LEFT ? 1 : 0) + (mask & RIGHT ? 1 : 0);
 }
 
 /**
@@ -226,10 +270,11 @@ export function removeBackground(data, width, height, { tolerance = DEFAULT_TOLE
 /**
  * What to tell a child about a background removal, or null when it went well.
  *
- * Two cases are worth words: nothing came off (the wand found no plain
- * background to take), or the whole picture went (every pixel was the same
- * colour, so nothing is left). A busy border that lost most of the picture
- * is usually a photo, where the wand does more harm than good.
+ * Two cases are worth words: the border is too busy for a plain background to
+ * exist (which is what a photo looks like, and the wand does more harm than
+ * good there), or nothing came off and nothing could (no plain background to
+ * take). A picture that already had a see-through background is neither: the
+ * wand has nothing to cut and has not hurt anything.
  * @param {{ filled: number, total: number, transparent: number, groups: number, dominant: number }} result
  * @param {{ x: number, y: number, w: number, h: number } | null} box the
  *   box trimTransparent() found, or null when nothing is left
@@ -237,12 +282,15 @@ export function removeBackground(data, width, height, { tolerance = DEFAULT_TOLE
  */
 export function backgroundProblem(result, box) {
   if (!result || !(result.total > 0)) return null;
+  // Counted over every border colour, so a noisy border is caught even when
+  // the wand could not start a fill at all: no plain colour at all, or more
+  // colours than a plain background ever has.
+  const busy = result.groups > MAX_DOMINANT || result.dominant === 0;
+  const lostMost = result.filled === 0 || result.filled / result.total > 0.6;
+  if (busy && result.transparent === 0 && lostMost) return PHOTO_MESSAGE;
   if (!box) return NO_BACKGROUND_MESSAGE; // everything went away
   // Nothing came off, and the picture was not already see-through either.
   if (result.filled === 0 && result.transparent === 0) return NO_BACKGROUND_MESSAGE;
-  if (result.filled / result.total > 0.6 && (result.groups > MAX_DOMINANT || result.dominant === 0)) {
-    return PHOTO_MESSAGE;
-  }
   return null;
 }
 
