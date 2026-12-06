@@ -59,11 +59,19 @@ test('print puts every page in a print frame', async ({ page }) => {
   page.on('pageerror', (e) => errors.push(e.message));
   page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
   page.on('console', (m) => console.log(`[page ${m.type()}] ${m.text()}`));
+  await page.addInitScript(() => {
+    globalThis.__messages = [];
+    globalThis.document.addEventListener('app-message', (e) => globalThis.__messages.push(e.detail));
+  });
   await page.goto('./');
   await page.locator('#tools button[data-tool="print"]').click();
   const frame = page.locator('iframe');
   await expect(frame).toHaveCount(1, { timeout: 20000 });
   const pages = await page.locator('.page-thumb').count();
-  await expect.poll(async () => frame.evaluate((f) => (f.contentDocument ? f.contentDocument.images.length : 0)), { timeout: 30000 }).toBe(pages);
+  try {
+    await expect.poll(async () => frame.evaluate((f) => (f.contentDocument ? f.contentDocument.images.length : 0)), { timeout: 30000 }).toBe(pages);
+  } finally {
+    console.log('app messages:', JSON.stringify(await page.evaluate(() => globalThis.__messages)));
+  }
   expect(errors).toEqual([]);
 });
