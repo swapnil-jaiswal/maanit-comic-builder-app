@@ -1,13 +1,88 @@
 /**
- * Ready-made commands that change a comic (format v1).
+ * Ready-made commands that change a comic (format v2).
  * Every tool should build its changes from these, so undo stays correct.
  * Each function returns a Command for CommandStack.execute().
  *
  * Every command carries `pageId` (and `objectId` where it has one), so the
  * canvas view can redraw only what changed. Patches are deep-copied when the
  * command is made, so changing the caller's object later has no effect.
+ *
+ * Every command that can grow the comic runs the same pre-check first
+ * (FLIPBOOK-PLAN.md 6.3): the flipbook limits in plain words, then the exact
+ * compact-JSON byte budget. `guardGrowth` throws before anything changes, so a
+ * refused change leaves the comic and the undo history exactly as they were.
  */
 import { LIMITS } from '../format/comic.js';
+import { flipbookProblem, pageFlipbookProblem, inkProblem } from '../format/flipbook.js';
+import {
+  jsonBytes, patchDelta, insertDelta, removeDelta, guardGrowth, chargeGrowth,
+} from './sizeBudget.js';
+
+/**
+ * Throw the first plain-words flipbook reason a new object cannot join a page.
+ * @param {object} comic
+ * @param {object} page
+ * @param {object} object the object about to be added
+ */
+function checkFlipbookAdd(comic, page, object) {
+  if (!object || object.type !== 'flipbook') return;
+  const problem = flipbookProblem(object)
+    || pageFlipbookProblem([...page.objects, object])
+    || inkProblem(comic, [], [object]);
+  if (problem) throw new Error(problem);
+}
+
+/**
+ * Throw the first plain-words flipbook reason one object cannot change to
+ * `after`. Only called when the patch replaces `frames`.
+ * @param {object} comic
+ * @param {object} before the object as it is now
+ * @param {object} after the object as the patch would leave it
+ */
+function checkFlipbookUpdate(comic, before, after) {
+  if (!before || before.type !== 'flipbook') return;
+  const problem = flipbookProblem(after) || inkProblem(comic, [before], [after]);
+  if (problem) throw new Error(problem);
+}
+
+/**
+ * Throw the first plain-words flipbook reason a whole objects list cannot
+ * replace a page's own list (updatePage can swap every object at once).
+ * @param {object} comic
+ * @param {object} page the page as it is now
+ * @param {object[]} after the objects the page would hold
+ */
+function checkPageObjects(comic, page, after) {
+  let problem = pageFlipbookProblem(after);
+  if (!problem) {
+    for (const object of after) {
+      if (!object || object.type !== 'flipbook') continue;
+      problem = flipbookProblem(object);
+      if (problem) break;
+    }
+  }
+  if (!problem) problem = inkProblem(comic, page.objects, after);
+  if (problem) throw new Error(problem);
+}
+
+/**
+ * The same three checks for a page that is about to join the comic.
+ * @param {object} comic
+ * @param {object} page the page about to be added
+ */
+function checkFlipbookPage(comic, page) {
+  const objects = Array.isArray(page.objects) ? page.objects : [];
+  let problem = pageFlipbookProblem(objects);
+  if (!problem) {
+    for (const object of objects) {
+      if (!object || object.type !== 'flipbook') continue;
+      problem = flipbookProblem(object);
+      if (problem) break;
+    }
+  }
+  if (!problem) problem = inkProblem(comic, [], objects);
+  if (problem) throw new Error(problem);
+}
 
 function findPage(comic, pageId) {
   const page = comic.pages.find((p) => p.id === pageId);
@@ -40,6 +115,8 @@ function touch(comic) {
  */
 export function addObject(comic, pageId, object, index) {
   object = copy(object);
+  /** The exact compact-JSON bytes this command's last do() added. */
+  let delta = 0;
   return {
     label: `add ${object.type}`,
     pageId,
@@ -57,13 +134,18 @@ export function addObject(comic, pageId, object, index) {
       if (object.type === 'character' && !comic.characters.some((c) => c.id === object.characterId)) {
         throw new Error('That character is no longer in this comic.');
       }
+      checkFlipbookAdd(comic, page, object);
       const at = index === undefined ? page.objects.length : index;
+      delta = insertDelta(page.objects, object);
+      guardGrowth(comic, delta);
       page.objects.splice(at, 0, object);
+      chargeGrowth(comic, delta);
       touch(comic);
     },
     undo() {
       const page = findPage(comic, pageId);
       page.objects.splice(findObject(page, object.id), 1);
+      chargeGrowth(comic, -delta);
       touch(comic);
     },
   };
@@ -77,6 +159,7 @@ export function addObject(comic, pageId, object, index) {
 export function removeObject(comic, pageId, objectId) {
   let removed = null;
   let at = -1;
+  let delta = 0;
   return {
     label: 'delete',
     pageId,
@@ -84,11 +167,14 @@ export function removeObject(comic, pageId, objectId) {
     do() {
       const page = findPage(comic, pageId);
       at = findObject(page, objectId);
+      delta = removeDelta(page.objects, page.objects[at]);
       [removed] = page.objects.splice(at, 1);
+      chargeGrowth(comic, delta);
       touch(comic);
     },
     undo() {
       findPage(comic, pageId).objects.splice(at, 0, removed);
+      chargeGrowth(comic, -delta);
       touch(comic);
     },
   };
@@ -98,6 +184,10 @@ export function removeObject(comic, pageId, objectId) {
  * Change some properties of an object, for example `{ x, y }` while dragging.
  * Repeated changes to the same keys of the same object merge into one undo step
  * until the stack is sealed (call stack.sealLast() on mouse up).
+ *
+ * The byte delta is counted key by key inside `patchDelta`, never by
+ * stringifying the object twice, so dragging a 40,000-point flipbook stays
+ * cheap (a drag is not allowed to walk every point on every mouse move).
  * @param {object} comic
  * @param {string} pageId
  * @param {string} objectId
@@ -107,9 +197,12 @@ export function removeObject(comic, pageId, objectId) {
 export function updateObject(comic, pageId, objectId, patch, label = 'change') {
   checkPatch(patch);
   const keys = Object.keys(patch);
+  const replacesFrames = Object.prototype.hasOwnProperty.call(patch, 'frames');
   let before = null;
   let after = copyPatch(patch);
-  return {
+  /** Bytes charged for the change as it stands (a merge adds to it). */
+  let charged = 0;
+  const command = {
     label,
     kind: 'updateObject',
     pageId,
@@ -118,13 +211,21 @@ export function updateObject(comic, pageId, objectId, patch, label = 'change') {
     do() {
       const page = findPage(comic, pageId);
       const obj = page.objects[findObject(page, objectId)];
+      // Dragging must stay cheap: only a patch that replaces frames is copied.
+      if (replacesFrames) checkFlipbookUpdate(comic, obj, { ...obj, frames: after.frames });
+      const delta = patchDelta(obj, after);
+      guardGrowth(comic, delta);
       if (before === null) before = snapshot(obj, keys);
       applyPatch(obj, after);
+      charged += delta;
+      chargeGrowth(comic, delta);
       touch(comic);
     },
     undo() {
       const page = findPage(comic, pageId);
       restore(page.objects[findObject(page, objectId)], before);
+      chargeGrowth(comic, -charged);
+      charged = 0;
       touch(comic);
     },
     merge(next) {
@@ -132,10 +233,14 @@ export function updateObject(comic, pageId, objectId, patch, label = 'change') {
       if (next.pageId !== pageId || next.objectId !== objectId) return false;
       if (next.keys.length !== keys.length || !next.keys.every((k) => keys.includes(k))) return false;
       after = next.patch();
+      charged += next.chargedBytes || 0;
       return true;
     },
     patch: () => copyPatch(after),
   };
+  /** How many bytes the absorbed command charged, so one undo takes them all back. */
+  Object.defineProperty(command, 'chargedBytes', { get: () => charged });
+  return command;
 }
 
 /**
@@ -174,17 +279,23 @@ export function reorderObject(comic, pageId, objectId, toIndex) {
  */
 export function addPage(comic, page, index) {
   page = copy(page);
+  let delta = 0;
   return {
     label: 'add page',
     pageId: page.id,
     do() {
       if (comic.pages.length >= LIMITS.maxPages) throw new Error(`A comic can have up to ${LIMITS.maxPages} pages.`);
       if (comic.pages.some((p) => p.id === page.id)) throw new Error(`Page ${page.id} is already in the comic.`);
+      checkFlipbookPage(comic, page);
+      delta = insertDelta(comic.pages, page);
+      guardGrowth(comic, delta);
       comic.pages.splice(index === undefined ? comic.pages.length : index, 0, page);
+      chargeGrowth(comic, delta);
       touch(comic);
     },
     undo() {
       comic.pages.splice(pageIndex(comic, page.id), 1);
+      chargeGrowth(comic, -delta);
       touch(comic);
     },
   };
@@ -199,17 +310,21 @@ export function addPage(comic, page, index) {
 export function removePage(comic, pageId) {
   let removed = null;
   let at = -1;
+  let delta = 0;
   return {
     label: 'delete page',
     pageId,
     do() {
       if (comic.pages.length <= 1) throw new Error('A comic needs at least one page.');
       at = pageIndex(comic, pageId);
+      delta = removeDelta(comic.pages, comic.pages[at]);
       [removed] = comic.pages.splice(at, 1);
+      chargeGrowth(comic, delta);
       touch(comic);
     },
     undo() {
       comic.pages.splice(at, 0, removed);
+      chargeGrowth(comic, -delta);
       touch(comic);
     },
   };
@@ -251,7 +366,9 @@ export function updatePage(comic, pageId, patch, label = 'change page') {
   const keys = Object.keys(patch);
   let before = null;
   let after = copyPatch(patch);
-  return {
+  /** Bytes charged for the change as it stands (a merge adds to it). */
+  let charged = 0;
+  const command = {
     label,
     kind: 'updatePage',
     pageId,
@@ -261,12 +378,19 @@ export function updatePage(comic, pageId, patch, label = 'change page') {
       if (Array.isArray(after.objects) && after.objects.length > LIMITS.maxObjectsPerPage) {
         throw new Error(`A page can hold up to ${LIMITS.maxObjectsPerPage} things.`);
       }
+      if (Array.isArray(after.objects)) checkPageObjects(comic, page, after.objects);
+      const delta = patchDelta(page, after);
+      guardGrowth(comic, delta);
       if (before === null) before = snapshot(page, keys);
       applyPatch(page, after);
+      charged += delta;
+      chargeGrowth(comic, delta);
       touch(comic);
     },
     undo() {
       restore(findPage(comic, pageId), before);
+      chargeGrowth(comic, -charged);
+      charged = 0;
       touch(comic);
     },
     // Typing in the narration box merges into one undo step, like a drag.
@@ -274,10 +398,13 @@ export function updatePage(comic, pageId, patch, label = 'change page') {
       if (!next || next.kind !== 'updatePage' || next.pageId !== pageId) return false;
       if (next.keys.length !== keys.length || !next.keys.every((k) => keys.includes(k))) return false;
       after = next.patch();
+      charged += next.chargedBytes || 0;
       return true;
     },
     patch: () => copyPatch(after),
   };
+  Object.defineProperty(command, 'chargedBytes', { get: () => charged });
+  return command;
 }
 
 /** Patches may not change ids: undo finds things by id. */
@@ -338,6 +465,7 @@ function copy(v) {
 export function putCharacter(comic, character, label) {
   character = copy(character);
   let before = null;
+  let delta = 0;
   return {
     label: label || 'change character',
     affectsAllPages: true,
@@ -348,10 +476,16 @@ export function putCharacter(comic, character, label) {
           throw new Error(`A comic can have up to ${LIMITS.maxCharacters} characters.`);
         }
         before = null;
+        delta = insertDelta(comic.characters, character);
+        guardGrowth(comic, delta);
         comic.characters.push(copy(character));
+        chargeGrowth(comic, delta);
       } else {
         before = comic.characters[at];
+        delta = jsonBytes(character) - jsonBytes(before);
+        guardGrowth(comic, delta);
         comic.characters[at] = copy(character);
+        chargeGrowth(comic, delta);
       }
       touch(comic);
     },
@@ -362,8 +496,13 @@ export function putCharacter(comic, character, label) {
       else {
         // A character still shown on a page must stay, or the comic would not open.
         const inUse = comic.pages.some((p) => p.objects.some((o) => o.type === 'character' && o.characterId === character.id));
-        if (!inUse) comic.characters.splice(at, 1);
+        if (inUse) {
+          touch(comic);
+          return;
+        }
+        comic.characters.splice(at, 1);
       }
+      chargeGrowth(comic, -delta);
       touch(comic);
     },
   };

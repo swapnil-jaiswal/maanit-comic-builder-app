@@ -2,13 +2,14 @@
 
 These are the shared rules every feature package builds on (plan B5, B9 and B10). Change them only through a reviewed pull request.
 
-## 1. Comic format v1
+## 1. Comic format v2
 
 Code: `src/format/comic.js` (`createComic`, `createPage`, `createObject`, `validateComic`, `migrateComic`).
 
 - The comic is plain JSON. It does not depend on Fabric.js, so the canvas library can change without changing saved files.
 - Every position and size is in **page units**. A page is 1240 x 1754 units (A4 at 150 dpi), and v1 allows only this size. The canvas view scales these units to the screen.
-- `format` is `"comic-studio"` and `version` is the whole number `1`. A file from a newer version is refused with a friendly message.
+- `format` is `"comic-studio"` and `version` is the whole number `2`. A file from a newer version is refused with a friendly message.
+- A version 1 file still opens: `migrateComic` upgrades it **in place** (it sets `version` to 2 and returns the same document), which is what `Editor.loadComic` and `readComicFile` rely on. No existing object is reinterpreted, so a v1 comic behaves exactly as before.
 - `createdAt` and `updatedAt` are ISO date-time strings.
 - Art from a pack is referenced as `"<pack-id>/<item-id>"` (for example `"blocky-basic/head-01"`), because item ids are only unique inside one pack. Fonts are pack items too.
 - Build new objects with `createObject(type, props)`, which fills in every field with its default.
@@ -42,6 +43,11 @@ Every object has `id`, `type`, `x`, `y`, `w`, `h`, `rotation` (degrees), `flipX`
 | `character` | `characterId`, `expression` (for a picture character: the name of one of its poses) |
 | `sticker` | `assetRef` (`"<pack>/<item>"`), `tint` (`null` or a colour) |
 | `drawing` | `strokes: [{ color, width, points: [x1, y1, x2, y2, ...] }]` |
+| `flipbook` | `fps` (2, 3, 4, 6, 8, 10 or 12; default 6), `loop` (default `true`), `frames: [{ id, hold, strokes: [{ color, width, points }] }]` |
+
+A **flipbook** is a cartoon the child draws frame by frame. Every frame is drawn on a fixed 4:3 **stage**: x runs from 0 to 1000 and y from 0 to 750, as whole numbers, so the stage does not depend on the object's box. `points` is a flat array of x, y pairs (even length, at least one pair; one pair is a dot). Stroke `width` is in stage units, a whole number from 1 to 100, and scales with the stage. `color` is any `#rrggbb` (the studio offers eight pens; an imported file's other colours are kept). Ink is clipped at the stage edge, and the stage is fitted inside the object's box, letterboxed and centred, so the box may be resized freely. Each frame's `id` is unique within its flipbook (frame ids may repeat across flipbooks), `hold` is a whole number from 1 to 3, and the still picture on the page is always frame 1. Frames never use `assets`.
+
+Limits for a flipbook: 1 to 48 frames, 150 strokes and 4,000 points a frame, 40,000 points a flipbook, 2 flipbooks a page, and 200,000 points and 20,000 strokes across all flipbooks in a comic. All of these, and the byte limit below, live only in `src/format/flipbook.js` (`FLIP_LIMITS`, `FLIP_SIZES`), so the laptop test can lower them in one place.
 
 A drawing's points are not page units: each x and y is from 0 to 1000 across the object's own box, so a drawing stretches with its box when it is resized. A line is 2 points; shapes are stored as strokes too (a closed rectangle is 5 points, an ellipse a closed polyline).
 
@@ -51,7 +57,9 @@ A **picture character** (`style: "picture"`) is one made outside the packs: in a
 
 A pose `name` is the label the child types in the My characters dialog, and a file must be as strict as the dialog: 1 to 24 characters (the field's own limit), no control characters, not blank after the spaces are tidied, and no two poses of one character with the same name once case and the spaces around it are ignored (`Standing` and ` standing ` clash). The object's `expression` holds the name of the pose it shows.
 
-Limits: 60 pages, 200 objects, 12 panels and 40 dialogue lines a page, 50 characters, 500 strokes and 20,000 points a drawing, 2000 characters a text field and 300 pictures a comic. A `.comic` file may be at most 60 MB, and it may unpack to at most 160 MB (8 MB for `comic.json` and 12 MB a picture); other files in the zip are ignored.
+Limits: 60 pages, 200 objects, 12 panels and 40 dialogue lines a page, 50 characters, 500 strokes and 20,000 points a drawing, 2000 characters a text field and 300 pictures a comic, plus the flipbook limits above. A `.comic` file may be at most 60 MB, and it may unpack to at most 160 MB (8 MB for `comic.json` and 12 MB a picture); other files in the zip are ignored.
+
+**8,000,000 bytes compact comic.json is an edit limit** (`src/core/sizeBudget.js`): `comic.json` is written compact, the editor keeps its exact byte total, and a change that would pass the ceiling is refused in plain words with the comic and the undo history unchanged. Shrinking an oversized older comic is always allowed, and import validation does not check the byte size, so such a comic can still be opened and made smaller.
 
 ## 2. Commands and undo
 

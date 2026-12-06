@@ -13,6 +13,8 @@ import { renderPageImage } from '../../canvas/view.js';
 import { DEFAULT_SCALE, exportAllPngs, renderPagePng } from './pages.js';
 import { pngFileName, zipFileName } from './names.js';
 import { nextEpisodeComic, nextEpisodeNumber } from './episode.js';
+import { openViewer } from '../flipbook/viewer.js';
+import { objectCentre } from '../flipbook/place.js';
 
 /** A4 at 150 dpi: the page's own 1240 x 1754 units, for printing. */
 const PRINT_WIDTH = 1240;
@@ -320,6 +322,62 @@ function openReader(editor) {
   /** Only one page is drawn at a time, to keep memory low (plan B7). */
   let queue = Promise.resolve();
 
+  // --- ▶ Play cartoon: a button over each flipbook on the page ------------
+
+  /** A layer over the page picture that holds one ▶ button per flipbook. */
+  const playLayer = el('div', 'flipbook-read-layer');
+  playLayer.style.cssText = 'position:absolute;inset:0;pointer-events:none;';
+  stage.append(playLayer);
+  /** @type {Array<{ button: HTMLButtonElement, object: object }>} */
+  let playButtons = [];
+
+  /** Put every button over the real middle of its flipbook, on the picture's shown size. */
+  function placePlayButtons() {
+    if (!playButtons.length) return;
+    const stageBox = stage.getBoundingClientRect();
+    const imgBox = img.getBoundingClientRect();
+    const pageSize = editor.comic.page;
+    for (const { button, object } of playButtons) {
+      // A turned box turns about its top-left corner, so its middle has moved.
+      const centre = objectCentre(object);
+      const cx = imgBox.left - stageBox.left + (centre.x / pageSize.width) * imgBox.width;
+      const cy = imgBox.top - stageBox.top + (centre.y / pageSize.height) * imgBox.height;
+      button.style.left = `${Math.round(cx)}px`;
+      button.style.top = `${Math.round(cy)}px`;
+    }
+  }
+
+  /** Forget the buttons: the page changed or the reader closed. */
+  function clearPlayButtons() {
+    playLayer.textContent = '';
+    playButtons = [];
+  }
+
+  /** @param {object | undefined} page */
+  function buildPlayButtons(page) {
+    clearPlayButtons();
+    if (!page || !Array.isArray(page.objects)) return;
+    for (const object of page.objects) {
+      if (!object || object.type !== 'flipbook') continue;
+      const b = makeButton('▶ Play cartoon', 'flipbook-read-play');
+      // Kept inline, so this file's stylesheet changes nothing outside openReader.
+      b.style.cssText = [
+        'position:absolute', 'left:0px', 'top:0px', 'transform:translate(-50%,-50%)',
+        'min-height:44px', 'padding:8px 18px',
+        'font:18px/1.2 system-ui,-apple-system,"Segoe UI",sans-serif',
+        'color:#2f2a3f', 'background:#ffe066', 'border:3px solid #2f2a3f',
+        'border-radius:14px', 'cursor:pointer', 'pointer-events:auto',
+        'box-shadow:0 4px 12px rgba(0,0,0,0.35)',
+      ].join(';');
+      b.addEventListener('click', () => {
+        openViewer(object, { title: editor.comic.title });
+      });
+      playLayer.append(b);
+      playButtons.push({ button: b, object });
+    }
+    placePlayButtons();
+  }
+
   /** @param {number} at @returns {Promise<string | null>} */
   function pictureFor(at) {
     if (cache.has(at)) return Promise.resolve(cache.get(at));
@@ -361,6 +419,7 @@ function openReader(editor) {
     counter.textContent = `${at + 1} / ${comic.pages.length}`;
     backBtn.disabled = at === 0;
     nextBtn.disabled = at === last;
+    buildPlayButtons(comic.pages[at]);
     if (!quiet) note.textContent = '';
     img.classList.toggle('export-loading', !cache.has(at));
     try {
@@ -492,6 +551,8 @@ function openReader(editor) {
     window.removeEventListener('resize', onResize);
     overlay.remove();
     cache.clear();
+    clearPlayButtons();
+    playLayer.remove();
     img.removeAttribute('src');
     closeReaderOverlay = null;
     editor.requestRender();
@@ -503,6 +564,8 @@ function openReader(editor) {
   nextBtn.addEventListener('click', () => showPage(index + 1));
   printBtn.addEventListener('click', printAll);
   episodeBtn.addEventListener('click', makeEpisode);
+  // The page picture changes size when it loads, so the ▶ buttons follow it.
+  img.addEventListener('load', placePlayButtons);
 
   overlay.addEventListener('keydown', (e) => {
     // Keep every shortcut away from the editor while the reader is open.
@@ -521,6 +584,7 @@ function openReader(editor) {
 
   function onResize() {
     clearTimeout(resizeTimer);
+    placePlayButtons();
     resizeTimer = setTimeout(() => {
       cache.clear();
       showPage(index, { quiet: true });

@@ -5,6 +5,7 @@
 import { zipSync, unzipSync, strToU8, strFromU8 } from 'fflate';
 import { hashBlob } from '../core/assets.js';
 import { migrateComic, validateComic } from '../format/comic.js';
+import { recount, utf8Length } from '../core/sizeBudget.js';
 
 /** Biggest .comic file we will open (protects the 32-bit laptop). */
 export const MAX_FILE_BYTES = 60 * 1024 * 1024;
@@ -42,7 +43,13 @@ const EXT = { 'image/png': 'png', 'image/jpeg': 'jpg' };
  * @returns {Promise<Blob>}
  */
 export async function writeComicFile(comic, assets) {
-  const files = { 'comic.json': strToU8(JSON.stringify(comic, null, 1)) };
+  // Recount exactly, so the check is about the file, not a stale running total.
+  recount(comic);
+  const json = JSON.stringify(comic); // compact: no indentation (plan 6.3)
+  if (utf8Length(json) > MAX_JSON_BYTES) {
+    throw new Error('This comic is too big to save as a file. Delete a page or some frames and try again.');
+  }
+  const files = { 'comic.json': strToU8(json) };
   for (const [hash, entry] of Object.entries(comic.assets)) {
     const blob = await assets.get(hash);
     if (!blob) throw new Error('A picture in this comic is missing, so the file cannot be made.');

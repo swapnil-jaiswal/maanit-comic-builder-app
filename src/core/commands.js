@@ -99,6 +99,8 @@ export class CommandStack {
       label,
       pageId: pageIds.size === 1 ? group[0].pageId : undefined,
       affectsAllPages: group.some((c) => c.affectsAllPages === true),
+      // Only a group that leaves the page picture alone may skip the redraw.
+      noRedraw: group.every((c) => c.noRedraw === true),
       do() { for (const c of group) c.do(); },
       undo() { for (let i = group.length - 1; i >= 0; i--) group[i].undo(); },
     });

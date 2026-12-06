@@ -147,10 +147,13 @@ export class CanvasView {
     const cmd = change.command;
     const pageId = this.editor.currentPageId;
     if (change.type === 'clear') return;
+    // A change on another page still moves the view to that page; only the
+    // redraw is skipped when the command says the page picture is unchanged.
     if (cmd && cmd.pageId && cmd.pageId !== pageId) {
       this.stage.dispatchEvent(new CustomEvent('page-changed', { detail: { pageId: cmd.pageId } }));
       return;
     }
+    if (cmd && cmd.noRedraw === true) return;
     // Fast path: one existing object changed. Update it in place, or rebuild
     // just that object and swap it in.
     if (cmd && cmd.objectId && cmd.kind === 'updateObject') {
