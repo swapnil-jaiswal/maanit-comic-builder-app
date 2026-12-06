@@ -1,0 +1,310 @@
+/**
+ * Google Drive sync in the browser (piece D). Google's sign-in script and the
+ * Drive API are stubbed with page.route, so nothing leaves the machine. Two
+ * browser contexts sharing one stub Drive play the two laptops.
+ */
+import { test, expect } from '@playwright/test';
+
+const SCOPE = 'https://www.googleapis.com/auth/drive.file';
+const TOKEN = 'test-token';
+
+const GIS_STUB = `window.google = { accounts: { oauth2: {
+  initTokenClient: function (c) { return { requestAccessToken: function () {
+    setTimeout(function () { c.callback({ access_token: '${TOKEN}', expires_in: 3600, scope: '${SCOPE}', token_type: 'Bearer' }); }, 0);
+  } }; },
+  revoke: function (t, done) { window.__revoked = (window.__revoked || 0) + 1; if (done) done({ successful: true }); }
+} } };`;
+
+const CORS = {
+  'access-control-allow-origin': '*',
+  'access-control-allow-methods': 'GET, POST, PATCH, PUT, OPTIONS',
+  'access-control-allow-headers': 'authorization, content-type, content-range, x-upload-content-type, x-upload-content-length',
+  'access-control-expose-headers': 'location, range',
+};
+
+/** A tiny Drive v3 in a Map, shared by every context in a test. */
+function stubDrive() {
+  const files = new Map();
+  const sessions = new Map();
+  let next = 1;
+  let clock = Date.now();
+  const stamp = () => new Date((clock = Math.max(clock + 1000, Date.now()))).toISOString();
+  const pick = (f) => ({ id: f.id, name: f.name, mimeType: f.mimeType, size: String(f.bytes.length), version: String(f.version), modifiedTime: f.modifiedTime, appProperties: { ...f.appProperties } });
+  const json = (route, status, body, headers = {}) => route.fulfill({ status, headers: { ...CORS, 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) });
+  function matches(f, q) {
+    if (/trashed=false/.test(q) && f.trashed) return false;
+    const mime = /mimeType='([^']+)'/.exec(q);
+    if (mime && f.mimeType !== mime[1]) return false;
+    const parent = /'([^']+)' in parents/.exec(q);
+    if (parent && !f.parents.includes(parent[1])) return false;
+    const re = /appProperties has \{ key='([^']+)' and value='([^']*)' \}/g;
+    let m;
+    while ((m = re.exec(q))) if (f.appProperties[m[1]] !== m[2]) return false;
+    return true;
+  }
+  async function handle(route) {
+    const req = route.request();
+    const method = req.method();
+    if (method === 'OPTIONS') return route.fulfill({ status: 204, headers: CORS, body: '' });
+    const headers = req.headers();
+    if (headers.authorization !== `Bearer ${TOKEN}`) return json(route, 401, { error: { code: 401 } });
+    const u = new URL(req.url());
+    const path = u.pathname;
+    if (method === 'GET' && path === '/drive/v3/files') {
+      const q = u.searchParams.get('q') || '';
+      const list = [...files.values()].filter((f) => matches(f, q)).sort((a, b) => (a.modifiedTime < b.modifiedTime ? 1 : -1));
+      return json(route, 200, { files: list.map(pick) });
+    }
+    if (method === 'POST' && path === '/drive/v3/files') {
+      const meta = JSON.parse(req.postData() || '{}');
+      const id = `f${next++}`;
+      files.set(id, { id, name: meta.name, mimeType: meta.mimeType, parents: meta.parents || [], appProperties: meta.appProperties || {}, version: 1, modifiedTime: stamp(), bytes: Buffer.alloc(0) });
+      return json(route, 200, pick(files.get(id)));
+    }
+    const one = /^\/drive\/v3\/files\/([^/]+)$/.exec(path);
+    if (method === 'GET' && one) {
+      const f = files.get(one[1]);
+      if (!f) return json(route, 404, { error: { code: 404 } });
+      if (u.searchParams.get('alt') === 'media') return route.fulfill({ status: 200, headers: { ...CORS, 'content-type': 'application/zip' }, body: f.bytes });
+      return json(route, 200, pick(f));
+    }
+    const upOld = /^\/upload\/drive\/v3\/files\/([^/]+)$/.exec(path);
+    if (((method === 'POST' && path === '/upload/drive/v3/files') || (method === 'PATCH' && upOld)) && u.searchParams.get('uploadType') === 'resumable') {
+      const meta = JSON.parse(req.postData() || '{}');
+      const sid = `s${next++}`;
+      sessions.set(sid, { fileId: upOld ? upOld[1] : null, meta, size: Number(headers['x-upload-content-length']), got: [], received: 0 });
+      return route.fulfill({ status: 200, headers: { ...CORS, location: `https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&upload_id=${sid}` }, body: '' });
+    }
+    if (method === 'PUT' && path === '/upload/drive/v3/files' && u.searchParams.get('upload_id')) {
+      const s = sessions.get(u.searchParams.get('upload_id'));
+      if (!s) return json(route, 404, { error: { code: 404 } });
+      const range = headers['content-range'] || '';
+      if (!/^bytes \*\//.test(range)) {
+        const part = req.postDataBuffer() || Buffer.alloc(0);
+        s.got.push(part);
+        s.received += part.length;
+      }
+      if (s.received < s.size) {
+        return route.fulfill({ status: 308, headers: { ...CORS, ...(s.received ? { range: `bytes=0-${s.received - 1}` } : {}) }, body: '' });
+      }
+      let f = s.fileId ? files.get(s.fileId) : null;
+      if (!f) {
+        const id = `f${next++}`;
+        f = { id, name: s.meta.name, mimeType: s.meta.mimeType, parents: s.meta.parents || [], appProperties: {}, version: 0, modifiedTime: '', bytes: Buffer.alloc(0) };
+        files.set(id, f);
+      }
+      f.name = s.meta.name || f.name;
+      f.appProperties = { ...f.appProperties, ...(s.meta.appProperties || {}) };
+      f.bytes = Buffer.concat(s.got);
+      f.version += 1;
+      f.modifiedTime = stamp();
+      return json(route, 200, pick(f));
+    }
+    return json(route, 400, { error: { code: 400, message: `unexpected ${method} ${path}` } });
+  }
+  const comics = () => [...files.values()].filter((f) => f.appProperties.app === 'comic-studio');
+  return { files, handle, comics };
+}
+
+/** A laptop: a page with Google stubbed and a test client id. */
+async function laptop(context, drive, { clientId = 'e2e.apps.googleusercontent.com' } = {}) {
+  const page = await context.newPage();
+  page.errors = [];
+  page.on('pageerror', (e) => page.errors.push(e.message));
+  await page.addInitScript((id) => { if (id) globalThis.__COMIC_DRIVE_TEST_CLIENT_ID__ = id; }, clientId);
+  await page.route('https://accounts.google.com/gsi/client', (route) => route.fulfill({ status: 200, contentType: 'text/javascript', body: GIS_STUB }));
+  await page.route('https://www.googleapis.com/**', (route) => drive.handle(route));
+  await page.goto('./');
+  await expect.poll(() => page.locator('.page-thumb').count()).toBeGreaterThan(0);
+  return page;
+}
+
+const comicsDialog = (page) => page.locator('#comics-dialog');
+const driveBlock = (page) => page.locator('[data-drive]');
+
+async function openMyComics(page) {
+  if (!(await comicsDialog(page).evaluate((d) => d.open))) await page.getByRole('button', { name: /My comics/ }).click();
+  await expect(comicsDialog(page)).toBeVisible();
+}
+
+async function closeMyComics(page) {
+  await comicsDialog(page).getByRole('button', { name: 'Close' }).click();
+  await expect(comicsDialog(page)).toBeHidden();
+}
+
+async function newComic(page, name) {
+  await openMyComics(page);
+  await page.getByLabel('New comic name').fill(name);
+  await page.getByRole('button', { name: /Start a new comic/ }).click();
+  await expect(page.locator('.page-thumb')).toHaveCount(1);
+}
+
+/** First connect on a laptop: set the grown-up PIN, then Google says yes. */
+async function connect(page) {
+  await openMyComics(page);
+  const button = driveBlock(page).getByRole('button', { name: /Connect Google Drive/ });
+  await expect(button).toBeEnabled();
+  await button.click();
+  const pin = page.locator('dialog.grown-up-pin');
+  await expect(pin.getByRole('heading', { name: /Set a grown-up PIN/ })).toBeVisible();
+  await pin.locator('[data-new-pin]').fill('1234');
+  await pin.locator('[data-again-pin]').fill('1234');
+  await pin.locator('[data-ok]').click();
+  await expect(driveBlock(page).getByRole('button', { name: /Save to Drive/ })).toBeVisible();
+}
+
+async function saveToDrive(page) {
+  await openMyComics(page);
+  await driveBlock(page).getByRole('button', { name: /Save to Drive/ }).click();
+}
+
+async function openFromDrive(page, title) {
+  await openMyComics(page);
+  await driveBlock(page).getByRole('button', { name: /Open from Drive/ }).click();
+  await driveBlock(page).locator('[data-drive-list] button', { hasText: title }).first().click();
+}
+
+async function addPage(page) {
+  const before = await page.locator('.page-thumb').count();
+  await page.locator('.page-add').click();
+  await expect(page.locator('.page-thumb')).toHaveCount(before + 1);
+  await page.waitForTimeout(1500); // let the auto-save settle
+}
+
+test('with no client id the Drive block stays hidden and Google is never asked', async ({ page }) => {
+  let googleCalls = 0;
+  await page.route('https://accounts.google.com/**', (route) => { googleCalls += 1; return route.abort(); });
+  await page.route('https://www.googleapis.com/**', (route) => { googleCalls += 1; return route.abort(); });
+  await page.goto('./');
+  await page.getByRole('button', { name: /My comics/ }).click();
+  await expect(page.locator('#comics-dialog')).toBeVisible();
+  await expect(page.locator('[data-drive]')).toBeHidden();
+  expect(googleCalls).toBe(0);
+});
+
+test('a grown-up sets a PIN and connects; the comic is saved to Drive; no token is stored', async ({ page, context }) => {
+  const drive = stubDrive();
+  page = await laptop(context, drive);
+  await newComic(page, 'Space Cats');
+  await openMyComics(page);
+  await expect(driveBlock(page)).toBeVisible();
+  await expect(driveBlock(page).getByRole('button', { name: /Save to Drive/ })).toBeHidden();
+  await connect(page);
+  await expect(driveBlock(page)).toContainText('Not on Drive yet');
+  const box = await driveBlock(page).getByRole('button', { name: /Save to Drive/ }).boundingBox();
+  expect(box.height).toBeGreaterThanOrEqual(48);
+  await saveToDrive(page);
+  await expect(driveBlock(page)).toContainText('Saved to Drive ✓');
+  await expect(driveBlock(page)).toContainText(/Last saved to Drive: today/, { timeout: 5000 });
+  expect(drive.comics().length).toBe(1);
+  expect(drive.comics()[0].name).toBe('Space Cats.comic');
+  expect(drive.comics()[0].appProperties.comicId).toBeTruthy();
+  const stored = await page.evaluate(() => JSON.stringify({ ...localStorage }) + JSON.stringify({ ...sessionStorage }) + document.documentElement.outerHTML);
+  expect(stored).not.toContain('test-token');
+  expect(stored).toContain('comic-studio:grown-up-pin');
+  expect(page.errors).toEqual([]);
+});
+
+test('a second laptop opens the comic from Drive', async ({ browser }) => {
+  const drive = stubDrive();
+  const one = await laptop(await browser.newContext(), drive);
+  await newComic(one, 'Space Cats');
+  await addPage(one);
+  await connect(one);
+  await saveToDrive(one);
+  await expect(driveBlock(one)).toContainText('Saved to Drive ✓');
+
+  const two = await laptop(await browser.newContext(), drive);
+  const before = await two.locator('.page-thumb').count();
+  await connect(two);
+  await openMyComics(two);
+  await driveBlock(two).getByRole('button', { name: /Open from Drive/ }).click();
+  await expect(driveBlock(two).locator('[data-drive-list] button', { hasText: 'Space Cats' })).toContainText('saved just now');
+  await driveBlock(two).locator('[data-drive-list] button', { hasText: 'Space Cats' }).click();
+  await expect(two.getByText('Opened from Drive ✓')).toBeVisible();
+  await expect(two.locator('.page-thumb')).toHaveCount(2);
+  expect(before).not.toBe(2);
+  expect(one.errors).toEqual([]);
+  expect(two.errors).toEqual([]);
+});
+
+/** Laptop one and two both change "Space Cats"; two saves first. */
+async function conflict(browser) {
+  const drive = stubDrive();
+  const one = await laptop(await browser.newContext(), drive);
+  await newComic(one, 'Space Cats');
+  await connect(one);
+  await saveToDrive(one);
+  await expect(driveBlock(one)).toContainText('Saved to Drive ✓');
+  await closeMyComics(one);
+
+  const two = await laptop(await browser.newContext(), drive);
+  await connect(two);
+  await openFromDrive(two, 'Space Cats');
+  await expect(two.getByText('Opened from Drive ✓')).toBeVisible();
+  await addPage(two);
+  await saveToDrive(two);
+  await expect(driveBlock(two)).toContainText('Saved to Drive ✓');
+
+  await addPage(one);
+  await saveToDrive(one);
+  const ask = one.locator('#drive-conflict-dialog');
+  await expect(ask).toBeVisible();
+  await expect(ask).toContainText('Drive has a newer copy of "Space Cats", saved from another laptop');
+  return { drive, one, two, ask };
+}
+
+test('conflict: 💻 Keep this one uploads over the Drive file', async ({ browser }) => {
+  const { drive, one, ask } = await conflict(browser);
+  await ask.getByRole('button', { name: /Keep this one/ }).click();
+  await expect(driveBlock(one)).toContainText('Saved to Drive ✓');
+  expect(drive.comics().length).toBe(1);
+  await expect(one.locator('.page-thumb')).toHaveCount(2);
+  expect(one.errors).toEqual([]);
+});
+
+test('conflict: ☁️ Use the Drive one keeps this laptop\'s comic as a copy', async ({ browser }) => {
+  const { drive, one, ask } = await conflict(browser);
+  await ask.getByRole('button', { name: /Use the Drive one/ }).click();
+  await expect(one.getByText(/Opened the Drive copy/)).toBeVisible();
+  expect(drive.comics().length).toBe(1);
+  await openMyComics(one);
+  await expect(comicsDialog(one).getByRole('button', { name: /Space Cats \(this laptop\)/ })).toBeVisible();
+  expect(one.errors).toEqual([]);
+});
+
+test('conflict: 📚 Keep both puts both on Drive and here', async ({ browser }) => {
+  const { drive, one, ask } = await conflict(browser);
+  await ask.getByRole('button', { name: /Keep both/ }).click();
+  await expect(one.getByText(/Both copies are kept/)).toBeVisible();
+  await expect.poll(() => drive.comics().length).toBe(2);
+  await openMyComics(one);
+  await expect(comicsDialog(one).getByRole('button', { name: /Space Cats \(from Drive\)/ })).toBeVisible();
+  expect(one.errors).toEqual([]);
+});
+
+test('offline: the Drive buttons are disabled with "Needs the internet"', async ({ page, context }) => {
+  const drive = stubDrive();
+  page = await laptop(context, drive);
+  await connect(page);
+  await context.setOffline(true);
+  await expect(driveBlock(page)).toContainText('Needs the internet');
+  await expect(driveBlock(page).getByRole('button', { name: /Save to Drive/ })).toBeDisabled();
+  await expect(driveBlock(page).getByRole('button', { name: /Open from Drive/ })).toBeDisabled();
+  await context.setOffline(false);
+  await expect(driveBlock(page).getByRole('button', { name: /Save to Drive/ })).toBeEnabled();
+});
+
+test('disconnect asks for the PIN, revokes and goes back to Connect', async ({ page, context }) => {
+  const drive = stubDrive();
+  page = await laptop(context, drive);
+  await connect(page);
+  await driveBlock(page).getByRole('button', { name: /Disconnect Drive/ }).click();
+  const pin = page.locator('dialog.grown-up-pin');
+  await pin.locator('[data-pin]').fill('1234');
+  await pin.locator('[data-ok]').click();
+  await expect(driveBlock(page).getByRole('button', { name: /Connect Google Drive/ })).toBeVisible();
+  await expect(driveBlock(page)).toContainText('Drive is disconnected');
+  expect(await page.evaluate(() => window.__revoked)).toBe(1);
+  expect(await page.evaluate(() => localStorage.getItem('comic-studio:drive'))).toBe(null);
+});

@@ -56,8 +56,36 @@
         <div class="recent-list" data-list>
           <p>Open a comic saved in this browser:</p>
         </div>
+        <section class="drive-block" data-drive hidden aria-labelledby="drive-title">
+          <h3 id="drive-title">☁️ Google Drive</h3>
+          <p class="drive-status" data-drive-status role="status"></p>
+          <div class="dialog-buttons">
+            <button type="button" class="primary" data-drive-connect>☁️ Connect Google Drive (grown-up)</button>
+            <button type="button" class="primary" data-drive-save>☁️ Save to Drive</button>
+            <button type="button" data-drive-open>☁️ Open from Drive</button>
+            <button type="button" data-drive-newer hidden>☁️ Open the newer Drive copy</button>
+          </div>
+          <div class="recent-list drive-list" data-drive-list hidden></div>
+          <p class="drive-hint" data-drive-hint hidden></p>
+          <div class="drive-links">
+            <button type="button" class="drive-link" data-drive-disconnect>Disconnect Drive</button>
+            <button type="button" class="drive-link" data-drive-pin>🔑 Change grown-up PIN</button>
+          </div>
+        </section>
         <div class="dialog-buttons">
           <button value="close">Close</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="drive-conflict-dialog" class="words-dialog" aria-labelledby="drive-conflict-title">
+      <form method="dialog">
+        <h2 id="drive-conflict-title">☁️ Two different copies</h2>
+        <p data-text></p>
+        <div class="dialog-buttons">
+          <button value="keep-local" class="primary">💻 Keep this one</button>
+          <button value="use-drive">☁️ Use the Drive one</button>
+          <button value="keep-both">📚 Keep both</button>
+          <button value="cancel">✖️ Not now</button>
         </div>
       </form>
     </dialog>

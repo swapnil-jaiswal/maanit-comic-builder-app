@@ -5,6 +5,7 @@ import { createComic } from '../format/comic.js';
 import { nextEpisodeComic } from '../packages/export/episode.js';
 import { writeComicFile, readComicFile, comicFileName } from './comicFile.js';
 import { autoSave, prepareImport } from './projects.js';
+import { setupDrive } from './drive/ui.js';
 
 const REMINDER_MS = 20 * 60 * 1000;
 
@@ -101,12 +102,14 @@ export async function setupSaving(editor, store, { say }) {
   // Open a .comic file. The input and its listeners live at module level (see
   // the top of this file), so they work from the first moment the page is up.
 
-  setupMyComics(editor, store, saver, say);
+  const drive = setupMyComics(editor, store, saver, say);
 
   // Remind about a backup file before switching laptops (plan B3).
   setInterval(() => {
     if (editor.stack.canUndo && Date.now() - lastDownload > REMINDER_MS) {
-      say('Tip: press "💾 Save file" to keep a copy, for example before you switch laptops.');
+      say(drive.connected()
+        ? 'Tip: open "📚 My comics" and press "☁️ Save to Drive" to keep a copy.'
+        : 'Tip: press "💾 Save file" to keep a copy, for example before you switch laptops.');
       lastDownload = Date.now();
     }
   }, 60 * 1000);
@@ -166,7 +169,7 @@ async function offerRecovery(editor, store, say) {
 function setupMyComics(editor, store, saver, say) {
   const button = document.getElementById('my-comics');
   const dialog = /** @type {HTMLDialogElement | null} */ (document.getElementById('comics-dialog'));
-  if (!button || !dialog) return;
+  if (!button || !dialog) return { refresh() {}, connected: () => false };
   const nameInput = /** @type {HTMLInputElement} */ (dialog.querySelector('#new-comic-name'));
   const list = /** @type {HTMLElement} */ (dialog.querySelector('[data-list]'));
 
@@ -185,6 +188,8 @@ function setupMyComics(editor, store, saver, say) {
       say('That did not work. Please try again.');
     }
   }
+
+  const drive = setupDrive({ editor, store, saver, say, dialog, switchTo });
 
   /** @type {HTMLButtonElement} */ (dialog.querySelector('[data-new]')).addEventListener('click', () => {
     const name = nameInput.value.trim().slice(0, 80) || 'My comic';
@@ -222,7 +227,10 @@ function setupMyComics(editor, store, saver, say) {
       list.append(open);
     }
     list.hidden = list.querySelectorAll('button').length === 0;
+    drive.refresh();
     dialog.showModal();
     nameInput.focus();
   });
+
+  return drive;
 }
