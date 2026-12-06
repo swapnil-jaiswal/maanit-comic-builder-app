@@ -19,7 +19,8 @@ import { BLOCKWORLD_INK_HEIGHT, BLOCKWORLD_PLACE } from '../src/packages/charact
  * like.
  */
 const PRESETS = ['Tavi', 'Nira', 'Bonto', 'Pipglint', 'Wickmoss', 'Prismback'];
-const SHOT = '/mnt/c/Users/swapn/Claude/Projects/maanit/comic-app/hermes/blockworld-wide.png';
+/** A picture for a person to look at, saved only when BW_SHOT_DIR names a folder (CI has none). */
+const SHOT_DIR = process.env.BW_SHOT_DIR;
 /** The pack's shared frame, in its own SVG units. */
 const FRAME_H = 900;
 /** How far above the box's floor a figure's feet stand (blockworld.js). */
@@ -391,7 +392,7 @@ test('the six ready-made block-world characters stand in a row on a Wide page', 
   await page.locator('#status').evaluate((el) => { el.style.display = 'none'; });
   await deselect(page);
   await settledBox(page, units);
-  await page.screenshot({ path: SHOT });
+  if (SHOT_DIR) await page.screenshot({ path: `${SHOT_DIR.replace(/\/+$/, '')}/blockworld-wide.png` });
 
   expect(missing).toEqual([]);
   expect(errors).toEqual([]);
