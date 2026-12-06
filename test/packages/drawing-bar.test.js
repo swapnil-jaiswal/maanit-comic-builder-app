@@ -141,6 +141,9 @@ describe('the compact bar', () => {
     // The strip (.pages) goes, and its row with it, so the stage gets the room.
     expect(css).toMatch(/body\.drawing-on\s+\.pages\s*\{\s*display:\s*none/);
     expect(css).toMatch(/body\.drawing-on\s*\{[^}]*grid-template-rows:\s*auto\s+1fr\s+0/);
+    // The rail is shorter here (the body keeps room for the bar), so its
+    // tiles keep their full height and it scrolls instead of squashing them.
+    expect(css).toMatch(/body\.drawing-on\s+\.tools\s*\{\s*grid-auto-rows:\s*max-content/);
   });
 });
 

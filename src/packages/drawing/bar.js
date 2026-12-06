@@ -159,6 +159,15 @@ export const DRAWING_BAR_CSS = `
  */
 body.drawing-on { grid-template-rows: auto 1fr 0; }
 body.drawing-on .pages { display: none; }
+/*
+ * The bar is fixed over the bottom of the window and the body keeps room for
+ * it, so the tool rail is about 70 px shorter in drawing mode. The rail's
+ * tiles must keep their full height there rather than squash (their two-line
+ * labels would run into the tile below): the rows stay as tall as their
+ * words, and the rail scrolls with its fade and arrow, as it does when the
+ * window is short.
+ */
+body.drawing-on .tools { grid-auto-rows: max-content; }
 `;
 
 /**

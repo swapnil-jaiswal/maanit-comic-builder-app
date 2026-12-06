@@ -6,6 +6,7 @@
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { setupShellHint } from '../../src/ui/shellHint.js';
+import { panelColourStrokes, SKY_AND_GROUND } from '../../src/packages/panels/colour.js';
 
 /** An editor stub that keeps listeners and can emit like the real one. */
 function stubEditor({ id = 'comic-1', objects = [] } = {}) {
@@ -80,6 +81,52 @@ describe('the three big buttons on an empty page', () => {
     editor.page.objects.length = 0;
     editor.emit('page');
     expect(element.hidden).toBe(false);
+  });
+
+  it('stays up on a page holding only a panel colour', () => {
+    // A panel colour is a locked rectangle tied to the panel (panels/colour.js):
+    // a colour the child chose is not a thing they added, so the hints stay.
+    const { editor, element, hint } = build();
+    editor.page.objects.push({
+      id: 'colour-1',
+      type: 'drawing',
+      x: 10, y: 10, w: 300, h: 200, rotation: 0, flipX: false, flipY: false,
+      locked: true,
+      panelId: 'panel-1',
+      strokes: panelColourStrokes('#e53935'),
+    });
+    hint.refresh();
+    expect(element.hidden).toBe(false);
+  });
+
+  it('goes away next to a panel colour once something is added', () => {
+    const { editor, element, hint } = build();
+    editor.page.objects.push({
+      id: 'colour-1',
+      type: 'drawing',
+      x: 10, y: 10, w: 300, h: 200, rotation: 0, flipX: false, flipY: false,
+      locked: true,
+      panelId: 'panel-1',
+      strokes: panelColourStrokes(SKY_AND_GROUND),
+    });
+    hint.refresh();
+    expect(element.hidden).toBe(false);
+    editor.page.objects.push({ id: 'bubble-1', type: 'bubble' });
+    editor.emit('change');
+    expect(element.hidden).toBe(true);
+  });
+
+  it('does not call a locked drawing the child made a panel colour', () => {
+    const { editor, element, hint } = build();
+    editor.page.objects.push({
+      id: 'drawing-1',
+      type: 'drawing',
+      x: 10, y: 10, w: 300, h: 200, rotation: 0, flipX: false, flipY: false,
+      locked: true,
+      strokes: [{ color: '#000000', width: 4, points: [0, 0, 500, 500] }],
+    });
+    hint.refresh();
+    expect(element.hidden).toBe(true);
   });
 
   it('waits while the pen is down (drawing mode)', () => {

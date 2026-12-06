@@ -41,7 +41,8 @@ test('every tool fits the rail at 1366x768, two tiles to a row', async ({ page }
   await page.goto('./');
   await expect(page.locator('#stage canvas.lower-canvas')).toBeVisible();
 
-  await expect(page.locator('#tools button[data-tool]')).toHaveCount(21);
+  // 22 tools: the 21 of the shell wave plus 🎨 Panel colour (panels piece).
+  await expect(page.locator('#tools button[data-tool]')).toHaveCount(22);
   // Nothing is left below the rail, and the "there is more" arrow stays away.
   const rail = await page.locator('#tools').evaluate((nav) => ({
     overflow: nav.scrollHeight - nav.clientHeight,
@@ -108,14 +109,46 @@ test('the buttons wait while the pen is down and while a dialog is open', async 
 
   await page.locator('#tools button[data-tool="draw"]').click();
   await expect(empty).toBeHidden();
+  // The rail keeps room for the bar above it, so its tiles keep their full
+  // height and it scrolls (the arrow shows) instead of squashing its labels.
+  const squashed = await page.locator('#tools button[data-tool]').evaluateAll((buttons) => buttons
+    .filter((b) => b.querySelector('.tool-label').getBoundingClientRect().bottom
+      > b.getBoundingClientRect().bottom + 1)
+    .map((b) => b.dataset.tool));
+  expect(squashed).toEqual([]);
+  await expect(page.locator('#tools-more')).toBeVisible();
   await page.getByRole('button', { name: /Done/ }).click();
   await expect(empty).toBeVisible();
+  // Back to a rail that fits: every tile inside it, no arrow.
+  await expect(page.locator('#tools-more')).toBeHidden();
 
   await page.locator('#my-comics').click();
   await expect(page.locator('#comics-dialog')).toBeVisible();
   await expect(empty).toBeHidden();
   await page.locator('#comics-dialog').getByRole('button', { name: 'Close' }).click();
   await expect(empty).toBeVisible();
+});
+
+test('the sample note lets clicks through to the page, except its ✖', async ({ page }) => {
+  await page.goto('./');
+  await expect(page.locator('#stage canvas.lower-canvas')).toBeVisible();
+  const note = page.locator('[data-shell-note]');
+  await expect(note).toBeVisible();
+  // Its words cover the page's top-left corner: a tap there must reach the
+  // page, or a child's own drawing under the note could not be touched.
+  const words = await note.locator('p').boundingBox();
+  const under = await page.evaluate(([x, y]) => {
+    const el = document.elementFromPoint(x, y);
+    return el ? el.classList.contains('shell-note') || el.closest('[data-shell-note]') !== null : true;
+  }, [words.x + 6, words.y + 6]);
+  expect(under).toBe(false);
+  // The ✖ still takes its own click.
+  const close = await note.getByRole('button', { name: 'Hide this note' }).boundingBox();
+  const onClose = await page.evaluate(([x, y]) => {
+    const el = document.elementFromPoint(x, y);
+    return Boolean(el && el.closest('[data-shell-note-close]'));
+  }, [close.x + close.width / 2, close.y + close.height / 2]);
+  expect(onClose).toBe(true);
 });
 
 test('the sample note is shown once and put away for good', async ({ page }) => {

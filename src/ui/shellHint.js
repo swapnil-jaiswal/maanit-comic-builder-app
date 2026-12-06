@@ -10,7 +10,12 @@
  * here is saved in the comic, printed or exported. The container lets the
  * mouse through everywhere except on the buttons themselves, so the child can
  * still click the page underneath.
+ *
+ * A panel colour is a locked object of its own (panels/colour.js), not
+ * something the child added, so a page holding only colours still counts as
+ * empty and keeps showing the first steps.
  */
+import { isPanelColour } from '../packages/panels/colour.js';
 
 /** Where the "I have read this" flag is kept. */
 const NOTE_KEY = 'comic-studio.sample-note-seen';
@@ -106,10 +111,18 @@ export function setupShellHint(editor, {
 
   const dialogOpen = () => Boolean(document.querySelector('dialog[open]'));
 
+  /** A page is empty when nothing the child added is on it; a panel colour
+   * alone does not count (it is a setting, not a thing). */
+  function hasChildWork(page) {
+    if (!page) return false;
+    const objects = Array.isArray(page.objects) ? page.objects : [];
+    return objects.some((object) => !isPanelColour(object));
+  }
+
   /** Show or hide both parts from the page, the tool in hand and the dialogs. */
   function refresh() {
     const page = editor.currentPage;
-    const empty = !page || page.objects.length === 0;
+    const empty = !hasChildWork(page);
     const busy = isDrawing() || dialogOpen();
     steps.hidden = !(empty && !busy);
     note.hidden = !(sampleId && editor.comic && editor.comic.id === sampleId && !dismissed && !busy);

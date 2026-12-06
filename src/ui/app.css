@@ -257,7 +257,10 @@ button.primary { background: var(--accent); color: #fff; }
   border-radius: 12px;
   background: var(--selected);
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.16);
-  pointer-events: auto;
+  /* The note sits over the page's top-left corner, so only its ✖ may take a
+     click: the child's own drawing under it stays reachable (e2e: a
+     block-world figure was clicked where the note lies). */
+  pointer-events: none;
 }
 .shell-note[hidden] { display: none; }
 .shell-note p { margin: 0; }
@@ -266,6 +269,7 @@ button.primary { background: var(--accent); color: #fff; }
   border: none;
   background: transparent;
   padding: 0;
+  pointer-events: auto;
   min-width: var(--button-min);
   min-height: var(--button-min);
   font-size: 1.05em;
