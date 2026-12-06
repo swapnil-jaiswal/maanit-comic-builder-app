@@ -397,6 +397,24 @@ function openDialog(editor) {
   const dialog = /** @type {HTMLDialogElement} */ (el('dialog', 'aipic-dialog'));
   dialog.setAttribute('aria-label', 'Make with ChatGPT');
 
+  /**
+   * Everything this opening of the dialog must take away when it closes: the
+   * editors' own listeners, the auto-close timer and the window listeners.
+   * Each is recorded as it is added, and `closeDialog` walks this list, so a
+   * `resize` listener cannot outlive the dialog that added it — it would keep
+   * a removed dialog's body alive and run on every later window resize
+   * (review fix 4).
+   */
+  const offs = [];
+  /** Add a listener that comes off again when this dialog closes. */
+  function listen(target, type, fn) {
+    target.addEventListener(type, fn);
+    offs.push(() => target.removeEventListener(type, fn));
+  }
+  // Held from here on, not at the end: a failure while the rest of the dialog
+  // is built still leaves closeDialog something to take away.
+  current = { dialog, offs };
+
   const head = el('div', 'aipic-head');
   head.append(el('h1', 'aipic-title', '✨ Make with ChatGPT'), button('✖️ Close', () => closeDialog()));
   /** Only this part scrolls; the head and the footer never do. */
@@ -983,8 +1001,8 @@ function openDialog(editor) {
     const more = body.scrollTop + body.clientHeight < body.scrollHeight - 2;
     bodyWrap.classList.toggle('more-below', more);
   }
-  body.addEventListener('scroll', updateScrollHint);
-  window.addEventListener('resize', updateScrollHint);
+  listen(body, 'scroll', updateScrollHint);
+  listen(window, 'resize', updateScrollHint);
 
   /**
    * A step is built whole, then its action rows (and its status line) are
@@ -1026,16 +1044,11 @@ function openDialog(editor) {
 
   dialog.addEventListener('close', () => closeDialog());
 
-  const offs = [
+  offs.push(
     editor.on('comic', onChanged),
     editor.on('page', onChanged),
     () => clearTimeout(autoCloseTimer),
-    () => {
-      body.removeEventListener('scroll', updateScrollHint);
-      window.removeEventListener('resize', updateScrollHint);
-    },
-  ];
-  current = { dialog, offs };
+  );
   render();
   document.body.append(dialog);
   if (typeof dialog.showModal === 'function') dialog.showModal();
