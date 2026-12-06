@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { removeBackground, trimTransparent, backgroundProblem, SOFT_ALPHA, TRIM_ALPHA, NO_BACKGROUND_MESSAGE, PHOTO_MESSAGE } from '../../src/packages/mychars/background.js';
 import {
   DEFAULT_POSE, MAX_NAME, MAX_POSE_NAME, cleanLabel, characterNameProblem, fitInBox, pictureCharacter,
-  placeSize, libraryPlacement, poseFor, poseNameProblem, withPose, withoutPose,
+  placeSize, libraryPlacement, freePoseName, poseFor, poseNameProblem, withPose, withoutPose,
 } from '../../src/packages/mychars/poses.js';
 import { MAX_POSES, PAGE_SIZE, createComic, createObject, validateComic } from '../../src/format/comic.js';
 import { Editor } from '../../src/core/editor.js';
@@ -407,6 +407,14 @@ describe('poses', () => {
     expect(poseNameProblem('standing', hero)).toMatch(/already has/);
     expect(poseNameProblem('x'.repeat(MAX_POSE_NAME + 1), hero)).toMatch(/24/);
     expect(poseNameProblem('jumping', hero)).toBe(null);
+  });
+
+  it('starts a new pose with a name the character does not have yet', () => {
+    expect(freePoseName(null)).toBe('standing');
+    expect(freePoseName({ poses: [] })).toBe('standing');
+    expect(freePoseName(hero)).toBe('standing 2');
+    // Case and stray spaces do not make a name free.
+    expect(freePoseName({ poses: [{ name: 'standing' }, { name: '  Standing 2 ' }] })).toBe('standing 3');
   });
 
   it('cleans up the spaces a child types', () => {

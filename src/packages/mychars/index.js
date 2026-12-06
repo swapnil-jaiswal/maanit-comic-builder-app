@@ -15,13 +15,14 @@
 import * as fabric from 'fabric';
 import { registry } from '../../core/registry.js';
 import { addObject, updateObject } from '../../core/edits.js';
+import { assetInUse } from '../../core/assetEdits.js';
 import { createObject, MAX_POSES } from '../../format/comic.js';
 import { buildObject, renderContext } from '../../canvas/page.js';
 import { checkPictureFile, pictureSize, sizeAllowed } from '../images/files.js';
 import { fitInside } from '../images/resize.js';
 import { removeBackground, trimTransparent, backgroundProblem } from './background.js';
 import {
-  DEFAULT_POSE, MAX_NAME, MAX_POSE_NAME, PICTURE_STYLE, characterNameProblem, placeSize, poseNameProblem,
+  DEFAULT_POSE, MAX_NAME, MAX_POSE_NAME, PICTURE_STYLE, characterNameProblem, freePoseName, placeSize, poseNameProblem,
 } from './poses.js';
 import { addCharacterPose, addPictureCharacter, removeCharacterPose } from './save.js';
 
@@ -60,9 +61,23 @@ async function decodeElement(blob) {
  */
 async function pixelsFromBlob(blob) {
   /** @type {ImageBitmap | HTMLImageElement} */
-  const source = typeof createImageBitmap === 'function'
-    ? await createImageBitmap(blob, { imageOrientation: 'from-image' })
-    : await decodeElement(blob);
+  let source;
+  if (typeof createImageBitmap === 'function') {
+    try {
+      source = await createImageBitmap(blob, { imageOrientation: 'from-image' });
+    } catch (e) {
+      // An older browser may not know the option (or the browser may not
+      // understand the file): try again plainly, then with an <img>.
+      console.warn('Could not decode the picture with its orientation:', e);
+      try {
+        source = await createImageBitmap(blob);
+      } catch {
+        source = await decodeElement(blob);
+      }
+    }
+  } else {
+    source = await decodeElement(blob);
+  }
   try {
     const width = source.width || source.naturalWidth || 0;
     const height = source.height || source.naturalHeight || 0;
@@ -169,7 +184,10 @@ async function drawingToPng(editor, drawing) {
   });
   try {
     const ctx = renderContext(editor.comic, editor.assets);
-    const picture = await buildObject({ ...drawing, x: 0, y: 0, rotation: 0, flipX: false, flipY: false }, ctx);
+    // The drawing's own flips come along, so the PNG looks like the drawing.
+    const picture = await buildObject({
+      ...drawing, x: 0, y: 0, rotation: 0, flipX: Boolean(drawing.flipX), flipY: Boolean(drawing.flipY),
+    }, ctx);
     canvas.add(picture);
     canvas.renderAll();
     const blob = await canvas.toBlob({ format: 'png', multiplier: 1 });
@@ -222,6 +240,7 @@ function injectStyle() {
 .mychars-btn { min-height: 44px; font-size: 18px; padding: .3rem .8rem; border: 2px solid #1d1d1d;
   border-radius: 12px; background: #fff; color: #1d1d1d; cursor: pointer; font-family: inherit; }
 .mychars-btn:focus-visible { outline: 3px solid #2f6fdf; }
+.mychars-btn:disabled { opacity: .45; cursor: default; }
 .mychars-btn[aria-pressed='true'] { background: #2f6fdf; color: #fff; }
 .mychars-bar { position: fixed; right: 1rem; bottom: 15rem; z-index: 50; display: flex; flex-wrap: wrap;
   gap: .4rem; max-width: 15rem; background: #fff; border: 3px solid #1d1d1d; border-radius: 14px;
@@ -378,22 +397,32 @@ function characterCard(editor, character) {
   pick.append(img, name);
   if (pose && editor.assets) {
     editor.assets.url(pose.hash).then((url) => {
-      if (url && current && current.dialog.contains(card)) {
+      if (!url) return;
+      if (current && current.dialog.contains(card)) {
         current.shown.add(pose.hash);
         img.src = url;
+        return;
       }
+      // The dialog closed while the picture was still loading: free it again,
+      // so a closed dialog leaves no object URL behind.
+      editor.assets.release(pose.hash);
     }).catch((e) => console.warn('Could not show a pose thumbnail:', e));
   }
+  const poses = character.poses || [];
   const row = document.createElement('div');
   row.className = 'mychars-row';
   row.append(button('➕ Add a pose', () => {
-    if ((character.poses || []).length >= MAX_POSES) {
+    if (poses.length >= MAX_POSES) {
       say(`${character.name} already has ${MAX_POSES} poses, the most allowed.`);
       return;
     }
     showPictureStep('pose', character);
   }));
-  row.append(button('🗑️ Remove pose', () => showRemovePose(character)));
+  const remove = button('🗑️ Remove pose', () => showRemovePose(character));
+  // A character needs one pose, so there is nothing to remove with only one.
+  remove.disabled = poses.length <= 1;
+  if (remove.disabled) remove.title = `${character.name} has only one pose, and a character needs one.`;
+  row.append(remove);
   card.append(pick, row);
   return card;
 }
@@ -414,8 +443,8 @@ function showRemovePose(character) {
   }
   const row = document.createElement('div');
   row.className = 'mychars-row';
-  for (const pose of poses) row.append(button(pose.name, () => removePose(character, pose.name)));
-  body.append(row, button('↩️ Back', () => showLibrary()));
+  for (const pose of poses) row.append(button(`🗑️ ${pose.name}`, () => removePose(character, pose.name)));
+  body.append(tipLine('Pick the pose to remove'), row, button('↩️ Back', () => showLibrary()));
 }
 
 function removePose(character, poseName) {
@@ -489,8 +518,10 @@ function showPictureStep(mode, character = null, startingBlob = null) {
     cut: mode !== 'drawing',
     alwaysTrim: mode === 'drawing',
     name: '',
-    poseName: mode === 'pose' ? '' : DEFAULT_POSE,
+    poseName: mode === 'pose' ? freePoseName(character) : DEFAULT_POSE,
     busy: false,
+    /** true when a refresh was asked for while one was already running */
+    pending: false,
   };
   title.textContent = mode === 'new' ? '➕ New character from a picture'
     : mode === 'pose' ? `➕ Add a pose to ${character.name}` : '✏️ Your drawing';
@@ -526,7 +557,6 @@ function showPictureStep(mode, character = null, startingBlob = null) {
   const nameField = textField('Name', step.name, MAX_NAME);
   nameField.wrap.hidden = !makingNew;
   const poseField = textField('Pose name', step.poseName, MAX_POSE_NAME);
-  poseField.input.placeholder = DEFAULT_POSE;
   const saveButton = button(makingNew ? '✅ Save character' : '✅ Add pose', () => savePicture());
   saveButton.disabled = true;
   const row = document.createElement('div');
@@ -546,15 +576,29 @@ function showPictureStep(mode, character = null, startingBlob = null) {
 
   /** Cut the background (or not) and re-encode, ready to be saved. */
   async function refreshPicture() {
-    if (!step.pristine || step.busy) return;
+    if (!step.pristine) return;
+    // A run is already working: ask it to go round once more at the end, so
+    // the picture that is saved matches the checkbox the child can see.
+    if (step.busy) { step.pending = true; return; }
     step.busy = true;
     saveButton.disabled = true;
     try {
-      const { image, problem } = processPicture(step.pristine, step.cut, { alwaysTrim: step.alwaysTrim });
-      drawPreview(image);
-      step.blob = await toPng(image);
-      step.image = { width: image.width, height: image.height };
-      say(problem || '');
+      do {
+        step.pending = false;
+        const cut = step.cut;
+        const { image, problem } = processPicture(step.pristine, cut, { alwaysTrim: step.alwaysTrim });
+        drawPreview(image);
+        const blob = await toPng(image);
+        if (step.pending || cut !== step.cut) {
+          // The child changed the checkbox while this one was being made.
+          step.pending = true;
+          continue;
+        }
+        step.blob = blob;
+        step.image = { width: image.width, height: image.height };
+        say(problem || '');
+      } while (step.pending);
+      // Save stays disabled until the picture has settled on the last setting.
       if (current && current.dialog.contains(body)) saveButton.disabled = false;
     } catch (e) {
       console.error('Could not prepare the picture:', e);
@@ -599,10 +643,15 @@ function showPictureStep(mode, character = null, startingBlob = null) {
     if (!editor.assets) { say('Pictures cannot be saved yet. Please try again in a moment.'); return; }
     step.busy = true;
     saveButton.disabled = true;
+    let entry = null;
     try {
-      const entry = await editor.assets.put(step.blob, { width: step.image.width, height: step.image.height });
+      entry = await editor.assets.put(step.blob, { width: step.image.width, height: step.image.height });
       // The child may have changed page or opened another comic while saving.
-      if (!current || editor.comic !== comic || !comic.pages.some((p) => p.id === pageId)) return;
+      if (!current || editor.comic !== comic || !comic.pages.some((p) => p.id === pageId)) {
+        // Nothing will show this picture: do not leave its bytes behind.
+        if (!assetInUse(comic, entry.hash)) editor.assets.delete(entry.hash).catch(() => false);
+        return;
+      }
       if (makingNew) {
         // The picture entry, the character and the object are ONE undo step.
         addPictureCharacter(editor, { name: step.name, poseName: step.poseName, entry });
@@ -613,6 +662,11 @@ function showPictureStep(mode, character = null, startingBlob = null) {
       showLibrary();
     } catch (e) {
       console.error('Could not save the character:', e);
+      // The transaction did not go through: take the stored bytes back out
+      // when the comic does not hold the picture after all.
+      if (entry && !assetInUse(comic, entry.hash) && !(editor.comic && assetInUse(editor.comic, entry.hash))) {
+        editor.assets.delete(entry.hash).catch(() => false);
+      }
       say(e.message || 'The character could not be saved. Please try again.');
       saveButton.disabled = false;
     } finally {

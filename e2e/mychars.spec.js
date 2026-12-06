@@ -176,5 +176,23 @@ test('a character from a picture keeps its background off, gets a second pose, a
   const back = await pageColours(page);
   expect(back.blue).toBeLessThan(200);
 
+  // ---- 5. Removing a pose, and undo -------------------------------------
+  await page.locator('#tools button[data-tool="mychars"]').click();
+  await expect(dialog).toBeVisible();
+  const removePose = dialog.getByRole('button', { name: '🗑️ Remove pose' });
+  await expect(removePose).toBeEnabled();
+  await removePose.click();
+  await expect(dialog.getByText('Pick the pose to remove')).toBeVisible();
+  await dialog.getByRole('button', { name: '🗑️ waving' }).click();
+  // Robo is back to one pose, so there is nothing left to remove.
+  await expect(dialog.getByRole('button', { name: '🗑️ Remove pose' })).toBeDisabled();
+  await dialog.getByRole('button', { name: '✖️ Close' }).click();
+  await expect(dialog).toHaveCount(0);
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+  await expect(bar.getByRole('button')).toHaveCount(1);
+  // One Ctrl+Z brings the pose, and the picture it needed, back.
+  await page.keyboard.press('Control+z');
+  await expect(bar.getByRole('button')).toHaveCount(2);
+
   expect(errors).toEqual([]);
 });

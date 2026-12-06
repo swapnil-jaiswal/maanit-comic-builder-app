@@ -126,6 +126,23 @@ export function placeSize(width, height, page = PAGE_SIZE) {
 }
 
 /**
+ * The first name a new pose can take: "standing", else "standing 2", and so
+ * on, so an added pose arrives with a usable name already in the field.
+ * @param {{ poses?: { name: string }[] } | null} character
+ * @returns {string}
+ */
+export function freePoseName(character) {
+  const poses = character && Array.isArray(character.poses) ? character.poses : [];
+  const taken = new Set(poses.map((pose) => cleanLabel(pose.name).toLowerCase()));
+  if (!taken.has(DEFAULT_POSE.toLowerCase())) return DEFAULT_POSE;
+  for (let n = 2; n <= MAX_POSES + 1; n++) {
+    const name = `${DEFAULT_POSE} ${n}`;
+    if (!taken.has(name.toLowerCase())) return name;
+  }
+  return DEFAULT_POSE;
+}
+
+/**
  * What a character looks like when it is placed from the library: the pose it
  * starts in and the box it starts in. A picture character starts in its first
  * pose (never in a pack expression it does not have) and keeps the picture's
