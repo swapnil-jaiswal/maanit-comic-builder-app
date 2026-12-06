@@ -74,7 +74,7 @@ describe('comic format v1', () => {
     ['bad title bar colour', (c) => { c.pages[1].titleBar.color = 'red'; }, 'titleBar.color'],
     ['duplicate page id', (c) => { c.pages[1].id = c.pages[0].id; }, 'pages[1].id'],
     ['unknown object type', (c) => { c.pages[1].objects[0].type = 'laser'; }, 'type'],
-    ['unknown bubble style', (c) => { c.pages[1].objects[0].style = 'whisper'; }, 'style'],
+    ['unknown bubble style', (c) => { c.pages[1].objects[0].style = 'growl'; }, 'style'],
     ['panel on another page', (c) => { c.pages[1].objects[1].panelId = 'nope'; }, 'panelId'],
     ['image with base64 instead of a hash', (c) => { c.pages[1].objects[3].assetHash = 'data:image/png;base64,AAAA'; }, 'assetHash'],
     ['asset key that is not a hash', (c) => { c.assets.abc = { hash: 'abc', mime: 'image/png', width: 1, height: 1 }; }, 'assets.abc'],

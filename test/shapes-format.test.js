@@ -47,8 +47,8 @@ describe('page shapes (format v3)', () => {
     expect(createComic('x', 'wide').page).toEqual({ width: 1760, height: 990 });
     expect(createComic('x', 'square').page).toEqual({ width: 1240, height: 1240 });
     expect(createComic('x').page).toEqual({ width: 1240, height: 1754 });
-    expect(createComic('x', 'wide').version).toBe(3);
-    expect(FORMAT_VERSION).toBe(3);
+    expect(createComic('x', 'wide').version).toBe(4);
+    expect(FORMAT_VERSION).toBe(4);
   });
 
   it('accepts all three sizes and names them when the size is wrong', () => {
@@ -109,7 +109,7 @@ describe('migrateComic to version 3', () => {
     const before = JSON.parse(JSON.stringify(comic));
     const out = migrateComic(comic);
     expect(out).toBe(comic);
-    expect(comic.version).toBe(3);
+    expect(comic.version).toBe(4);
     expect(before.version).toBe(2);
     expect(withoutVersion(comic)).toEqual(withoutVersion(before));
     expect(validateComic(comic)).toEqual({ ok: true, errors: [] });
@@ -120,15 +120,15 @@ describe('migrateComic to version 3', () => {
     comic.version = 1;
     const before = JSON.parse(JSON.stringify(comic));
     migrateComic(comic);
-    expect(comic.version).toBe(3);
+    expect(comic.version).toBe(4);
     expect(before.version).toBe(1);
     expect(withoutVersion(comic)).toEqual(withoutVersion(before));
   });
 
-  it('refuses a version 4 comic with the friendly message', () => {
+  it('refuses a version 5 comic with the friendly message', () => {
     const comic = createComic('New');
-    comic.version = 4;
+    comic.version = 5;
     expect(() => migrateComic(comic)).toThrow(/newer version/);
-    expect(comic.version).toBe(4);
+    expect(comic.version).toBe(5);
   });
 });

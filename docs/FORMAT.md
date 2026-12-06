@@ -8,8 +8,8 @@ Code: `src/format/comic.js` (`createComic`, `createPage`, `createObject`, `valid
 
 - The comic is plain JSON. It does not depend on Fabric.js, so the canvas library can change without changing saved files.
 - Every position and size is in **page units**. A page is one of three sizes: **Tall** 1240 x 1754 (A4 at 150 dpi, the default and the only size v1 and v2 have), **Wide** 1760 x 990 (16:9, made for the old laptop's screen and for printing landscape) or **Square** 1240 x 1240. The canvas view scales these units to the screen; nothing else in the format depends on the size.
-- `format` is `"comic-studio"` and `version` is the whole number `3`. A file from a newer version is refused with a friendly message.
-- A version 1 or 2 file still opens: `migrateComic` upgrades it **in place** (it raises `version` 1 → 2 → 3 and returns the same document), which is what `Editor.loadComic` and `readComicFile` rely on. No existing object is reinterpreted, so an old Tall comic behaves exactly as before.
+- `format` is `"comic-studio"` and `version` is the whole number `4`. A file from a newer version is refused with a friendly message. Format 4 adds only optional looks and sounds (section 6); a comic that uses none of them saves the same bytes it did in version 3.
+- A version 1, 2 or 3 file still opens: `migrateComic` upgrades it **in place** (it raises `version` 1 → 2 → 3 → 4 and returns the same document), which is what `Editor.loadComic` and `readComicFile` rely on. No existing object is reinterpreted and no field is rewritten, so an old Tall comic behaves exactly as before.
 - **Older app, newer file.** A comic saved by this version — Tall too — does not open in an older copy of the app until that copy updates, and updating needs a network connection. The older build refuses with the existing "This comic was made with a newer version of the app" message and changes nothing, including a copy it syncs. This is the accepted cost of one format version for all three shapes.
 - `createdAt` and `updatedAt` are ISO date-time strings.
 - Art from a pack is referenced as `"<pack-id>/<item-id>"` (for example `"blocky-basic/head-01"`), because item ids are only unique inside one pack. Fonts are pack items too.
@@ -40,13 +40,13 @@ Every object has `id`, `type`, `x`, `y`, `w`, `h`, `rotation` (degrees), `flipX`
 
 | type | fields |
 | --- | --- |
-| `bubble` | `style` (speech, thought or shout), `tail: { x, y }`, plus the text fields |
-| `caption` | the text fields |
-| `sfx` | the text fields |
+| `bubble` | `style` (speech, thought, shout, whisper, scream, robot or narrator), `tail: { x, y }`, plus the text fields and the look fields of section 6 |
+| `caption` | the text fields and the look fields of section 6 |
+| `sfx` | the text fields and the sound-word fields of section 6 |
 | `image` | `assetHash` |
 | `character` | `characterId`, `expression` (for a picture character: the name of one of its poses) |
 | `sticker` | `assetRef` (`"<pack>/<item>"`), `tint` (`null` or a colour) |
-| `drawing` | `strokes: [{ color, width, points: [x1, y1, x2, y2, ...] }]` |
+| `drawing` | `strokes: [{ color, width, points: [x1, y1, x2, y2, ...], fill? }]` |
 | `flipbook` | `fps` (2, 3, 4, 6, 8, 10 or 12; default 6), `loop` (default `true`), `frames: [{ id, hold, strokes: [{ color, width, points }] }]` |
 
 A **flipbook** is a cartoon the child draws frame by frame. Every frame is drawn on a fixed 4:3 **stage**: x runs from 0 to 1000 and y from 0 to 750, as whole numbers, so the stage does not depend on the object's box. `points` is a flat array of x, y pairs (even length, at least one pair; one pair is a dot). Stroke `width` is in stage units, a whole number from 1 to 100, and scales with the stage. `color` is any `#rrggbb` (the studio offers eight pens; an imported file's other colours are kept). Ink is clipped at the stage edge, and the stage is fitted inside the object's box, letterboxed and centred, so the box may be resized freely. Each frame's `id` is unique within its flipbook (frame ids may repeat across flipbooks), `hold` is a whole number from 1 to 3, and the still picture on the page is always frame 1. Frames never use `assets`.
@@ -167,3 +167,33 @@ Code: `src/assets/packIndex.js` (`validatePackIndex`).
   - It caches only the app's own files (`assets/`, `packs/` and the pre-cache list). Published comics under `comics/` always come from the network.
   - Cache names include the base path, so two copies of the app on one origin never delete each other's files.
   - The page never reloads on a first visit. It shows "Update available" and reloads only when that button is pressed. Open editors check for updates every 30 minutes and when the tab comes back into view.
+
+## Format 4: looks and sounds
+
+Code: `src/format/look.js` (`SOUND_IDS`, `SFX_ARTS`, `BOX_SHAPES`, `NEW_BUBBLE_STYLES`, `LOOK_LIMITS`, `validateLook`, `validateJoins`, `validateFill`, `isClosed`); `src/format/comic.js` calls those three validators and raises `version` 1, 2 or 3 to 4 in place.
+
+Format 4 is **additive**: every field below is optional, and a field at its default is never written (`createObject` adds none of them), so an old comic and an old byte count stay exactly as they were. The rules are checked whenever a field is present, and the error names the field's path (`pages[2].objects[5].bold`).
+
+`BUBBLE_STYLES` is now `speech`, `thought`, `shout`, `whisper`, `scream`, `robot`, `narrator` — the first three unchanged and first, so an old file reads the same.
+
+| Where | Field | Rule |
+| --- | --- | --- |
+| bubble | `joinId` | 1 to 40 characters of `[a-z0-9_-]`. 2 to 4 bubbles on one page share it, and only bubbles may carry one; a group of one, or of five, is an error. Joining draws one connector behind the bubbles. |
+| bubble | `tailBend` | a number from -1 to 1 (0 = straight, the default omitted): the curve of the tail |
+| bubble, caption, sfx | `bold`, `italic` | `true` or `false` |
+| bubble, caption, sfx | `outlineColor` | `#rrggbb`, the colour drawn around each letter |
+| bubble, caption, sfx | `outlineWidth` | 0 to 12, the width of that outline |
+| bubble, caption | `borderWidth` | 0 to 16, the line of the box (its colour is the existing `stroke`) |
+| caption, narrator bubble | `box` | `square` (default, omitted), `rounded` or `torn`; a torn edge is seeded by the object id, so it is stable across saves and prints |
+| sfx | `art` | `plain` (default), `burst`, `zap`, `crash`, `splat` or `cloud`, the shape behind the word |
+| sfx | `fill2` | `#rrggbb`, the second colour of the letters: the fill runs from `fill` at the top to `fill2` at the bottom |
+| sfx | `sound` | one of `boom`, `zap`, `crash`, `pow`, `whoosh`, `splat`, `ding`, `boing`, `zoom`, `pop`. "No sound" is the field being absent, not `null` |
+| drawing stroke | `fill` | `#rrggbb`, only on a **closed** stroke |
+
+A `box` belongs to a caption or to a story box (a `bubble` with `style: "narrator"`, which has no tail); on any other bubble it is an error. `borderWidth`, `box`, `art`, `fill2` and `sound` likewise refuse the object types they do not belong to, so a typo in a hand-edited file is reported rather than silently ignored.
+
+A **closed stroke** is one whose last point is within 20 units of its first point in the stroke's own 0..1000 box (`LOOK_LIMITS.closeDistance`); the fill tool uses the same distance, so the app never saves a fill the format refuses. The fill is painted under the line with the even-odd rule, so a self-crossing scribble shows its holes.
+
+A sound is only an id in the file: the audio itself is synthesised in the published reader (`src/packages/sounds/synth.js`), so a comic carries no audio bytes and the editor plays nothing until the child taps a sound.
+
+Limits live in one place: `maxJoinId` 40, `maxJoined` 4, `maxOutlineWidth` 12, `maxBorderWidth` 16, `closeDistance` 20.
