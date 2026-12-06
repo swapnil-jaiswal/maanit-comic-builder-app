@@ -38,6 +38,77 @@ async function buildCharacter(object, ctx) {
   const { fabric, comic } = ctx;
   const character = comic.characters.find((c) => c.id === object.characterId);
   if (!character) throw new Error(`No character ${object.characterId}`);
+  // A character made outside the packs (style 'picture', package mychars): each
+  // pose is a stored picture, so there are no parts to load. The picture is
+  // fitted inside the object's box and stands on its floor, so a character's
+  // feet stay on the ground whatever shape its picture has.
+  if (character.style === 'picture') {
+    const w = Math.max(1, Math.round(object.w));
+    const h = Math.max(1, Math.round(object.h));
+    const poses = Array.isArray(character.poses) ? character.poses : [];
+    const pose = poses.find((p) => p.name === object.expression) || poses[0] || null;
+    /** @type {HTMLImageElement | null} */
+    let picture = null;
+    if (pose && ctx.assets) {
+      // Read the picture the way the image renderer does, and free the object
+      // URL as soon as the bitmap is in memory: the decoded image stays usable.
+      let url = null;
+      try {
+        const blob = await ctx.assets.get(pose.hash);
+        if (blob) {
+          url = URL.createObjectURL(blob);
+          const img = document.createElement('img');
+          img.src = url;
+          if (typeof img.decode === 'function') await img.decode();
+          else await new Promise((resolve, reject) => { img.onload = resolve; img.onerror = reject; });
+          if (img.naturalWidth > 0) picture = img;
+        }
+      } catch (e) {
+        console.warn(`Could not load pose ${pose.name}:`, e);
+      } finally {
+        if (url) URL.revokeObjectURL(url);
+      }
+    }
+    if (picture) {
+      // A FabricImage's width and height crop its pixels instead of scaling
+      // them, so the drawing keeps its own pixel size and is scaled inside the
+      // fixed group (the core resets the outer group's scale to 1).
+      const image = new fabric.FabricImage(picture, { left: 0, top: 0, objectCaching: false });
+      const naturalW = picture.naturalWidth || picture.width || w;
+      const naturalH = picture.naturalHeight || picture.height || h;
+      const scale = Math.min(w / naturalW, h / naturalH);
+      const drawnW = naturalW * scale;
+      const drawnH = naturalH * scale;
+      image.set({
+        width: naturalW,
+        height: naturalH,
+        cropX: 0,
+        cropY: 0,
+        scaleX: scale,
+        scaleY: scale,
+        // Centred across, with its feet on the floor of the box.
+        left: (w - drawnW) / 2,
+        top: h - drawnH,
+      });
+      return [image];
+    }
+    // No picture (its bytes went missing): a dashed box with the name, never a crash.
+    const box = new fabric.Rect({
+      left: 0, top: 0, width: w, height: h, fill: '#f7f7f7', stroke: '#9a9a9a', strokeWidth: 4, strokeDashArray: [16, 12],
+    });
+    const fontSize = Math.max(12, Math.min(34, Math.round(Math.min(w, h) / 6)));
+    const label = new fabric.Textbox(character.name || 'character', {
+      left: 10,
+      top: Math.max(6, Math.round(h / 2 - fontSize)),
+      width: Math.max(20, w - 20),
+      fontFamily: 'system-ui, sans-serif',
+      fontSize,
+      fill: '#7a7a7a',
+      textAlign: 'center',
+      objectCaching: false,
+    });
+    return [box, label];
+  }
   let pack;
   try {
     pack = await loadPack(packFor(character.style));
