@@ -8,7 +8,8 @@
  */
 import { LAYOUTS, LIMITS, newId } from '../../format/comic.js';
 import { shapeOf } from '../../format/shapes.js';
-import { updateObject, updatePage } from '../../core/edits.js';
+import { removeObject, updateObject, updatePage } from '../../core/edits.js';
+import { isPanelColour, panelBox } from './colour.js';
 import { LAYOUTS_BY_SHAPE, panelsForLayout, reservesStoryText } from './layouts.js';
 
 const COLOR_RE = /^#[0-9a-fA-F]{6}$/;
@@ -71,12 +72,29 @@ export function applyLayout(editor, pageId, layout, titleBar) {
     });
     const panels = rects.map((r) => ({ id: newId('panel'), x: r.x, y: r.y, w: r.w, h: r.h }));
     const panelIds = new Set(panels.map((p) => p.id));
-    const orphanIds = live.objects.filter((o) => o.panelId !== null && !panelIds.has(o.panelId)).map((o) => o.id);
+    // Panel colours follow their panel: a page's panels get new ids on every
+    // layout, so they are handled by position below, not left as orphans.
+    const oldPanels = Array.isArray(live.panels) ? live.panels.slice() : [];
+    const colours = live.objects.filter((o) => isPanelColour(o));
+    const colourIds = new Set(colours.map((o) => o.id));
+    const orphanIds = live.objects
+      .filter((o) => o.panelId !== null && !panelIds.has(o.panelId) && !colourIds.has(o.id))
+      .map((o) => o.id);
 
     stack.execute(updatePage(comic, pageId, { layout, panels, titleBar: nextTitleBar }, `layout ${layout}`));
     // One command per object, so undo puts every panelId back exactly.
     for (const objectId of orphanIds) {
       stack.execute(updateObject(comic, pageId, objectId, { panelId: null }, 'unpin'));
+    }
+    for (const colour of colours) {
+      const at = oldPanels.findIndex((p) => p.id === colour.panelId);
+      const panel = at < 0 ? null : panels[at];
+      if (!panel) {
+        // Its panel is gone: the colour goes with it, in the same undo step.
+        stack.execute(removeObject(comic, pageId, colour.id));
+        continue;
+      }
+      stack.execute(updateObject(comic, pageId, colour.id, { panelId: panel.id, ...panelBox(panel) }, 'fit colour'));
     }
   });
 

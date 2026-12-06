@@ -16,6 +16,8 @@ import { shapeOf } from '../../format/shapes.js';
 import { pageLayers } from '../../core/renderers.js';
 import { registry } from '../../core/registry.js';
 import { applyLayout, defaultTitleText } from './apply.js';
+// The "🎨 Panel colour" tool lives in its own file; importing it registers it.
+import './colour.js';
 import { effectivePanels } from './effective.js';
 import { LAYOUTS_BY_SHAPE, metricsFor, previewFrames } from './layouts.js';
 
@@ -404,6 +406,9 @@ registry.register({
   label: 'Layout',
   icon: '🔲',
   group: 'page',
+  // Near the top of the page group: a child changes the panels before filling
+  // them, so Layout sits just after Change shape, not at the end of the rail.
+  order: 10,
   shortcut: 'l',
   oneShot: true,
   /** @param {import('../../core/editor.js').Editor} editor */

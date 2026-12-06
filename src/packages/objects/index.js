@@ -17,6 +17,10 @@ import { addAssetCommand } from '../../core/assetEdits.js';
 import { registry } from '../../core/registry.js';
 import { duplicateObjects, pasteObjects, snapToPanel, flipPatch, clipboardNeeds, pasteable, pastedUses } from './ops.js';
 import { APP_MARKER_PREFIX, clipboardPicture, hasAppMarker, noteObjectsFallbackPasted } from '../images/paste.js';
+// A panel colour is a locked drawing that belongs to its panel, not to the
+// child's selection: Select all leaves it alone so the bar's buttons never
+// offer to move, copy or delete it.
+import { isPanelColour } from '../panels/colour.js';
 
 /** Page units a copy is moved by when it is duplicated or pasted. */
 const OFFSET = 30;
@@ -560,7 +564,7 @@ registry.register({
    * @param {import('../../core/editor.js').Editor} editor
    */
   activate(editor) {
-    const ids = editor.currentPage.objects.map((object) => object.id);
+    const ids = editor.currentPage.objects.filter((object) => !isPanelColour(object)).map((object) => object.id);
     if (ids.length === 0) {
       say('There is nothing to move yet.');
       return;
