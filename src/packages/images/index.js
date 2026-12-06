@@ -178,11 +178,14 @@ renderers.register(imageRenderer);
  * @param {number} width
  * @param {number} height
  */
-export async function addPicture(editor, blob, width, height) {
+export async function addPicture(editor, blob, width, height, stillWanted = () => true) {
   if (!editor.assets) throw new Error('Pictures cannot be saved yet. Please try again in a moment.');
-  const entry = await editor.assets.put(blob, { width, height });
+  // Remember where the child asked for it: saving takes a moment, and the
+  // picture must never land in another comic or on another page.
   const comic = editor.comic;
   const page = editor.currentPage;
+  const entry = await editor.assets.put(blob, { width, height });
+  if (!stillWanted() || editor.comic !== comic || !comic.pages.includes(page)) return null;
   const size = placeOnPage(width, height, comic.page.width, comic.page.height);
   const object = createObject('image', {
     assetHash: entry.hash,
@@ -618,15 +621,28 @@ function createUi(editor) {
     });
   }
 
+  /** Is any pixel of the canvas see-through? */
+  function hasSeeThrough(canvas) {
+    const data = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
+    for (let i = 3; i < data.length; i += 4) if (data[i] < 255) return true;
+    return false;
+  }
+
+  /** Goes up whenever an add is cancelled, so a slow save is dropped. */
+  let addTicket = 0;
+
   async function addToPage() {
     if (!work) return;
     addButton.disabled = true;
+    const ticket = ++addTicket;
     try {
-      // A see-through drawing needs PNG; a photo stays a small JPEG.
-      const mime = mode === 'transparent' ? 'image/png' : 'image/jpeg';
+      // Anything see-through needs PNG; a plain photo stays a small JPEG.
+      const mime = mode === 'transparent' || hasSeeThrough(work) ? 'image/png' : 'image/jpeg';
       const blob = await toBlob(work, mime);
-      await addPicture(editor, blob, work.width, work.height);
-      dialog.close();
+      // Cancelling (closing the dialog) while it saves means "do not add".
+      if (ticket !== addTicket) return;
+      await addPicture(editor, blob, work.width, work.height, () => ticket === addTicket);
+      if (ticket === addTicket) dialog.close();
     } catch (e) {
       console.error('Could not add the picture:', e);
       say(e && e.message ? e.message : 'The picture could not be added. Please try again.');
@@ -673,6 +689,7 @@ function createUi(editor) {
   // and the big canvas goes away.
   dialog.addEventListener('close', () => {
     cameraTicket += 1;
+    addTicket += 1;
     stopCamera();
     releaseWork();
     pictureWrap.replaceChildren();

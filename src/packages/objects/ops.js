@@ -97,7 +97,7 @@ function bestPanel(object, panels) {
  * @param {object} object a format v1 object
  * @param {{ id: string, x: number, y: number, w: number, h: number }[]} panels
  *   `page.panels`; empty or missing means nothing to snap to
- * @returns {{ x: number, y: number, w: number, h: number, panelId: string } | null}
+ * @returns {{ x: number, y: number, w: number, h: number, rotation: number, panelId: string } | null}
  */
 export function snapToPanel(object, panels) {
   if (!Array.isArray(panels) || panels.length === 0) return null;
@@ -119,6 +119,8 @@ export function snapToPanel(object, panels) {
     y: Math.round(panel.y + (panel.h - h) / 2),
     w,
     h,
+    // Straighten it, so the whole box really sits inside the panel.
+    rotation: 0,
     panelId: panel.id,
   };
 }
