@@ -2,13 +2,13 @@
 
 These are the shared rules every feature package builds on (plan B5, B9 and B10). Change them only through a reviewed pull request.
 
-## 1. Comic format v3
+## 1. Comic format v4
 
 Code: `src/format/comic.js` (`createComic`, `createPage`, `createObject`, `validateComic`, `migrateComic`) and `src/format/shapes.js` (`SHAPES`, `PAGE_SIZES`, `shapeOf`, `isKnownPageSize`).
 
 - The comic is plain JSON. It does not depend on Fabric.js, so the canvas library can change without changing saved files.
 - Every position and size is in **page units**. A page is one of three sizes: **Tall** 1240 x 1754 (A4 at 150 dpi, the default and the only size v1 and v2 have), **Wide** 1760 x 990 (16:9, made for the old laptop's screen and for printing landscape) or **Square** 1240 x 1240. The canvas view scales these units to the screen; nothing else in the format depends on the size.
-- `format` is `"comic-studio"` and `version` is the whole number `4`. A file from a newer version is refused with a friendly message. Format 4 adds only optional looks and sounds (section 6); a comic that uses none of them saves the same bytes it did in version 3.
+- `format` is `"comic-studio"` and `version` is the whole number `4`. A file from a newer version is refused with a friendly message. Format 4 adds only optional looks and sounds (last section); a comic that uses none of them saves the same bytes it did in version 3.
 - A version 1, 2 or 3 file still opens: `migrateComic` upgrades it **in place** (it raises `version` 1 → 2 → 3 → 4 and returns the same document), which is what `Editor.loadComic` and `readComicFile` rely on. No existing object is reinterpreted and no field is rewritten, so an old Tall comic behaves exactly as before.
 - **Older app, newer file.** A comic saved by this version — Tall too — does not open in an older copy of the app until that copy updates, and updating needs a network connection. The older build refuses with the existing "This comic was made with a newer version of the app" message and changes nothing, including a copy it syncs. This is the accepted cost of one format version for all three shapes.
 - `createdAt` and `updatedAt` are ISO date-time strings.
@@ -171,6 +171,8 @@ Code: `src/assets/packIndex.js` (`validatePackIndex`).
 ## Format 4: looks and sounds
 
 Code: `src/format/look.js` (`SOUND_IDS`, `SFX_ARTS`, `BOX_SHAPES`, `NEW_BUBBLE_STYLES`, `LOOK_LIMITS`, `validateLook`, `validateJoins`, `validateFill`, `isClosed`); `src/format/comic.js` calls those three validators and raises `version` 1, 2 or 3 to 4 in place.
+
+Format 4 also keeps what version 3 added: the page shapes, the character styles (including `blockworld`, pack `blockworld-basic`, whose 14 parts and feet-anchored 326 x 978 placed box are unchanged) and the sticker packs.
 
 Format 4 is **additive**: every field below is optional, and a field at its default is never written (`createObject` adds none of them), so an old comic and an old byte count stay exactly as they were. The rules are checked whenever a field is present, and the error names the field's path (`pages[2].objects[5].bold`).
 
