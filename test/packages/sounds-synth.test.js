@@ -142,6 +142,37 @@ function sourcesOf(created) {
   return created.filter((node) => node.kind === 'oscillator' || node.kind === 'buffer');
 }
 
+/** The volume the plan's UI taps use when none is given, as synth.js says. */
+const MASTER_VOLUME = 0.6;
+
+/**
+ * The loudest the layers of one recipe are together, before the master: the
+ * sum of the gains of the layers that are on at the same instant. A layer
+ * attacks in 6 ms and only decays from there, so its own peak is its gain at
+ * its start, and two layers peak together when their spans overlap.
+ * @param {object} recipe
+ * @returns {number}
+ */
+function peakGain(recipe) {
+  const edges = [];
+  for (const layer of recipe.layers) {
+    const at = layer.at || 0;
+    const dur = typeof layer.dur === 'number' ? layer.dur : recipe.dur - at;
+    edges.push({ t: at, gain: layer.gain });
+    edges.push({ t: at + dur, gain: -layer.gain });
+  }
+  // Two layers that merely touch are not on together: at one instant the one
+  // that ends is counted as gone, so the ends (negative) are read first.
+  edges.sort((a, b) => a.t - b.t || a.gain - b.gain);
+  let now = 0;
+  let peak = 0;
+  for (const edge of edges) {
+    now += edge.gain;
+    if (now > peak) peak = now;
+  }
+  return peak;
+}
+
 describe('sound recipes', () => {
   it('has exactly one recipe per SOUND_ID', async () => {
     const ids = await soundIds();
@@ -163,6 +194,31 @@ describe('sound recipes', () => {
         expect(WAVEFORMS, `${id} layer uses '${layer.src}'`).toContain(layer.src);
       }
     }
+  });
+
+  it('keeps the layers of every recipe inside the master, so nothing clips', () => {
+    // The master gain is 0.6: whatever the layers add up to is quieter by that
+    // much. A summed peak above 1 / 0.6 (1.667) is past full scale, and a
+    // laptop speaker turns that into a crackle instead of a sound. WHOOSH used
+    // to sum to 3 (1.8 through the master) and clipped on the review's laptop.
+    const ceiling = 1 / MASTER_VOLUME;
+    for (const [id, recipe] of Object.entries(RECIPES)) {
+      expect(peakGain(recipe), id).toBeLessThanOrEqual(ceiling);
+      // And through the master the peak the speaker sees is inside full scale.
+      expect(peakGain(recipe) * MASTER_VOLUME, id).toBeLessThanOrEqual(1);
+    }
+  });
+
+  it('gives no single layer more gain than the whole scale', () => {
+    for (const [id, recipe] of Object.entries(RECIPES)) {
+      for (const layer of recipe.layers) expect(layer.gain, id).toBeLessThanOrEqual(1);
+    }
+  });
+
+  it('inlines the same recipe table into the reader, so both copies clip alike', () => {
+    // The ES5 copy is made from this table, so a layer lowered here is lowered
+    // there too: there is one set of recipes, pasted twice.
+    expect(SYNTH_SOURCE).toContain(JSON.stringify(RECIPES));
   });
 });
 

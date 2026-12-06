@@ -47,14 +47,21 @@ const DEFAULT_VOLUME = 0.6;
 
 /**
  * One recipe per SOUND_ID, in the order src/format/look.js lists them.
+ *
+ * No recipe may clip: the master gain is 0.6, so the layers that are on at one
+ * instant may add up to 1 / 0.6 (about 1.667) and no more. A louder sum is
+ * past full scale, and a laptop speaker turns it into a crackle instead of a
+ * sound (WHOOSH's noise used to be at 3, which is 1.8 through the master).
+ * sounds-synth.test.js measures every recipe's summed peak and fails if one
+ * creeps above that.
  * @type {Object<string, Recipe>}
  */
 export const RECIPES = {
   boom: {
     dur: 0.55,
     layers: [
-      { src: 'noise', filter: 'lowpass', f0: 200, f1: 60, gain: 0.9, dur: 0.42, seed: 7 },
-      { src: 'sine', f0: 50, f1: 36, gain: 0.85, dur: 0.5 },
+      { src: 'noise', filter: 'lowpass', f0: 200, f1: 60, gain: 0.8, dur: 0.42, seed: 7 },
+      { src: 'sine', f0: 50, f1: 36, gain: 0.8, dur: 0.5 },
     ],
   },
   zap: {
@@ -76,13 +83,13 @@ export const RECIPES = {
   },
   whoosh: {
     dur: 0.5,
-    layers: [{ src: 'noise', filter: 'bandpass', f0: 250, f1: 2400, q: 1.2, gain: 3, seed: 17 }],
+    layers: [{ src: 'noise', filter: 'bandpass', f0: 250, f1: 2400, q: 1.2, gain: 0.9, seed: 17 }],
   },
   splat: {
     dur: 0.25,
     layers: [
       { src: 'noise', filter: 'lowpass', f0: 900, f1: 150, gain: 0.8, dur: 0.16, seed: 23 },
-      { src: 'sine', f0: 90, f1: 64, gain: 0.9, dur: 0.22 },
+      { src: 'sine', f0: 90, f1: 64, gain: 0.8, dur: 0.22 },
     ],
   },
   ding: {
@@ -241,7 +248,8 @@ export function play(ctx, id, options) {
 /**
  * The reader's copy: ES5 only (var, function, no arrows) so it runs untouched
  * in Chromium 112 and Firefox 115 without a build step. `__RECIPES__` becomes
- * the same table `play` uses.
+ * the same table `play` uses, so a gain changed for the module is changed in
+ * the reader too: there is one set of recipes, pasted twice.
  * @type {string}
  */
 const ES5_BODY = `var R=__RECIPES__;
