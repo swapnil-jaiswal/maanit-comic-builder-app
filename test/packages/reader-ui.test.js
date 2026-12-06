@@ -7,8 +7,9 @@
  * bigger screen, the whole page is shown, as it always was.
  *
  * These tests are about the reader page's text: what it embeds, what it must
- * never contain (touch events that an old browser handles badly), and the
- * content security policy, which must stay exactly as strict as it was.
+ * never contain (touch events that an old browser handles badly), the one row
+ * of phone buttons (design review 13) and the content security policy, which
+ * must stay exactly as strict as it was.
  */
 import { describe, it, expect } from 'vitest';
 import { readerHtml, scriptJson } from '../../src/packages/publish/reader.js';
@@ -93,6 +94,47 @@ describe('readerHtml: pointer events, not touch events', () => {
   it('offers the Whole page button', () => {
     const html = readerHtml({ title: 'Wide', credit: 'MJ', pageFiles: PAGES, pageSize: PAGE_SIZE, stops: STOPS });
     expect(html).toContain('🔍 Whole page');
+  });
+});
+
+describe('readerHtml: the buttons on a phone', () => {
+  it('puts the counter above one row, Back first and Next last', () => {
+    const html = readerHtml({ title: 'Wide', credit: 'MJ', pageFiles: PAGES, pageSize: PAGE_SIZE, stops: STOPS });
+    const count = html.indexOf('<p id="reader-count"');
+    const row = html.indexOf('class="reader-turns"');
+    const back = html.indexOf('<button id="reader-back"');
+    const next = html.indexOf('<button id="reader-next"');
+    expect(count).toBeGreaterThan(0);
+    expect(count).toBeLessThan(row);
+    expect(row).toBeLessThan(back);
+    expect(back).toBeLessThan(next);
+  });
+
+  it('makes Next the filled yellow button, as in the app’s own reader', () => {
+    const html = readerHtml({ title: 'Wide', credit: 'MJ', pageFiles: PAGES, pageSize: PAGE_SIZE, stops: STOPS });
+    expect(html).toContain('<button id="reader-next" class="reader-btn reader-next"');
+    expect(html).toContain('.reader-next { background: #ffe066; border-color: #ffe066; color: #2f2a3f; }');
+  });
+
+  it('shows Whole page as a smaller link that keeps its name', () => {
+    const html = readerHtml({ title: 'Wide', credit: 'MJ', pageFiles: PAGES, pageSize: PAGE_SIZE, stops: STOPS });
+    expect(html).toContain('class="reader-link reader-whole"');
+    expect(html).toContain('🔍 Whole page');
+    // A link is small to look at, but a finger still gets 44 px.
+    const rule = html.slice(html.indexOf('.reader-link {'), html.indexOf('.reader-link:hover'));
+    expect(rule).toContain('min-height: 44px');
+    expect(rule).toContain('font: 600 16px');
+  });
+
+  it('turns the page on a tap on a half of the picture, and never on a sound', () => {
+    const html = readerHtml({ title: 'Wide', credit: 'MJ', pageFiles: PAGES, pageSize: PAGE_SIZE, stops: STOPS });
+    // The tap rides on the swipe tracking: a finger that barely moved is a tap.
+    expect(html).toContain('function tapAt(event)');
+    expect(html).toContain('if (Math.abs(dx) <= 16 && Math.abs(dy) <= 16) tapAt(event);');
+    // A swipe comes first and ends the handler, so it is never a tap too.
+    expect(html).toContain("if (dx < 0) forward();\n      else backward();\n      return;");
+    // A 🔊 button stops its own pointerdown, so its tap never reaches the stage.
+    expect(html).not.toContain('reader-sound');
   });
 });
 

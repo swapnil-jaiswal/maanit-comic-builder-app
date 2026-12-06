@@ -11,6 +11,11 @@
  *
  * The colours are read from a screenshot of the crop box, decoded here (there
  * is no image library, and none may be added).
+ *
+ * Since design review 13 the bar is one row: the counter above, Back on the
+ * left, the filled yellow Next on the right and Whole page a smaller link
+ * below it, as in the reader in the app; and a tap on the right half of the
+ * picture goes on while the left half goes back.
  */
 import { test, expect } from '@playwright/test';
 import { readFileSync, readdirSync, mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
@@ -260,8 +265,44 @@ test('the phone reader shows one picture at a time, and a swipe turns it', async
   region = await shownRegion(reader);
   expectRegion(region, stops[1][2]);
 
-  // A real sideways swipe goes on to the next picture.
+  // A real sideways swipe goes on to the next picture — exactly one stop, so
+  // the same finger is never counted as a swipe and a tap as well.
   await swipe(reader, 320, 90, 420);
+  await expect(reader.locator('#reader-count')).toHaveText('Page 3 · picture 1 of 4');
+
+  // One row: Back on the left and Next on the right, the counter above it and
+  // Whole page a smaller link below — the same as the reader in the app.
+  const countBox = await reader.locator('#reader-count').boundingBox();
+  const backBox = await reader.locator('#reader-back').boundingBox();
+  const nextBox = await reader.locator('#reader-next').boundingBox();
+  expect(countBox.y + countBox.height).toBeLessThanOrEqual(backBox.y + 1);
+  expect(backBox.x + backBox.width).toBeLessThanOrEqual(nextBox.x);
+  expect(backBox.x).toBeLessThan(390 / 2);
+  expect(nextBox.x + nextBox.width).toBeGreaterThan(390 / 2);
+  expect(backBox.height).toBeGreaterThanOrEqual(44);
+  expect(nextBox.height).toBeGreaterThanOrEqual(44);
+  // The way on is the filled yellow button, as in the app's own reader.
+  await expect(reader.locator('#reader-next')).toHaveCSS('background-color', 'rgb(255, 224, 102)');
+  await expect(reader.locator('#reader-next')).toHaveCSS('color', 'rgb(47, 42, 63)');
+  // Whole page is a smaller link, and it keeps the name a screen reader says.
+  const whole = reader.getByRole('button', { name: /Whole page/ });
+  await expect(whole).toBeVisible();
+  const wholeFont = await whole.evaluate((el) => parseFloat(getComputedStyle(el).fontSize));
+  const nextFont = await reader.locator('#reader-next').evaluate((el) => parseFloat(getComputedStyle(el).fontSize));
+  expect(wholeFont).toBeLessThan(nextFont);
+  expect((await whole.boundingBox()).height).toBeGreaterThanOrEqual(44);
+
+  // A tap on the right half of the picture goes on, and the left half back.
+  // The box is measured again before each tap, as a picture may be a new shape.
+  let box = await reader.locator('#reader-crop').boundingBox();
+  await reader.locator('#reader-crop').tap({ position: { x: box.width * 0.8, y: box.height / 2 } });
+  await expect(reader.locator('#reader-count')).toHaveText('Page 3 · picture 2 of 4');
+  box = await reader.locator('#reader-crop').boundingBox();
+  await reader.locator('#reader-crop').tap({ position: { x: box.width * 0.2, y: box.height / 2 } });
+  await expect(reader.locator('#reader-count')).toHaveText('Page 3 · picture 1 of 4');
+  // A tap in the dark beside the picture is nobody's: nothing moves.
+  box = await reader.locator('#reader-crop').boundingBox();
+  await reader.touchscreen.tap(4, box.y + box.height / 2);
   await expect(reader.locator('#reader-count')).toHaveText('Page 3 · picture 1 of 4');
 
   // The Whole page button shows the whole page, in the page's own shape.

@@ -8,7 +8,8 @@
  * a page turn; a tap on the 🔊 button plays the word's own recipe once; the
  * 🔇 Sounds off toggle stops it; nothing may come from the network; and the
  * buttons must follow the picture exactly, also when a phone shows one reading
- * stop at a time.
+ * stop at a time. On a phone, a tap on a 🔊 button is the sound's own and never
+ * turns the page (design review 13).
  */
 import { test, expect } from '@playwright/test';
 import { readFileSync, readdirSync, mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
@@ -130,7 +131,7 @@ test('a sound word plays only when it is tapped, and the mute toggle works', asy
   );
 
   // 3. Read it from file:// with the WebAudio stand-in in place.
-  const context = await browser.newContext({ viewport: { width: 1024, height: 800 } });
+  const context = await browser.newContext({ viewport: { width: 1024, height: 800 }, hasTouch: true });
   const reader = await context.newPage();
   reader.on('pageerror', (e) => errors.push(e.message));
   await reader.addInitScript(installAudioSpy);
@@ -206,7 +207,26 @@ test('a sound word plays only when it is tapped, and the mute toggle works', asy
   // The picture is the size of the stop, so it fills the box it is seen through.
   expect(layer.height).toBeGreaterThanOrEqual(crop.height - 2);
 
-  // 8. Nothing at all came from the network.
+  // 8. On the phone, a tap on the 🔊 belongs to the sound and never to the
+  //    page; a tap on the picture away from it turns the page and plays
+  //    nothing.
+  await expect(reader.locator('#reader-count')).toHaveText('Page 1 · picture 1 of 1');
+  const playedBefore = await reader.evaluate(() => window.__played.length);
+  await button.tap();
+  await reader.waitForFunction((n) => window.__played.length === n, playedBefore + 1);
+  await expect(reader.locator('#reader-count')).toHaveText('Page 1 · picture 1 of 1');
+  // The picture is a different shape on each page, so the box is measured
+  // again before each tap: a tap must be on the picture, not beside it.
+  let phoneBox = await reader.locator('#reader-crop').boundingBox();
+  await reader.locator('#reader-crop').tap({ position: { x: phoneBox.width * 0.85, y: phoneBox.height * 0.9 } });
+  await expect(reader.locator('#reader-count')).toHaveText('Page 2 · picture 1 of 1');
+  expect(await reader.evaluate(() => window.__played.length)).toBe(playedBefore + 1);
+  phoneBox = await reader.locator('#reader-crop').boundingBox();
+  await reader.locator('#reader-crop').tap({ position: { x: phoneBox.width * 0.15, y: phoneBox.height * 0.9 } });
+  await expect(reader.locator('#reader-count')).toHaveText('Page 1 · picture 1 of 1');
+  expect(await reader.evaluate(() => window.__played.length)).toBe(playedBefore + 1);
+
+  // 9. Nothing at all came from the network.
   expect(fetched.filter((url) => !url.startsWith('file:'))).toEqual([]);
   expect(errors).toEqual([]);
   await context.close();

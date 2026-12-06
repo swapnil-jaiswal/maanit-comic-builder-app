@@ -12,6 +12,13 @@
  * 🔍 Whole page button shows everything. Turned sideways, or on a bigger
  * screen, the whole page is shown as it always was.
  *
+ * Since design review 13 the bar is one row like the reader in the app: the
+ * counter above, Back on the left and the filled yellow Next on the right, and
+ * 🔍 Whole page a smaller link below. A tap on the right half of the picture
+ * goes on and the left half back, on the same pointerdown tracking as the
+ * swipe, so one finger is never counted twice (a tap that lands on a 🔊 button
+ * is the sound's own).
+ *
  * Everything a child typed is HTML-escaped, and the page list and the reading
  * stops inside the script are escaped so a name can never close the script tag.
  *
@@ -98,23 +105,43 @@ body {
 /* While a page is on its way the box keeps its shape, in a light colour. */
 .reader-page[data-loading="true"] { background: #e9e4f7; box-shadow: none; }
 .reader-bar {
-  display: flex; flex-wrap: wrap; align-items: center; justify-content: center;
-  gap: 10px; padding: 10px 16px 16px;
+  display: grid; justify-items: center; gap: 8px;
+  padding: 4px 16px 14px;
+}
+.reader-count { margin: 0; text-align: center; font-weight: 700; }
+/* One row, as in the reader in the app: Back on the left, the way on at the
+   right, and the counter above them (design review 13). */
+.reader-turns {
+  display: flex; align-items: stretch; gap: 12px;
+  width: 100%; max-width: 420px;
 }
 .reader-btn {
-  font: 600 18px/1 system-ui, -apple-system, "Segoe UI", sans-serif;
-  min-height: 52px; min-width: 150px; padding: 12px 18px;
+  flex: 1 1 0; min-width: 0; min-height: 52px; padding: 12px 14px;
+  font: 600 18px/1.1 system-ui, -apple-system, "Segoe UI", sans-serif;
   border: 3px solid #f6f2ff; border-radius: 14px;
   background: #2c2740; color: #f6f2ff; cursor: pointer;
 }
 .reader-btn:hover { background: #3d3658; }
 .reader-btn:disabled { opacity: 0.45; cursor: default; }
-.reader-whole[hidden] { display: none; }
-.reader-whole { min-width: 0; }
-.reader-count { margin: 0; min-width: 130px; text-align: center; font-weight: 700; }
+/* The way on is the filled yellow button, the same look as the app's reader. */
+.reader-next { background: #ffe066; border-color: #ffe066; color: #2f2a3f; }
+.reader-next:hover { background: #ffd43b; }
+/* Whole page and the sounds toggle: small links a finger can still tap. */
+.reader-more {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: center;
+  gap: 0 18px;
+}
+.reader-link {
+  min-height: 44px; padding: 10px 6px;
+  font: 600 16px/1.2 system-ui, -apple-system, "Segoe UI", sans-serif;
+  border: 0; background: none; color: #cfc6e8;
+  text-decoration: underline; cursor: pointer;
+}
+.reader-link:hover, .reader-link:focus { color: #f6f2ff; }
+.reader-link[hidden], .reader-whole[hidden] { display: none; }
 @media (max-width: 380px) {
-  .reader-btn { min-width: 120px; font-size: 18px; }
   .reader-title { font-size: 20px; }
+  .reader-turns { gap: 8px; }
 }
 `;
 
@@ -342,6 +369,22 @@ const SCRIPT = `
   // One finger, sideways: pointer events, so a mouse drag turns the page too.
   // Up-and-down drags are left to the browser (the stage says so in its CSS).
   var swipe = null;
+
+  // A tap on the picture turns the page the way it was tapped: the right half
+  // on, the left half back, as on a phone in a comic app (design review 13).
+  // A tap outside the picture is nobody's; a tap on a 🔊 button never reaches
+  // here, because the button stops its own pointerdown (see the sounds' code),
+  // so no swipe is started and the tap stays the sound's.
+  function tapAt(event) {
+    var box = crop.getBoundingClientRect();
+    if (!box.width || event.clientX < box.left || event.clientX > box.left + box.width) return;
+    if (event.clientX < box.left + box.width / 2) {
+      if (canBack()) backward();
+    } else if (canNext()) {
+      forward();
+    }
+  }
+
   stage.addEventListener('pointerdown', function (event) {
     if (event.button > 0) return;
     swipe = { id: event.pointerId, x: event.clientX, y: event.clientY };
@@ -355,7 +398,10 @@ const SCRIPT = `
     if (Math.abs(dx) > 40 && Math.abs(dx) > Math.abs(dy)) {
       if (dx < 0) forward();
       else backward();
+      return;
     }
+    // A finger that stayed put is a tap, never also half of a swipe.
+    if (Math.abs(dx) <= 16 && Math.abs(dy) <= 16) tapAt(event);
   });
   // A finger taken away, or turned into a scroll, is not a swipe.
   stage.addEventListener('pointercancel', function () { swipe = null; });
@@ -635,7 +681,7 @@ export function readerHtml({ title, credit, pageFiles, pageSize, stops, sounds }
       `${spots.map(soundButton).join('')}\n      </div>`
     : '';
   const muteButton = spots.length
-    ? `\n    <button id="reader-mute" class="reader-btn reader-mute" type="button">🔇 Sounds off</button>`
+    ? `\n      <button id="reader-mute" class="reader-link reader-mute" type="button">🔇 Sounds off</button>`
     : '';
 
   return `<!DOCTYPE html>
@@ -656,10 +702,14 @@ export function readerHtml({ title, credit, pageFiles, pageSize, stops, sounds }
     <div id="reader-crop" class="reader-crop"><img id="reader-page" class="reader-page" alt="Page 1 of ${files.length}"${first}>${soundLayer}</div>
   </main>
   <nav class="reader-bar" aria-label="Turning the pages">
-    <button id="reader-back" class="reader-btn" type="button">⬅️ Back</button>
     <p id="reader-count" class="reader-count" aria-live="polite">Page 1 of ${files.length}</p>
-    <button id="reader-next" class="reader-btn" type="button">Next ➡️</button>
-    <button id="reader-whole" class="reader-btn reader-whole" type="button" hidden>🔍 Whole page</button>${muteButton}
+    <div class="reader-turns">
+      <button id="reader-back" class="reader-btn reader-back" type="button">⬅️ Back</button>
+      <button id="reader-next" class="reader-btn reader-next" type="button">Next ➡️</button>
+    </div>
+    <div class="reader-more">
+      <button id="reader-whole" class="reader-link reader-whole" type="button" hidden>🔍 Whole page</button>${muteButton}
+    </div>
   </nav>
   <script>${script}</script>
 </body>
