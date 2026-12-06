@@ -164,6 +164,11 @@ function strokeProblem(stroke) {
  * Build a command whose do() returns the exact byte delta and whose undo()
  * reverses the change. The delta is charged to the comic's running size after
  * the change lands, and taken back on undo.
+ *
+ * Every flipbook change marks the comic as changed (`updatedAt`), exactly as
+ * the core commands do with `touch`. Without it a backup taken after drawing
+ * could look newer than the saved comic, and opening that backup would throw
+ * the newer work away (save/projects.js prepareImport).
  * @param {object} comic
  * @param {{
  *   label: string, pageId: string, objectId: string, frameIds: string[],
@@ -185,10 +190,12 @@ function flipCommand(comic, spec) {
     do() {
       delta = spec.apply();
       chargeGrowth(comic, delta);
+      comic.updatedAt = new Date().toISOString();
     },
     undo() {
       spec.revert();
       chargeGrowth(comic, -delta);
+      comic.updatedAt = new Date().toISOString();
     },
   };
   if (spec.newFrameId !== undefined) command.newFrameId = spec.newFrameId;
@@ -349,6 +356,7 @@ export function moveFrame(comic, pageId, objectId, frameId, step) {
   const before = peekFrames(comic, pageId, objectId);
   const at = frameIndexIn(before, frameId);
   const to = at < 0 ? -1 : at + step;
+  const neighbourId = to >= 0 && to < before.length ? before[to].id : null;
   /**
    * Swap the frame one place in `direction` (the way do() moves it, or back).
    * @param {object} object
@@ -368,7 +376,8 @@ export function moveFrame(comic, pageId, objectId, frameId, step) {
     label: 'move frame',
     pageId,
     objectId,
-    frameIds: [frameId],
+    // Both swapped frames change their picture, so both thumbnails are stale.
+    frameIds: neighbourId ? [frameId, neighbourId] : [frameId],
     noRedraw: at > 0 && to !== 0,
     apply() {
       swap(findFlipbook(comic, pageId, objectId), step);

@@ -254,9 +254,11 @@ describe('createFlick', () => {
     expect(audio.made.contexts).toBe(1);
     expect(audio.made.buffers).toBe(1);
     expect(audio.made.resumes).toBeGreaterThanOrEqual(1);
+    // The settled resume plays one flick of its own, so frame 1 is heard.
+    expect(audio.made.starts).toBe(1);
     expect(flick.flick()).toBe(true);
     expect(flick.flick()).toBe(true);
-    expect(audio.made.starts).toBe(2);
+    expect(audio.made.starts).toBe(3);
     flick.close();
     expect(audio.made.closes).toBe(1);
     expect(flick.flick()).toBe(false);

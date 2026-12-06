@@ -54,6 +54,10 @@ export function frameAtTime(holds, fps, elapsedMs, loop) {
  * @param {() => boolean} options.getLoop
  * @param {(index: number) => void} options.onFrame
  * @param {() => void} [options.onEnd]
+ * @param {() => void} [options.onStop] called whenever playback stops, by
+ *   Stop, by finishing, or because the tab was hidden, so the studio and the
+ *   viewer can put their own button, stage and ghost back. Never called twice
+ *   for one stop (a stop from inside it does not call it again).
  * @param {() => number} [options.now]
  * @param {(fn: () => void) => number} [options.raf]
  * @param {(id: number) => void} [options.caf]
@@ -66,6 +70,7 @@ export function createPlayer({
   getLoop,
   onFrame,
   onEnd = () => {},
+  onStop = () => {},
   now = () => performance.now(),
   raf = (fn) => requestAnimationFrame(fn),
   caf = (id) => cancelAnimationFrame(id),
@@ -76,6 +81,8 @@ export function createPlayer({
   let startedAt = 0;
   let lastIndex = -1;
   let destroyed = false;
+  /** Set while onStop runs, so a stop() from inside it cannot call it again. */
+  let stopping = false;
 
   function cancel() {
     if (handle) {
@@ -84,7 +91,21 @@ export function createPlayer({
     }
   }
 
+  /** Tell the owner that playback has stopped, once per stop. */
+  function notifyStopped() {
+    if (stopping) return;
+    stopping = true;
+    try {
+      onStop();
+    } catch (e) {
+      console.error(e);
+    } finally {
+      stopping = false;
+    }
+  }
+
   function finish() {
+    const wasPlaying = playing;
     playing = false;
     cancel();
     try {
@@ -92,6 +113,7 @@ export function createPlayer({
     } catch (e) {
       console.error(e);
     }
+    if (wasPlaying) notifyStopped();
   }
 
   function tick() {
@@ -139,12 +161,10 @@ export function createPlayer({
   }
 
   function stop() {
-    if (!playing) {
-      cancel();
-      return;
-    }
+    const wasPlaying = playing;
     playing = false;
     cancel();
+    if (wasPlaying) notifyStopped();
   }
 
   function onVisibility() {

@@ -39,6 +39,8 @@ export function createFlick({ makeContext, storage } = {}) {
   let context = null;
   /** @type {any} */
   let noise = null;
+  /** How many flicks have started, so unlock() knows whether the first frame made one. */
+  let flicks = 0;
 
   /** @param {boolean} on */
   function setEnabled(on) {
@@ -49,6 +51,10 @@ export function createFlick({ makeContext, storage } = {}) {
   /**
    * Called inside a click: make the context and the noise buffer once, and
    * wake a suspended context.
+   *
+   * Waking happens on a promise, so the flick for the first frame would be
+   * lost if it were only played by the caller: after the resume settles, one
+   * flick is played here unless the caller's first frame already made one.
    */
   function unlock() {
     if (!context) {
@@ -73,8 +79,13 @@ export function createFlick({ makeContext, storage } = {}) {
     }
     try {
       if (context.state === 'suspended') {
+        const played = flicks;
         const woken = context.resume();
-        if (woken && typeof woken.catch === 'function') woken.catch(() => {});
+        const playOnce = () => {
+          if (flicks === played) flick();
+        };
+        if (woken && typeof woken.then === 'function') woken.then(playOnce, () => {});
+        else playOnce();
       }
     } catch {
       // Refused: the cartoon plays silently.
@@ -99,6 +110,7 @@ export function createFlick({ makeContext, storage } = {}) {
       source.connect(filter);
       filter.connect(gain);
       gain.connect(context.destination);
+      flicks += 1;
       source.start();
       return true;
     } catch {

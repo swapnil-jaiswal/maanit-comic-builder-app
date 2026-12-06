@@ -139,6 +139,7 @@ export function setup(editor) {
     });
 
     const edit = button('✏️ Edit frames');
+    edit.className = 'flipbook-edit-frames';
     edit.addEventListener('click', () => {
       const now = editor.currentPage.objects.find((o) => o.id === id);
       if (!now || now.type !== 'flipbook') return;
@@ -149,7 +150,10 @@ export function setup(editor) {
       openStudio(editor, editor.currentPageId, id);
     });
 
-    bar.append(play, edit);
+    // A locked flipbook cannot be edited, so it offers no Edit button at all;
+    // the check in the click handler above stays for older callers.
+    if (canEdit(object)) bar.append(play, edit);
+    else bar.append(play);
   };
 
   const offs = [

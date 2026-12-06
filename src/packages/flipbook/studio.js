@@ -29,6 +29,16 @@ import { createStrip, thumbsToRedraw } from './strip.js';
 
 const STYLE_ID = 'flipbook-studio-style';
 
+/** Said when an undo or redo inside the studio fails (it changes nothing). */
+const UNDO_FAILED = 'That could not be undone. Please try again.';
+
+/**
+ * The open studio's close(), kept at module level so a second studio never
+ * leaves the first one's listeners, canvases, player or audio behind.
+ * @type {null | (() => void)}
+ */
+let closeOpenStudio = null;
+
 const CSS = `
 .flipbook-studio[open] {
   position: fixed; inset: 0; width: 100vw; height: 100vh;
@@ -131,9 +141,10 @@ function findFlipbook(comic, pageId, objectId) {
 export function openStudio(editor, pageId, objectId) {
   const book = findFlipbook(editor.comic, pageId, objectId);
   if (!book) return null;
-  // Only one studio at a time.
-  const stale = document.querySelector('dialog.flipbook-studio');
-  if (stale) stale.remove();
+  // Only one studio at a time. The open one is closed properly, so its
+  // listeners, canvases, player and audio go with it; pulling its dialog out
+  // of the page would leave all of that running.
+  if (closeOpenStudio) closeOpenStudio();
 
   ensureStyle();
   recount(editor.comic);
@@ -146,6 +157,16 @@ export function openStudio(editor, pageId, objectId) {
     playing: false,
     closed: false,
   };
+
+  /**
+   * The history length when the studio opened. Undo stops here: the page's own
+   * earlier steps (adding the flipbook, moving it) are not the child's drawing
+   * work, and undoing them from inside the studio would pull the flipbook out
+   * from under the studio.
+   */
+  let undoFloor = editor.stack.done.length;
+  /** Commands that were already undone when the studio opened: not ours to redo. */
+  const redoOutside = new Set(editor.stack.undone);
 
   /** @type {HTMLElement | null} */
   const before = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -280,8 +301,56 @@ export function openStudio(editor, pageId, objectId) {
       flick.flick();
     },
     onEnd: () => stopPlaying(),
+    onStop: () => stopPlaying(),
     doc: document,
   });
+
+  // ---- undo and redo, kept inside this studio's own work ----
+
+  /**
+   * The undo floor, lowered if the stack itself was trimmed to its limit.
+   * @returns {number}
+   */
+  function floorNow() {
+    if (editor.stack.done.length < undoFloor) undoFloor = editor.stack.done.length;
+    return undoFloor;
+  }
+
+  /** Is there an edit this studio made that can still be undone? */
+  function canUndoHere() {
+    return editor.stack.done.length > floorNow();
+  }
+
+  /** Is there an edit this studio undid that can be redone? */
+  function canRedoHere() {
+    const undone = editor.stack.undone;
+    const top = undone[undone.length - 1];
+    return Boolean(top) && !redoOutside.has(top);
+  }
+
+  /** One undo of the studio's own work; a refusal is said in plain words. */
+  function undoHere() {
+    if (!canUndoHere()) return false;
+    try {
+      return editor.stack.undo();
+    } catch (e) {
+      console.error(e);
+      api.say(UNDO_FAILED);
+      return false;
+    }
+  }
+
+  /** One redo of what this studio undid; never the page's older history. */
+  function redoHere() {
+    if (!canRedoHere()) return false;
+    try {
+      return editor.stack.redo();
+    } catch (e) {
+      console.error(e);
+      api.say(UNDO_FAILED);
+      return false;
+    }
+  }
 
   // ---- playing ----
 
@@ -294,8 +363,15 @@ export function openStudio(editor, pageId, objectId) {
     controls.refresh();
   }
 
+  /**
+   * Put the studio back to "not playing": the button says Play again, the
+   * ghost comes back and the open frame is drawn. Called by the Stop button,
+   * the Space bar, the end of a non-looping cartoon and a hidden tab (through
+   * the player's onStop), so all of them leave the same state behind.
+   */
   function stopPlaying() {
     player.stop();
+    if (!state.playing) return;
     state.playing = false;
     stage.setPlaying(false);
     controls.refresh();
@@ -343,8 +419,8 @@ export function openStudio(editor, pageId, objectId) {
     inkFill.style.width = `${Math.round(ink.fraction * 100)}%`;
     inkBar.setAttribute('aria-valuenow', String(Math.round(ink.fraction * 100)));
     inkBar.title = `${ink.left} points of ink left`;
-    undoBtn.disabled = !editor.stack.canUndo;
-    redoBtn.disabled = !editor.stack.canRedo;
+    undoBtn.disabled = !canUndoHere();
+    redoBtn.disabled = !canRedoHere();
 
     const oneEmptyFrame = list.length === 1 && Array.isArray(list[0].strokes) && list[0].strokes.length === 0;
     starterBtn.hidden = !oneEmptyFrame;
@@ -364,8 +440,8 @@ export function openStudio(editor, pageId, objectId) {
   // ---- buttons ----
 
   doneBtn.addEventListener('click', close);
-  undoBtn.addEventListener('click', () => editor.stack.undo());
-  redoBtn.addEventListener('click', () => editor.stack.redo());
+  undoBtn.addEventListener('click', () => undoHere());
+  redoBtn.addEventListener('click', () => redoHere());
 
   ghostBtn.addEventListener('click', () => {
     state.ghost = !state.ghost;
@@ -426,8 +502,8 @@ export function openStudio(editor, pageId, objectId) {
     if (action === 'prev') openFrameAt(state.index - 1);
     else if (action === 'next') openFrameAt(state.index + 1);
     else if (action === 'play') { if (state.playing) stopPlaying(); else play(); }
-    else if (action === 'undo') editor.stack.undo();
-    else if (action === 'redo') editor.stack.redo();
+    else if (action === 'undo') undoHere();
+    else if (action === 'redo') redoHere();
     else if (action === 'done') close();
     else if (action === 'add') addFrameAfterOpen();
   }
@@ -445,12 +521,34 @@ export function openStudio(editor, pageId, objectId) {
   const offChange = editor.on('change', (change) => sync(change));
   const offComic = editor.on('comic', () => close());
 
+  /**
+   * Give focus back to the page, never to <body>. The "✏️ Edit frames" button
+   * is looked up again here: the flipbook bar is rebuilt whenever the comic or
+   * the selection changes, so the element held from before is often gone.
+   */
+  function returnFocus() {
+    const candidates = [
+      document.querySelector('.flipbook-bar .flipbook-edit-frames'),
+      before,
+      document.getElementById('undo'),
+      document.querySelector('#tools button'),
+    ];
+    for (const node of candidates) {
+      if (!(node instanceof HTMLElement) || node === document.body || !node.isConnected) continue;
+      if (node.disabled === true || node.getClientRects().length === 0) continue;
+      node.focus();
+      if (document.activeElement === node) return;
+    }
+  }
+
   /** Stop everything, free every canvas, and give the page back. */
   function close() {
     if (state.closed) return;
     state.closed = true;
+    if (closeOpenStudio === close) closeOpenStudio = null;
     player.destroy();
     state.playing = false;
+    flick.close(); // the shared AudioContext is freed with the studio
     if (typeof offChange === 'function') offChange();
     if (typeof offComic === 'function') offComic();
     controls.retire();
@@ -459,7 +557,7 @@ export function openStudio(editor, pageId, objectId) {
     if (dialog.open) dialog.close();
     dialog.remove();
     recount(editor.comic);
-    if (before && before.isConnected) before.focus();
+    returnFocus();
     // The page shows frame 1, which may have changed while the studio was open.
     editor.requestRender();
   }
@@ -476,6 +574,7 @@ export function openStudio(editor, pageId, objectId) {
   stage.layout();
   sync();
   if (!dialog.open) return null;
+  closeOpenStudio = close;
   // One more layout once the browser has given the dialog its real size.
   requestAnimationFrame(() => {
     if (!state.closed) stage.layout();

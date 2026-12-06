@@ -12,6 +12,16 @@ import { drawFrame, fitStage } from './draw.js';
 
 const STYLE_ID = 'flipbook-strip-style';
 
+/**
+ * What the buttons say when the flipbook is full: the same plain sentence the
+ * status line shows, so a disabled button still says why in its title and to a
+ * screen reader.
+ * @returns {string}
+ */
+export function fullFramesMessage() {
+  return `That is the last frame you can add (${FLIP_LIMITS.maxFrames}).`;
+}
+
 const CSS = `
 .flipbook-strip { display: flex; flex-direction: column; gap: 6px; padding: 6px 12px 10px; border-top: 2px solid #2f2a3f; }
 .flipbook-thumblist { display: flex; gap: 8px; overflow-x: auto; padding: 4px 2px 8px; }
@@ -106,6 +116,8 @@ export function createStrip({ host, api }) {
 
   /** @type {{ button: HTMLButtonElement, canvas: HTMLCanvasElement }[]} */
   const thumbs = [];
+  /** Whether the flipbook was already full at the last sync, to say it once. */
+  let lastFull = null;
 
   /** Free every thumbnail's pixels, then its button. */
   function emptyThumbs() {
@@ -178,8 +190,22 @@ export function createStrip({ host, api }) {
 
     const count = frames.length;
     const index = api.getIndex();
-    nextBtn.disabled = count >= FLIP_LIMITS.maxFrames;
-    copyBtn.disabled = count >= FLIP_LIMITS.maxFrames;
+    // At the limit the buttons say why they are grey, out loud and on hover.
+    const full = count >= FLIP_LIMITS.maxFrames;
+    const fullText = full ? fullFramesMessage() : '';
+    for (const b of [nextBtn, copyBtn]) {
+      b.disabled = full;
+      if (full) {
+        b.title = fullText;
+        b.setAttribute('aria-label', fullText);
+      } else {
+        b.removeAttribute('title');
+        b.removeAttribute('aria-label');
+      }
+    }
+    // Say it in the status line at the moment the child fills the flipbook.
+    if (full && lastFull === false) api.say(fullText);
+    lastFull = full;
     leftBtn.disabled = index <= 0;
     rightBtn.disabled = index >= count - 1;
   }

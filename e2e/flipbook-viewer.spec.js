@@ -63,6 +63,73 @@ test('Read my comic shows a Play button over a flipbook and plays it in the view
   expect(errors).toEqual([]);
 });
 
+/** A .comic backup holding one page with one flipbook, turned a quarter circle. */
+function turnedFlipbookComic() {
+  const comic = createComic('Turned test');
+  comic.pages[0].objects.push(createObject('flipbook', {
+    x: 620, y: 300, w: 800, h: 600, rotation: 90,
+    fps: 6,
+    loop: true,
+    frames: [
+      { id: 'f1', hold: 1, strokes: [{ color: '#e53935', width: 40, points: [500, 100] }] },
+      { id: 'f2', hold: 1, strokes: [{ color: '#e53935', width: 40, points: [500, 650] }] },
+    ],
+  }));
+  const zip = zipSync({ 'comic.json': strToU8(JSON.stringify(comic)) });
+  return { name: 'turned-test.comic', mimeType: 'application/zip', buffer: Buffer.from(zip) };
+}
+
+test('the Read-mode Play button sits on the real middle of a turned flipbook', async ({ page }) => {
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await page.goto('./');
+  const chooser = page.waitForEvent('filechooser');
+  await page.locator('#open-file').click();
+  await (await chooser).setFiles(turnedFlipbookComic());
+  await expect(page.locator('.page-thumb')).toHaveCount(1);
+
+  await page.keyboard.press('r');
+  const play = page.locator('.export-reader').getByRole('button', { name: '▶ Play cartoon' });
+  await expect(play).toHaveCount(1);
+  await expect(play).toBeVisible();
+  // Let the page picture settle at its drawn size before measuring.
+  await page.waitForTimeout(300);
+
+  const expected = await page.evaluate(() => {
+    const reader = globalThis.document.querySelector('.export-reader');
+    const img = reader.querySelector('.export-reader-page');
+    const stage = reader.querySelector('.export-reader-stage');
+    const imgBox = img.getBoundingClientRect();
+    const stageBox = stage.getBoundingClientRect();
+    // The canvas turns a box about its top-left corner, so the middle of this
+    // 800 x 600 box turned 90 degrees is (x - h/2, y + w/2) = (320, 700).
+    const pageW = 1240;
+    const pageH = 1754;
+    return {
+      x: imgBox.left - stageBox.left + (320 / pageW) * imgBox.width,
+      y: imgBox.top - stageBox.top + (700 / pageH) * imgBox.height,
+      // Where the old formula (box middles, ignoring the turn) would put it.
+      wrongX: imgBox.left - stageBox.left + ((620 + 400) / pageW) * imgBox.width,
+      wrongY: imgBox.top - stageBox.top + ((300 + 300) / pageH) * imgBox.height,
+    };
+  });
+
+  const box = await play.boundingBox();
+  const stageBox = await page.locator('.export-reader-stage').boundingBox();
+  const centreX = box.x + box.width / 2 - stageBox.x;
+  const centreY = box.y + box.height / 2 - stageBox.y;
+  expect(Math.abs(centreX - expected.x)).toBeLessThan(2);
+  expect(Math.abs(centreY - expected.y)).toBeLessThan(2);
+  // And it is nowhere near the unturned-box position, so the test can fail.
+  expect(Math.abs(centreX - expected.wrongX)).toBeGreaterThan(20);
+
+  await play.click();
+  await expect(page.locator('dialog.flipbook-viewer')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('dialog.flipbook-viewer')).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
 test('the viewer can be opened and closed ten times without errors', async ({ page }) => {
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));

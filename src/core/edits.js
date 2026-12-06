@@ -184,6 +184,10 @@ export function removeObject(comic, pageId, objectId) {
  * Change some properties of an object, for example `{ x, y }` while dragging.
  * Repeated changes to the same keys of the same object merge into one undo step
  * until the stack is sealed (call stack.sealLast() on mouse up).
+ *
+ * The byte delta is counted key by key inside `patchDelta`, never by
+ * stringifying the object twice, so dragging a 40,000-point flipbook stays
+ * cheap (a drag is not allowed to walk every point on every mouse move).
  * @param {object} comic
  * @param {string} pageId
  * @param {string} objectId

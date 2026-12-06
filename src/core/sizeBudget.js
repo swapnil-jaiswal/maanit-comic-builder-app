@@ -96,30 +96,71 @@ export function guardGrowth(comic, delta) {
   }
 }
 
-/**
- * Apply a patch to a plain object the way a command does: a key set to
- * undefined is removed, and a key that is absent or undefined counts as absent.
- * @param {object} target
- * @param {object} patch
- * @returns {object} a new object (the target is not changed)
- */
-function patched(target, patch) {
-  const after = { ...target };
-  for (const key of Object.keys(patch)) {
-    if (patch[key] === undefined) delete after[key];
-    else after[key] = patch[key];
+/** The compact bytes of one `"key":value` entry inside an object. */
+function entryBytes(key, value) {
+  return jsonBytes(key) + 1 + jsonBytes(value);
+}
+
+/** The commas an object with `keys` entries spends between its pairs. */
+function commas(keys) {
+  return keys > 1 ? keys - 1 : 0;
+}
+
+/** Keys of a plain object that compact JSON would actually write. */
+function writtenKeys(object) {
+  let n = 0;
+  for (const key of Object.keys(object)) {
+    if (object[key] !== undefined) n += 1;
   }
-  return after;
+  return n;
 }
 
 /**
- * The exact compact-size change of applying a patch to a plain object.
+ * The exact compact-size change of applying a patch to a plain object, counted
+ * key by key: the value bytes before and after for a change, the whole entry
+ * for a new key, its negative for a removal, plus the commas gained or lost.
+ *
+ * Only the changed values are ever stringified, so a patch of { x, y } on a
+ * 40,000-point flipbook costs almost nothing (a drag stays smooth). Applying
+ * the patch first and stringifying the whole object twice would walk every
+ * point in it on every mouse move.
+ *
  * @param {object} target
  * @param {object} patch
  * @returns {number}
  */
 export function patchDelta(target, patch) {
-  return jsonBytes(patched(target, patch)) - jsonBytes(target);
+  const has = (key) => Object.prototype.hasOwnProperty.call(target, key) && target[key] !== undefined;
+  let added = 0;
+  let removed = 0;
+  let delta = 0;
+  for (const key of Object.keys(patch)) {
+    const value = patch[key];
+    if (value === undefined) {
+      if (!has(key)) continue; // removing a key that is not there changes nothing
+      delta -= entryBytes(key, target[key]);
+      removed += 1;
+    } else if (!has(key)) {
+      delta += entryBytes(key, value);
+      added += 1;
+    } else {
+      delta += jsonBytes(value) - jsonBytes(target[key]);
+    }
+  }
+  const before = writtenKeys(target);
+  delta += commas(before + added - removed) - commas(before);
+  return delta;
+}
+
+/**
+ * The exact compact-size change of removing a key from a plain object, or 0
+ * when the key is not written.
+ * @param {object} object
+ * @param {string} key
+ * @returns {number}
+ */
+export function keyRemoveDelta(object, key) {
+  return patchDelta(object, { [key]: undefined });
 }
 
 /**

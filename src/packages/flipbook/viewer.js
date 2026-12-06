@@ -176,6 +176,7 @@ export function openViewer(flipbook, { title = '' } = {}) {
       flick.flick();
     },
     onEnd: () => setPlaying(false),
+    onStop: () => setPlaying(false), // Stop, the end, or a hidden tab
     doc: document,
   });
 
@@ -213,6 +214,7 @@ export function openViewer(flipbook, { title = '' } = {}) {
     closed = true;
     player.destroy();
     setPlaying(false);
+    flick.close(); // the shared AudioContext is freed with the viewer
     if (dialog.open) dialog.close();
     dialog.remove();
     canvas.width = 0;

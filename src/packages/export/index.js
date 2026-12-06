@@ -14,6 +14,7 @@ import { DEFAULT_SCALE, exportAllPngs, renderPagePng } from './pages.js';
 import { pngFileName, zipFileName } from './names.js';
 import { nextEpisodeComic, nextEpisodeNumber } from './episode.js';
 import { openViewer } from '../flipbook/viewer.js';
+import { objectCentre } from '../flipbook/place.js';
 
 /** A4 at 150 dpi: the page's own 1240 x 1754 units, for printing. */
 const PRINT_WIDTH = 1240;
@@ -330,15 +331,17 @@ function openReader(editor) {
   /** @type {Array<{ button: HTMLButtonElement, object: object }>} */
   let playButtons = [];
 
-  /** Put every button over the middle of its flipbook, on the picture's shown size. */
+  /** Put every button over the real middle of its flipbook, on the picture's shown size. */
   function placePlayButtons() {
     if (!playButtons.length) return;
     const stageBox = stage.getBoundingClientRect();
     const imgBox = img.getBoundingClientRect();
     const pageSize = editor.comic.page;
     for (const { button, object } of playButtons) {
-      const cx = imgBox.left - stageBox.left + ((object.x + object.w / 2) / pageSize.width) * imgBox.width;
-      const cy = imgBox.top - stageBox.top + ((object.y + object.h / 2) / pageSize.height) * imgBox.height;
+      // A turned box turns about its top-left corner, so its middle has moved.
+      const centre = objectCentre(object);
+      const cx = imgBox.left - stageBox.left + (centre.x / pageSize.width) * imgBox.width;
+      const cy = imgBox.top - stageBox.top + (centre.y / pageSize.height) * imgBox.height;
       button.style.left = `${Math.round(cx)}px`;
       button.style.top = `${Math.round(cy)}px`;
     }

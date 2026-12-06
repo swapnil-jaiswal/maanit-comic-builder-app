@@ -13,6 +13,31 @@ const MAX_BOX_WIDTH = 600;
 const FILL = 0.9;
 
 /**
+ * The middle of an object's box as the page actually shows it.
+ *
+ * The canvas places every object by its top-left corner and turns it about
+ * that corner (canvas/page.js applyGeometry: originX/Y "left"/"top", angle =
+ * rotation), so a turned box is no longer centred on `x + w/2, y + h/2`. The
+ * flips mirror the box about its own middle and do not move it.
+ *
+ * @param {{ x: number, y: number, w: number, h: number, rotation?: number }} object
+ * @returns {{ x: number, y: number }}
+ */
+export function objectCentre(object) {
+  const w = Number(object && object.w) || 0;
+  const h = Number(object && object.h) || 0;
+  const x = Number(object && object.x) || 0;
+  const y = Number(object && object.y) || 0;
+  const radians = ((Number(object && object.rotation) || 0) * Math.PI) / 180;
+  const cos = Math.cos(radians);
+  const sin = Math.sin(radians);
+  return {
+    x: x + (w / 2) * cos - (h / 2) * sin,
+    y: y + (w / 2) * sin + (h / 2) * cos,
+  };
+}
+
+/**
  * Can the child change this flipbook's frames? Only an unlocked flipbook can.
  * @param {object} object any comic object
  * @returns {boolean}
