@@ -21,6 +21,7 @@ import {
   withRecord,
 } from '../../src/save/drive/syncState.js';
 import { createComic } from '../../src/format/comic.js';
+import { renameComic } from '../../src/save/projects.js';
 import { writeComicFile, readComicFile } from '../../src/save/comicFile.js';
 
 class DriveFailure extends Error {
@@ -652,5 +653,28 @@ describe('opening from Drive', () => {
     expect(state.deviceId).toBe(deviceId);
     expect(state.folderId).toBe('');
     expect(state.records).toEqual({});
+  });
+});
+
+describe('a renamed comic on Drive', () => {
+  it('goes up under its new name through the ordinary save, over its own file', async () => {
+    const { sync, drive, store } = setup();
+    const comic = comicAt('Space Cats', T1);
+    await store.save(comic);
+    await sync.saveComic(comic);
+    const [file] = [...drive.files.values()].filter((f) => !f.folder);
+    expect(file.name).toBe('Space Cats.comic');
+
+    const name = await renameComic(store, comic, 'Moon Cats');
+    expect(name).toBe('Moon Cats');
+
+    // No Drive rename call: the next save uploads the comic and names the file
+    // from its title.
+    expect(await sync.saveComic(comic)).toMatchObject({ status: 'saved' });
+    const files = [...drive.files.values()].filter((f) => !f.folder);
+    expect(files).toHaveLength(1);
+    expect(files[0].id).toBe(file.id);
+    expect(files[0].name).toBe('Moon Cats.comic');
+    expect((await store.load(comic.id)).title).toBe('Moon Cats');
   });
 });

@@ -1,7 +1,7 @@
 import 'fake-indexeddb/auto';
 import { describe, it, expect } from 'vitest';
 import { AssetStore } from '../src/core/assets.js';
-import { ComicStore, autoSave, prepareImport } from '../src/save/projects.js';
+import { ComicStore, autoSave, prepareImport, renameComic } from '../src/save/projects.js';
 import { addToHistory, readHistory } from '../src/packages/aipicture/history.js';
 import { writeComicFile, readComicFile, comicFileName, MAX_JSON_BYTES } from '../src/save/comicFile.js';
 import { Editor } from '../src/core/editor.js';
@@ -171,5 +171,49 @@ describe('.comic files', () => {
   it('makes safe file names', () => {
     expect(comicFileName({ title: 'JJ & Mikey: Part 2!' })).toBe('jj-mikey-part-2.comic');
     expect(comicFileName({ title: '***' })).toBe('comic.comic');
+  });
+});
+
+describe('renaming a saved comic', () => {
+  it('changes the title, saves it and counts as a new edit', async () => {
+    const assets = await AssetStore.open();
+    const store = new ComicStore(assets.db);
+    const comic = createComic('Old name');
+    comic.updatedAt = '2026-12-01T10:00:00.000Z';
+    await store.save(comic);
+
+    const name = await renameComic(store, comic, '  Space   Cats  ');
+
+    expect(name).toBe('Space Cats');
+    expect(comic.title).toBe('Space Cats');
+    // A new edit, so the file export, the recovery question and "Save to Drive"
+    // all see the rename through their ordinary paths.
+    expect(comic.updatedAt > '2026-12-01T10:00:00.000Z').toBe(true);
+    const saved = await store.load(comic.id);
+    expect(saved.title).toBe('Space Cats');
+    expect((await store.list())[0].title).toBe('Space Cats');
+  });
+
+  it('keeps the old name, and writes nothing, for a blank or the same name', async () => {
+    const assets = await AssetStore.open();
+    const store = new ComicStore(assets.db);
+    const comic = createComic('Mine');
+    await store.save(comic);
+    const savedAt = (await store.list())[0].savedAt;
+
+    expect(await renameComic(store, comic, '   ')).toBeNull();
+    expect(await renameComic(store, comic, 'Mine')).toBeNull();
+
+    expect(comic.title).toBe('Mine');
+    expect((await store.list())[0].savedAt).toBe(savedAt);
+  });
+
+  it('stops a very long name at 80 letters, as the name box does', async () => {
+    const assets = await AssetStore.open();
+    const store = new ComicStore(assets.db);
+    const comic = createComic('Short');
+    const name = await renameComic(store, comic, 'x'.repeat(200));
+    expect(name).toHaveLength(80);
+    expect((await store.load(comic.id)).title).toHaveLength(80);
   });
 });

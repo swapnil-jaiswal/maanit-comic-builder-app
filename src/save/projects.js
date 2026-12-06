@@ -154,6 +154,49 @@ export function autoSave(editor, store, { delayMs = 1000, onSaved = () => {}, on
   return { flush: run };
 }
 
+/** The longest comic name, in characters (the same rule the name box applies). */
+export const MAX_TITLE_CHARS = 80;
+
+/**
+ * The `updatedAt` stamp for a rename. As with `nextSavedAt`, two renames in the
+ * same millisecond must not tie: "newer" is what every save path compares.
+ */
+let lastTouchedAt = 0;
+function nextUpdatedAt() {
+  const now = Date.now();
+  lastTouchedAt = now > lastTouchedAt ? now : lastTouchedAt + 1;
+  return new Date(lastTouchedAt).toISOString();
+}
+
+/**
+ * Give a saved comic a new name, and save it.
+ *
+ * The title is the only field that changes, but the comic counts as a new edit:
+ * `updatedAt` moves on and the comic is written through the store again. That
+ * is what carries the new name to Google Drive — nothing here renames a Drive
+ * file. The next ordinary "☁️ Save to Drive" uploads the comic, and the file
+ * takes its name from the title (drive/sync.js `driveFileName`), so the sync
+ * rules still decide whether Drive may be written.
+ *
+ * @param {ComicStore} store
+ * @param {object} comic the comic as it is now (changed in place)
+ * @param {string} title the words the child typed
+ * @returns {Promise<string | null>} the name the comic now has, or null when
+ *   nothing was saved (a blank name, or the one it already had)
+ */
+export async function renameComic(store, comic, title) {
+  const name = String(title === undefined || title === null ? '' : title)
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, MAX_TITLE_CHARS)
+    .trim();
+  if (!name || name === comic.title) return null;
+  comic.title = name;
+  comic.updatedAt = nextUpdatedAt();
+  await store.save(comic);
+  return name;
+}
+
 /**
  * Decide how to store a comic opened from a file. If this browser already
  * has a newer version of the same comic, the file is opened as a copy with
