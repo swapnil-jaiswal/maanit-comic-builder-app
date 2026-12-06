@@ -15,15 +15,22 @@ binding = "AI"
 ALLOWED_ORIGINS = "https://swapnil-jaiswal.github.io"
 DAILY_LIMIT = "40"
 
-# Optional daily cap storage. Without it the Worker still works, but nothing
-# stops a busy day from using up the free AI allowance.
+# REQUIRED: the daily cap lives in KV, and the Worker answers 503 until it is
+# configured (it cannot count the day without it).
 #
-# To turn the cap on:
 #   1. In the worker folder run:  npx wrangler kv namespace create CAP
 #   2. Copy the printed id (a hex string) into id below.
-#   3. Delete the "#" at the start of the three lines below.
-#   4. Deploy again:  npx wrangler deploy
+#   3. Deploy again:  npx wrangler deploy
 #
-# [[kv_namespaces]]
-# binding = "CAP"
-# id = "paste-the-id-here"
+# The cap is approximate: KV is fast but not strongly consistent, so two
+# requests at the same moment can rarely both take the last slot.
+[[kv_namespaces]]
+binding = "CAP"
+id = "paste-the-id-here"
+
+# OPTIONAL shared token. It is a secret, not a var, so it never lands in this
+# file or in git:
+#   npx wrangler secret put APP_TOKEN
+# While it is set, every request must send a matching X-App-Token header, and
+# the app has a "Picture service key" field for it. Delete the secret
+# (npx wrangler secret delete APP_TOKEN) to turn the check off again.

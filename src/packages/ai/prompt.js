@@ -9,6 +9,8 @@
  * "school". The Worker repeats these checks on its side.
  */
 
+import { findBlockedReason } from './blocklist.js';
+
 /** One choice per picker, worded so a six-year-old can read it. */
 export const WHO = Object.freeze([
   'a robot',
@@ -35,6 +37,14 @@ export const PLACE = Object.freeze([
 
 /** The mood changes the light and the weather, not the character. */
 export const MOOD = Object.freeze(['sunny', 'spooky', 'snowy', 'at night', 'rainy', 'magical']);
+
+/**
+ * The house style on the end of every prompt. FLUX.1 schnell has no negative
+ * prompt, so this only asks for things to include: no "no text, no words".
+ * Identical to STYLE_SUFFIX in worker/src/index.js.
+ */
+export const STYLE_SUFFIX =
+  ", children's comic book illustration, bright colours, friendly, nothing scary";
 
 /** The optional text field holds at most this much. */
 export const MAX_EXTRA = 60;
@@ -66,8 +76,9 @@ function pick(list, value, field) {
 }
 
 /**
- * The prompt sent to the Worker. It asks for a picture that looks like the
- * rest of the comic, and it never contains words to draw.
+ * The prompt sent to the Worker, for the "This will be sent:" line. It must
+ * read exactly like the prompt the Worker builds (worker/src/index.js
+ * buildPrompt; a unit test compares every combination).
  * @param {{ who?: string, place?: string, mood?: string, extra?: string }} choices
  * @returns {string}
  */
@@ -78,10 +89,29 @@ export function buildPrompt({ who, place, mood, extra = '' } = {}) {
   const subject = person === NOBODY ? `just ${where}, with nobody in it` : `${person} in ${where}`;
   let prompt =
     `A bright, friendly comic-book drawing of ${subject}, ${weather}, ` +
-    'simple shapes, flat bold colours, thick outlines, no words, no letters, nothing scary';
+    'simple shapes, flat bold colours, thick outlines';
+  prompt += STYLE_SUFFIX;
   const said = clean(extra);
   if (said) prompt += `. Also: ${said}`;
   return `${prompt}.`;
+}
+
+/**
+ * The body sent to the Worker: indexes into its lists, plus the optional text
+ * and seed. The Worker never accepts a ready-made prompt.
+ * @param {{ who?: string, place?: string, mood?: string, extra?: string, seed?: number }} choices
+ * @returns {{ who: number, place: number, mood: number, extra?: string, seed?: number }}
+ */
+export function requestBody({ who, place, mood, extra = '', seed } = {}) {
+  const body = {
+    who: WHO.indexOf(pick(WHO, who, 'who')),
+    place: PLACE.indexOf(pick(PLACE, place, 'place')),
+    mood: MOOD.indexOf(pick(MOOD, mood, 'mood')),
+  };
+  const said = clean(extra);
+  if (said) body.extra = said;
+  if (typeof seed === 'number' && Number.isInteger(seed)) body.seed = seed;
+  return body;
 }
 
 /** Trim and squash the runs of spaces a child leaves behind. */
@@ -137,6 +167,16 @@ export function checkExtra(text, characterNames = []) {
   }
   if (/school/i.test(said)) {
     return { ok: false, reason: 'Please do not say “school”. Try “a big building” or “a park” instead.' };
+  }
+  const blocked = findBlockedReason(said);
+  if (blocked) {
+    return {
+      ok: false,
+      reason:
+        blocked === 'word'
+          ? "Let's try different words."
+          : 'Please leave out names, numbers and addresses.',
+    };
   }
   const lower = said.toLowerCase();
   for (const name of tidyNames(characterNames)) {

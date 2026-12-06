@@ -23,11 +23,22 @@ import {
   MAX_EXTRA,
   MOOD,
   PLACE,
+  STYLE_SUFFIX,
   WHO,
   buildPrompt,
   characterNamesOf,
   checkExtra,
+  requestBody,
 } from '../../src/packages/ai/prompt.js';
+import { BLOCK_EXCEPTIONS, BLOCK_WORDS, findBlockedReason, squeeze } from '../../src/packages/ai/blocklist.js';
+import { MAX_IMAGE_CHARS, isImageReply, payloadOf } from '../../src/packages/ai/reply.js';
+import {
+  FIRST_LOCK_MS,
+  FREE_TRIES,
+  createLockout,
+  lockMessage,
+  lockMillis,
+} from '../../src/packages/ai/lockout.js';
 
 /** A stand-in for localStorage. */
 function fakeStorage() {
@@ -98,17 +109,22 @@ describe('workerImageUrl', () => {
 
 describe('settings', () => {
   it('starts with AI off', () => {
-    expect(DEFAULT_SETTINGS).toEqual({ enabled: false, workerUrl: '', pinHash: '' });
+    expect(DEFAULT_SETTINGS).toEqual({ enabled: false, workerUrl: '', pinHash: '', appToken: '' });
     expect(readSettings(fakeStorage())).toEqual(DEFAULT_SETTINGS);
   });
 
   it('round-trips what was saved, under one key', () => {
     const storage = fakeStorage();
     const saved = writeSettings(
-      { enabled: true, workerUrl: 'https://ai.example.com', pinHash: 'a'.repeat(64) },
+      { enabled: true, workerUrl: 'https://ai.example.com', pinHash: 'a'.repeat(64), appToken: 'k3y-abc' },
       storage,
     );
-    expect(saved).toEqual({ enabled: true, workerUrl: 'https://ai.example.com', pinHash: 'a'.repeat(64) });
+    expect(saved).toEqual({
+      enabled: true,
+      workerUrl: 'https://ai.example.com',
+      pinHash: 'a'.repeat(64),
+      appToken: 'k3y-abc',
+    });
     expect(readSettings(storage)).toEqual(saved);
     expect([...storage.map.keys()]).toEqual([STORAGE_KEY]);
   });
@@ -121,7 +137,7 @@ describe('settings', () => {
     );
     // The switch stays as the parent left it, but without a usable address
     // the panel keeps saying "off" (see aiReady).
-    expect(readSettings(storage)).toEqual({ enabled: true, workerUrl: '', pinHash: '' });
+    expect(readSettings(storage)).toEqual({ enabled: true, workerUrl: '', pinHash: '', appToken: '' });
     expect(aiReady(readSettings(storage))).toBe(false);
   });
 
@@ -139,11 +155,23 @@ describe('settings', () => {
     expect(writeSettings({ enabled: true }, brokenStorage).enabled).toBe(true);
   });
 
-  it('knows when the AI is usable', () => {
-    expect(aiReady({ enabled: true, workerUrl: 'https://ai.example.com' })).toBe(true);
-    expect(aiReady({ enabled: false, workerUrl: 'https://ai.example.com' })).toBe(false);
-    expect(aiReady({ enabled: true, workerUrl: '' })).toBe(false);
-    expect(aiReady({ enabled: true, workerUrl: 'http://evil.example.com' })).toBe(false);
+  it('knows when the AI is usable, and never without a real PIN hash', () => {
+    const hash = 'a'.repeat(64);
+    expect(aiReady({ enabled: true, workerUrl: 'https://ai.example.com', pinHash: hash })).toBe(true);
+    expect(aiReady({ enabled: false, workerUrl: 'https://ai.example.com', pinHash: hash })).toBe(false);
+    expect(aiReady({ enabled: true, workerUrl: '', pinHash: hash })).toBe(false);
+    expect(aiReady({ enabled: true, workerUrl: 'http://evil.example.com', pinHash: hash })).toBe(false);
+    // No PIN hash means the grown-up check could be skipped, so it is not ready.
+    expect(aiReady({ enabled: true, workerUrl: 'https://ai.example.com', pinHash: '' })).toBe(false);
+    expect(aiReady({ enabled: true, workerUrl: 'https://ai.example.com' })).toBe(false);
+    expect(aiReady({ enabled: true, workerUrl: 'https://ai.example.com', pinHash: 'nope' })).toBe(false);
+  });
+
+  it('keeps a plain shared key and drops anything odd', () => {
+    expect(normalizeSettings({ appToken: '  k3y-abc  ' }).appToken).toBe('k3y-abc');
+    expect(normalizeSettings({ appToken: 'two words' }).appToken).toBe('');
+    expect(normalizeSettings({ appToken: 'x'.repeat(201) }).appToken).toBe('');
+    expect(normalizeSettings({ appToken: 42 }).appToken).toBe('');
   });
 });
 
@@ -178,7 +206,9 @@ describe('buildPrompt', () => {
     const prompt = buildPrompt({ who: 'a robot', place: 'a castle', mood: 'snowy' });
     expect(prompt).toContain('a robot in a castle');
     expect(prompt).toContain('snow on the ground');
-    expect(prompt).toContain('no words');
+    // FLUX has no negative prompt, so nothing says "no text"/"no words".
+    expect(prompt).not.toContain('no words');
+    expect(prompt).not.toContain('no text');
     expect(prompt.endsWith('.')).toBe(true);
   });
 
@@ -250,5 +280,170 @@ describe('characterNamesOf', () => {
     expect(characterNamesOf({ characters: [{ name: 'Mia' }, { name: 'Ravi' }] })).toEqual(['Mia', 'Ravi']);
     expect(characterNamesOf({})).toEqual([]);
     expect(characterNamesOf(null)).toEqual([]);
+  });
+});
+
+
+describe('requestBody', () => {
+  it('sends indexes, never a ready-made prompt', () => {
+    expect(requestBody({ who: 'a dragon', place: 'a castle', mood: 'sunny' })).toEqual({
+      who: WHO.indexOf('a dragon'),
+      place: PLACE.indexOf('a castle'),
+      mood: MOOD.indexOf('sunny'),
+    });
+  });
+
+  it('includes the free text only when there is some', () => {
+    expect(requestBody({ who: 'a cat', place: 'space', mood: 'rainy', extra: '  a hat ' }).extra).toBe('a hat');
+    expect(requestBody({ who: 'a cat', place: 'space', mood: 'rainy', extra: '   ' })).not.toHaveProperty('extra');
+  });
+
+  it('passes a whole-number seed through and drops anything else', () => {
+    expect(requestBody({ who: 'a cat', place: 'space', mood: 'rainy', seed: 42 }).seed).toBe(42);
+    expect(requestBody({ who: 'a cat', place: 'space', mood: 'rainy', seed: 1.5 })).not.toHaveProperty('seed');
+  });
+
+  it('refuses a choice that is not on a list', () => {
+    expect(() => requestBody({ who: 'my teacher', place: 'a forest', mood: 'sunny' })).toThrow();
+  });
+});
+
+describe('the house style', () => {
+  it('never asks for the absence of text, because FLUX has no negative prompt', () => {
+    expect(STYLE_SUFFIX).not.toMatch(/no (text|words|letters)/i);
+    const prompt = buildPrompt({ who: 'a robot', place: 'a beach', mood: 'sunny', extra: 'a hat' });
+    expect(prompt).not.toMatch(/no (text|words|letters)/i);
+    expect(prompt).toContain(STYLE_SUFFIX);
+    expect(prompt.endsWith('.')).toBe(true);
+  });
+});
+
+describe('block-list', () => {
+  it('blocks the new alcohol, tobacco and clothing words', () => {
+    const prompts = [
+      'a big glass of beer',
+      'a bottle of wine',
+      'a vodka bottle',
+      'a whisky glass',
+      'a drunk pirate',
+      'a cigarette packet',
+      'a cigar in the mouth',
+      'a vape pen',
+      'someone smoking',
+      'a bikini on the beach',
+      'underwear on a line',
+      'a lingerie shop',
+      'a naked man',
+      'a nude statue',
+    ];
+    for (const prompt of prompts) expect(findBlockedReason(prompt), prompt).toBe('word');
+  });
+
+  it('sees through leetspeak and spaced-out letters', () => {
+    expect(findBlockedReason('k1ll the dragon')).toBe('word');
+    expect(findBlockedReason('k!ll') === 'word' || findBlockedReason('k1ll')).toBe('word');
+    expect(findBlockedReason('s3x')).toBe('word');
+    expect(findBlockedReason('s e x')).toBe('word');
+    expect(findBlockedReason('k.i.l.l')).toBe('word');
+    expect(findBlockedReason('k-i-l-l')).toBe('word');
+    expect(findBlockedReason('KILL')).toBe('word');
+    expect(findBlockedReason('ＫＩＬＬ')).toBe('word'); // full-width letters
+    expect(findBlockedReason('b00bs') === 'word').toBe(true);
+  });
+
+  it('lets the harmless phrases through', () => {
+    for (const phrase of BLOCK_EXCEPTIONS) expect(findBlockedReason(`a ${phrase} picture`)).toBe('');
+    expect(findBlockedReason('a shooting star over a field')).toBe('');
+    expect(findBlockedReason('a water gun on the grass')).toBe('');
+    expect(findBlockedReason('a blood orange in a bowl')).toBe('');
+  });
+
+  it('does not see an address in an ordinary sentence', () => {
+    expect(findBlockedReason('3 cats close to a tree')).toBe('');
+    expect(findBlockedReason('2 dogs drive a car')).toBe('');
+    expect(findBlockedReason('5 birds sit on a wall')).toBe('');
+  });
+
+  it('still sees a real address', () => {
+    expect(findBlockedReason('a house at 12 Baker Street')).toBe('address');
+    expect(findBlockedReason('a flat at 4 rose lane')).toBe('address');
+    expect(findBlockedReason('a shop at 7 Baker Drive')).toBe('address');
+  });
+
+  it('joins only runs of single letters', () => {
+    expect(squeeze('s e x')).toBe('sex');
+    expect(squeeze('k.i.l.l')).toBe('kill');
+    expect(squeeze('a big cat')).toBe('a big cat');
+  });
+
+  it('lets ordinary words through', () => {
+    expect(findBlockedReason('a friendly robot with a painted gunship')).toBe('');
+    expect(findBlockedReason('a begun story about a kitten')).toBe('');
+    expect(findBlockedReason('')).toBe('');
+    expect(findBlockedReason(null)).toBe('');
+  });
+
+  it('keeps a plain list a parent could extend', () => {
+    expect(Array.isArray(BLOCK_WORDS)).toBe(true);
+    expect(BLOCK_WORDS).toContain('beer');
+    expect(BLOCK_WORDS.length).toBeGreaterThan(80);
+  });
+});
+
+describe('isImageReply', () => {
+  it('accepts the Worker prefix and a charset parameter', () => {
+    expect(isImageReply('data:image/jpeg;base64,QUJD')).toBe(true);
+    expect(isImageReply('data:image/jpeg;charset=utf-8;base64,QUJD')).toBe(true);
+    expect(isImageReply('data:image/png;base64,QUJD')).toBe(true);
+  });
+
+  it('refuses anything else, and anything very long', () => {
+    expect(isImageReply('')).toBe(false);
+    expect(isImageReply(null)).toBe(false);
+    expect(isImageReply('data:text/html;base64,PHNjcmlwdD4=')).toBe(false);
+    expect(isImageReply('https://example.com/a.jpg')).toBe(false);
+    expect(isImageReply('data:image/jpeg;base64,' + 'A'.repeat(MAX_IMAGE_CHARS))).toBe(false);
+    expect(MAX_IMAGE_CHARS).toBe(8000000);
+  });
+
+  it('can take the payload back out', () => {
+    expect(payloadOf('data:image/jpeg;base64,QUJD')).toBe('QUJD');
+    expect(payloadOf('nope')).toBe('');
+  });
+});
+
+describe('wrong-PIN lockout', () => {
+  it('starts at 30 seconds and doubles each further miss', () => {
+    expect(lockMillis(0)).toBe(0);
+    expect(lockMillis(FREE_TRIES)).toBe(FIRST_LOCK_MS);
+    expect(lockMillis(FREE_TRIES + 1)).toBe(FIRST_LOCK_MS * 2);
+    expect(lockMillis(FREE_TRIES + 2)).toBe(FIRST_LOCK_MS * 4);
+    expect(lockMillis(-1)).toBe(0);
+    expect(lockMillis('many')).toBe(0);
+  });
+
+  it('blocks, counts down and resets', () => {
+    let clock = 1000;
+    const lock = createLockout(() => clock);
+    expect(lock.blocked()).toBe(false);
+    expect(lock.fail()).toBe(0);
+    expect(lock.fail()).toBe(0);
+    expect(lock.fail()).toBe(FIRST_LOCK_MS); // third miss locks it
+    expect(lock.blocked()).toBe(true);
+    expect(lock.remaining()).toBe(FIRST_LOCK_MS);
+    expect(lock.attempts()).toBe(3);
+    clock += FIRST_LOCK_MS;
+    expect(lock.blocked()).toBe(false);
+    expect(lock.remaining()).toBe(0);
+    // One more miss doubles the wait.
+    expect(lock.fail()).toBe(FIRST_LOCK_MS * 2);
+    lock.reset();
+    expect(lock.blocked()).toBe(false);
+    expect(lock.attempts()).toBe(0);
+  });
+
+  it('says how long to wait', () => {
+    expect(lockMessage(30000)).toContain('30');
+    expect(lockMessage(1)).toContain('1');
   });
 });

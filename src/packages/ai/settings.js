@@ -15,7 +15,18 @@
 export const STORAGE_KEY = 'comic-studio:ai';
 
 /** What a fresh browser starts with: AI is off (plan B6). */
-export const DEFAULT_SETTINGS = Object.freeze({ enabled: false, workerUrl: '', pinHash: '' });
+export const DEFAULT_SETTINGS = Object.freeze({
+  enabled: false,
+  workerUrl: '',
+  pinHash: '',
+  appToken: '',
+});
+
+/** The longest shared key worth storing (the Worker compares it exactly). */
+export const MAX_TOKEN = 200;
+
+/** Said when the page is not secure enough for a PIN hash. */
+export const NO_SUBTLE = 'A grown-up PIN needs a secure page (https).';
 
 /** A PIN is 4 to 6 digits. */
 export const MIN_PIN = 4;
@@ -82,7 +93,7 @@ function browserStore() {
  * Fill in every field with a safe default, dropping anything malformed.
  * A settings object read from storage is not trusted: a child can type in it.
  * @param {unknown} data
- * @returns {{ enabled: boolean, workerUrl: string, pinHash: string }}
+ * @returns {{ enabled: boolean, workerUrl: string, pinHash: string, appToken: string }}
  */
 export function normalizeSettings(data) {
   const out = { ...DEFAULT_SETTINGS };
@@ -90,12 +101,23 @@ export function normalizeSettings(data) {
   out.enabled = data.enabled === true;
   if (typeof data.workerUrl === 'string' && validWorkerUrl(data.workerUrl)) out.workerUrl = data.workerUrl.trim();
   if (typeof data.pinHash === 'string' && HASH_PATTERN.test(data.pinHash)) out.pinHash = data.pinHash;
+  if (typeof data.appToken === 'string') {
+    const token = data.appToken.trim();
+    // A shared key is one line of plain printable characters, nothing else
+    // (the Worker compares it byte for byte).
+    let plain = token.length > 0 && token.length <= MAX_TOKEN;
+    for (let i = 0; i < token.length && plain; i += 1) {
+      const code = token.charCodeAt(i);
+      if (code < 33 || code > 126) plain = false;
+    }
+    if (plain) out.appToken = token;
+  }
   return out;
 }
 
 /**
  * @param {Storage | null} [storage] for tests; the browser's localStorage otherwise
- * @returns {{ enabled: boolean, workerUrl: string, pinHash: string }}
+ * @returns {{ enabled: boolean, workerUrl: string, pinHash: string, appToken: string }}
  */
 export function readSettings(storage) {
   const store = storage === undefined ? browserStore() : storage;
@@ -134,12 +156,23 @@ export function writeSettings(settings, storage) {
 }
 
 /**
+ * Can this page hash a PIN? SubtleCrypto is only there on https (or
+ * localhost), so a plain-http page cannot use the grown-up PIN at all.
+ * @returns {boolean}
+ */
+export function hasSubtle() {
+  const webCrypto = globalThis.crypto;
+  return Boolean(webCrypto && webCrypto.subtle && typeof webCrypto.subtle.digest === 'function');
+}
+
+/**
  * SHA-256 of the digits, as lowercase hex. Async because SubtleCrypto is.
  * @param {string} pin
  * @returns {Promise<string>}
  */
 export async function hashPin(pin) {
   if (!validPin(pin)) throw new Error(`A PIN is ${MIN_PIN} to ${MAX_PIN} numbers.`);
+  if (!hasSubtle()) throw new Error(NO_SUBTLE);
   const bytes = new TextEncoder().encode(pin.trim());
   const digest = await globalThis.crypto.subtle.digest('SHA-256', bytes);
   let hex = '';
@@ -153,7 +186,8 @@ export async function hashPin(pin) {
  * @returns {Promise<boolean>}
  */
 export async function pinMatches(pin, pinHash) {
-  if (!validPin(pin) || typeof pinHash !== 'string' || !pinHash) return false;
+  if (!validPin(pin) || typeof pinHash !== 'string' || !HASH_PATTERN.test(pinHash)) return false;
+  if (!hasSubtle()) return false;
   try {
     return (await hashPin(pin)) === pinHash;
   } catch {
@@ -162,10 +196,18 @@ export async function pinMatches(pin, pinHash) {
 }
 
 /**
- * Is the AI ready to use? Both the switch and an address are needed.
- * @param {{ enabled: boolean, workerUrl: string }} settings
+ * Is the AI ready to use? The switch, an address, and a real PIN hash are all
+ * needed: without a PIN the grown-up check could be skipped, so it is never
+ * "ready".
+ * @param {{ enabled: boolean, workerUrl: string, pinHash: string }} settings
  * @returns {boolean}
  */
 export function aiReady(settings) {
-  return Boolean(settings && settings.enabled === true && validWorkerUrl(settings.workerUrl));
+  return Boolean(
+    settings &&
+      settings.enabled === true &&
+      validWorkerUrl(settings.workerUrl) &&
+      typeof settings.pinHash === 'string' &&
+      HASH_PATTERN.test(settings.pinHash),
+  );
 }
