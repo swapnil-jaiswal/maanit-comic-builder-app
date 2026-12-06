@@ -15,6 +15,9 @@ import { LIMITS } from '../format/comic.js';
  * @returns {boolean}
  */
 export function assetInUse(comic, hash) {
+  for (const character of comic.characters || []) {
+    if (Array.isArray(character.poses) && character.poses.some((pose) => pose.hash === hash)) return true;
+  }
   for (const page of comic.pages) {
     for (const object of page.objects) {
       if (object.type === 'image' && object.assetHash === hash) return true;

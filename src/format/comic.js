@@ -16,7 +16,9 @@ export const PAGE_SIZE = Object.freeze({ width: 1240, height: 1754 });
 export const PAGE_KINDS = Object.freeze(['cover', 'credits', 'story', 'recap']);
 export const LAYOUTS = Object.freeze(['splash', '1', '2', '3', '4']);
 export const BUBBLE_STYLES = Object.freeze(['speech', 'thought', 'shout']);
-export const CHARACTER_STYLES = Object.freeze(['blocky', 'cartoon']);
+export const CHARACTER_STYLES = Object.freeze(['blocky', 'cartoon', 'picture']);
+/** A picture character (style 'picture') has 1 to this many poses. */
+export const MAX_POSES = 12;
 export const OBJECT_TYPES = Object.freeze([
   'bubble',
   'caption',
@@ -182,6 +184,17 @@ export function validateComic(doc) {
       characterIds.add(c.id);
       checkStr(c.name, `${p}.name`, err, true);
       if (!CHARACTER_STYLES.includes(c.style)) err(`${p}.style`, 'unknown style');
+      if (c.style === 'picture') {
+        // A character drawn or made anywhere: each pose is a stored picture.
+        if (!Array.isArray(c.poses) || c.poses.length < 1 || c.poses.length > MAX_POSES) {
+          err(`${p}.poses`, `must hold 1 to ${MAX_POSES} poses`);
+        } else c.poses.forEach((pose, j) => {
+          if (!isObj(pose)) return err(`${p}.poses[${j}]`, 'not an object');
+          checkStr(pose.name, `${p}.poses[${j}].name`, err, true);
+          if (typeof pose.hash !== 'string' || !HASH_RE.test(pose.hash)) err(`${p}.poses[${j}].hash`, 'must be a picture hash');
+          else if (!isObj(doc.assets) || !doc.assets[pose.hash]) err(`${p}.poses[${j}].hash`, 'picture missing from assets');
+        });
+      } else if (c.poses !== undefined) err(`${p}.poses`, 'only picture characters have poses');
       if (!isObj(c.parts)) err(`${p}.parts`, 'must be an object of slot to asset reference');
       else for (const [slot, ref] of Object.entries(c.parts)) {
         if (!PART_SLOTS.includes(slot)) err(`${p}.parts.${slot}`, 'unknown slot');
