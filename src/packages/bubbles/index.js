@@ -38,6 +38,13 @@ const BEND_UNITS = 40;
 const BEND_PAD = 90;
 /** How many bubbles one join may hold (LOOK_LIMITS.maxJoined). */
 const MAX_JOIN = 4;
+/**
+ * How near the nearest other bubble has to be for a lone selected bubble to
+ * join it, as a multiple of that bubble's own longer side. Further away is
+ * another part of the page, not a neighbour, and the child is asked to pick
+ * two bubbles instead.
+ */
+const JOIN_REACH = 1.5;
 
 /** Measure functions are cheap to reuse, one per font family. */
 const measures = new Map();
@@ -598,15 +605,19 @@ export function setup(editor) {
   const actionRow = document.createElement('div');
   actionRow.className = 'bubbles-row';
 
+  /** How far apart two bubbles' centres are, in page units. */
+  const distanceBetween = (a, b) => Math.hypot(
+    b.x + b.w / 2 - (a.x + a.w / 2),
+    b.y + b.h / 2 - (a.y + a.h / 2),
+  );
+
   /** The bubble of this page nearest to `from`, or null. */
   const nearest = (from) => {
-    const cx = from.x + from.w / 2;
-    const cy = from.y + from.h / 2;
     let best = null;
     let bestDistance = Infinity;
     for (const other of editor.currentPage.objects) {
       if (other.type !== 'bubble' || other.id === from.id) continue;
-      const d = Math.hypot(other.x + other.w / 2 - cx, other.y + other.h / 2 - cy);
+      const d = distanceBetween(from, other);
       if (d < bestDistance) {
         bestDistance = d;
         best = other;
@@ -620,15 +631,40 @@ export function setup(editor) {
     const bubbles = chosen();
     if (bubbles.length === 0) return;
     // Two or more selected bubbles are joined together; a single one is
-    // joined to the bubble nearest to it, which is what a child expects.
-    const members = bubbles.length > 1 ? bubbles.slice(0, MAX_JOIN) : [bubbles[0], nearest(bubbles[0])].filter(Boolean);
+    // joined to the bubble next to it, which is what a child expects. A bubble
+    // on the far side of the page is not "next to it", so that tap says what
+    // to do instead of drawing a band across the whole comic.
+    let members;
+    if (bubbles.length > 1) {
+      members = bubbles.slice(0, MAX_JOIN);
+    } else {
+      const from = bubbles[0];
+      const partner = nearest(from);
+      const reach = JOIN_REACH * Math.max(1, from.w, from.h);
+      if (!partner || distanceBetween(from, partner) > reach) {
+        document.dispatchEvent(new CustomEvent('app-message', {
+          detail: 'Pick two bubbles to join.',
+        }));
+        return;
+      }
+      members = [from, partner];
+    }
     if (members.length < 2) return;
     const page = editor.currentPage;
-    const ids = new Set(members.map((o) => o.id));
     const joinId = newId('join');
-    // A bubble that leaves a join must not be left alone in it: the format
-    // wants 2 to 4 bubbles per join (src/format/look.js).
-    const leaving = page.objects.filter((o) => o.type === 'bubble' && o.joinId && !ids.has(o.id));
+    // Only the joins the members are leaving are touched: joining C and D
+    // leaves A and B's own band alone. A group a member leaves is dropped only
+    // when fewer than 2 bubbles would be left in it, because the format wants
+    // 2 to 4 bubbles per join (src/format/look.js).
+    const memberIds = new Set(members.map((o) => o.id));
+    const leftGroups = new Set(members.map((o) => o.joinId).filter(Boolean));
+    const leaving = [];
+    for (const group of leftGroups) {
+      const rest = page.objects.filter(
+        (o) => o.type === 'bubble' && o.joinId === group && !memberIds.has(o.id),
+      );
+      if (rest.length < 2) leaving.push(...rest);
+    }
     editor.stack.transaction('join', () => {
       for (const other of leaving) {
         editor.stack.execute(updateObject(editor.comic, page.id, other.id, { joinId: undefined }, 'join'));
