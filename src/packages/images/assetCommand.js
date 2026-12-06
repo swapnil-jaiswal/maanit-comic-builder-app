@@ -1,0 +1,58 @@
+/**
+ * The one command the shared edits.js does not have: adding a picture entry
+ * to `comic.assets` (docs/FORMAT.md section 2, "A tool never changes the
+ * comic directly").
+ *
+ * Undo removes the entry only when nothing else still shows that picture, so
+ * a collage of copies of one photo cannot lose its bytes when one copy is
+ * undone.
+ */
+import { LIMITS } from '../../format/comic.js';
+
+/**
+ * Is any object on any page showing this picture?
+ * @param {object} comic
+ * @param {string} hash
+ * @returns {boolean}
+ */
+export function assetInUse(comic, hash) {
+  for (const page of comic.pages) {
+    for (const object of page.objects) {
+      if (object.type === 'image' && object.assetHash === hash) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * @param {object} comic
+ * @param {{ hash: string, mime: string, width: number, height: number }} entry
+ * @param {string} [label]
+ * @returns {{ label: string, kind: string, assetHash: string, do: () => void, undo: () => void }}
+ */
+export function addAssetCommand(comic, entry, label = 'add picture') {
+  const hash = entry && entry.hash;
+  if (typeof hash !== 'string' || !hash) throw new Error('A picture entry needs a hash.');
+  /** true when the comic already knew this picture before the command ran */
+  let alreadyThere = false;
+  return {
+    label,
+    kind: 'addAsset',
+    assetHash: hash,
+    do() {
+      alreadyThere = Object.prototype.hasOwnProperty.call(comic.assets, hash);
+      if (alreadyThere) return; // the same bytes twice: one entry is enough
+      if (Object.keys(comic.assets).length >= LIMITS.maxAssets) {
+        throw new Error(`A comic can hold up to ${LIMITS.maxAssets} pictures.`);
+      }
+      comic.assets[hash] = { hash, mime: entry.mime, width: entry.width, height: entry.height };
+      comic.updatedAt = new Date().toISOString();
+    },
+    undo() {
+      if (alreadyThere) return; // it was in the comic before this command
+      if (assetInUse(comic, hash)) return; // something still shows it
+      delete comic.assets[hash];
+      comic.updatedAt = new Date().toISOString();
+    },
+  };
+}
