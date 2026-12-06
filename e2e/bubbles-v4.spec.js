@@ -73,6 +73,13 @@ async function oneBubble(page) {
   return { comic, bubble };
 }
 
+/** Let Fabric draw the change (it renders on the next animation frames). */
+async function drawn(page) {
+  await page.evaluate(() => new Promise((done) => {
+    requestAnimationFrame(() => requestAnimationFrame(done));
+  }));
+}
+
 test('every style button saves its own style, and Whisper is drawn dashed', async ({ page }) => {
   await page.setViewportSize({ width: 1366, height: 768 });
   const errors = [];
@@ -208,6 +215,76 @@ test('the Style popover writes a ready-made preset: Loud makes the words bold', 
 
   await page.keyboard.press('Control+z');
   expect(bubblesOf(await savedComic(page))[0].bold).toBeUndefined();
+  expect(errors).toEqual([]);
+});
+
+test('Normal after a ready-made look puts the bubble back exactly as it was', async ({ page }) => {
+  await page.setViewportSize({ width: 1366, height: 768 });
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await oneBubble(page);
+
+  // The child's own words, so there are words for a reset to keep.
+  await page.locator('#edit-words').click();
+  const dialog = page.locator('#words-dialog');
+  await expect(dialog).toBeVisible();
+  await dialog.locator('textarea').fill('Look out!');
+  await dialog.getByRole('button', { name: 'Save' }).click();
+  await expect(dialog).toBeHidden();
+  await drawn(page);
+
+  // The plain bubble as the child drew it: the look every reset must return to.
+  const before = bubblesOf(await savedComic(page))[0];
+  /** Remember the page's pixels, so the look can be compared exactly later. */
+  const rememberPage = () => page.evaluate(() => {
+    const canvas = document.querySelector('#stage canvas.lower-canvas');
+    window.__plainPage = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
+  });
+  /** How many of the page's pixels changed since rememberPage(): 0 is identical. */
+  const changedPixels = () => page.evaluate(() => {
+    const canvas = document.querySelector('#stage canvas.lower-canvas');
+    const now = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
+    const was = window.__plainPage;
+    let count = 0;
+    for (let i = 0; i < now.length; i += 1) if (now[i] !== was[i]) count += 1;
+    return count;
+  });
+  await rememberPage();
+
+  // 🎨 Style → Robot: a new font, a dark paper and three colours, in one tap.
+  await page.locator('.bubbles-pop .bubbles-look').click();
+  await page.locator('.bubbles-look-pop button[data-preset="robot"]').click();
+  await expect(page.locator('#undo')).toHaveAttribute('title', /Undo preset Robot/);
+  await drawn(page);
+  const robot = bubblesOf(await savedComic(page))[0];
+  expect(robot.font).toBe('core/blocky');
+  expect(robot.fill).toBe('#1d2b1d');
+  expect(robot.color).toBe('#7dff8a');
+  expect(robot.borderWidth).toBe(4);
+  expect(await changedPixels()).toBeGreaterThan(0);
+
+  // Normal is the way back. The popover must ask applyPreset(), which builds a
+  // real reset patch: the font, the paper, the pen and the box go back to the
+  // plain bubble, and the words the child typed stay.
+  await page.locator('.bubbles-look-pop button[data-preset="normal"]').click();
+  await expect(page.locator('#undo'), 'Normal must write a reset patch through applyPreset() (wave-fix-look2)')
+    .toHaveAttribute('title', /Undo preset Normal/);
+  await drawn(page);
+
+  const plain = bubblesOf(await savedComic(page))[0];
+  expect(plain).toEqual(before);
+  expect(plain.text).toBe('Look out!');
+  expect(plain.font).toBe('core/comic-body');
+  expect(plain.fill).toBe('#ffffff');
+  expect(plain.color).toBe('#000000');
+  expect(plain.style).toBe('speech');
+  // Nothing a fancy preset wrote is left behind as a field of its own.
+  for (const field of ['bold', 'italic', 'outlineColor', 'outlineWidth', 'borderWidth', 'box']) {
+    expect({ field, written: Object.prototype.hasOwnProperty.call(plain, field) })
+      .toEqual({ field, written: false });
+  }
+  // ...and the page is drawn exactly as it was before the ready-made look.
+  expect(await changedPixels()).toBe(0);
   expect(errors).toEqual([]);
 });
 

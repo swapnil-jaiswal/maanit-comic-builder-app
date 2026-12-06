@@ -77,6 +77,43 @@ test('a ready-made caption saves its look, shows its words, and undoes as one st
   expect(errors).toEqual([]);
 });
 
+test('a ready-made caption is applied through applyPreset: the child keeps their words', async ({ page }) => {
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await page.goto('./');
+
+  await page.locator('#tools button[data-tool="caption"]').click();
+  await expect(page.locator('.captions-style')).toBeVisible();
+
+  // Words the child typed. applyPreset() keeps them and writes the preset's own
+  // words only into an empty box, so a popover that read preset.patch instead
+  // would replace "My rocket is ready" with "Meanwhile...".
+  await page.locator('#edit-words').click();
+  const dialog = page.locator('#words-dialog');
+  await expect(dialog).toBeVisible();
+  await dialog.locator('textarea').fill('My rocket is ready');
+  await dialog.getByRole('button', { name: 'Save' }).click();
+  await expect(dialog).toBeHidden();
+
+  await page.getByRole('button', { name: 'Meanwhile' }).click();
+  await expect(page.locator('#undo')).toHaveAttribute('title', 'Undo ready-made style');
+
+  const styled = lastOfType(await comicDoc(page), 'caption');
+  expect(styled.text).toBe('My rocket is ready');
+  expect(styled.fill).toBe('#ffe14d');
+  expect(styled.bold).toBe(true);
+  expect(styled.italic).toBe(true);
+  expect(errors).toEqual([]);
+
+  // One Undo puts the look back and never touches the words either.
+  await page.keyboard.press('Control+z');
+  const undone = lastOfType(await comicDoc(page), 'caption');
+  expect(undone.text).toBe('My rocket is ready');
+  expect(undone.fill).toBe('#fff6c8');
+  expect(undone.bold).toBeUndefined();
+  expect(errors).toEqual([]);
+});
+
 test('a torn caption box draws a different edge from a square one', async ({ page }) => {
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
