@@ -12,9 +12,10 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createObject, migrateComic, validateComic } from '../../src/format/comic.js';
+import { createComic, createObject, createPage, migrateComic, validateComic } from '../../src/format/comic.js';
 import { PAGE_SIZES, SHAPES, shapeOf } from '../../src/format/shapes.js';
 import { effectivePanels, frameOf } from '../../src/packages/panels/effective.js';
+import { isPanelColour, panelBox, panelColourStrokes } from '../../src/packages/panels/colour.js';
 import {
   contentArea, layoutFor, panelsForLayout, reservesStoryText,
 } from '../../src/packages/panels/layouts.js';
@@ -378,6 +379,71 @@ describe('planConversion', () => {
     expect(seen).toHaveLength(1);
     expect(plan.warnings).toEqual([warning]);
     expect(planConversion(comic, 'wide').warnings).toEqual([]);
+  });
+});
+
+describe('a panel colour is a fill of its panel, not artwork', () => {
+  /**
+   * A Tall comic with two saved panels and a colour on the lower one.
+   * @returns {{ comic: object, page: object, colour: object }}
+   */
+  function comicWithColour() {
+    const comic = createComic('Colour');
+    const page = createPage('story', '2');
+    page.panels = [
+      { id: 'pnl_top', x: 40, y: 40, w: 1160, h: 590 },
+      { id: 'pnl_bottom', x: 40, y: 660, w: 1160, h: 590 },
+    ];
+    const panel = page.panels[1];
+    const colour = createObject('drawing', {
+      ...panelBox(panel),
+      locked: true,
+      panelId: panel.id,
+      strokes: panelColourStrokes('sky-ground'),
+    });
+    page.objects.push(colour);
+    comic.pages.push(page);
+    return { comic, page, colour };
+  }
+
+  it('refits it to the destination panel instead of contain-fitting it', () => {
+    const { comic, page, colour } = comicWithColour();
+    const plan = planConversion(comic, 'wide');
+    const entry = plan.pages.find((p) => p.pageId === page.id);
+    const patch = entry.objects.find((o) => o.id === colour.id).patch;
+    const frame = entry.panels.find((p) => p.id === colour.panelId);
+    expect(frame, 'the colour keeps a panel to belong to').toBeTruthy();
+    // The box is the new panel's box pulled in by the same inset: no band of
+    // white where a scaled inset fell short, and nothing spilling past the
+    // frame line on the shorter page.
+    expect(patch).toEqual(roundBox(panelBox(frame)));
+    // The strokes keep their own 0..1000 box, so the sky and ground still meet.
+    expect(patch.strokes).toBeUndefined();
+
+    const converted = applyPlan(comic, plan);
+    const after = converted.pages.find((p) => p.id === page.id);
+    const kept = after.objects.find((o) => o.id === colour.id);
+    expect(isPanelColour(kept)).toBe(true);
+    expect(kept.w).toBe(after.panels.find((p) => p.id === kept.panelId).w - 12);
+    expect(kept.h).toBe(after.panels.find((p) => p.id === kept.panelId).h - 12);
+    expect(validateComic(converted).errors).toEqual([]);
+  });
+
+  it('keeps a colour fitted on a page whose panels are not a template', () => {
+    const { comic, page, colour } = comicWithColour();
+    // A hand-arranged pair: no template, so the panel set itself is refitted.
+    page.panels = [
+      { id: 'custom_a', x: 60, y: 60, w: 500, h: 400 },
+      { id: 'custom_b', x: 600, y: 500, w: 300, h: 300 },
+    ];
+    colour.panelId = 'custom_b';
+    Object.assign(colour, panelBox(page.panels[1]));
+    const plan = planConversion(comic, 'wide');
+    const entry = plan.pages.find((p) => p.pageId === page.id);
+    const patch = entry.objects.find((o) => o.id === colour.id).patch;
+    const frame = entry.panels.find((p) => p.id === colour.panelId);
+    expect(frame).toBeTruthy();
+    expect(patch).toEqual(roundBox(panelBox(frame)));
   });
 });
 

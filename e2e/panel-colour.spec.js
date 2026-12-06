@@ -14,6 +14,11 @@
  * here.
  */
 import { test, expect } from '@playwright/test';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
+
+const WIDE_FIXTURE = fileURLToPath(new URL('../test/fixtures/wide-3page.comic', import.meta.url));
 
 /**
  * The colour of one point of the page, as [r, g, b]. Fractions are of the
@@ -183,5 +188,159 @@ test('a panel colour follows its panel when the layout changes', async ({ page }
   await page.keyboard.press('Control+z');
   await expectColour(page, 0.5, 0.3, RED);
   await expectColour(page, 0.5, 0.75, WHITE);
+  expect(errors).toEqual([]);
+});
+
+/** Open a .comic file through the studio's own Open button, as the child does. */
+async function openComic(page, path) {
+  const chooser = page.waitForEvent('filechooser');
+  await page.locator('#open-file').click();
+  await (await chooser).setFiles(path);
+}
+
+/**
+ * A real .comic file: the checked-in Wide comic with its middle page holding
+ * three saved panels — a 12-unit one, a 3-unit one and a normal one. A panel
+ * this small is unusual but a valid comic, and the app has to open it.
+ * @param {import('@playwright/test').TestInfo} testInfo
+ * @returns {string} the path of the file
+ */
+function smallPanelsComic(testInfo) {
+  const entries = unzipSync(new Uint8Array(readFileSync(WIDE_FIXTURE)));
+  const comic = JSON.parse(strFromU8(entries['comic.json']));
+  const page = comic.pages[1];
+  page.layout = 'w3';
+  page.panels = [
+    { id: 'panel_twelve', x: 40, y: 40, w: 12, h: 12 },
+    { id: 'panel_three', x: 200, y: 40, w: 3, h: 3 },
+    { id: 'panel_big', x: 300, y: 120, w: 900, h: 500 },
+  ];
+  page.objects = [];
+  entries['comic.json'] = strToU8(JSON.stringify(comic));
+  const path = testInfo.outputPath('small-panels.comic');
+  writeFileSync(path, zipSync(entries));
+  return path;
+}
+
+test('a 12-unit panel takes a colour, and the saved comic opens again (blocker)', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 1366, height: 768 });
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await openApp(page);
+  await openComic(page, smallPanelsComic(testInfo));
+  await expect(page.locator('.page-thumb')).toHaveCount(3);
+  await page.locator('.page-thumb').nth(1).click();
+
+  await page.locator('#tools button[data-tool="panel-colour"]').click();
+  const popover = page.locator('.panels-colour-popover');
+  const panels = popover.locator('.panels-colour-panel');
+  await expect(panels).toHaveCount(3);
+
+  // Panel 1 is the 12-unit one. The fill is shrunk to fit inside it, and the
+  // comic does not complain: the old code wrote a 0 x 0 object here, which
+  // saved fine and then made the whole file "damaged" on the next open.
+  await popover.getByRole('button', { name: 'Red', exact: true }).click();
+  await expect(page.locator('#status')).toBeHidden();
+
+  // Panel 2 is 3 units: too small to hold a fill, so it is refused in plain
+  // words that stay on screen, and nothing changes.
+  await panels.nth(1).click();
+  await expect(panels.nth(1)).toHaveAttribute('aria-pressed', 'true');
+  const undoBefore = await page.locator('#undo').getAttribute('title');
+  await popover.getByRole('button', { name: 'Blue', exact: true }).click();
+  await expect(page.locator('#status')).toHaveText(/too small to colour/i);
+  await expect(page.locator('.status-close')).toBeVisible();
+  expect(await page.locator('#undo').getAttribute('title')).toBe(undoBefore);
+  await page.locator('.status-close').click();
+  await page.keyboard.press('Escape');
+
+  // The real round trip: save the file the app makes, then open that file.
+  const [download] = await Promise.all([
+    page.waitForEvent('download'),
+    page.locator('#save-file').click(),
+  ]);
+  const savedPath = await download.path();
+  const saved = JSON.parse(strFromU8(unzipSync(new Uint8Array(readFileSync(savedPath)))['comic.json']));
+  const colour = saved.pages[1].objects.find((o) => o.type === 'drawing');
+  expect(colour).toBeTruthy();
+  expect(colour.panelId).toBe('panel_twelve');
+  expect(colour.w).toBeGreaterThanOrEqual(1);
+  expect(colour.h).toBeGreaterThanOrEqual(1);
+
+  await page.reload();
+  await page.locator('#recover-dialog').getByRole('button', { name: 'Start a new comic' }).click();
+  await openComic(page, savedPath);
+  await expect(page.locator('.page-thumb')).toHaveCount(3);
+  await expect(page.locator('#status')).toBeHidden();
+  expect(errors).toEqual([]);
+});
+
+test('a panel colour is not a thing the child can pick: it never selects', async ({ page }) => {
+  await page.setViewportSize({ width: 1366, height: 768 });
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await openApp(page);
+  await page.locator('.page-add').click();
+  await page.locator('#tools button[data-tool="layout"]').click();
+  await page.locator('.panels-choice', { hasText: '2' }).first().click();
+  await page.keyboard.press('Escape');
+  await page.locator('#tools button[data-tool="panel-colour"]').click();
+  await page.locator('.panels-colour-popover').getByRole('button', { name: 'Red', exact: true }).click();
+  await page.keyboard.press('Escape');
+  await expectColour(page, 0.5, 0.2, RED);
+
+  const box = await page.locator('#stage canvas.lower-canvas').boundingBox();
+  // A click on the coloured panel selects nothing: the object bar stays away,
+  // so it can never offer to Unlock or copy the colour.
+  await page.mouse.click(box.x + box.width * 0.5, box.y + box.height * 0.25);
+  await expect(page.locator('.objects-bar')).toBeHidden();
+
+  // A drag inside the panel is a box-select that catches nothing, instead of
+  // grabbing the colour and stopping the box from starting.
+  await page.mouse.move(box.x + box.width * 0.3, box.y + box.height * 0.15);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width * 0.7, box.y + box.height * 0.3, { steps: 8 });
+  await page.mouse.up();
+  await expect(page.locator('.objects-bar')).toBeHidden();
+  // The colour is still exactly where it was.
+  await expectColour(page, 0.5, 0.2, RED);
+  expect(errors).toEqual([]);
+});
+
+test('Backward never sends an object under the panel colour', async ({ page }) => {
+  await page.setViewportSize({ width: 1366, height: 768 });
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await openApp(page);
+  await page.locator('.page-add').click();
+  await page.locator('#tools button[data-tool="layout"]').click();
+  await page.locator('.panels-choice', { hasText: '2' }).first().click();
+  await page.keyboard.press('Escape');
+  await page.locator('#tools button[data-tool="panel-colour"]').click();
+  await page.locator('.panels-colour-popover').getByRole('button', { name: 'Red', exact: true }).click();
+  await page.keyboard.press('Escape');
+
+  // A sticker on top of the colour, then Backward pressed three times: it
+  // goes no further back than just above the colour, where it still shows.
+  await page.locator('#tools button[data-tool="sticker"]').click();
+  await page.getByRole('button', { name: 'star' }).click();
+  await page.waitForTimeout(300);
+  const bar = page.locator('.objects-bar');
+  await expect(bar).toBeVisible();
+  for (let i = 0; i < 3; i += 1) await bar.getByRole('button', { name: /Backward/ }).click();
+
+  const [download] = await Promise.all([
+    page.waitForEvent('download'),
+    page.locator('#save-file').click(),
+  ]);
+  const saved = JSON.parse(strFromU8(
+    unzipSync(new Uint8Array(readFileSync(await download.path())))['comic.json'],
+  ));
+  const objects = saved.pages[1].objects;
+  expect(objects).toHaveLength(2);
+  // The colour keeps index 0 (the back of the page); the sticker is above it.
+  expect(objects[0].type).toBe('drawing');
+  expect(objects[0].strokes.some((s) => s.fill === '#e53935')).toBe(true);
+  expect(objects[1].type).toBe('sticker');
   expect(errors).toEqual([]);
 });

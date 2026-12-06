@@ -15,7 +15,7 @@
  * something the child added, so a page holding only colours still counts as
  * empty and keeps showing the first steps.
  */
-import { isPanelColour } from '../packages/panels/colour.js';
+import { isPanelColour } from '../packages/panels/isColour.js';
 
 /** Where the "I have read this" flag is kept. */
 const NOTE_KEY = 'comic-studio.sample-note-seen';

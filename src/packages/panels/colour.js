@@ -12,25 +12,24 @@
  *
  * The pure half (the stroke shapes, the box, recognising one of these objects)
  * has no DOM and is tested in node (test/packages/panels-colour.test.js). The
- * popover at the bottom of this file is the child's way in.
+ * recognition lives in isColour.js, which has no side effects, so other
+ * packages can use it without loading this file's tool; the popover at the
+ * bottom of this file is the child's way in.
  */
 import { LIMITS, newId } from '../../format/comic.js';
 import { addObject, removeObject, updateObject, updatePage } from '../../core/edits.js';
 import { registry } from '../../core/registry.js';
 import { PALETTE } from '../drawing/colours.js';
+import {
+  COLOUR_INSET, COLOUR_STROKE_WIDTH, isPanelColour, panelBox, panelTooSmall,
+} from './isColour.js';
 import { effectivePanels } from './effective.js';
 
-/**
- * How far the fill is pulled in from the panel's frame, in page units. The
- * frame line is 8 wide and centred on the frame, so 4 of it sits inside the
- * panel; 6 clears that with a pixel to spare at 100% zoom, and the fill's own
- * 4-unit edge line (below) closes the gap, so no white sliver shows.
- */
-export const COLOUR_INSET = 6;
-
-/** The edge line's width. It is the same colour as the fill, so it only
- * squares the corner off: the fill reads as one solid flat colour. */
-export const COLOUR_STROKE_WIDTH = 4;
+// The recognition half lives in isColour.js, which has no side effects, so
+// objects/index.js, canvas/page.js, shapes/convert.js and ui/shellHint.js can
+// tell a panel colour apart without loading this file (and its tool). They are
+// re-exported here because this is where the feature, and its tests, look.
+export { COLOUR_INSET, COLOUR_STROKE_WIDTH, isPanelColour, panelBox };
 
 /** The two colours of the Sky and ground choice, from the drawing palette. */
 export const SKY_COLOUR = '#81d4fa';
@@ -43,16 +42,6 @@ export const HORIZON = 0.7;
 export const SKY_AND_GROUND = 'sky-ground';
 
 const HEX = /^#[0-9a-f]{6}$/;
-
-/** The panel's box for a fill: the frame pulled in by COLOUR_INSET all round. */
-export function panelBox(panel) {
-  return {
-    x: panel.x + COLOUR_INSET,
-    y: panel.y + COLOUR_INSET,
-    w: panel.w - COLOUR_INSET * 2,
-    h: panel.h - COLOUR_INSET * 2,
-  };
-}
 
 /**
  * A closed, filled rectangle in a drawing's own 0..1000 box, from `top` to
@@ -87,46 +76,6 @@ export function panelColourStrokes(choice) {
   const hex = typeof choice === 'string' ? choice.trim().toLowerCase() : '';
   if (!HEX.test(hex)) throw new Error(`"${choice}" is not a colour like #e53935.`);
   return [band(hex, 0, 1)];
-}
-
-/** Points that are the plain full box, top to bottom. */
-const FULL_BOX = [0, 0, 1000, 0, 1000, 1000, 0, 1000, 0, 0];
-/** Points of the sky and the ground halves, sky first. */
-const SKY_BOX = [0, 0, 1000, 0, 1000, 700, 0, 700, 0, 0];
-const GROUND_BOX = [0, 700, 1000, 700, 1000, 1000, 0, 1000, 0, 700];
-
-/** @param {number[]} points @param {number[]} want */
-function samePoints(points, want) {
-  if (!Array.isArray(points) || points.length !== want.length) return false;
-  for (let i = 0; i < want.length; i += 1) if (points[i] !== want[i]) return false;
-  return true;
-}
-
-/** One stroke of ours: a filled, closed box in the stroke's own shape. */
-function isOurBand(stroke, want) {
-  return Boolean(stroke) && typeof stroke === 'object' &&
-    typeof stroke.fill === 'string' && HEX.test(stroke.fill) &&
-    stroke.color === stroke.fill &&
-    stroke.width === COLOUR_STROKE_WIDTH &&
-    samePoints(stroke.points, want);
-}
-
-/**
- * Is this object a panel colour (rather than anything the child drew)? It must
- * be a locked drawing tied to a panel, holding exactly the strokes this file
- * makes: one full-box rectangle, or a sky rectangle over a ground one. A
- * drawing the child made and locked is never shaped like that, so Select all
- * can skip ours and nothing else.
- * @param {object} object
- * @returns {boolean}
- */
-export function isPanelColour(object) {
-  if (!object || object.type !== 'drawing' || object.locked !== true) return false;
-  if (typeof object.panelId !== 'string' || object.panelId === '') return false;
-  const strokes = Array.isArray(object.strokes) ? object.strokes : [];
-  if (strokes.length === 1) return isOurBand(strokes[0], FULL_BOX);
-  if (strokes.length === 2) return isOurBand(strokes[0], SKY_BOX) && isOurBand(strokes[1], GROUND_BOX);
-  return false;
 }
 
 /**
@@ -177,6 +126,11 @@ export function applyPanelColour(editor, pageId, panelIndex, choice) {
   const frames = effectivePanels(comic, page);
   if (!Number.isInteger(panelIndex) || panelIndex < 0 || panelIndex >= frames.length) {
     throw new Error('That panel is not on this page any more.');
+  }
+  // A panel too small to hold a fill is refused in plain words before anything
+  // changes: a colour box of zero would save but make the file unopenable.
+  if (choice !== null && panelTooSmall(frames[panelIndex])) {
+    throw new Error('That panel is too small to colour. Try a bigger panel.');
   }
   // Checked before anything changes, so a bad colour leaves no undo step.
   const strokes = choice === null ? null : panelColourStrokes(choice);
@@ -407,7 +361,14 @@ function showPopover(editor) {
       applyPanelColour(editor, editor.currentPageId, chosen, choice);
     } catch (e) {
       console.error('The panel colour could not change:', e);
-      document.dispatchEvent(new CustomEvent('app-message', { detail: 'That colour did not work. Try again?' }));
+      // Plain words, kept on screen until it is read (main.js shows a sticky
+      // message with a ✖): a child must not lose why nothing happened.
+      document.dispatchEvent(new CustomEvent('app-message', {
+        detail: {
+          message: e && e.message ? e.message : 'That colour did not work. Try again?',
+          sticky: true,
+        },
+      }));
     }
     refresh();
   }

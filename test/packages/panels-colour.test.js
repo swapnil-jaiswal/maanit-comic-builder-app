@@ -24,6 +24,22 @@ function makeEditor() {
   return editor;
 }
 
+/**
+ * An editor whose current page already has saved panels (so the frames are
+ * exactly the boxes given here, however small).
+ * @param {Array<{ id: string, x: number, y: number, w: number, h: number }>} panels
+ * @returns {Editor}
+ */
+function makeEditorWithPanels(panels) {
+  const comic = createComic();
+  const editor = new Editor({ comic });
+  const page = createPage('story', '2');
+  page.panels = panels.map((panel) => ({ ...panel }));
+  editor.stack.execute(addPage(comic, page));
+  editor.setCurrentPage(page.id);
+  return editor;
+}
+
 /** A panel colour object as the feature stores it, built by hand. */
 function colourObject(panel, stroke) {
   return createObject('drawing', {
@@ -71,6 +87,26 @@ describe('panelBox', () => {
     const box = panelBox({ id: 'p1', x: 40, y: 40, w: 500, h: 700 });
     expect(box).toEqual({ x: 40 + COLOUR_INSET, y: 40 + COLOUR_INSET, w: 500 - 2 * COLOUR_INSET, h: 700 - 2 * COLOUR_INSET });
     expect(COLOUR_INSET).toBeGreaterThan(4); // the frame's own line is 8 wide, centred
+  });
+
+  it('keeps a box of at least one unit on a small panel, instead of a broken one', () => {
+    // The blocker: a panel 12 units or smaller made w or h zero, and a saved
+    // comic with a zero-size object will not open ("This comic file is damaged").
+    for (const side of [12, 8, 4, 2]) {
+      const box = panelBox({ id: 'p1', x: 100, y: 100, w: side, h: side });
+      expect(box.w, `w of a ${side}-unit panel`).toBeGreaterThanOrEqual(1);
+      expect(box.h, `h of a ${side}-unit panel`).toBeGreaterThanOrEqual(1);
+    }
+    // A thin panel shrinks the inset only as much as it must.
+    const thin = panelBox({ id: 'p1', x: 0, y: 0, w: 12, h: 700 });
+    expect(thin.w).toBeGreaterThanOrEqual(1);
+    expect(thin.h).toBeGreaterThan(688); // it still loses no more than the 6-unit inset
+    // Whatever happens, the fill sits inside the frame, not over its line.
+    const box = panelBox({ id: 'p1', x: 100, y: 100, w: 12, h: 12 });
+    expect(box.x).toBeGreaterThanOrEqual(100);
+    expect(box.y).toBeGreaterThanOrEqual(100);
+    expect(box.x + box.w).toBeLessThanOrEqual(112);
+    expect(box.y + box.h).toBeLessThanOrEqual(112);
   });
 });
 
@@ -195,6 +231,46 @@ describe('applyPanelColour', () => {
     const check = validateComic(saved);
     expect(check.errors).toEqual([]);
     expect(check.ok).toBe(true);
+    const reopened = new Editor({ comic: saved });
+    reopened.setCurrentPage(pageId);
+    expect(reopened.currentPage.objects).toHaveLength(1);
+    expect(isPanelColour(reopened.currentPage.objects[0])).toBe(true);
+  });
+});
+
+describe('a panel too small to colour (blocker)', () => {
+  it('refuses a panel too small to hold a fill, in plain words, before changing anything', () => {
+    const editor = makeEditorWithPanels([{ id: 'panel_dot', x: 100, y: 100, w: 3, h: 3 }]);
+    const before = editor.stack.undoLabel;
+    expect(() => applyPanelColour(editor, editor.currentPageId, 0, '#e53935')).toThrow(/too small to colour/i);
+    // No object, no saved panels, no undo step: nothing happened at all.
+    expect(editor.currentPage.objects).toHaveLength(0);
+    expect(editor.currentPage.panels).toEqual([{ id: 'panel_dot', x: 100, y: 100, w: 3, h: 3 }]);
+    expect(editor.stack.undoLabel).toBe(before);
+  });
+
+  it('colours a 12-unit panel, and the saved file still opens (the real round trip)', () => {
+    const editor = makeEditorWithPanels([
+      { id: 'panel_tiny', x: 100, y: 100, w: 12, h: 12 },
+      { id: 'panel_big', x: 40, y: 300, w: 900, h: 600 },
+    ]);
+    const pageId = editor.currentPageId;
+    // The blocker: this used to write a colour box of 0 x 0, which saved fine
+    // and then made the whole file "damaged" on the next open.
+    applyPanelColour(editor, pageId, 0, '#1e88e5');
+    const tiny = editor.currentPage.objects[0];
+    expect(tiny.panelId).toBe('panel_tiny');
+    expect(tiny.w).toBeGreaterThanOrEqual(1);
+    expect(tiny.h).toBeGreaterThanOrEqual(1);
+    expect(tiny.x).toBeGreaterThanOrEqual(100);
+    expect(tiny.y).toBeGreaterThanOrEqual(100);
+    expect(tiny.x + tiny.w).toBeLessThanOrEqual(112);
+    expect(tiny.y + tiny.h).toBeLessThanOrEqual(112);
+
+    const saved = JSON.parse(JSON.stringify(editor.comic));
+    expect(validateComic(saved).errors).toEqual([]);
+    expect(saved.pages.find((p) => p.id === pageId).panels[0])
+      .toEqual({ id: 'panel_tiny', x: 100, y: 100, w: 12, h: 12 });
     const reopened = new Editor({ comic: saved });
     reopened.setCurrentPage(pageId);
     expect(reopened.currentPage.objects).toHaveLength(1);

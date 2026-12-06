@@ -5,6 +5,7 @@
 import * as fabric from 'fabric';
 import { renderers, pageLayers } from '../core/renderers.js';
 import { fontFamily } from '../core/fonts.js';
+import { isPanelColour } from '../packages/panels/isColour.js';
 import { fixedGroup, replaceGroupParts } from './fixedGroup.js';
 
 // Every object is placed by its top-left corner, matching the comic format.
@@ -72,8 +73,17 @@ function placeholder(object) {
   );
 }
 
-/** Put a Fabric object where the model says. Renderers draw at w x h. */
+/**
+ * Put a Fabric object where the model says. Renderers draw at w x h.
+ *
+ * A panel colour is not something the child added: it belongs to its panel, so
+ * it is drawn like a page layer — never selectable, never taking a click. If
+ * it could be picked, the object bar would offer to Unlock or copy it (both of
+ * which break it), and box-selecting inside the panel would catch it instead
+ * of the objects on top.
+ */
 export function applyGeometry(fo, object) {
+  const colour = isPanelColour(object);
   fo.set({
     left: object.x,
     top: object.y,
@@ -88,6 +98,8 @@ export function applyGeometry(fo, object) {
     lockScalingY: object.locked,
     lockRotation: object.locked,
     hasControls: !object.locked,
+    selectable: !colour,
+    evented: !colour,
   });
   fo.setCoords();
 }

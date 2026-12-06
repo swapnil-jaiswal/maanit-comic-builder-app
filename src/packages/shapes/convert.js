@@ -36,6 +36,7 @@
 import { newId } from '../../format/comic.js';
 import { PAGE_SIZES, SHAPES, shapeOf } from '../../format/shapes.js';
 import { effectivePanels, frameOf } from '../panels/effective.js';
+import { isPanelColour, panelBox } from '../panels/isColour.js';
 import {
   contentArea, layoutFor, panelsForLayout, reservesStoryText,
 } from '../panels/layouts.js';
@@ -116,6 +117,13 @@ function convertPage(comic, page, toShape, pageSize) {
   const objects = (page && Array.isArray(page.objects) ? page.objects : []).map((object) => {
     const index = frameIndexOf(object, sourceFrames);
     const frame = index >= 0 && destinationFrames[index] ? destinationFrames[index] : null;
+    // A panel colour is a fill of its panel, not artwork: it is refitted to
+    // the new frame with the same inset (panelBox) instead of being
+    // contain-fitted with it, which would scale the inset (leaving a band of
+    // page white inside the frame) or spill past the frame on the other page.
+    if (frame && isPanelColour(object)) {
+      return { id: object.id, patch: roundBox(panelBox(frame)) };
+    }
     const transform = frame ? containFit(sourceFrames[index], frame) : pageTransform;
     return { id: object.id, patch: convertObject(object, transform, pageSize) };
   });

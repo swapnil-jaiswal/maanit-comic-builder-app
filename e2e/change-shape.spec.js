@@ -101,3 +101,52 @@ test('Change shape turns a Wide comic Tall, and Undo puts the pages back', async
 
   expect(errors).toEqual([]);
 });
+
+test('a panel colour is refitted to its panel, not stretched with the artwork', async ({ page }) => {
+  await page.setViewportSize({ width: 1366, height: 768 });
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await page.goto('./');
+  const chooser = page.waitForEvent('filechooser');
+  await page.locator('#open-file').click();
+  await (await chooser).setFiles(WIDE_FIXTURE);
+  await expect(page.locator('.page-thumb')).toHaveCount(3);
+
+  // The middle page has three saved panels: colour the first one red.
+  await page.locator('.page-thumb').nth(1).click();
+  await page.locator('#tools button[data-tool="panel-colour"]').click();
+  await page.locator('.panels-colour-popover').getByRole('button', { name: 'Red', exact: true }).click();
+  await page.keyboard.press('Escape');
+
+  await page.locator('#tools button', { hasText: 'Change shape' }).click();
+  const dialog = page.locator('dialog.shapes-dialog');
+  await expect(dialog).toBeVisible();
+  await dialog.locator('.shape-card[data-shape="tall"]').click();
+  await dialog.locator('.shapes-change').click();
+  await expect(dialog).toBeHidden();
+  await expect(page.locator('#status')).toHaveText(/Changed to Tall/);
+
+  // The colour the app really saved: still its panel's fill, inset the same 6
+  // page units on every side. A contain-fit of the whole frame would have
+  // scaled that inset with the page (about 4.7 units here), leaving a band of
+  // paper white inside the frame line.
+  const [download] = await Promise.all([
+    page.waitForEvent('download'),
+    page.locator('#save-file').click(),
+  ]);
+  const comic = JSON.parse(strFromU8(
+    unzipSync(new Uint8Array(readFileSync(await download.path())))['comic.json'],
+  ));
+  const pagePlan = comic.pages[1];
+  const colour = pagePlan.objects.find((o) => o.type === 'drawing' && o.locked);
+  expect(colour).toBeTruthy();
+  expect(colour.strokes).toHaveLength(1);
+  const panel = pagePlan.panels.find((p) => p.id === colour.panelId);
+  expect(panel).toBeTruthy();
+  expect(colour.x - panel.x).toBeCloseTo(6, 1);
+  expect(colour.y - panel.y).toBeCloseTo(6, 1);
+  expect(panel.w - colour.w).toBeCloseTo(12, 1);
+  expect(panel.h - colour.h).toBeCloseTo(12, 1);
+  expect(comic.page.width).toBe(1240);
+  expect(errors).toEqual([]);
+});
