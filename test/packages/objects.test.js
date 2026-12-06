@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { DUPLICATE_OFFSET, SNAP_MARGIN, duplicateObject, pasteObjects, snapToPanel, flipPatch } from '../../src/packages/objects/ops.js';
+import {
+  DUPLICATE_OFFSET, SNAP_MARGIN, duplicateObject, pasteObjects, snapToPanel, flipPatch,
+  clipboardNeeds, pasteable, pastedUses,
+} from '../../src/packages/objects/ops.js';
 import { createComic, createObject, createPage, validateComic } from '../../src/format/comic.js';
-import { addObject } from '../../src/core/edits.js';
+import { addObject, putCharacter } from '../../src/core/edits.js';
+import { addAssetCommand } from '../../src/core/assetEdits.js';
 
 const PAGE = { width: 1240, height: 1754 };
 
@@ -232,5 +236,56 @@ describe('clipboard needs', () => {
     expect(pasteable(objects[0], new Set(), new Set())).toBe(false);
     expect(pasteable(objects[1], new Set(), new Set([hash]))).toBe(true);
     expect(pasteable(objects[2], new Set(), new Set())).toBe(true);
+  });
+});
+
+describe('pasting a picture character', () => {
+  const POSE_HASH = 'c'.repeat(64);
+
+  /** A comic with one picture character standing on its first page. */
+  function comicWithPicture() {
+    const comic = createComic();
+    comic.assets[POSE_HASH] = { hash: POSE_HASH, mime: 'image/png', width: 40, height: 60 };
+    comic.characters.push({
+      id: 'char_pic', name: 'Mia', style: 'picture', parts: {}, colors: {},
+      poses: [{ name: 'standing', hash: POSE_HASH }],
+    });
+    const object = createObject('character', { characterId: 'char_pic', expression: 'standing' });
+    addObject(comic, comic.pages[0].id, object).do();
+    return { comic, object };
+  }
+
+  it('brings the pose pictures with the copied character', () => {
+    const { comic, object } = comicWithPicture();
+    const needs = clipboardNeeds([object], comic);
+    expect(needs.characters.map((c) => c.id)).toEqual(['char_pic']);
+    expect(needs.assets.map((a) => a.hash)).toEqual([POSE_HASH]);
+  });
+
+  it('pastes into a fresh comic that then passes the format check', () => {
+    const { comic, object } = comicWithPicture();
+    const needs = clipboardNeeds([object], comic);
+    // A fresh comic: no characters, no pictures.
+    const fresh = createComic();
+    const pageId = fresh.pages[0].id;
+    const pasted = pasteObjects([object], pageId, fresh.page);
+    expect(pastedUses(pasted, needs.characters, POSE_HASH)).toBe(true);
+    // The order the paste uses: pictures, then characters, then objects.
+    for (const entry of needs.assets) {
+      if (pastedUses(pasted, needs.characters, entry.hash)) addAssetCommand(fresh, entry).do();
+    }
+    for (const character of needs.characters) {
+      if (!fresh.characters.some((c) => c.id === character.id)) putCharacter(fresh, character, 'add character').do();
+    }
+    for (const copy of pasted) addObject(fresh, pageId, copy).do();
+    expect(fresh.assets[POSE_HASH]).toBeTruthy();
+    expect(fresh.characters.map((c) => c.id)).toEqual(['char_pic']);
+    expect(validateComic(fresh).errors).toEqual([]);
+  });
+
+  it('does not add a picture nothing pasted shows', () => {
+    const pasted = [createObject('caption')];
+    expect(pastedUses(pasted, [], POSE_HASH)).toBe(false);
+    expect(pasteable(createObject('character', { characterId: 'char_pic' }), new Set(['char_pic']), new Set([POSE_HASH]))).toBe(true);
   });
 });

@@ -15,7 +15,7 @@
 import { addObject, removeObject, reorderObject, updateObject, putCharacter } from '../../core/edits.js';
 import { addAssetCommand } from '../../core/assetEdits.js';
 import { registry } from '../../core/registry.js';
-import { duplicateObject, pasteObjects, snapToPanel, flipPatch, clipboardNeeds, pasteable } from './ops.js';
+import { duplicateObject, pasteObjects, snapToPanel, flipPatch, clipboardNeeds, pasteable, pastedUses } from './ops.js';
 
 /** Page units a copy is moved by when it is duplicated or pasted. */
 const OFFSET = 30;
@@ -183,13 +183,15 @@ export function setup(editor) {
       const pasted = pasteObjects(clipboard.filter((o) => pasteable(o, characterIds, hashes)), pageId, size);
       if (pasted.length < clipboard.length) say('Some copied things could not be pasted here.');
       editor.stack.transaction('paste', () => {
+        // Pictures first: a character's poses must be in the comic before the
+        // character that names them is added.
+        for (const entry of restorable) {
+          if (pastedUses(pasted, clipboardExtras.characters, entry.hash)) editor.stack.execute(addAssetCommand(comic, entry));
+        }
         for (const character of clipboardExtras.characters) {
           if (!comic.characters.some((c) => c.id === character.id) && pasted.some((o) => o.characterId === character.id)) {
             editor.stack.execute(putCharacter(comic, character, 'add character'));
           }
-        }
-        for (const entry of restorable) {
-          if (pasted.some((o) => o.assetHash === entry.hash)) editor.stack.execute(addAssetCommand(comic, entry));
         }
         for (const object of pasted) {
           editor.stack.execute(addObject(comic, pageId, object));
