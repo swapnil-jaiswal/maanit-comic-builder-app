@@ -1,0 +1,135 @@
+import { describe, it, expect } from 'vitest';
+import { LIMITS } from '../../src/format/comic.js';
+import { fromBox } from '../../src/packages/drawing/geometry.js';
+import { pageStrokes, planErase, planStroke, pointCount, topmostDrawing } from '../../src/packages/drawing/session.js';
+
+const INK = { color: '#000000', width: 4, points: [100, 100, 200, 100] };
+
+/** A drawing object as the comic stores it. */
+function drawing(props = {}) {
+  return {
+    id: 'obj_1',
+    type: 'drawing',
+    x: 90,
+    y: 90,
+    w: 200,
+    h: 20,
+    rotation: 0,
+    flipX: false,
+    flipY: false,
+    locked: false,
+    panelId: null,
+    strokes: [{ color: '#000000', width: 4, points: [50, 250, 550, 250] }],
+    ...props,
+  };
+}
+
+describe('pageStrokes', () => {
+  it('unpacks a saved drawing into page units', () => {
+    const out = pageStrokes(drawing());
+    expect(out[0].points).toEqual([100, 95, 200, 95]);
+  });
+
+  it('has nothing for an object without strokes', () => {
+    expect(pageStrokes(null)).toEqual([]);
+    expect(pageStrokes({ strokes: null })).toEqual([]);
+  });
+});
+
+describe('pointCount', () => {
+  it('counts points, not numbers', () => {
+    expect(pointCount([INK, { color: '#000000', width: 4, points: [1, 1, 2, 2, 3, 3] }])).toBe(5);
+  });
+});
+
+describe('planStroke', () => {
+  it('makes a box and box points for the first stroke of a drawing', () => {
+    const plan = planStroke(null, INK);
+    expect(plan.ok).toBe(true);
+    // width 4: pad is 2 + 4 = 6 around 100..200 by 100..100.
+    expect(plan.box).toEqual({ x: 94, y: 94, w: 112, h: 20 });
+    expect(plan.strokes[0].points).toEqual([53.6, 300, 946.4, 300]);
+    expect(plan.strokes[0].color).toBe('#000000');
+    expect(plan.strokes[0].width).toBe(4);
+  });
+
+  it('adds to an existing drawing without moving its ink', () => {
+    const before = pageStrokes(drawing());
+    const plan = planStroke(drawing(), INK);
+    expect(plan.ok).toBe(true);
+    const after = fromBox(plan.strokes, plan.box);
+    expect(after).toHaveLength(2);
+    // The old stroke is where it was, to a fraction of a unit.
+    after[0].points.forEach((value, i) => expect(value).toBeCloseTo(before[0].points[i], 0));
+    after[1].points.forEach((value, i) => expect(value).toBeCloseTo(INK.points[i], 0));
+  });
+
+  it('grows the box to hold the new stroke', () => {
+    const plan = planStroke(drawing(), { color: '#000000', width: 4, points: [300, 300, 400, 400] });
+    expect(plan.box.x).toBe(94);
+    expect(plan.box.y).toBe(89);
+    expect(plan.box.x + plan.box.w).toBeGreaterThan(400);
+    expect(plan.box.y + plan.box.h).toBeGreaterThan(400);
+  });
+
+  it('refuses more than the format allows of strokes', () => {
+    const full = drawing({ strokes: Array.from({ length: LIMITS.maxStrokesPerDrawing }, () => ({ color: '#000000', width: 4, points: [1, 1, 2, 2] })) });
+    const plan = planStroke(full, INK);
+    expect(plan.ok).toBe(false);
+    expect(plan.reason).toContain('Done');
+  });
+
+  it('refuses more than the format allows of points', () => {
+    const many = [];
+    const perStroke = new Array((LIMITS.maxPointsPerDrawing + 20) * 2).fill(1);
+    many.push({ color: '#000000', width: 4, points: perStroke.map((_, i) => i) });
+    const plan = planStroke(drawing({ strokes: many }), INK);
+    expect(plan.ok).toBe(false);
+    expect(plan.reason).toContain('full');
+  });
+});
+
+describe('planErase', () => {
+  it('reports no change when the eraser misses', () => {
+    expect(planErase(drawing(), [1000, 1000], 10)).toEqual({ changed: false });
+  });
+
+  it('removes the strokes it touches and keeps the rest', () => {
+    const object = drawing({
+      strokes: [
+        { color: '#000000', width: 4, points: [50, 250, 550, 250] },
+        { color: '#e53935', width: 4, points: [900, 900, 950, 950] },
+      ],
+    });
+    const plan = planErase(object, [100, 95], 6);
+    expect(plan.changed).toBe(true);
+    expect(plan.empty).toBe(false);
+    expect(plan.removed).toBe(1);
+    expect(plan.strokes).toHaveLength(1);
+    expect(plan.strokes[0].color).toBe('#e53935');
+    // The one that is left has not moved.
+    const back = fromBox(plan.strokes, plan.box);
+    expect(back[0].points[0]).toBeCloseTo(270, 0);
+    expect(back[0].points[1]).toBeCloseTo(108, 0);
+  });
+
+  it('says the drawing is empty when nothing is left', () => {
+    const plan = planErase(drawing(), [100, 95], 6);
+    expect(plan).toEqual({ changed: true, empty: true, removed: 1 });
+  });
+});
+
+describe('topmostDrawing', () => {
+  const lower = drawing({ id: 'obj_low' });
+  const upper = drawing({ id: 'obj_high' });
+  const page = { objects: [lower, { id: 'obj_bubble', type: 'bubble' }, upper] };
+
+  it('picks the drawing nearest the top of the page', () => {
+    expect(topmostDrawing(page, [100, 95], 6).id).toBe('obj_high');
+  });
+
+  it('picks nothing when the rub misses every drawing', () => {
+    expect(topmostDrawing(page, [600, 600], 6)).toBeNull();
+    expect(topmostDrawing(null, [0, 0], 6)).toBeNull();
+  });
+});
