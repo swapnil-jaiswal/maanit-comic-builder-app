@@ -1,0 +1,70 @@
+/* Layout from plan B4: top bar, tool strip on the left, page in the centre,
+   page thumbnails at the bottom. Controls are real HTML buttons. */
+:root {
+  --ui-font-size: 18px; /* raised or lowered once the child's reading level is known */
+  --button-min: 44px;
+  --bg: #f4f1ea;
+  --panel: #ffffff;
+  --ink: #1d1d1d;
+  --accent: #2f6fdf;
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body {
+  display: grid;
+  grid-template-columns: 9rem 1fr;
+  grid-template-rows: auto 1fr 7rem;
+  grid-template-areas: 'top top' 'tools stage' 'pages pages';
+  font: var(--ui-font-size)/1.3 system-ui, sans-serif;
+  color: var(--ink);
+  background: var(--bg);
+}
+button {
+  min-height: var(--button-min);
+  min-width: var(--button-min);
+  font: inherit;
+  padding: 0.3rem 0.7rem;
+  border: 2px solid var(--ink);
+  border-radius: 10px;
+  background: var(--panel);
+  cursor: pointer;
+}
+button:disabled { opacity: 0.4; cursor: default; }
+button[aria-pressed='true'] { background: var(--accent); color: #fff; }
+button:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+.topbar {
+  grid-area: top;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0.4rem 0.8rem;
+  background: var(--panel);
+  border-bottom: 2px solid var(--ink);
+}
+.brand { font-size: 1.3em; margin: 0; }
+.topbar-actions { display: flex; gap: 0.5rem; }
+.tools {
+  grid-area: tools;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0.6rem;
+  overflow-y: auto;
+  border-right: 2px solid var(--ink);
+}
+.stage {
+  grid-area: stage;
+  display: grid;
+  place-items: center;
+  overflow: auto;
+}
+.placeholder { opacity: 0.6; }
+.pages {
+  grid-area: pages;
+  display: flex;
+  gap: 0.5rem;
+  padding: 0.5rem;
+  overflow-x: auto;
+  background: var(--panel);
+  border-top: 2px solid var(--ink);
+}

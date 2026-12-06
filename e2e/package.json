@@ -1,0 +1,12 @@
+{
+  "name": "comic-studio-e2e",
+  "private": true,
+  "description": "Smoke tests on Chromium 112, the oldest browser the app supports. Playwright 1.32 is the last release that bundles Chromium 112.",
+  "type": "module",
+  "scripts": {
+    "test": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.32.3"
+  }
+}
