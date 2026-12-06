@@ -1,0 +1,206 @@
+// @vitest-environment jsdom
+/**
+ * Piece 6: the sound synth (plan section 2.3).
+ *
+ * Every SOUND_ID is a short recipe built from oscillators and a seeded noise
+ * buffer, so the reader plays sound words with no audio files and no network.
+ * The same recipes are exported as an ES5 string (`SYNTH_SOURCE`) that the
+ * published reader inlines, so that copy is checked here too: it must compile,
+ * stay small, avoid anything a strict CSP or an old browser dislikes, and make
+ * the same nodes as the module version.
+ *
+ * `SOUND_IDS` lives in src/format/look.js (piece 1). Until that piece merges we
+ * compare against a stub copy of the same list; once look.js exists the test
+ * uses the real one.
+ */
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { describe, it, expect } from 'vitest';
+import { RECIPES, play, SYNTH_SOURCE } from '../../src/packages/sounds/synth.js';
+
+/** The SOUND_IDS list from the plan, used until src/format/look.js is merged. */
+const STUB_SOUND_IDS = [
+  'boom', 'zap', 'crash', 'pow', 'whoosh',
+  'splat', 'ding', 'boing', 'zoom', 'pop',
+];
+
+/**
+ * The real SOUND_IDS when piece 1 (format v4) has merged, else the stub.
+ * The specifier is a variable so Vite does not try to resolve the missing file.
+ * @returns {Promise<string[]>}
+ */
+async function soundIds() {
+  const path = '../../src/format/look.js';
+  try {
+    const look = await import(/* @vite-ignore */ path);
+    if (Array.isArray(look.SOUND_IDS) && look.SOUND_IDS.length > 0) return look.SOUND_IDS;
+  } catch {
+    // look.js is not on this base yet: fall back to the stub copy.
+  }
+  return STUB_SOUND_IDS;
+}
+
+/**
+ * A fake AudioContext that records every node it makes. Nodes remember their
+ * start/stop times and whether they were connected and disconnected, so the
+ * tests can check the schedule and the cleanup without real audio.
+ * @returns {{ ctx: object, created: object[] }}
+ */
+function fakeContext() {
+  /** @type {object[]} */
+  const created = [];
+
+  /** @returns {object} an AudioParam stand-in that records nothing */
+  function param(value) {
+    return {
+      value: value === undefined ? 1 : value,
+      setValueAtTime() {},
+      linearRampToValueAtTime() {},
+      exponentialRampToValueAtTime() {},
+    };
+  }
+
+  /**
+   * Give a node the connect/disconnect surface and register it.
+   * @param {object} node
+   * @returns {object}
+   */
+  function track(node) {
+    node.connected = [];
+    node.disconnected = false;
+    node.connect = (target) => { node.connected.push(target); };
+    node.disconnect = () => { node.disconnected = true; };
+    created.push(node);
+    return node;
+  }
+
+  const ctx = {
+    currentTime: 0,
+    sampleRate: 44100,
+    destination: { connect() {}, disconnect() {} },
+    createOscillator() {
+      return track({
+        kind: 'oscillator',
+        type: 'sine',
+        frequency: param(),
+        onended: null,
+        startTime: null,
+        stopTime: null,
+        start(time) { this.startTime = time; },
+        stop(time) { this.stopTime = time; },
+      });
+    },
+    createBufferSource() {
+      return track({
+        kind: 'buffer',
+        buffer: null,
+        onended: null,
+        startTime: null,
+        stopTime: null,
+        start(time) { this.startTime = time; },
+        stop(time) { this.stopTime = time; },
+      });
+    },
+    createGain() {
+      return track({ kind: 'gain', gain: param(1) });
+    },
+    createBiquadFilter() {
+      return track({ kind: 'filter', type: '', frequency: param(), Q: param(1) });
+    },
+    createBuffer(channels, length, sampleRate) {
+      const data = new Float32Array(length);
+      return {
+        numberOfChannels: channels,
+        length,
+        sampleRate,
+        getChannelData() { return data; },
+      };
+    },
+  };
+
+  return { ctx, created };
+}
+
+/** @param {object[]} created @returns {object[]} */
+function sourcesOf(created) {
+  return created.filter((node) => node.kind === 'oscillator' || node.kind === 'buffer');
+}
+
+describe('sound recipes', () => {
+  it('has exactly one recipe per SOUND_ID', async () => {
+    const ids = await soundIds();
+    // Sorted, so this checks the set of ids, not the order look.js lists them in.
+    expect(Object.keys(RECIPES).sort()).toEqual([...ids].sort());
+  });
+
+  it('never uses Math.random: the noise is a seeded LCG', () => {
+    const text = readFileSync(join(process.cwd(), 'src/packages/sounds/synth.js'), 'utf8');
+    expect(text).not.toMatch(/Math\s*\.\s*random/);
+  });
+});
+
+describe('play', () => {
+  it('plays every recipe for at most 1.2 s and stops every node', () => {
+    for (const id of Object.keys(RECIPES)) {
+      const { ctx, created } = fakeContext();
+      const duration = play(ctx, id, { volume: 0.5 });
+
+      expect(duration).toBeGreaterThan(0);
+      expect(duration).toBeLessThanOrEqual(1.2);
+
+      const sources = sourcesOf(created);
+      expect(sources.length).toBeGreaterThan(0);
+      // Every node that makes sound is started and stopped inside the recipe.
+      for (const source of sources) {
+        expect(source.startTime).not.toBeNull();
+        expect(source.stopTime).not.toBeNull();
+        expect(source.stopTime).toBeGreaterThanOrEqual(source.startTime);
+        expect(source.stopTime - source.startTime).toBeLessThanOrEqual(1.2 + 1e-9);
+      }
+
+      // Gains and filters cannot stop, so running the sources' ends must free them.
+      for (const source of sources) source.onended();
+      for (const node of created) expect(node.disconnected).toBe(true);
+    }
+  });
+
+  it('returns 0 and creates nothing for an unknown id', () => {
+    const { ctx, created } = fakeContext();
+    expect(play(ctx, 'not-a-sound')).toBe(0);
+    expect(created).toHaveLength(0);
+  });
+});
+
+describe('SYNTH_SOURCE', () => {
+  it('compiles as a function body', () => {
+    expect(() => new Function(SYNTH_SOURCE)).not.toThrow();
+  });
+
+  it('is ES5 only and fetches nothing', () => {
+    expect(SYNTH_SOURCE).not.toMatch(/=>|\blet\b|\bconst\b|class |fetch|XMLHttpRequest|https?:/);
+  });
+
+  it('is shorter than 6000 characters', () => {
+    expect(SYNTH_SOURCE.length).toBeLessThan(6000);
+  });
+
+  it('defines csPlaySound and plays boom', () => {
+    const win = {};
+    new Function('window', SYNTH_SOURCE)(win);
+    expect(typeof win.csPlaySound).toBe('function');
+
+    const { ctx, created } = fakeContext();
+    expect(win.csPlaySound(ctx, 'boom')).toBeGreaterThan(0);
+    expect(created.length).toBeGreaterThan(0);
+    expect(sourcesOf(created).length).toBeGreaterThan(0);
+  });
+
+  it('gives every id the same duration as the module', () => {
+    const win = {};
+    new Function('window', SYNTH_SOURCE)(win);
+    for (const id of Object.keys(RECIPES)) {
+      const { ctx } = fakeContext();
+      expect(win.csPlaySound(ctx, id)).toBe(play(fakeContext().ctx, id));
+    }
+  });
+});
