@@ -1,0 +1,172 @@
+// @vitest-environment jsdom
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import { createComic } from '../../src/format/comic.js';
+import { Editor } from '../../src/core/editor.js';
+import {
+  STARTER_MAX, STARTER_LABEL_MAX, starterItems, starterPath, importStarter, appendStarterTab, STARTER_TAB_LABEL,
+} from '../../src/packages/mychars/starter.js';
+
+const item = (over) => ({ file: 'meadow.png', label: 'Meadow', shelf: 'background', width: 800, height: 600, ...over });
+const PNG = new Uint8Array([137, 80, 78, 71]);
+
+/** A fetch that answers with `blob`. */
+function stubFetch(blob) {
+  const spy = vi.fn(async () => ({ ok: true, status: 200, blob: async () => blob }));
+  vi.stubGlobal('fetch', spy);
+  return spy;
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe('starterItems', () => {
+  it('drops a file outside starter/, a gif and a label over 40 letters', () => {
+    const kept = starterItems({
+      items: [
+        item({ file: '../x.png' }),
+        item({ file: 'party.gif' }),
+        item({ file: 'tall.png', label: 'x'.repeat(STARTER_LABEL_MAX + 1) }),
+        item({ file: 'good.jpg', label: 'Good tree', shelf: 'object', width: 400, height: 300 }),
+      ],
+    });
+    expect(kept).toHaveLength(1);
+    expect(kept[0].file).toBe('good.jpg');
+    expect(kept[0].label).toBe('Good tree');
+    expect(kept[0].shelf).toBe('object');
+  });
+
+  it('drops absolute paths, hidden folders, unknown shelves and missing sizes', () => {
+    const kept = starterItems({
+      items: [
+        item({ file: '/etc/passwd.png' }),
+        item({ file: '.hidden/a.png' }),
+        item({ file: 'ok/../../escape.png' }),
+        item({ file: 'a.png', shelf: 'sofa' }),
+        item({ file: 'b.png', width: 0 }),
+        item({ file: 'c.png', height: 'big' }),
+        item({ file: 'd.png', label: '' }),
+        item({ file: 'real.png', label: 'Real', shelf: 'object', width: 10, height: 10 }),
+      ],
+    });
+    expect(kept.map((one) => one.file)).toEqual(['real.png']);
+  });
+
+  it('accepts jpeg as well as png, keeps at most 24 items, and nothing at all without a list', () => {
+    const many = [];
+    for (let i = 0; i < 30; i += 1) many.push(item({ file: `p${i}.jpeg`, label: `Picture ${i}` }));
+    expect(starterItems({ items: many })).toHaveLength(STARTER_MAX);
+    expect(STARTER_MAX).toBe(24);
+    expect(starterItems(undefined)).toEqual([]);
+    expect(starterItems({})).toEqual([]);
+    expect(starterItems({ items: 'nope' })).toEqual([]);
+  });
+});
+
+describe('the Starter tab', () => {
+  it('is hidden when the manifest has no items', () => {
+    const tablist = document.createElement('div');
+    expect(appendStarterTab(tablist, { items: [] }, () => {})).toBe(null);
+    expect(appendStarterTab(tablist, undefined, () => {})).toBe(null);
+    expect(tablist.children).toHaveLength(0);
+    expect(tablist.querySelector(`[id="mychars-tab-starter"]`)).toBe(null);
+  });
+
+  it('is a real tab button, 44 px and 18 px text through its class, when items exist', () => {
+    const tablist = document.createElement('div');
+    const onOpen = vi.fn();
+    const button = appendStarterTab(tablist, { items: [item({})] }, onOpen);
+    expect(tablist.children).toHaveLength(1);
+    expect(button.textContent).toBe(STARTER_TAB_LABEL);
+    expect(STARTER_TAB_LABEL).toBe('⭐ Starter');
+    expect(button.getAttribute('role')).toBe('tab');
+    expect(button.id).toBe('mychars-tab-starter');
+    expect(button.className).toBe('mychars-tab');
+    button.click();
+    expect(onOpen).toHaveBeenCalledTimes(1);
+  });
+
+  it('ignores a manifest whose items are all bad, so the tab stays hidden', () => {
+    const tablist = document.createElement('div');
+    expect(appendStarterTab(tablist, { items: [item({ file: 'x.gif' })] }, () => {})).toBe(null);
+    expect(tablist.children).toHaveLength(0);
+  });
+});
+
+describe('starterPath', () => {
+  it('reads a file under starter/', () => {
+    expect(starterPath('meadow.png')).toBe('starter/meadow.png');
+    expect(starterPath('props/lantern.png')).toBe('starter/props/lantern.png');
+    expect(starterPath('a b.jpg')).toBe('starter/a%20b.jpg');
+  });
+});
+
+describe('importStarter', () => {
+  it('imports through the pasted-picture function once, as one undo step', async () => {
+    const editor = new Editor({ comic: createComic('test') });
+    const blob = new Blob([PNG], { type: 'image/png' });
+    const fetchSpy = stubFetch(blob);
+    const addPicture = vi.fn(async () => ({ id: 'object-1' }));
+    const object = await importStarter(editor, starterItems({ items: [item({})] })[0], { addPicture });
+
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(fetchSpy.mock.calls[0][0]).toBe('starter/meadow.png');
+    expect(addPicture).toHaveBeenCalledTimes(1);
+    const args = addPicture.mock.calls[0];
+    expect(args[0]).toBe(editor);
+    expect(args[1]).toBeInstanceOf(Blob);
+    expect(args[1].type).toBe('image/png');
+    expect(args[2]).toBe(800);
+    expect(args[3]).toBe(600);
+    expect(typeof args[4]).toBe('function'); // stillWanted, as the paste passes it
+    expect(args[5]).toEqual({ panelId: null, label: 'add starter picture' });
+    expect(object).toEqual({ id: 'object-1' });
+  });
+
+  it('says so and imports nothing when the file is missing', async () => {
+    const editor = new Editor({ comic: createComic('test') });
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: false, status: 404, blob: async () => new Blob([]) })));
+    const addPicture = vi.fn(async () => ({}));
+    await expect(importStarter(editor, starterItems({ items: [item({})] })[0], { addPicture }))
+      .rejects.toThrow('That starter picture could not be found.');
+    expect(addPicture).not.toHaveBeenCalled();
+  });
+
+  it('refuses a file that is not png or jpeg and imports nothing', async () => {
+    const editor = new Editor({ comic: createComic('test') });
+    stubFetch(new Blob([PNG], { type: 'image/gif' }));
+    const addPicture = vi.fn(async () => ({}));
+    await expect(importStarter(editor, starterItems({ items: [item({})] })[0], { addPicture }))
+      .rejects.toThrow('That starter picture is not a PNG or JPEG.');
+    expect(addPicture).not.toHaveBeenCalled();
+  });
+
+  it('drops the result when the comic or the page changed while it fetched', async () => {
+    const editor = new Editor({ comic: createComic('test') });
+    const blob = new Blob([PNG], { type: 'image/png' });
+    const addPicture = vi.fn(async () => ({}));
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      editor.loadComic(createComic('another'));
+      return { ok: true, status: 200, blob: async () => blob };
+    }));
+    const object = await importStarter(editor, starterItems({ items: [item({})] })[0], { addPicture });
+    expect(object).toBe(null);
+    expect(addPicture).not.toHaveBeenCalled();
+  });
+
+  it('goes through the size-budget guard: a full comic refuses and keeps nothing', async () => {
+    const { addPicture } = await import('../../src/packages/images/index.js');
+    const { ComicFullError, comicBytes, recount } = await import('../../src/core/sizeBudget.js');
+    const comic = createComic('test');
+    comic.title = 'x'.repeat(7_999_500); // right under the 8 000 000 byte ceiling
+    recount(comic);
+    expect(comicBytes(comic)).toBeGreaterThan(7_990_000);
+    const assets = { put: async () => ({ hash: 'a'.repeat(64), mime: 'image/png', width: 800, height: 600 }) };
+    const editor = new Editor({ comic, assets });
+    stubFetch(new Blob([PNG], { type: 'image/png' }));
+    await expect(importStarter(editor, starterItems({ items: [item({})] })[0], { addPicture }))
+      .rejects.toBeInstanceOf(ComicFullError);
+    expect(Object.keys(comic.assets)).toEqual([]);
+    expect(editor.currentPage.objects).toHaveLength(0);
+  });
+});
