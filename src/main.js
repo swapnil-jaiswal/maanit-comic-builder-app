@@ -4,7 +4,7 @@ import { AssetStore } from './core/assets.js';
 import { registry } from './core/registry.js';
 import { loadPackages } from './core/packages.js';
 import { registerServiceWorker } from './sw/register.js';
-import { CanvasView } from './canvas/view.js';
+import { CanvasView, ZOOM_LEVELS } from './canvas/view.js';
 import { PageStrip } from './canvas/pageStrip.js';
 import { removeObject } from './core/edits.js';
 import { setupEditWords } from './ui/editWords.js';
@@ -15,6 +15,28 @@ const status = /** @type {HTMLElement} */ (document.getElementById('status'));
 function say(message) {
   status.textContent = message;
   status.hidden = !message;
+}
+
+/** The zoom buttons in the top bar; Ctrl and + or - work too. */
+function setupZoom(view) {
+  const zoomIn = /** @type {HTMLButtonElement} */ (document.getElementById('zoom-in'));
+  const zoomOut = /** @type {HTMLButtonElement} */ (document.getElementById('zoom-out'));
+  const label = /** @type {HTMLElement} */ (document.getElementById('zoom-level'));
+  const show = () => {
+    label.textContent = `${Math.round(view.zoomLevel * 100)}%`;
+    zoomOut.disabled = view.zoomLevel <= ZOOM_LEVELS[0];
+    zoomIn.disabled = view.zoomLevel >= ZOOM_LEVELS[ZOOM_LEVELS.length - 1];
+  };
+  zoomIn.addEventListener('click', () => { view.zoomStep(1); show(); });
+  zoomOut.addEventListener('click', () => { view.zoomStep(-1); show(); });
+  /** @type {HTMLElement} */ (document.getElementById('zoom-fit')).addEventListener('click', () => { view.zoomStep(0); show(); });
+  document.addEventListener('keydown', (e) => {
+    if (!(e.ctrlKey || e.metaKey) || document.querySelector('dialog[open]')) return;
+    if (e.key === '+' || e.key === '=') { e.preventDefault(); view.zoomStep(1); show(); }
+    if (e.key === '-') { e.preventDefault(); view.zoomStep(-1); show(); }
+    if (e.key === '0') { e.preventDefault(); view.zoomStep(0); show(); }
+  });
+  show();
 }
 
 async function main() {
@@ -77,6 +99,7 @@ async function main() {
     const target = e.target;
     if (target instanceof Element &&
         target.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])')) return;
+    if (document.querySelector('dialog[open]')) return; // keys belong to the open dialog
     const key = e.key.toLowerCase();
     const mod = e.ctrlKey || e.metaKey;
     if (mod && key === 'z' && !e.shiftKey) { e.preventDefault(); editor.stack.undo(); return; }
@@ -111,6 +134,7 @@ async function main() {
 
   const view = new CanvasView(editor, /** @type {HTMLElement} */ (document.getElementById('stage')));
   new PageStrip(editor, view, /** @type {HTMLElement} */ (document.getElementById('pages')));
+  setupZoom(view);
   document.addEventListener('app-message', (e) => say(/** @type {CustomEvent} */ (e).detail));
   const words = setupEditWords(
     editor,

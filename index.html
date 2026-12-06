@@ -15,6 +15,11 @@
         <button type="button" id="open-file">📂 Open file</button>
         <button type="button" id="save-file">💾 Save file</button>
         <button type="button" id="edit-words" hidden>✏️ Edit words</button>
+        <span class="zoom" role="group" aria-label="Zoom">
+          <button type="button" id="zoom-out" aria-label="Zoom out" title="Zoom out" disabled>➖</button>
+          <button type="button" id="zoom-fit" aria-label="Fit the page" title="Fit the page">🔍 <span id="zoom-level">100%</span></button>
+          <button type="button" id="zoom-in" aria-label="Zoom in" title="Zoom in">➕</button>
+        </span>
         <button type="button" id="undo" disabled>Undo</button>
         <button type="button" id="redo" disabled>Redo</button>
         <button type="button" id="update" hidden>Update available</button>

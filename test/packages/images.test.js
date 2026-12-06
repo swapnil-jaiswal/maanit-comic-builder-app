@@ -1,0 +1,324 @@
+import { describe, it, expect } from 'vitest';
+import { fitInside, placeOnPage, PAGE_SHARE } from '../../src/packages/images/resize.js';
+import { makePaperTransparent, paperLevel, paperToWhite } from '../../src/packages/images/cleanup.js';
+import { addAssetCommand, assetInUse } from '../../src/core/assetEdits.js';
+import { checkPictureFile, pictureMime, MAX_PICTURE_BYTES } from '../../src/packages/images/files.js';
+import { LIMITS, PAGE_SIZE } from '../../src/format/comic.js';
+
+describe('fitInside', () => {
+  it('shrinks the long side to the limit and keeps the shape', () => {
+    expect(fitInside(3200, 2400, 1600)).toEqual({ width: 1600, height: 1200 });
+    expect(fitInside(2400, 3200, 1600)).toEqual({ width: 1200, height: 1600 });
+  });
+
+  it('never makes a small picture bigger', () => {
+    expect(fitInside(800, 600, 1600)).toEqual({ width: 800, height: 600 });
+    expect(fitInside(40, 30, 1600)).toEqual({ width: 40, height: 30 });
+  });
+
+  it('uses the comic format limit by default', () => {
+    expect(LIMITS.maxImageSide).toBe(1600);
+    expect(fitInside(2000, 1000)).toEqual({ width: 1600, height: 800 });
+  });
+
+  it('keeps a very thin picture at least one pixel tall', () => {
+    const size = fitInside(4000, 3, 1600);
+    expect(size.width).toBe(1600);
+    expect(size.height).toBe(1);
+  });
+
+  it('rounds to whole pixels and stays inside the limit', () => {
+    const size = fitInside(1001, 777, 500);
+    expect(Number.isInteger(size.width)).toBe(true);
+    expect(Number.isInteger(size.height)).toBe(true);
+    expect(Math.max(size.width, size.height)).toBe(500);
+  });
+
+  it('refuses a picture with no size', () => {
+    expect(() => fitInside(0, 100)).toThrow();
+    expect(() => fitInside(100, Number.NaN)).toThrow();
+  });
+});
+
+describe('placeOnPage', () => {
+  it('centres a wide picture and takes at most 60% of the page', () => {
+    const place = placeOnPage(4000, 3000);
+    expect(place.w).toBe(Math.round(PAGE_SIZE.width * PAGE_SHARE));
+    expect(place.h).toBe(558);
+    expect(place.x).toBe(Math.round((PAGE_SIZE.width - place.w) / 2));
+    expect(place.y).toBe(Math.round((PAGE_SIZE.height - place.h) / 2));
+    expect(place.w).toBeLessThanOrEqual(PAGE_SIZE.width * PAGE_SHARE);
+    expect(place.h).toBeLessThanOrEqual(PAGE_SIZE.height * PAGE_SHARE);
+  });
+
+  it('fits a tall picture by its height', () => {
+    const place = placeOnPage(1000, 4000);
+    expect(place.h).toBe(Math.round(PAGE_SIZE.height * PAGE_SHARE));
+    expect(place.h).toBeLessThanOrEqual(PAGE_SIZE.height * PAGE_SHARE);
+    expect(place.w).toBe(263);
+    expect(place.x + place.w).toBeLessThanOrEqual(PAGE_SIZE.width);
+  });
+
+  it('scales a small picture up to 60% of the page, centred', () => {
+    // Page units are bigger than pixels, so a small picture grows to fit.
+    const place = placeOnPage(200, 100);
+    expect(place.w).toBe(Math.round(PAGE_SIZE.width * PAGE_SHARE));
+    expect(place.h).toBe(372);
+    expect(place.x).toBe(Math.round((PAGE_SIZE.width - place.w) / 2));
+    expect(place.y).toBe(Math.round((PAGE_SIZE.height - place.h) / 2));
+  });
+
+  it('works on a different page size', () => {
+    const place = placeOnPage(2000, 2000, 600, 800);
+    expect(place.w).toBe(360);
+    expect(place.h).toBe(360);
+    expect(place.x).toBe(120);
+    expect(place.y).toBe(220);
+  });
+
+  it('refuses nonsense numbers', () => {
+    expect(() => placeOnPage(0, 10)).toThrow();
+    expect(() => placeOnPage(10, 10, 0, 100)).toThrow();
+  });
+});
+
+/** Build a tiny RGBA picture from a list of [r, g, b, a?] pixels. */
+function pixels(list) {
+  const data = new Uint8ClampedArray(list.length * 4);
+  list.forEach((p, i) => {
+    data[i * 4] = p[0];
+    data[i * 4 + 1] = p[1];
+    data[i * 4 + 2] = p[2];
+    data[i * 4 + 3] = p.length > 3 ? p[3] : 255;
+  });
+  return data;
+}
+
+/** The pixels of a byte array back as a list, for reading in a test. */
+function readBack(data) {
+  const out = [];
+  for (let i = 0; i < data.length; i += 4) out.push([data[i], data[i + 1], data[i + 2], data[i + 3]]);
+  return out;
+}
+
+/** A synthetic sketch: lots of pale paper and one dark pencil line. */
+function sketch() {
+  const paper = [];
+  for (let i = 0; i < 18; i += 1) paper.push([214, 204, 186, 255]);
+  return pixels([...paper, [40, 34, 28, 255]]);
+}
+
+describe('paperToWhite', () => {
+  it('finds the paper colour as the 90th percentile of brightness', () => {
+    expect(paperLevel(sketch())).toBeGreaterThan(180);
+    expect(paperLevel(sketch())).toBeLessThan(230);
+  });
+
+  it('turns the paper pure white at strength 1 and keeps the line dark', () => {
+    const data = paperToWhite(sketch(), { strength: 1 });
+    const list = readBack(data);
+    for (const [r, g, b] of list.slice(0, 18)) expect([r, g, b]).toEqual([255, 255, 255]);
+    const [lineR, lineG, lineB] = list[18];
+    expect(Math.max(lineR, lineG, lineB)).toBeLessThan(60);
+  });
+
+  it('cleans the paper at the default strength of 0.8 too', () => {
+    const list = readBack(paperToWhite(sketch(), { strength: 0.8 }));
+    expect(list[0].slice(0, 3)).toEqual([255, 255, 255]);
+    expect(list[18][0]).toBeLessThan(60);
+  });
+
+  it('leaves the picture alone at strength 0', () => {
+    const data = sketch();
+    const before = [...data];
+    paperToWhite(data, { strength: 0 });
+    expect([...data]).toEqual(before);
+  });
+
+  it('comes in gradually between 0 and 0.8', () => {
+    const half = readBack(paperToWhite(sketch(), { strength: 0.4 }))[0];
+    expect(half[0]).toBeGreaterThan(214);
+    expect(half[0]).toBeLessThan(255);
+  });
+
+  it('takes the yellow cast out of old paper', () => {
+    const data = pixels([
+      [232, 224, 176, 255],
+      [230, 222, 175, 255],
+      [225, 218, 170, 255],
+      [30, 28, 26, 255],
+    ]);
+    const [r, , b] = readBack(paperToWhite(data, { strength: 1 }))[0];
+    expect(Math.abs(r - b)).toBeLessThan(6);
+    expect(r).toBe(255);
+  });
+
+  it('keeps see-through pixels see-through', () => {
+    const data = pixels([
+      [214, 204, 186, 0],
+      [214, 204, 186, 255],
+      [40, 34, 28, 255],
+    ]);
+    expect(readBack(paperToWhite(data, { strength: 1 }))[0][3]).toBe(0);
+  });
+
+  it('does not wreck a picture that has no paper in it', () => {
+    const data = pixels([
+      [20, 20, 20, 255],
+      [25, 24, 23, 255],
+      [18, 19, 20, 255],
+    ]);
+    const before = [...data];
+    paperToWhite(data, { strength: 1 });
+    expect([...data]).toEqual(before);
+  });
+
+  it('is safe on an empty array', () => {
+    const data = new Uint8ClampedArray(0);
+    expect(paperToWhite(data, { strength: 1 })).toBe(data);
+  });
+});
+
+describe('makePaperTransparent', () => {
+  it('makes white paper see-through and keeps dark lines', () => {
+    const data = pixels([
+      [250, 250, 250, 255],
+      [20, 20, 20, 255],
+    ]);
+    const list = readBack(makePaperTransparent(data, 236));
+    expect(list[0][3]).toBe(0);
+    expect(list[1][3]).toBe(255);
+  });
+
+  it('gives near-white pixels a soft edge', () => {
+    const list = readBack(makePaperTransparent(pixels([[218, 218, 218, 255]]), 236));
+    expect(list[0][3]).toBeGreaterThan(60);
+    expect(list[0][3]).toBeLessThan(190);
+  });
+
+  it('keeps a partly see-through pixel that is already faded', () => {
+    const list = readBack(makePaperTransparent(pixels([[120, 120, 120, 100]]), 236));
+    expect(list[0][3]).toBe(100);
+  });
+
+  it('never touches the colour, only the alpha', () => {
+    const list = readBack(makePaperTransparent(pixels([[240, 231, 200, 255]]), 220));
+    expect(list[0][0]).toBe(240);
+    expect(list[0][1]).toBe(231);
+    expect(list[0][2]).toBe(200);
+  });
+});
+
+/** A comic with one empty page, enough to test the asset command. */
+function miniComic() {
+  return {
+    format: 'comic-studio',
+    version: 1,
+    updatedAt: '2026-12-06T00:00:00.000Z',
+    assets: {},
+    pages: [{ id: 'page_1', objects: [] }],
+  };
+}
+
+const ENTRY = { hash: 'a'.repeat(64), mime: 'image/jpeg', width: 800, height: 600 };
+
+describe('addAssetCommand', () => {
+  it('adds the entry and takes it away again', () => {
+    const comic = miniComic();
+    const command = addAssetCommand(comic, ENTRY);
+    command.do();
+    expect(comic.assets[ENTRY.hash]).toEqual(ENTRY);
+    command.undo();
+    expect(comic.assets[ENTRY.hash]).toBeUndefined();
+  });
+
+  it('keeps the entry when a picture on a page still uses it', () => {
+    const comic = miniComic();
+    const command = addAssetCommand(comic, ENTRY);
+    command.do();
+    comic.pages[0].objects.push({ id: 'obj_1', type: 'image', assetHash: ENTRY.hash });
+    expect(assetInUse(comic, ENTRY.hash)).toBe(true);
+    command.undo();
+    expect(comic.assets[ENTRY.hash]).toEqual(ENTRY);
+  });
+
+  it('does not remove a picture the comic already had', () => {
+    const comic = miniComic();
+    comic.assets[ENTRY.hash] = { ...ENTRY, width: 400, height: 300 };
+    const command = addAssetCommand(comic, ENTRY);
+    command.do();
+    command.undo();
+    expect(comic.assets[ENTRY.hash]).toEqual({ ...ENTRY, width: 400, height: 300 });
+  });
+
+  it('refuses to go past the picture limit', () => {
+    const comic = miniComic();
+    for (let i = 0; i < LIMITS.maxAssets; i += 1) comic.assets[String(i).padStart(64, 'b')] = { hash: String(i).padStart(64, 'b') };
+    const command = addAssetCommand(comic, ENTRY);
+    expect(() => command.do()).toThrow(/300/);
+  });
+
+  it('cycles: do, undo, do', () => {
+    const comic = miniComic();
+    const command = addAssetCommand(comic, ENTRY);
+    command.do();
+    command.undo();
+    command.do();
+    expect(comic.assets[ENTRY.hash]).toEqual(ENTRY);
+  });
+
+  it('needs a hash', () => {
+    expect(() => addAssetCommand(miniComic(), { mime: 'image/png' })).toThrow();
+  });
+});
+
+describe('checkPictureFile', () => {
+  it('accepts a PNG or JPEG', () => {
+    expect(checkPictureFile({ name: 'a.png', type: 'image/png', size: 1000 })).toEqual({ ok: true, mime: 'image/png', size: 1000 });
+    expect(checkPictureFile({ name: 'a.jpg', type: 'image/jpeg', size: 10 }).ok).toBe(true);
+  });
+
+  it('refuses a file that is too big, with a friendly message', () => {
+    const result = checkPictureFile({ name: 'big.jpg', type: 'image/jpeg', size: MAX_PICTURE_BYTES + 1 });
+    expect(result.ok).toBe(false);
+    expect(result.message).toMatch(/25 MB/);
+  });
+
+  it('refuses other kinds of file', () => {
+    const result = checkPictureFile({ name: 'notes.txt', type: 'text/plain', size: 20 });
+    expect(result.ok).toBe(false);
+    expect(result.message).toMatch(/PNG or JPEG/);
+  });
+
+  it('guesses the type from the name when the browser does not know it', () => {
+    expect(pictureMime({ name: 'PHOTO.JPG', type: '' })).toBe('image/jpeg');
+    expect(pictureMime({ name: 'art.PNG' })).toBe('image/png');
+    expect(pictureMime({ name: 'art.gif', type: 'image/gif' })).toBeNull();
+  });
+
+  it('refuses an empty file and nothing at all', () => {
+    expect(checkPictureFile({ name: 'a.png', type: 'image/png', size: 0 }).ok).toBe(false);
+    expect(checkPictureFile(null).ok).toBe(false);
+  });
+});
+
+describe('pictureSize', () => {
+  it('reads PNG and JPEG sizes without decoding', async () => {
+    const { pictureSize, sizeAllowed } = await import('../../src/packages/images/files.js');
+    const png = new Uint8Array(24);
+    png.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    png.set([0, 0, 0x4e, 0x20], 16); // 20000
+    png.set([0, 0, 0x4e, 0x20], 20);
+    expect(pictureSize(png)).toEqual({ width: 20000, height: 20000 });
+    expect(sizeAllowed(pictureSize(png))).toBe(false);
+    // JPEG: SOI, an APP0 segment, then SOF0 with height 1000 and width 2000.
+    const jpeg = new Uint8Array([
+      0xff, 0xd8, 0xff, 0xe0, 0x00, 0x04, 0x00, 0x00,
+      0xff, 0xc0, 0x00, 0x11, 0x08, 0x03, 0xe8, 0x07, 0xd0, 0x03, 0, 0, 0,
+    ]);
+    expect(pictureSize(jpeg)).toEqual({ width: 2000, height: 1000 });
+    expect(sizeAllowed(pictureSize(jpeg))).toBe(true);
+    expect(pictureSize(new Uint8Array([1, 2, 3]))).toBe(null);
+    expect(sizeAllowed(null)).toBe(true);
+  });
+});

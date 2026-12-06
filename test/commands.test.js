@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { CommandStack } from '../src/core/commands.js';
 import {
-  addObject, removeObject, updateObject, reorderObject, addPage, removePage, movePage, updatePage,
+  addObject, removeObject, updateObject, reorderObject, addPage, removePage, movePage, updatePage, putCharacter,
 } from '../src/core/edits.js';
 import { createComic, createPage, createObject, validateComic, LIMITS } from '../src/format/comic.js';
 
@@ -329,3 +329,60 @@ describe('comic edits', () => {
   });
 });
 
+
+describe('putCharacter', () => {
+  it('adds a character, changes its look and undoes both', () => {
+    const comic = createComic();
+    const stack = new CommandStack();
+    const zed = { id: 'char_zed', name: 'Zed', style: 'blocky', parts: {}, colors: { skin: '#ffe0c4' } };
+    stack.execute(putCharacter(comic, zed, 'new character'));
+    expect(comic.characters).toHaveLength(1);
+    zed.name = 'changed later'; // the command keeps its own copy
+    stack.execute(putCharacter(comic, { ...zed, name: 'Zed 2' }));
+    expect(comic.characters[0].name).toBe('Zed 2');
+    stack.undo();
+    expect(comic.characters[0].name).toBe('Zed');
+    stack.undo();
+    expect(comic.characters).toHaveLength(0);
+  });
+});
+
+describe('transactions and references', () => {
+  it('a transaction carries the page its commands share', () => {
+    const comic = createComic();
+    const stack = new CommandStack();
+    const pageId = comic.pages[0].id;
+    let last = null;
+    stack.subscribe((s, change) => { last = change.command; });
+    stack.transaction('two captions', () => {
+      stack.execute(addObject(comic, pageId, createObject('caption')));
+      stack.execute(addObject(comic, pageId, createObject('caption')));
+    });
+    expect(last.pageId).toBe(pageId);
+    expect(last.affectsAllPages).toBe(false);
+    stack.transaction('new hero', () => {
+      stack.execute(putCharacter(comic, { id: 'char_z', name: 'Z', style: 'blocky', parts: {}, colors: {} }));
+      stack.execute(addObject(comic, pageId, createObject('character', { characterId: 'char_z' })));
+    });
+    expect(last.pageId).toBe(undefined);
+    expect(last.affectsAllPages).toBe(true);
+  });
+
+  it('refuses pictures and characters the comic does not have', () => {
+    const comic = createComic();
+    const pageId = comic.pages[0].id;
+    expect(() => addObject(comic, pageId, createObject('image', { assetHash: 'a'.repeat(64) })).do()).toThrow(/picture/);
+    expect(() => addObject(comic, pageId, createObject('character', { characterId: 'nobody' })).do()).toThrow(/character/);
+    expect(validateComic(comic).ok).toBe(true);
+  });
+
+  it('undoing a new character keeps it while a page still shows it', () => {
+    const comic = createComic();
+    const add = putCharacter(comic, { id: 'char_y', name: 'Y', style: 'blocky', parts: {}, colors: {} });
+    add.do();
+    comic.pages[0].objects.push(createObject('character', { characterId: 'char_y' }));
+    add.undo();
+    expect(comic.characters.map((c) => c.id)).toEqual(['char_y']);
+    expect(validateComic(comic).ok).toBe(true);
+  });
+});

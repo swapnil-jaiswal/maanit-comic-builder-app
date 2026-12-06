@@ -343,10 +343,19 @@ export function setup(editor) {
     const at = view.pageToScreen({ x: object.x + object.w / 2, y: object.y });
     const width = panel.offsetWidth || 300;
     const height = panel.offsetHeight || 60;
-    const left = Math.max(8, Math.min(at.x - width / 2, window.innerWidth - width - 8));
-    const top = at.y - height - 12;
+    const stage = document.getElementById('stage');
+    const minTop = stage ? stage.getBoundingClientRect().top + 8 : 8;
+    let left = at.x - width / 2;
+    let top = at.y - height - 12;
+    if (top < minTop) {
+      // No room above without covering the top bar: sit beside the bubble.
+      const right = view.pageToScreen({ x: object.x + object.w, y: object.y });
+      left = right.x + 16;
+      top = Math.max(minTop, right.y);
+    }
+    left = Math.max(8, Math.min(left, window.innerWidth - width - 8));
     panel.style.left = `${Math.round(left)}px`;
-    panel.style.top = `${Math.round(Math.max(8, top))}px`;
+    panel.style.top = `${Math.round(top)}px`;
   };
 
   const refresh = () => {
@@ -372,11 +381,21 @@ export function setup(editor) {
     editor.on('comic', refresh),
   ];
   window.addEventListener('resize', refresh);
+  // Follow the bubble when the page is zoomed or scrolled.
+  const stage = document.getElementById('stage');
+  if (stage) {
+    stage.addEventListener('scroll', refresh);
+    stage.addEventListener('zoom-changed', refresh);
+  }
   refresh();
 
   return () => {
     for (const off of offs) off();
     window.removeEventListener('resize', refresh);
+    if (stage) {
+      stage.removeEventListener('scroll', refresh);
+      stage.removeEventListener('zoom-changed', refresh);
+    }
     panel.remove();
   };
 }

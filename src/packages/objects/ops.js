@@ -1,0 +1,188 @@
+/**
+ * Pure helpers for the object tools (package "objects", plan B3 "Objects" row).
+ *
+ * Everything here takes plain comic data (docs/FORMAT.md) and returns plain
+ * data, so it can be unit-tested in Node without a DOM or a Fabric canvas.
+ * The package's index.js turns the results into commands from
+ * src/core/edits.js; nothing in this file changes a comic by itself.
+ */
+import { PAGE_SIZE, newId } from '../../format/comic.js';
+
+/** How far a copy lands from its original, in page units. */
+export const DUPLICATE_OFFSET = 30;
+
+/** Free space left between a snapped object and the panel frame. */
+export const SNAP_MARGIN = 16;
+
+/**
+ * A deep copy of plain JSON data, so a copy never shares arrays or objects
+ * with its original (a bubble's `tail` would otherwise move both bubbles).
+ * @param {object} value
+ * @returns {object}
+ */
+function deepCopy(value) {
+  return JSON.parse(JSON.stringify(value));
+}
+
+/**
+ * Keep a position on the page: never negative, never past the far edge.
+ * @param {number} value
+ * @param {number} max the largest allowed value
+ * @returns {number}
+ */
+function keepOnPage(value, max) {
+  return Math.round(Math.min(Math.max(0, value), Math.max(0, max)));
+}
+
+/**
+ * A copy of one object, ready to add to the same page.
+ *
+ * The copy gets a fresh id (undo and saved files find objects by id), sits
+ * `offset` page units down and to the right of the original, and is nudged
+ * back inside the page so it cannot be dropped out of reach.
+ * @param {object} object a format v1 object
+ * @param {number} [offset] page units, default 30
+ * @param {{ width: number, height: number }} [page] page size, default A4 v1
+ * @returns {object} a complete new object
+ */
+export function duplicateObject(object, offset = DUPLICATE_OFFSET, page = PAGE_SIZE) {
+  if (!object || typeof object !== 'object') throw new TypeError('duplicateObject needs an object.');
+  const copy = deepCopy(object);
+  copy.id = newId('obj');
+  copy.x = keepOnPage(copy.x + offset, page.width - copy.w);
+  copy.y = keepOnPage(copy.y + offset, page.height - copy.h);
+  return copy;
+}
+
+/**
+ * How much two boxes overlap, in square page units. Touching edges count as
+ * no overlap, so an object that only touches a panel frame is not inside it.
+ * @param {{ x: number, y: number, w: number, h: number }} a
+ * @param {{ x: number, y: number, w: number, h: number }} b
+ * @returns {number}
+ */
+function overlapArea(a, b) {
+  const w = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x);
+  const h = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y);
+  return w > 0 && h > 0 ? w * h : 0;
+}
+
+/**
+ * The panel an object sits over most, or null when it overlaps none.
+ * @param {object} object
+ * @param {{ id: string, x: number, y: number, w: number, h: number }[]} panels
+ * @returns {{ id: string, x: number, y: number, w: number, h: number } | null}
+ */
+function bestPanel(object, panels) {
+  let best = null;
+  let bestArea = 0;
+  for (const panel of panels) {
+    const area = overlapArea(object, panel);
+    if (area > bestArea) {
+      best = panel;
+      bestArea = area;
+    }
+  }
+  return best;
+}
+
+/**
+ * The patch that tucks an object inside the panel it overlaps most: fully
+ * inside, with a small margin, keeping the object's shape. An object bigger
+ * than the panel is shrunk to fit (same width-to-height ratio); anything that
+ * already fits keeps its size and is centred in the panel.
+ *
+ * The object's rotation is ignored, because the comic format stores the box
+ * unrotated, and a snapped object keeps its rotation.
+ * @param {object} object a format v1 object
+ * @param {{ id: string, x: number, y: number, w: number, h: number }[]} panels
+ *   `page.panels`; empty or missing means nothing to snap to
+ * @returns {{ x: number, y: number, w: number, h: number, rotation: number, panelId: string } | null}
+ */
+export function snapToPanel(object, panels) {
+  if (!Array.isArray(panels) || panels.length === 0) return null;
+  if (!object || typeof object !== 'object') return null;
+  const panel = bestPanel(object, panels);
+  if (!panel) return null;
+  // A tiny panel still leaves a little room inside its frame.
+  const roomW = Math.max(1, panel.w - SNAP_MARGIN * 2);
+  const roomH = Math.max(1, panel.h - SNAP_MARGIN * 2);
+  let w = object.w;
+  let h = object.h;
+  if (w > roomW || h > roomH) {
+    const scale = Math.min(roomW / w, roomH / h);
+    w = Math.max(1, Math.round(w * scale));
+    h = Math.max(1, Math.round(h * scale));
+  }
+  return {
+    x: Math.round(panel.x + (panel.w - w) / 2),
+    y: Math.round(panel.y + (panel.h - h) / 2),
+    w,
+    h,
+    // Straighten it, so the whole box really sits inside the panel.
+    rotation: 0,
+    panelId: panel.id,
+  };
+}
+
+/**
+ * The objects a paste should add: a copy of each clipboard object with a new
+ * id, moved by 30 page units and no longer tied to a panel (the panel it was
+ * snapped to is on the page it came from, so keeping the id would name a panel
+ * this page does not have).
+ * @param {object[]} clipboard objects to paste, as kept by Ctrl+C
+ * @param {string} pageId the page they are pasted onto (needed by the caller)
+ * @param {{ width: number, height: number }} [page] page size, default A4 v1
+ * @returns {object[]} complete new objects
+ */
+export function pasteObjects(clipboard, pageId, page = PAGE_SIZE) {
+  if (typeof pageId !== 'string' || !pageId) throw new TypeError('pasteObjects needs the page to paste onto.');
+  if (!Array.isArray(clipboard)) throw new TypeError('pasteObjects needs a list of objects.');
+  return clipboard.map((object) => ({ ...duplicateObject(object, DUPLICATE_OFFSET, page), panelId: null }));
+}
+
+/** Types whose words must never be mirrored. */
+const TEXT_TYPES = new Set(['caption', 'sfx']);
+
+/**
+ * The patch that mirrors an object left to right, or null if it cannot be
+ * mirrored. A bubble keeps its words readable: only its tail swaps sides.
+ * @param {object} object
+ * @returns {object | null}
+ */
+export function flipPatch(object) {
+  if (TEXT_TYPES.has(object.type)) return null;
+  if (object.type === 'bubble') {
+    const tail = object.tail || { x: object.w / 2, y: object.h };
+    return { tail: { x: Math.round(object.w - tail.x), y: tail.y } };
+  }
+  return { flipX: !object.flipX };
+}
+
+/**
+ * The characters and picture entries that copied objects need, so a paste
+ * into another comic (or after an undo) can bring them back.
+ * @param {object[]} objects
+ * @param {object} comic
+ * @returns {{ characters: object[], assets: object[] }}
+ */
+export function clipboardNeeds(objects, comic) {
+  const characterIds = new Set(objects.filter((o) => o.type === 'character').map((o) => o.characterId));
+  const hashes = new Set(objects.filter((o) => o.type === 'image').map((o) => o.assetHash));
+  return JSON.parse(JSON.stringify({
+    characters: comic.characters.filter((c) => characterIds.has(c.id)),
+    assets: [...hashes].map((h) => comic.assets[h]).filter(Boolean),
+  }));
+}
+
+/**
+ * Can this object be pasted, given what the comic has or will get?
+ * @param {object} object
+ * @param {Set<string>} characterIds characters the comic will have
+ * @param {Set<string>} hashes pictures the comic will have
+ */
+export function pasteable(object, characterIds, hashes) {
+  if (object.type === 'character') return characterIds.has(object.characterId);
+  if (object.type === 'image') return hashes.has(object.assetHash);
+  return true;
+}

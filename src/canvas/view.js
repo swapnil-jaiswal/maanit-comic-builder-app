@@ -10,6 +10,9 @@ import { updateObject as updateObjectCmd } from '../core/edits.js';
 import { ensureFonts } from '../core/fonts.js';
 import { buildDecorations, buildObject, updateObject, geometryPatch, renderContext } from './page.js';
 
+/** Zoom steps, as multiples of "fit the page on screen". */
+export const ZOOM_LEVELS = Object.freeze([1, 1.5, 2, 2.5]);
+
 export class CanvasView {
   /**
    * @param {import('../core/editor.js').Editor} editor
@@ -34,6 +37,9 @@ export class CanvasView {
     this.renderToken = 0;
     this.syncingSelection = false;
     this.zoom = 1;
+    /** How much bigger than "fit the screen" the page is drawn. */
+    this.zoomLevel = 1;
+    this.zoomIndex = 0;
 
     this.fit();
     this.resizeObserver = new ResizeObserver(() => this.fit());
@@ -58,10 +64,30 @@ export class CanvasView {
     const pad = 24;
     const availW = Math.max(100, this.stage.clientWidth - pad);
     const availH = Math.max(100, this.stage.clientHeight - pad);
-    this.zoom = Math.min(availW / width, availH / height);
+    this.zoom = Math.min(availW / width, availH / height) * this.zoomLevel;
     this.canvas.setDimensions({ width: Math.round(width * this.zoom), height: Math.round(height * this.zoom) });
     this.canvas.setZoom(this.zoom);
     this.canvas.requestRenderAll();
+  }
+
+  /**
+   * Zoom in or out in steps; 1 fits the page on screen. The biggest step is
+   * kept small enough for the old laptop's memory.
+   * @param {number} direction 1 for in, -1 for out, 0 to fit
+   */
+  zoomStep(direction) {
+    const next = direction === 0 ? 0 : Math.max(0, Math.min(ZOOM_LEVELS.length - 1, this.zoomIndex + direction));
+    // Keep the part of the page in the middle of the screen in the middle.
+    const r = this.stage.getBoundingClientRect();
+    const centre = this.screenToPage({ x: r.left + this.stage.clientWidth / 2, y: r.top + this.stage.clientHeight / 2 });
+    this.zoomIndex = next;
+    this.zoomLevel = ZOOM_LEVELS[next];
+    this.fit();
+    const after = this.pageToScreen(centre);
+    this.stage.scrollLeft += after.x - (r.left + this.stage.clientWidth / 2);
+    this.stage.scrollTop += after.y - (r.top + this.stage.clientHeight / 2);
+    this.stage.dispatchEvent(new CustomEvent('zoom-changed', { detail: { level: this.zoomLevel } }));
+    return this.zoomLevel;
   }
 
   /** @param {{ x: number, y: number }} p */
@@ -193,6 +219,8 @@ export class CanvasView {
 
   /** Save the new place of each moved object as one undo step. */
   commitMove(targets) {
+    // Belt and braces: a locked object never saves a new place.
+    targets = targets.filter((t) => !t.lockMovementX);
     const page = this.editor.currentPage;
     const ids = targets.map((t) => t.comicId).filter(Boolean);
     const { stack } = this.editor;
@@ -207,7 +235,19 @@ export class CanvasView {
     this.editor.select(ids);
   }
 
+  /** A group that holds a locked object cannot move, turn or resize. */
+  lockGroup() {
+    const active = this.canvas.getActiveObject();
+    if (!(active instanceof fabric.ActiveSelection)) return;
+    const locked = active.getObjects().some((o) => o.lockMovementX);
+    active.set({
+      lockMovementX: locked, lockMovementY: locked, lockScalingX: locked, lockScalingY: locked,
+      lockRotation: locked, hasControls: !locked,
+    });
+  }
+
   pushSelection() {
+    this.lockGroup();
     if (this.syncingSelection) return;
     const ids = this.canvas.getActiveObjects().map((o) => o.comicId).filter(Boolean);
     this.syncingSelection = true;
@@ -229,6 +269,7 @@ export class CanvasView {
       this.canvas.discardActiveObject();
       if (objs.length === 1) this.canvas.setActiveObject(objs[0]);
       else if (objs.length > 1) this.canvas.setActiveObject(new fabric.ActiveSelection(objs, { canvas: this.canvas }));
+      this.lockGroup();
       this.canvas.requestRenderAll();
     } finally {
       this.syncingSelection = false;

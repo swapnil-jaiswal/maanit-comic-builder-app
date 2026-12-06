@@ -539,8 +539,8 @@ function openReader(editor) {
 
 registry.register({
   id: 'export-png',
-  label: 'Picture',
-  icon: '🖼️',
+  label: 'Save PNG',
+  icon: '📤',
   group: 'page',
   order: 50,
   oneShot: true,

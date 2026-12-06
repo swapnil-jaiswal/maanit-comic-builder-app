@@ -92,6 +92,26 @@ test('several objects can be selected and moved together', async ({ page }) => {
   await expect(page.locator('#undo')).not.toHaveAttribute('title', 'Undo move');
 });
 
+test('the object bar copies, flips, locks and deletes', async ({ page }) => {
+  await page.locator('.page-add').click();
+  await page.keyboard.press('b');
+  const bar = page.locator('.objects-bar');
+  await expect(bar).toBeVisible();
+  await bar.getByRole('button', { name: '📄 Make a copy' }).click();
+  await expect(page.locator('#undo')).toHaveAttribute('title', 'Undo duplicate');
+  await bar.getByRole('button', { name: '↔️ Flip' }).click();
+  await expect(page.locator('#undo')).toHaveAttribute('title', 'Undo flip');
+  await bar.getByRole('button', { name: '🔒 Lock' }).click();
+  await expect(bar.getByRole('button', { name: '🔓 Unlock' })).toBeVisible();
+  await page.keyboard.press('Control+d');
+  await expect(page.locator('#undo')).toHaveAttribute('title', 'Undo duplicate');
+  await bar.getByRole('button', { name: '🗑️ Delete' }).click();
+  await expect(page.locator('#undo')).toHaveAttribute('title', 'Undo delete');
+  await page.screenshot({ path: 'test-results/objects.png' });
+  await page.keyboard.press('Escape');
+  await expect(bar).toBeHidden();
+});
+
 test('layout, caption, sound and story text tools work', async ({ page }) => {
   await page.locator('.page-thumb').nth(1).click();
   await page.locator('#tools button[data-tool="layout"]').click();
@@ -126,4 +146,44 @@ test('read mode, print preview and PNG export', async ({ page }) => {
 
 test.afterEach(async () => {
   expect(errors).toEqual([]);
+});
+
+test('pasting after an undo keeps the comic openable', async ({ page }) => {
+  await page.locator('#tools button[data-tool="character"]').click();
+  await page.getByRole('button', { name: '✨ Make a new one' }).click();
+  await page.getByRole('button', { name: '✅ Add to page' }).click();
+  await expect(page.locator('#undo')).toHaveAttribute('title', /Undo add Hero/);
+  await page.keyboard.press('Control+c');
+  await page.keyboard.press('Control+z');
+  await page.keyboard.press('Control+v');
+  await expect(page.locator('#undo')).toHaveAttribute('title', 'Undo paste');
+  await expect(page.locator('#saved')).toHaveText('Saved ✓');
+  await page.reload();
+  await page.locator('#recover-dialog').getByRole('button', { name: 'Yes, open it' }).click();
+  await expect(page.locator('#status')).toBeHidden();
+  await expect(page.locator('.page-thumb')).toHaveCount(3);
+});
+
+test('a locked object does not move with a group, and keys wait while a dialog is open', async ({ page }) => {
+  await page.locator('.page-add').click();
+  await page.keyboard.press('b');
+  await page.locator('.objects-bar').getByRole('button', { name: '🔒 Lock' }).click();
+  await page.keyboard.press('t');
+  await page.locator('#tools button[data-tool="arrange"]').click();
+  const box = await page.locator('#stage canvas.upper-canvas').boundingBox();
+  const cx = box.x + box.width / 2;
+  const cy = box.y + box.height / 2;
+  await page.mouse.move(cx, cy);
+  await page.mouse.down();
+  await page.mouse.move(cx + 40, cy + 40, { steps: 5 });
+  await page.mouse.up();
+  await expect(page.locator('#undo')).not.toHaveAttribute('title', 'Undo move');
+
+  await page.locator('#tools button[data-tool="character"]').click();
+  await page.getByRole('button', { name: '✨ Make a new one' }).click();
+  await page.getByRole('dialog', { name: '✨ Make a character' }).getByRole('button', { name: 'Hair' }).click();
+  const before = await page.locator('#undo').getAttribute('title');
+  await page.keyboard.press('b');
+  await page.keyboard.press('Delete');
+  await expect(page.locator('#undo')).toHaveAttribute('title', before);
 });
