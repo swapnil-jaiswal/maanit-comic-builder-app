@@ -14,6 +14,7 @@ import { createAuth } from './auth.js';
 import { createDriveApi } from './api.js';
 import { createSync } from './sync.js';
 import { readDriveState } from './syncState.js';
+import { OPEN_IN_DRIVE, whereLine } from './location.js';
 import { CONSENT_MODE } from './config.js';
 import { createGrownUpPin } from '../../ui/grownUpPin.js';
 import {
@@ -72,6 +73,7 @@ export function setupDrive({ editor, store, saver, say, dialog, switchTo, pin: p
   const openBtn = /** @type {HTMLButtonElement} */ (block.querySelector('[data-drive-open]'));
   const newerBtn = /** @type {HTMLButtonElement} */ (block.querySelector('[data-drive-newer]'));
   const listEl = /** @type {HTMLElement} */ (block.querySelector('[data-drive-list]'));
+  const whereEl = /** @type {HTMLElement | null} */ (block.querySelector('[data-drive-where]'));
   const hintEl = /** @type {HTMLElement} */ (block.querySelector('[data-drive-hint]'));
   const disconnectBtn = /** @type {HTMLButtonElement} */ (block.querySelector('[data-drive-disconnect]'));
   const pinBtn = /** @type {HTMLButtonElement} */ (block.querySelector('[data-drive-pin]'));
@@ -87,6 +89,8 @@ export function setupDrive({ editor, store, saver, say, dialog, switchTo, pin: p
   let newer = false;
   /** Google's script is on its way. */
   let loadingScript = false;
+  /** What the "where are my comics" line is about: '' (nothing), 'saved' or 'list'. */
+  let whereKind = '';
 
   /** @param {string} text */
   function setNotice(text) {
@@ -126,6 +130,31 @@ export function setupDrive({ editor, store, saver, say, dialog, switchTo, pin: p
     return lastSyncedText(readDriveState().records[comic.id], comic, Date.now());
   }
 
+  /**
+   * The one short line that says where the comics are in Drive, with a link to
+   * the folder. It is built only from the folder id and name this browser
+   * already stored, so showing it asks Google nothing; with no stored folder
+   * there is nothing to show.
+   */
+  function renderWhere() {
+    if (!whereEl) return;
+    const line = auth.connected() ? whereLine(whereKind, readDriveState()) : null;
+    if (!line) {
+      whereEl.hidden = true;
+      whereEl.textContent = '';
+      return;
+    }
+    // The folder's name comes from Drive, so it goes in as text, never HTML.
+    whereEl.textContent = `${line.text} `;
+    const link = document.createElement('a');
+    link.href = line.href;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    link.textContent = OPEN_IN_DRIVE;
+    whereEl.append(link);
+    whereEl.hidden = false;
+  }
+
   function render() {
     const online = navigator.onLine;
     const ready = auth.ready();
@@ -154,6 +183,7 @@ export function setupDrive({ editor, store, saver, say, dialog, switchTo, pin: p
       listEl.hidden = true;
       listEl.textContent = '';
     }
+    renderWhere();
 
     statusEl.textContent = notice || normalStatus();
   }
@@ -296,6 +326,7 @@ export function setupDrive({ editor, store, saver, say, dialog, switchTo, pin: p
           return;
         }
       }
+      whereKind = 'saved';
       setNotice('Saved to Drive ✓');
       noticeSoon();
     } catch (error) {
@@ -333,7 +364,9 @@ export function setupDrive({ editor, store, saver, say, dialog, switchTo, pin: p
     render();
     try {
       if (!(await allowed())) return;
-      fillList(await sync.listRemote());
+      const entries = await sync.listRemote();
+      fillList(entries);
+      whereKind = 'list';
     } catch (error) {
       failWith(error);
       listEl.hidden = true;
@@ -406,6 +439,7 @@ export function setupDrive({ editor, store, saver, say, dialog, switchTo, pin: p
       if (result.ok) {
         sync.forget();
         newer = false;
+        whereKind = '';
         setNotice(result.message);
       }
     } finally {

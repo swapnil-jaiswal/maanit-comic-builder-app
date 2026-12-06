@@ -111,7 +111,8 @@ function stubDrive() {
     return json(route, 400, { error: { code: 400, message: `unexpected ${method} ${path}` } });
   }
   const comics = () => [...files.values()].filter((f) => f.appProperties.app === 'comic-studio');
-  return { files, handle, comics };
+  const folder = () => [...files.values()].find((f) => f.appProperties.app === 'comic-studio-folder');
+  return { files, handle, comics, folder };
 }
 
 /** A laptop: a page with Google stubbed and a test client id. */
@@ -213,6 +214,40 @@ test('a grown-up sets a PIN and connects; the comic is saved to Drive; no token 
   const stored = await page.evaluate(() => JSON.stringify({ ...localStorage }) + JSON.stringify({ ...sessionStorage }) + document.documentElement.outerHTML);
   expect(stored).not.toContain('test-token');
   expect(stored).toContain('comic-studio:grown-up-pin');
+  expect(page.errors).toEqual([]);
+});
+
+test('the Drive block says where the comic is saved, with a link to the folder', async ({ page, context }) => {
+  const drive = stubDrive();
+  page = await laptop(context, drive);
+  await newComic(page, 'Space Cats');
+  await connect(page);
+
+  const where = driveBlock(page).locator('[data-drive-where]');
+  // Nothing is stored about a folder yet, so there is no line to show: no
+  // Google request is made just to find out where the comics are.
+  await expect(where).toBeHidden();
+
+  await saveToDrive(page);
+  await expect(driveBlock(page)).toContainText('Saved to Drive ✓');
+  const folder = drive.folder();
+  expect(folder.name).toBe('Comic Studio');
+  const href = `https://drive.google.com/drive/folders/${folder.id}`;
+
+  await expect(where).toBeVisible();
+  await expect(where).toContainText('Saved to: My Drive > Comic Studio');
+  const link = where.getByRole('link', { name: 'Open in Drive' });
+  await expect(link).toHaveAttribute('href', href);
+  await expect(link).toHaveAttribute('target', '_blank');
+  await expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+  const box = await link.boundingBox();
+  expect(box.height).toBeGreaterThanOrEqual(44);
+
+  // The same line, worded for the list, inside "Open from Drive".
+  await driveBlock(page).getByRole('button', { name: /Open from Drive/ }).click();
+  await expect(driveBlock(page).locator('[data-drive-list] button')).toHaveCount(1);
+  await expect(where).toContainText('Comics are in: My Drive > Comic Studio');
+  await expect(where.getByRole('link', { name: 'Open in Drive' })).toHaveAttribute('href', href);
   expect(page.errors).toEqual([]);
 });
 
