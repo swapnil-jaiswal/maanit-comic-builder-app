@@ -60,6 +60,9 @@ export async function renderPageBlob(comic, page, { scale = DEFAULT_SCALE, asset
   } finally {
     // Free this page's canvas before the next page is drawn (plan B7).
     await canvas.dispose().catch(() => false);
+    // Let go of the pixels at once, even before garbage collection runs.
+    el.width = 0;
+    el.height = 0;
   }
 }
 

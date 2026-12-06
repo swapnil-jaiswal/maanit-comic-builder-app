@@ -145,7 +145,7 @@ describe('readerHtml', () => {
   it('has the strict content security policy', () => {
     const html = readerHtml({ title: 'x', credit: 'y', pageFiles: pages });
     expect(html).toContain(
-      `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">`,
+      `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file:; style-src 'unsafe-inline'; script-src 'unsafe-inline'">`,
     );
     // Nothing may be loaded from anywhere else: no external files or fonts.
     expect(html).not.toContain('http://');

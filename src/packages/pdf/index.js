@@ -12,10 +12,8 @@
  *
  * The PDF itself is written by ./writer.js, which is pure and unit tested.
  */
-import * as fabric from 'fabric';
 import { registry } from '../../core/registry.js';
-import { ensureFonts } from '../../core/fonts.js';
-import { buildDecorations, buildObject, renderContext } from '../../canvas/page.js';
+import { renderPageBlob } from '../export/pages.js';
 import { safeName } from '../export/names.js';
 import { buildPdf, PAPER } from './writer.js';
 
@@ -134,41 +132,12 @@ function savePaper(paper) {
 }
 
 /**
- * Draw one page off-screen as a JPEG Blob, then free the canvas.
- * This mirrors renderPagePng() in src/packages/export/pages.js, which only
- * makes PNGs; the drawing steps have to match it exactly, or a page would
- * look different in the PDF than it does in the editor.
- *
- * @param {object} comic
- * @param {object} page a page of that comic
+ * Draw one page as a JPEG, through the same code as every other export.
+ * @param {object} comic @param {object} page
  * @param {{ scale?: number, assets?: object | null, quality?: number }} [options]
- * @returns {Promise<Blob>}
  */
-async function renderPageJpeg(comic, page, { scale = SCALE, assets = null, quality = QUALITY } = {}) {
-  const safeScale = Number.isFinite(scale) && scale > 0 ? scale : SCALE;
-  const canvasEl = document.createElement('canvas');
-  const canvas = new fabric.StaticCanvas(canvasEl, {
-    width: Math.round(comic.page.width * safeScale),
-    height: Math.round(comic.page.height * safeScale),
-    enableRetinaScaling: false,
-    renderOnAddRemove: false,
-  });
-  try {
-    canvas.setZoom(safeScale);
-    const ctx = renderContext(comic, assets);
-    await ensureFonts(page.objects.filter((o) => o.font).map((o) => o.font));
-    canvas.add(...buildDecorations(comic, page, ctx));
-    for (const object of page.objects) canvas.add(await buildObject(object, ctx));
-    canvas.renderAll();
-    const blob = await canvas.toBlob({ format: 'jpeg', quality });
-    if (!blob) throw new Error('The picture came out empty.');
-    return blob;
-  } finally {
-    // Free this page's canvas before the next page is drawn (plan B7).
-    await canvas.dispose().catch(() => false);
-    canvasEl.width = 0;
-    canvasEl.height = 0;
-  }
+function renderPageJpeg(comic, page, { scale = SCALE, assets = null, quality = QUALITY } = {}) {
+  return renderPageBlob(comic, page, { scale, assets, format: 'jpeg', quality });
 }
 
 /**
