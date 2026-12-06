@@ -9,6 +9,7 @@ import {
   BLOCKWORLD_STYLE, BLOCKWORLD_PACK, BLOCKWORLD_PLACE, blankBlockworld, blockworldDefaultParts,
 } from './blockworld.js';
 import { PLACE_W, PLACE_H } from '../mychars/poses.js';
+import { PAGE_SIZES } from '../../format/shapes.js';
 
 export const EXPRESSIONS = Object.freeze(['happy', 'sad', 'angry', 'surprised']);
 
@@ -221,6 +222,39 @@ export function placedSize(style) {
   if (style === MODERN_STYLE) return { w: MODERN_PLACE.w, h: MODERN_PLACE.h };
   if (style === BLOCKWORLD_STYLE) return { w: BLOCKWORLD_PLACE.w, h: BLOCKWORLD_PLACE.h };
   return { w: PLACE_W, h: PLACE_H };
+}
+
+/**
+ * Where a character of this style goes on a page: the style's default box
+ * (placedSize), scaled to the comic's live page so the figure takes the same
+ * share of the page height as it does on Tall, then centred.
+ *
+ * Every placed size above is a Tall-page size. A Wide page is 1760 x 990, so a
+ * 978-high block-world box would fill the page and a Square one 1240 high would
+ * overrun it; scaling by page height / Tall height leaves the same figure, just
+ * smaller on the shorter page, and it stays inside the page.
+ * @param {string} style
+ * @param {{ width: number, height: number }} [page] the comic's page, in page units
+ * @returns {{ x: number, y: number, w: number, h: number }}
+ */
+export function placeCharacterOnPage(style, page = PAGE_SIZES.tall) {
+  const base = placedSize(style);
+  const size = isPage(page) ? page : PAGE_SIZES.tall;
+  const scale = size.height / PAGE_SIZES.tall.height;
+  const w = Math.max(1, Math.round(base.w * scale));
+  const h = Math.max(1, Math.round(base.h * scale));
+  return {
+    x: Math.round((size.width - w) / 2),
+    y: Math.round((size.height - h) / 2),
+    w,
+    h,
+  };
+}
+
+/** A page we can place on: two positive numbers. */
+function isPage(page) {
+  return !!page && Number.isFinite(page.width) && Number.isFinite(page.height)
+    && page.width > 0 && page.height > 0;
 }
 
 /** @param {string} a @param {string} b */

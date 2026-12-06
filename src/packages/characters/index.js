@@ -10,7 +10,7 @@ import { createObject, newId } from '../../format/comic.js';
 import { loadPack, svgText, recolour, findItem } from '../../assets/packs.js';
 import {
   partBoxes, partRef, starterCharacters, blankCharacter, packFor, EXPRESSIONS, SLOT_COLOURS, STYLE_PACKS,
-  crossesFrames, placedSize, resizedAcrossStyles,
+  crossesFrames, placedSize, placeCharacterOnPage, resizedAcrossStyles,
 } from './parts.js';
 import {
   MODERN_STYLE, modernBox, modernLayers, modernColours, modernSignature, isEmptyLayer, recolourModern,
@@ -340,10 +340,17 @@ function addCharacterToPage(editor, character) {
     ensureCharacter(editor, character);
     // A picture character starts in its first pose, in the picture's own shape;
     // a modern kid or a block-world figure is a tall drawing of its own
-    // (placedSize), standing happy.
-    const placement = character.style === MODERN_STYLE || character.style === BLOCKWORLD_STYLE
-      ? { expression: 'happy', ...placedSize(character.style) }
-      : libraryPlacement(character, editor.comic.assets, editor.comic.page);
+    // (placedSize). A block-world figure is scaled to the comic's live page, so
+    // it keeps the same share of the page height on a Wide or Square page
+    // instead of the 978-high box a Tall page gives it.
+    let placement;
+    if (character.style === BLOCKWORLD_STYLE) {
+      placement = { expression: 'happy', ...placeCharacterOnPage(character.style, editor.comic.page) };
+    } else if (character.style === MODERN_STYLE) {
+      placement = { expression: 'happy', ...placedSize(character.style) };
+    } else {
+      placement = libraryPlacement(character, editor.comic.assets, editor.comic.page);
+    }
     placeOnPage(editor, createObject('character', {
       characterId: character.id, w: placement.w, h: placement.h, expression: placement.expression,
     }));
@@ -388,8 +395,12 @@ export async function changeCharacter(editor, characterId) {
 
 function placeOnPage(editor, object) {
   const { width, height } = editor.comic.page;
-  object.x = Math.round((width - object.w) / 2 + (Math.random() - 0.5) * 120);
-  object.y = Math.round((height - object.h) / 2 + (Math.random() - 0.5) * 120);
+  // Centred with a little scatter, so two adds do not land exactly on top of
+  // each other — and pulled back inside the page, because a Wide or Square page
+  // is shorter than the Tall one this scatter was written for.
+  const keepInside = (value, size, limit) => Math.max(0, Math.min(Math.round(value), Math.max(0, limit - size)));
+  object.x = keepInside((width - object.w) / 2 + (Math.random() - 0.5) * 120, object.w, width);
+  object.y = keepInside((height - object.h) / 2 + (Math.random() - 0.5) * 120, object.h, height);
   editor.stack.execute(addObject(editor.comic, editor.currentPageId, object));
   editor.select([object.id]);
 }
