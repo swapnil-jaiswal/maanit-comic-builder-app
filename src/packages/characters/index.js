@@ -7,7 +7,7 @@ import { registry } from '../../core/registry.js';
 import { renderers } from '../../core/renderers.js';
 import { addObject, updateObject, putCharacter } from '../../core/edits.js';
 import { createObject, newId } from '../../format/comic.js';
-import { loadPack, svgText, recolour } from '../../assets/packs.js';
+import { loadPack, svgText, recolour, findItem } from '../../assets/packs.js';
 import {
   partBoxes, partRef, starterCharacters, blankCharacter, packFor, EXPRESSIONS, SLOT_COLOURS, STYLE_PACKS,
 } from './parts.js';
@@ -66,8 +66,23 @@ async function buildCharacter(object, ctx) {
   return children;
 }
 
+/**
+ * The colour a recolourable sticker has before the child picks one: the art
+ * marks the recolourable area with the recolour key, which is never shown.
+ */
+const STICKER_COLOURS = {
+  'blocky-basic/star': '#ffd600',
+  'blocky-basic/heart': '#e53935',
+  'cartoon-basic/balloon': '#e53935',
+};
+
+/** @param {string} ref @param {string | null} tint */
+function stickerColour(ref, tint) {
+  return tint || STICKER_COLOURS[ref] || '#e53935';
+}
+
 async function buildSticker(object, ctx) {
-  const svg = recolour(await svgText(object.assetRef), object.tint);
+  const svg = recolour(await svgText(object.assetRef), stickerColour(object.assetRef, object.tint));
   const part = await svgInBox(ctx.fabric, svg, { x: 0, y: 0, w: object.w, h: object.h });
   return part ? [part] : [];
 }
@@ -182,7 +197,9 @@ function injectStyle() {
   box-shadow: 0 6px 20px rgba(0,0,0,.25); }
 .characters-head { width: 100%; display: flex; justify-content: space-between; align-items: center; font-weight: bold; }
 .characters-grid img { width: 64px; height: 64px; display: block; }
-.characters-library-row { display: flex; gap: 0.3rem; }`;
+.characters-library-row { display: flex; gap: 0.3rem; }
+.characters-tint { width: 44px; height: 44px; min-width: 44px; padding: 0; border: 3px solid #fff; box-shadow: 0 0 0 2px #888; }
+.characters-tint[aria-pressed='true'] { box-shadow: 0 0 0 4px #1d1d1d; }`;
   document.head.append(s);
 }
 
@@ -250,7 +267,14 @@ registry.register({
           closePopover();
         });
         const img = document.createElement('img');
+        const ref = `${pack.id}/${item.id}`;
+        // Recolourable art is shown in its usual colour, not the recolour key.
         img.src = `${import.meta.env.BASE_URL}packs/${pack.id}/${item.file}`;
+        if (item.recolourable) {
+          svgText(ref).then((svg) => {
+            img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(recolour(svg, stickerColour(ref, null)))}`;
+          }).catch(() => {});
+        }
         img.alt = item.id.replace(/-/g, ' ');
         b.append(img);
         b.setAttribute('aria-label', img.alt);
@@ -261,41 +285,85 @@ registry.register({
 });
 
 /** While one character is selected, offer its expressions. */
+/** Colours a recolourable sticker can take. */
+const TINTS = ['#e53935', '#fb8c00', '#fdd835', '#43a047', '#2f6fdf', '#8e24aa', '#ff69b4', '#212121'];
+
+/**
+ * While one character is selected, offer its expressions and "Change look";
+ * while one recolourable sticker is selected, offer colours (plan B3).
+ */
 export function setup(editor) {
   let bar = null;
-  const refresh = () => {
-    const ids = editor.selection;
-    const object = ids.length === 1 ? editor.currentPage.objects.find((o) => o.id === ids[0]) : null;
-    if (!object || object.type !== 'character') {
-      if (bar) bar.remove();
-      bar = null;
-      return;
-    }
+  let token = 0;
+  const removeBar = () => {
+    if (bar) bar.remove();
+    bar = null;
+  };
+  const openBar = (label) => {
     if (!bar) {
       injectStyle();
       bar = document.createElement('div');
       bar.className = 'characters-pop';
       // Bottom right, beside the page rather than over the comic.
       Object.assign(bar.style, { top: 'auto', left: 'auto', right: '1rem', bottom: '8.5rem', maxWidth: '15rem' });
-      bar.setAttribute('aria-label', 'Expression');
       document.body.append(bar);
     }
+    bar.setAttribute('aria-label', label);
     bar.textContent = '';
+    return bar;
+  };
+  const change = (object, patch, label) => {
+    editor.stack.sealLast();
+    editor.stack.execute(updateObject(editor.comic, editor.currentPageId, object.id, patch, label));
+    editor.stack.sealLast();
+  };
+
+  const showCharacter = (object) => {
+    const el = openBar('Expression');
     for (const e of EXPRESSIONS) {
-      const b = button(EXPRESSION_LABELS[e], () => {
-        editor.stack.execute(updateObject(editor.comic, editor.currentPageId, object.id, { expression: e }, 'expression'));
-        editor.stack.sealLast();
-      });
+      const b = button(EXPRESSION_LABELS[e], () => change(object, { expression: e }, 'expression'));
       b.setAttribute('aria-pressed', String(object.expression === e));
-      bar.append(b);
+      el.append(b);
     }
-    bar.append(button('✏️ Change look', () => {
+    el.append(button('✏️ Change look', () => {
       changeCharacter(editor, object.characterId).catch((err) => console.error(err));
     }));
+  };
+
+  const showSticker = async (object, mine) => {
+    let item;
+    try {
+      ({ item } = await findItem(object.assetRef));
+    } catch {
+      item = null;
+    }
+    if (mine !== token) return; // the selection changed meanwhile
+    if (!item || !item.recolourable) { removeBar(); return; }
+    const el = openBar('Sticker colour');
+    const original = button('↩️ Original', () => change(object, { tint: null }, 'colour'));
+    original.setAttribute('aria-pressed', String(!object.tint));
+    el.append(original);
+    for (const colour of TINTS) {
+      const b = button('', () => change(object, { tint: colour }, 'colour'));
+      b.className = 'characters-tint';
+      b.style.background = colour;
+      b.setAttribute('aria-label', `Colour ${colour}`);
+      b.setAttribute('aria-pressed', String(object.tint === colour));
+      el.append(b);
+    }
+  };
+
+  const refresh = () => {
+    const mine = ++token;
+    const ids = editor.selection;
+    const object = ids.length === 1 ? editor.currentPage.objects.find((o) => o.id === ids[0]) : null;
+    if (object && object.type === 'character') showCharacter(object);
+    else if (object && object.type === 'sticker') showSticker(object, mine).catch((e) => console.error(e));
+    else removeBar();
   };
   const offs = [editor.on('selection', refresh), editor.on('change', refresh), editor.on('page', refresh)];
   return () => {
     for (const off of offs) if (typeof off === 'function') off();
-    if (bar) bar.remove();
+    removeBar();
   };
 }
