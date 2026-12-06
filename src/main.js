@@ -8,6 +8,8 @@ import { CanvasView } from './canvas/view.js';
 import { PageStrip } from './canvas/pageStrip.js';
 import { removeObject } from './core/edits.js';
 import { setupEditWords } from './ui/editWords.js';
+import { ComicStore } from './save/projects.js';
+import { setupSaving } from './save/ui.js';
 
 const status = /** @type {HTMLElement} */ (document.getElementById('status'));
 function say(message) {
@@ -98,6 +100,13 @@ async function main() {
   const { failed } = await loadPackages(import.meta.glob('./packages/*/index.js'), editor);
   renderTools();
   if (failed.length) say(`Some tools could not start: ${failed.map((f) => f.name).join(', ')}.`);
+
+  if (assets) {
+    await setupSaving(editor, new ComicStore(assets.db), { say });
+  } else {
+    /** @type {HTMLButtonElement} */ (document.getElementById('open-file')).disabled = true;
+    /** @type {HTMLButtonElement} */ (document.getElementById('save-file')).disabled = true;
+  }
 
   const view = new CanvasView(editor, /** @type {HTMLElement} */ (document.getElementById('stage')));
   new PageStrip(editor, view, /** @type {HTMLElement} */ (document.getElementById('pages')));
