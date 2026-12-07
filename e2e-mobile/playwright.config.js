@@ -35,6 +35,13 @@ const SEEN_NOTES = {
 };
 /** The 1366x768 window is the laptop's own business: the phones skip its spec. */
 const LAPTOP_ONLY = 'laptop-same.spec.js';
+/**
+ * The three phone-sized describes in mob-draw.spec.js are a phone's layout
+ * drawn in a 390 / 412 / 844 window: on the 1366x768 laptop project there is no
+ * finger to send them with and no phone shell to draw them in, so they belong to
+ * the phone projects (which run them), and the laptop has laptop-same.spec.js.
+ */
+const PHONE_ONLY = ['mob-draw.spec.js'];
 
 export default defineConfig({
   testDir: '.',
@@ -81,6 +88,7 @@ export default defineConfig({
     {
       name: 'chromium-laptop-1366x768',
       use: { browserName: 'chromium', viewport: { width: 1366, height: 768 } },
+      testIgnore: PHONE_ONLY,
     },
   ],
 });
