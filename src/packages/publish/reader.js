@@ -712,7 +712,10 @@ __FLIP_PAINT__
 
   function flipStepCues(state, filmMs) {
     var cue;
-    if (filmMs < state.lastFilmMs) { state.cueIndex = 0; state.lastFilmMs = filmMs; return; }
+    // A looping book starts again: the cues of the new pass are ahead of the
+    // clock, not behind it, so the pass begins with nothing played yet and the
+    // words at the very start of the film sound again.
+    if (filmMs < state.lastFilmMs) { state.cueIndex = 0; state.lastFilmMs = -1; }
     while (state.cueIndex < state.cues.length) {
       cue = state.cues[state.cueIndex];
       if (cue.ms > filmMs) break;
@@ -960,7 +963,17 @@ function readerFlips(flipbooks, spriteFiles, pageSize, pageCount) {
       if (keys.some((key) => missing.has(key.sprite))) broken = true;
     }
     if (broken) continue;
-    books.push({ page: entry.page, x: box.x, y: box.y, w: box.w, h: box.h, book: entry.book });
+    books.push({
+      page: entry.page,
+      x: box.x,
+      y: box.y,
+      w: box.w,
+      h: box.h,
+      ...(entry.angle ? { angle: entry.angle } : {}),
+      ...(entry.flipX === true ? { flipX: true } : {}),
+      ...(entry.flipY === true ? { flipY: true } : {}),
+      book: entry.book,
+    });
   }
   return { books, sprites };
 }
@@ -996,24 +1009,73 @@ function flipHasCues(books) {
 }
 
 /**
+ * A book's turn and mirror, as the CSS a canvas needs to sit on it, or '' when
+ * the book is drawn straight (so a plain comic's page stays byte for byte).
+ *
+ * A page object is turned about its own top-left corner and mirrored about its
+ * own middle (see applyGeometry), so the canvas that plays the book is turned
+ * and mirrored the same way. Percentages in translate() are the canvas's own
+ * width and height, which is exactly the book's box.
+ * @param {{ angle?: unknown, flipX?: unknown, flipY?: unknown }} book
+ * @returns {string}
+ */
+function flipTurn(book) {
+  const angle = Number(book && book.angle) || 0;
+  const flipX = !!book && book.flipX === true;
+  const flipY = !!book && book.flipY === true;
+  if (!angle && !flipX && !flipY) return '';
+  const mirror = flipX && flipY
+    ? 'translate(100%,100%) scale(-1,-1)'
+    : flipX
+      ? 'translate(100%,0) scaleX(-1)'
+      : flipY ? 'translate(0,100%) scaleY(-1)' : '';
+  const turn = angle ? `rotate(${angle}deg)` : '';
+  return `transform-origin:0 0;transform:${[turn, mirror].filter(Boolean).join(' ')}`;
+}
+
+/**
  * One canvas over one flipbook's box: the layer it sits in is the size of the
  * page picture, so these percentages land on the flipbook's place on the page.
  * @param {{ x: number, y: number, w: number, h: number }} book
  * @returns {string}
  */
 function flipCanvas(book) {
+  const turn = flipTurn(book);
   const style = `left:${percent(book.x)};top:${percent(book.y)};` +
-    `width:${percent(book.w)};height:${percent(book.h)}`;
+    `width:${percent(book.w)};height:${percent(book.h)}` + (turn ? `;${turn}` : '');
   return `\n        <canvas class="reader-flip" style="${style}"></canvas>`;
 }
 
 /**
- * The big ▶ Play button on one flipbook, centred on its box.
+ * Where the middle of a book lands once the book is turned about its corner:
+ * the ▶ Play button goes there, because a turned book's middle is not the middle
+ * of its un-turned box. A mirror leaves the middle where it was.
+ * @param {{ x: number, y: number, w: number, h: number, angle?: unknown }} book
+ * @returns {{ x: number, y: number }}
+ */
+function flipMiddle(book, pageSize) {
+  // The turn is a turn of the real box on the page, so it is worked out in page
+  // units: a fraction of a page is not a fraction of a square (a page is 4:3).
+  const pageW = Number(pageSize && pageSize.width) || 1;
+  const pageH = Number(pageSize && pageSize.height) || 1;
+  const x = book.x * pageW;
+  const y = book.y * pageH;
+  const dx = (book.w * pageW) / 2;
+  const dy = (book.h * pageH) / 2;
+  const angle = ((Number(book && book.angle) || 0) * Math.PI) / 180;
+  const cos = Math.cos(angle);
+  const sin = Math.sin(angle);
+  return { x: (x + dx * cos - dy * sin) / pageW, y: (y + dx * sin + dy * cos) / pageH };
+}
+
+/**
+ * The big ▶ Play button on one flipbook, on the middle of its box.
  * @param {{ x: number, y: number, w: number, h: number }} book
  * @returns {string}
  */
-function flipPlayButton(book) {
-  const style = `left:${percent(book.x + book.w / 2)};top:${percent(book.y + book.h / 2)}`;
+function flipPlayButton(book, pageSize) {
+  const middle = flipMiddle(book, pageSize);
+  const style = `left:${percent(middle.x)};top:${percent(middle.y)}`;
   const label = 'Play the cartoon';
   return `\n        <button type="button" class="reader-flip-play" style="${style}"` +
     ` aria-label="${label}" title="${label}">▶ Play</button>`;
@@ -1273,7 +1335,8 @@ export function readerHtml({
   const flipStyle = flip.books.length ? FLIP_STYLE : '';
   const flipLayer = flip.books.length
     ? `\n      <div id="reader-flips" class="reader-flips" role="group" aria-label="Moving pictures">` +
-      `${flip.books.map(flipCanvas).join('')}${flip.books.map(flipPlayButton).join('')}\n      </div>`
+      `${flip.books.map((book) => flipCanvas(book)).join('')}` +
+      `${flip.books.map((book) => flipPlayButton(book, size)).join('')}\n      </div>`
     : '';
   // The page's one script, named by its sha256 so the policy need not allow
   // any inline script at all: the sounds and flipbooks code is part of the

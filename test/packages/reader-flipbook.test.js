@@ -298,6 +298,52 @@ describe('a comic with a flipbook', () => {
     expect(window.__played).toEqual(['boom']);
   });
 
+  it('sounds a word at the start of every pass of a looping book', () => {
+    // One frame held for two beats at two frames a second: a one-second film.
+    // The word is on frame 1, so it must sound on the first pass AND on every
+    // pass after it, not only on the first.
+    const loopBook = {
+      fps: 2,
+      loop: true,
+      pingpong: false,
+      frames: [{ hold: 2, strokes: [] }],
+      actors: [{
+        w: 120,
+        h: 120,
+        ease: 'even',
+        sound: 'boom',
+        keys: [{ f: 0, x: 200, y: 200, scale: 1, rot: 0, flipX: false, sprite: 'actor_1:art' }],
+      }],
+    };
+    const entry = { page: 0, x: 100, y: 200, w: 500, h: 375, book: loopBook };
+    const { window, document } = openReader(readerHtml({ ...BASE, flipbooks: [entry], spriteFiles: SPRITES }));
+    document.querySelector('.reader-flip-play').click();
+    expect(window.__played).toEqual(['boom']);
+
+    for (let i = 0; i < 4; i += 1) window.__step(250); // one full second: wraps
+    expect(window.__played).toEqual(['boom', 'boom']);
+    for (let i = 0; i < 4; i += 1) window.__step(250); // a second pass
+    expect(window.__played).toEqual(['boom', 'boom', 'boom']);
+  });
+
+  it('turns and mirrors a turned book’s canvas, and keeps Play on its middle', () => {
+    // A flipbook the child turned or mirrored is drawn turned and mirrored in
+    // the page's still picture, so the canvas that plays it must match.
+    const turned = { ...QUIET_ENTRY, angle: -90, flipX: true };
+    const html = readerHtml({ ...BASE, flipbooks: [turned], spriteFiles: {} });
+    expect(html).toContain('transform-origin:0 0');
+    // Turned about the book's own corner (the page's own origin for objects),
+    // and mirrored about its middle, in that order.
+    expect(html).toContain('transform:rotate(-90deg) translate(100%,0) scaleX(-1)');
+    // The Play button goes where the turned middle lands: a quarter turn takes
+    // the middle of the box (100 + 250, 200 + 187.5) to (287.5, -50) of the
+    // 1000 x 750 page. The reader knows the box in rounded fractions, so the
+    // top lands a hair off -6.67%.
+    expect(html).toContain('left:28.75%;top:-6.66%');
+    // A straight book gets no transform at all (the page stays as it was).
+    expect(readerHtml(WITH_FLIP)).not.toContain('transform:rotate');
+  });
+
   it('shares the mute switch with the page\'s sound words', () => {
     const html = readerHtml(WITH_FLIP);
     // The page has no 🔊 button at all, but it does have a sound: the toggle is
