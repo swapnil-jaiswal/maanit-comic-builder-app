@@ -267,6 +267,10 @@ export function createShapeDialog(editor) {
       card.classList.toggle('is-now', isNow);
       card.classList.toggle('is-picked', shape === selected && !isNow);
       card.setAttribute('aria-pressed', shape === selected ? 'true' : 'false');
+      // While a copy or a change is being made the picked shape is already
+      // read, so the cards must not look (or be) pressable: `pick` also
+      // ignores the press, but the card has to say so to the child's eyes.
+      card.setAttribute('aria-disabled', busy ? 'true' : 'false');
       const now = card.querySelector('.shape-now');
       if (now) now.hidden = !isNow;
     }

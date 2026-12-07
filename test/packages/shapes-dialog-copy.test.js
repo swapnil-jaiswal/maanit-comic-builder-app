@@ -193,6 +193,31 @@ describe('Change shape: Copy this page as a new comic', () => {
     expect(saveNewComic).toHaveBeenCalledTimes(1);
   });
 
+  it('locks the shape cards while the copy is being made', async () => {
+    // The picked shape is read when the copy starts, so a card that still looks
+    // pressable mid-copy lets the child pick a shape the copy will not be.
+    let finish;
+    const saveNewComic = vi.fn(() => new Promise((resolve) => { finish = resolve; }));
+    start({ saveNewComic });
+    card('wide').click();
+    expect(copyButton().textContent).toContain('as a Wide comic');
+    copyButton().click();
+    await settle();
+    for (const shape of ['tall', 'wide', 'square']) {
+      expect(card(shape).getAttribute('aria-disabled'), `${shape} mid-copy`).toBe('true');
+    }
+    card('square').click();
+    expect(copyButton().textContent, 'a click mid-copy does not change the shape').toContain('as a Wide comic');
+    finish('comic_x');
+    await settle();
+    expect(saveNewComic).toHaveBeenCalledTimes(1);
+    for (const shape of ['tall', 'wide', 'square']) {
+      expect(card(shape).getAttribute('aria-disabled'), `${shape} after the copy`).toBe('false');
+    }
+    card('square').click();
+    expect(copyButton().textContent).toContain('as a Square comic');
+  });
+
   it('without an open service still makes the copy but offers no Open', async () => {
     start({ saveNewComic: vi.fn(async (comic) => comic.id) });
     card('wide').click();

@@ -87,6 +87,24 @@
   cursor: default;
 }
 
+/* A card mid-copy or mid-change: the picked shape is already read. */
+.shape-card[aria-disabled="true"] {
+  cursor: default;
+  opacity: 0.55;
+}
+
+.shape-card[aria-disabled="true"]:hover {
+  border-color: #cfd2dc;
+}
+
+.shape-card[aria-disabled="true"].is-picked:hover {
+  border-color: #2f6fed;
+}
+
+.shape-card[aria-disabled="true"].is-now:hover {
+  border-color: #2e9e5b;
+}
+
 .shape-card-art {
   display: block;
   width: 54px;
