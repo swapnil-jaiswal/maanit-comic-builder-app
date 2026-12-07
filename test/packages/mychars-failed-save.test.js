@@ -16,7 +16,21 @@ import { Editor } from '../../src/core/editor.js';
 import { createComic } from '../../src/format/comic.js';
 import { recount } from '../../src/core/sizeBudget.js';
 
-const BYTES = new Uint8Array([137, 80, 78, 71, 9, 8, 7, 6]);
+/**
+ * The app checks a picture's own bytes before it decodes it, so these fixtures
+ * are real 20×20 PNGs (a flat colour, 81 bytes each), not made-up bytes: a
+ * picture that is not a PNG or has no readable size is refused, and then the
+ * save this test is about never happens.
+ */
+const BYTES = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAABQAAAAUCAIAAAAC64paAAAAGElEQVR4nGOYRQFgGNU8qnlU86jmgdUMAIFM0f8MM3lOAAAAAElFTkSuQmCC',
+  'base64',
+);
+/** A second, different picture: the same size, different pixels, other bytes. */
+const OTHER_BYTES = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAABQAAAAUCAIAAAAC64paAAAAGElEQVR4nGMQpAAwjGoe1TyqeVTzwGoGAPE3T7GzldP1AAAAAElFTkSuQmCC',
+  'base64',
+);
 const WIDTH = 20;
 const HEIGHT = 20;
 
@@ -124,7 +138,7 @@ describe('a failed 🧺 My stuff save and the picture bytes', () => {
   it('takes back the bytes its own failed save had just written', async () => {
     const assets = await AssetStore.open();
     // A picture nothing else has ever held.
-    const own = new Uint8Array([1, 2, 3, 4, 5]);
+    const own = OTHER_BYTES;
     stubCanvas(new Blob([own], { type: 'image/png' }));
     const editor = new Editor({ comic: fullComic('Too full'), assets });
     const { registry } = await import('../../src/core/registry.js');
