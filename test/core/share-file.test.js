@@ -271,6 +271,21 @@ describe('offerFile: a fresh "Share or save" tap', () => {
     });
   });
 
+  it('moves to the page when the dialog it was put in is closed', () => {
+    const dialog = document.createElement('dialog');
+    dialog.setAttribute('open', '');
+    document.body.append(dialog);
+    offerFile(makeBlob(), 'my-comic.pdf', { nav: sharingNav(), win: PHONE });
+    const bar = document.querySelector('.share-offer');
+    expect(dialog.contains(bar)).toBe(true);
+    // The child closes the PDF box without tapping anything: the offer is the
+    // file's only way out, so it stays, on the page itself.
+    dialog.dispatchEvent(new Event('close'));
+    expect(dialog.contains(bar)).toBe(false);
+    expect(bar.parentElement).toBe(document.body);
+    expect(bar.classList.contains('share-offer-in-dialog')).toBe(false);
+  });
+
   it('sits above the phone bars and the drawing bar (S3)', () => {
     offerFile(makeBlob(), 'page-01.png', { nav: sharingNav(), win: PHONE });
     const css = document.getElementById('share-offer-style').textContent;

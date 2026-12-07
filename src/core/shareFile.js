@@ -307,15 +307,28 @@ export function offerFile(blob, name, {
   // An open dialog is drawn in the browser's top layer, over anything the page
   // adds afterwards: the offer goes inside it, as the dialog's own footer.
   const dialog = topOpenDialog(doc);
+  /**
+   * The dialog can be closed under the offer (its own ✖, or Escape). The offer
+   * is then the file's only way out, so it moves to the page rather than
+   * vanishing with the dialog's top layer.
+   */
+  const onDialogClose = () => {
+    if (!dialog || !bar.isConnected) return;
+    dialog.removeEventListener('close', onDialogClose);
+    bar.classList.remove('share-offer-in-dialog');
+    doc.body.append(bar);
+  };
   if (dialog) {
     bar.classList.add('share-offer-in-dialog');
     dialog.append(bar);
+    dialog.addEventListener('close', onDialogClose);
   } else {
     doc.body.append(bar);
   }
 
   function close() {
     if (openOffer === offer) openOffer = null;
+    if (dialog) dialog.removeEventListener('close', onDialogClose);
     bar.remove();
   }
   const offer = { close };
