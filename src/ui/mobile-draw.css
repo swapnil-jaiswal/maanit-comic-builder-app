@@ -1,0 +1,126 @@
+/*
+ * The draw bar on a phone and a tablet (plan piece "mob-draw").
+ *
+ * On the laptop the bar is three wrapping rows, which is fine when it has
+ * 1366 px to wrap into. On a phone that is 200 px of the 844 the child has, so
+ * here the bar is at most 118 px tall: every group of buttons (the tools, the
+ * shapes, the colours) becomes one line that scrolls sideways under the
+ * finger, and the bar itself scrolls down when the shapes row is open. Nothing
+ * is taken away: every tool is still one tap away, in the order it always had.
+ *
+ * The laptop is untouched. Everything below sits inside the plan's two media
+ * queries: a phone is `(max-width: 700px), (max-height: 500px)` and a touch
+ * screen is `(pointer: coarse)`, so a 1366x768 mouse window matches none of
+ * it. `body` is written before `.draw-bar` (rather than `.draw-bar` alone)
+ * because src/packages/drawing/bar.js puts the laptop's own rules in a <style>
+ * element the browser reads after this file, and a rule of equal weight there
+ * would win.
+ *
+ * 44 px is the smallest a finger may be asked to hit, so every button in the
+ * bar keeps that height and every swatch keeps that width.
+ */
+
+@media (max-width: 700px), (max-height: 500px), (pointer: coarse) {
+  /* ---------- the bar itself ---------- */
+
+  body .draw-bar {
+    left: 0;
+    right: 0;
+    bottom: 0;
+    /* Three groups of 44 px would be 168 px: the bar stops at 118 and scrolls
+       down inside instead, so the page keeps its room. */
+    max-height: 118px;
+    padding: 6px calc(6px + env(safe-area-inset-right, 0px)) calc(6px + env(safe-area-inset-bottom, 0px)) calc(6px + env(safe-area-inset-left, 0px));
+    gap: 6px;
+    border-width: 2px;
+    border-radius: 14px 14px 0 0;
+    overflow-x: hidden;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    /* The bar is a bar, not a page: a sideways drag inside a row must never
+       move the comic under it. */
+    touch-action: pan-x;
+  }
+
+  /* ---------- one scrolling line per group ---------- */
+
+  body .draw-bar .draw-row {
+    flex-wrap: nowrap;
+    align-items: center;
+    width: 100%;
+    min-width: 0;
+    gap: 6px;
+    padding-bottom: 2px;
+    overflow-x: auto;
+    overflow-y: hidden;
+    overscroll-behavior-x: contain;
+    scrollbar-width: thin;
+    touch-action: pan-x;
+  }
+
+  body .draw-bar .draw-row[hidden] { display: none; }
+
+  /* The small groups (pen sizes, eraser sizes, saved colours, sides) ride on
+     the tools line and scroll with it, as they do on the laptop. */
+  body .draw-bar .draw-sizes {
+    flex: 0 0 auto;
+    flex-wrap: nowrap;
+  }
+
+  /* ---------- every button 44 px, whatever it says ---------- */
+
+  body .draw-bar .draw-btn {
+    flex: 0 0 auto;
+    height: 44px;
+    min-height: 44px;
+    min-width: 44px;
+    padding: 0 10px;
+    font-size: 15px;
+    white-space: nowrap;
+  }
+
+  body .draw-bar .draw-label {
+    flex: 0 0 auto;
+    padding: 0 2px;
+    font-size: 13px;
+  }
+
+  body .draw-bar .draw-swatch {
+    width: 44px;
+    min-width: 44px;
+    padding: 0;
+  }
+
+  /* Choosing a shape takes the colours' line rather than costing a third one,
+     so the bar keeps its 106 px and no button is half under the edge. Tapping
+     a shape closes the menu (drawing/bar.js), so the colours come straight
+     back. */
+  body .draw-bar.draw-shapes-open .draw-colours { display: none; }
+
+  /* ✅ Done finishes drawing, so it stays where the child's thumb is. */
+  body .draw-bar .draw-done {
+    margin-left: auto;
+  }
+
+  /* ---------- a phone held sideways ---------- */
+
+  /* The shell keeps its rail down the left edge, so the bar starts after it
+     rather than sliding under the buttons. */
+  html[data-phone='landscape'] .draw-bar {
+    left: calc(var(--mobar-height, 56px) + var(--safe-left, 0px));
+  }
+
+  /* Sideways the page is short, so the bar takes only what two groups need
+     (6 + 44 + 6 + 44 + 6) and the shapes row scrolls inside it. */
+  html[data-phone='landscape'] body.drawing-on .draw-bar {
+    max-height: 106px;
+  }
+
+  /* src/packages/drawing/bar.js closes the page-strip row with
+     `grid-template-rows: auto 1fr 0`, which is right on the laptop (two bars
+     and the page) but wrong here: sideways the shell is one row of page beside
+     its rail, and three rows would squash it. */
+  html[data-phone='landscape'] body.drawing-on {
+    grid-template-rows: minmax(0, 1fr);
+  }
+}
