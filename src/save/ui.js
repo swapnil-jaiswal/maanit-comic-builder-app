@@ -4,7 +4,7 @@
 import { createComic } from '../format/comic.js';
 import { nextEpisodeComic } from '../packages/export/episode.js';
 import { createShapeChooser } from '../packages/shapes/chooser.js';
-import { writeComicFile, readComicFile, comicFileName } from './comicFile.js';
+import { writeComicFile, readComicFile, comicFileName, discardPicturesWrittenBy } from './comicFile.js';
 import { autoSave, prepareImport, renameComic, binClockJumped, BIN_DAYS, MAX_TITLE_CHARS } from './projects.js';
 import { keepCopy } from './backup.js';
 import { setupDrive } from './drive/ui.js';
@@ -72,8 +72,9 @@ export function createImportQuestion(doc = globalThis.document) {
 
   return {
     /**
-     * @returns {Promise<'copy' | 'replace' | 'cancel'>} the answer; anything
-     *   that is not 'replace' or 'cancel' means the safe choice, a copy
+     * @returns {Promise<'copy' | 'replace' | 'cancel'>} the answer. Only a real
+     *   click on "Replace mine" replaces: a dialog closed with Escape has no
+     *   return value at all, and anything else unexpected, means "Not now"
      */
     ask() {
       const box = build();
@@ -88,8 +89,11 @@ export function createImportQuestion(doc = globalThis.document) {
       }
       return new Promise((resolve) => {
         box.addEventListener('close', () => {
+          // Escape closes a dialog with returnValue '': nothing was chosen, so
+          // nothing changes (finding 3). Only the two buttons that say what
+          // they do count; a value nobody recognises is "Not now" too.
           const answer = box.returnValue;
-          resolve(answer === 'replace' || answer === 'cancel' ? answer : 'copy');
+          resolve(answer === 'replace' || answer === 'copy' ? answer : 'cancel');
         }, { once: true });
       });
     },
@@ -134,12 +138,16 @@ openInput.addEventListener('change', async () => {
     // version of a comic saved here is a question (finding 3), never a silent
     // replacement: opening as a copy is the default, and "not now" changes
     // nothing at all.
-    const { comic, copied, cancelled } = await prepareImport(
+    const { comic, copied, cancelled, kept } = await prepareImport(
       await readComicFile(file, ready.editor.assets),
       ready.store,
       { ask: () => importQuestion.ask() },
     );
     if (cancelled) {
+      // Nothing is opened, so the picture bytes this file put in the browser
+      // are taken away again — but only the ones this read wrote, and only
+      // those no other comic shows (finding 6).
+      await discardPicturesWrittenBy(ready.editor.assets, ready.store, comic);
       ready.say('Nothing changed.');
       return;
     }
@@ -149,7 +157,11 @@ openInput.addEventListener('change', async () => {
     // when the bin is emptied, or when its 30 days run out.
     await ready.store.save(comic, { takeOutOfBin: true });
     ready.editor.loadComic(comic);
-    ready.say(copied ? 'Opened this file as a copy, so the comic already here is kept. Nothing was lost.' : '');
+    if (kept) {
+      ready.say(`Opened this file. The comic that was here is kept as “${kept}”. Nothing was lost.`);
+    } else {
+      ready.say(copied ? 'Opened this file as a copy, so the comic already here is kept. Nothing was lost.' : '');
+    }
   } catch (e) {
     ready.say(e.message, { sticky: true });
   }

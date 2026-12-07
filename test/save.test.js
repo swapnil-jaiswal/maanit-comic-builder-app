@@ -3,7 +3,7 @@ import { describe, it, expect } from 'vitest';
 import { AssetStore, hashBlob } from '../src/core/assets.js';
 import { ComicStore, autoSave, prepareImport, renameComic } from '../src/save/projects.js';
 import { addToHistory, readHistory } from '../src/packages/aipicture/history.js';
-import { writeComicFile, readComicFile, readZipEnd, unpackedTooBig, comicFileName, MAX_JSON_BYTES, MAX_UNPACKED_BYTES } from '../src/save/comicFile.js';
+import { writeComicFile, readComicFile, readZipEnd, unpackedTooBig, comicFileName, discardPicturesWrittenBy, MAX_JSON_BYTES, MAX_UNPACKED_BYTES } from '../src/save/comicFile.js';
 import { Editor } from '../src/core/editor.js';
 import { addPage, addObject } from '../src/core/edits.js';
 import { createComic, createPage, createObject } from '../src/format/comic.js';
@@ -16,12 +16,60 @@ const PNG_1x1 = new Uint8Array(Buffer.from(
   'base64',
 ));
 
-async function comicWithImage(assets) {
+async function comicWithImage(assets, png = PNG_1x1) {
   const comic = createComic('JJ & Mikey!');
-  const entry = await assets.put(new Blob([PNG_1x1], { type: 'image/png' }), { width: 1, height: 1 });
+  const entry = await assets.put(new Blob([png], { type: 'image/png' }), { width: 1, height: 1 });
   comic.assets[entry.hash] = entry;
   comic.pages[0].objects.push(createObject('image', { assetHash: entry.hash }));
   return comic;
+}
+
+/**
+ * A 1 x 1 PNG with a trailing byte, so each test's picture has its own hash:
+ * the store and the database are shared by every test in this file, and bytes
+ * are kept once per hash.
+ * @param {number} tag
+ * @returns {Uint8Array}
+ */
+function pngWithTag(tag) {
+  const bytes = new Uint8Array(PNG_1x1.length + 1);
+  bytes.set(PNG_1x1);
+  bytes[PNG_1x1.length] = tag;
+  return bytes;
+}
+
+/**
+ * Make a zip lie about how big one of its entries is: the central directory
+ * (and the local header) say `size` while the data is however big it really
+ * is. This is what a `.comic` file from outside the app can do.
+ * @param {Uint8Array} zipped
+ * @param {string} name
+ * @param {number} size
+ * @returns {Uint8Array}
+ */
+function lieAboutSize(zipped, name, size) {
+  const view = new DataView(zipped.buffer, zipped.byteOffset, zipped.byteLength);
+  let eocd = -1;
+  for (let i = zipped.length - 22; i >= 0; i -= 1) {
+    if (view.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+  }
+  const entries = view.getUint16(eocd + 10, true);
+  let at = view.getUint32(eocd + 16, true);
+  const text = new TextDecoder();
+  for (let i = 0; i < entries; i += 1) {
+    const nameLen = view.getUint16(at + 28, true);
+    const extra = view.getUint16(at + 30, true);
+    const comment = view.getUint16(at + 32, true);
+    const entryName = text.decode(zipped.subarray(at + 46, at + 46 + nameLen));
+    if (entryName === name) {
+      view.setUint32(at + 24, size, true); // central directory: uncompressed size
+      const local = view.getUint32(at + 42, true);
+      view.setUint32(local + 22, size, true); // local header: uncompressed size
+      return zipped;
+    }
+    at += 46 + nameLen + extra + comment;
+  }
+  throw new Error(`no zip entry called ${name}`);
 }
 
 describe('ComicStore', () => {
@@ -240,6 +288,41 @@ describe('.comic files', () => {
     const bomb = new Blob([zipSync({ 'comic.json': new Uint8Array(MAX_JSON_BYTES + 1) }, { level: 9 })]);
     expect(bomb.size).toBeLessThan(100 * 1024);
     await expect(readComicFile(bomb, assets)).rejects.toThrow(/too big/);
+  });
+
+  it('refuses a zip that says 396 bytes and really hands over 4 MB', async () => {
+    const assets = await AssetStore.open();
+    // Stored, not deflated, so the bytes really are all there: only the sizes
+    // in the zip's own records are small. Trusting them skipped the 8 MB JSON
+    // budget (finding 5).
+    const big = new Uint8Array(4 * 1024 * 1024).fill(0x20);
+    const zipped = lieAboutSize(zipSync({ 'comic.json': [big, { level: 0 }] }, { level: 0 }), 'comic.json', 396);
+    await expect(readComicFile(new Blob([zipped]), assets)).rejects.toThrow('This file is too big to open.');
+  });
+
+  it('refuses a zip that says an entry is bigger than it really is', async () => {
+    const assets = await AssetStore.open();
+    const comic = createComic('Short');
+    const zipped = lieAboutSize(zipSync({ 'comic.json': strToU8(JSON.stringify(comic)) }), 'comic.json', 4096);
+    // The bytes that come out are a whole comic.json, but the zip said 4096:
+    // a file that cannot even count its own bytes is not opened.
+    await expect(readComicFile(new Blob([zipped]), assets)).rejects.toThrow('This comic file is damaged.');
+  });
+
+  it('a 33 KB zip claiming 396 bytes never unpacks to 32 MB', async () => {
+    const assets = await AssetStore.open();
+    // 32 MB of zeros compress to about 33 KB. The reviewer's worry was that the
+    // unpacker grows its buffer past the size the zip declares; fflate 0.8.3
+    // unpacks into a buffer of exactly the declared size, so this is refused
+    // and never costs 32 MB. The declared-size check is what keeps that true
+    // if the unpacker ever changes.
+    const zeros = new Uint8Array(32 * 1024 * 1024);
+    const zipped = lieAboutSize(zipSync({ 'comic.json': zeros }, { level: 9 }), 'comic.json', 396);
+    expect(zipped.length).toBeLessThan(64 * 1024);
+    const before = process.memoryUsage().arrayBuffers;
+    await expect(readComicFile(new Blob([zipped]), assets)).rejects.toThrow(/too big|damaged/);
+    const grew = process.memoryUsage().arrayBuffers - before;
+    expect(grew).toBeLessThan(8 * 1024 * 1024);
   });
 
   it('skips extra files inside the zip', async () => {

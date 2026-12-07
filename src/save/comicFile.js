@@ -78,9 +78,14 @@ export function readZipEnd(bytes) {
 /**
  * Pick the zip entries worth unpacking. Anything else is skipped unread;
  * entries that are too big make the whole file fail.
+ *
+ * The sizes here are the ones the zip *declares*, and a zip can lie about
+ * them, so each one is remembered and checked against the bytes that really
+ * came out (finding 5).
+ * @param {Map<string, number>} [declared] filled with each kept entry's declared size
  * @returns {(file: { name: string, originalSize: number }) => boolean}
  */
-export function entryFilter() {
+export function entryFilter(declared) {
   let total = 0;
   return (file) => {
     const isJson = file.name === 'comic.json';
@@ -88,8 +93,29 @@ export function entryFilter() {
     const limit = isJson ? MAX_JSON_BYTES : MAX_IMAGE_BYTES;
     total += file.originalSize;
     if (file.originalSize > limit || total > MAX_UNPACKED_BYTES) throw new TooBig();
+    if (declared) declared.set(file.name, file.originalSize);
     return true;
   };
+}
+
+/**
+ * Did the zip tell the truth about how big each entry is? A zip that declares
+ * 396 bytes but holds 32 MB is not a comic whatever else it says, so it is
+ * refused before anything is parsed or stored (finding 5). Refusing here, on
+ * the bytes that really came out, is also what an unpacker that inflates past
+ * the declared size (and so past the budgets above) is caught by.
+ * @param {Record<string, Uint8Array>} entries
+ * @param {Map<string, number>} declared
+ * @returns {'too-big' | 'damaged' | null}
+ */
+export function declaredSizesLied(entries, declared) {
+  for (const [name, data] of Object.entries(entries)) {
+    const said = declared.get(name);
+    if (said === undefined) continue;
+    if (data.length > said) return 'too-big';
+    if (data.length < said) return 'damaged';
+  }
+  return null;
 }
 
 /**
@@ -144,6 +170,77 @@ function comicDate(iso) {
 }
 
 /**
+ * Which picture bytes each read put into the store itself, so a file that is
+ * then not opened (the child answers "Not now") can take them away again
+ * without touching bytes that were already there (finding 6). A WeakMap: a
+ * comic that is opened normally leaves nothing behind.
+ * @type {WeakMap<object, string[]>}
+ */
+const writtenByRead = new WeakMap();
+
+/**
+ * The picture bytes this read of a file wrote into the store (empty for a
+ * comic that was not read from a file).
+ * @param {object} comic
+ * @returns {string[]} hashes
+ */
+export function picturesWrittenBy(comic) {
+  return writtenByRead.get(comic) || [];
+}
+
+/**
+ * Take away the picture bytes this read wrote, for a file the child decided
+ * not to open. Bytes are stored once per hash and shared by every comic that
+ * shows them, so a hash is deleted only when no other saved comic shows it —
+ * and only when this read was the one that put it there (finding 6).
+ * @param {{ has?: Function, delete?: Function }} assets
+ * @param {{ list?: Function, load?: Function, binList?: Function } | null} store
+ * @param {object} comic
+ * @returns {Promise<string[]>} the hashes that were deleted
+ */
+export async function discardPicturesWrittenBy(assets, store, comic) {
+  const hashes = writtenByRead.get(comic);
+  if (!hashes || !hashes.length) return [];
+  writtenByRead.delete(comic);
+  if (!assets || typeof assets.delete !== 'function') return [];
+  const used = await picturesStillUsed(store, comic.id);
+  const gone = [];
+  for (const hash of hashes) {
+    if (used.has(hash)) continue;
+    try {
+      if (typeof assets.has === 'function' && !(await assets.has(hash))) continue;
+      await assets.delete(hash);
+      gone.push(hash);
+    } catch {
+      // A store that cannot delete leaves the bytes where they are: an extra
+      // picture is harmless, and nothing else about the open may fail for it.
+    }
+  }
+  return gone;
+}
+
+/**
+ * Every picture hash any other comic still shows, in My comics and in the bin
+ * (a binned comic keeps all of its bytes until its 30 days are up).
+ * @param {{ list?: Function, load?: Function, binList?: Function } | null} store
+ * @param {string} exceptId the comic being opened, which is not saved yet
+ * @returns {Promise<Set<string>>}
+ */
+async function picturesStillUsed(store, exceptId) {
+  const used = new Set();
+  if (!store || typeof store.load !== 'function') return used;
+  const rows = [];
+  if (typeof store.list === 'function') rows.push(...(await store.list()));
+  if (typeof store.binList === 'function') rows.push(...(await store.binList()));
+  for (const row of rows) {
+    if (!row || row.id === exceptId) continue;
+    const other = await store.load(row.id);
+    if (other && other.assets) for (const hash of Object.keys(other.assets)) used.add(hash);
+  }
+  return used;
+}
+
+/**
  * Read a .comic file, check it and put its images in the store.
  * @param {Blob} file
  * @param {import('../core/assets.js').AssetStore} assets
@@ -152,17 +249,23 @@ function comicDate(iso) {
 export async function readComicFile(file, assets) {
   if (file.size > MAX_FILE_BYTES) throw new Error('This file is too big to open.');
   const bytes = new Uint8Array(await file.arrayBuffer());
+  /** @type {Map<string, number>} */
+  const declared = new Map();
   let entries;
   try {
     // The end record is read first: a 98-byte file that claims billions of
     // entries is refused before any of it is unpacked.
     readZipEnd(bytes);
-    entries = unzipSync(bytes, { filter: entryFilter() });
+    entries = unzipSync(bytes, { filter: entryFilter(declared) });
   } catch (e) {
     if (e instanceof TooBig) throw new Error('This file is too big to open.', { cause: e });
     if (e instanceof Error && e.message === 'This is not a comic file.') throw e;
     throw new Error('This is not a comic file.', { cause: e });
   }
+  // A zip that did not hold as much as it said is lying about its own sizes.
+  const lied = declaredSizesLied(entries, declared);
+  if (lied === 'too-big') throw new Error('This file is too big to open.');
+  if (lied === 'damaged') throw new Error('This comic file is damaged.');
   // Declared sizes can lie; count the bytes that really came out.
   if (unpackedTooBig(entries)) throw new Error('This file is too big to open.');
   if (!entries['comic.json']) throw new Error('This is not a comic file.');
@@ -175,15 +278,17 @@ export async function readComicFile(file, assets) {
   migrateComic(comic);
   const result = validateComic(comic);
   if (!result.ok) throw new Error('This comic file is damaged.');
+  /** @type {string[]} */
+  const wrote = [];
   for (const [hash, entry] of Object.entries(comic.assets)) {
-    const bytes = entries[`images/${hash}.${EXT[entry.mime]}`];
-    if (!bytes) throw new Error('A picture is missing from this comic file.');
+    const pic = entries[`images/${hash}.${EXT[entry.mime]}`];
+    if (!pic) throw new Error('A picture is missing from this comic file.');
     // Check the real bytes before they are hashed or stored: a file named
     // .png that is really text never reaches a decoder.
-    const kind = pictureSignature(bytes);
+    const kind = pictureSignature(pic);
     if (!kind) throw new Error('That picture is not a PNG or JPEG.');
     if (kind !== entry.mime) throw new Error('This comic file is damaged.');
-    const size = pictureSize(bytes);
+    const size = pictureSize(pic);
     if (!size) throw new Error('That picture could not be read.');
     if (!sizeAllowed(size)) throw new Error('That picture has too many pixels for this laptop.');
     // The size in comic.json must be the size of the pixels, or a 30000 x
@@ -191,10 +296,15 @@ export async function readComicFile(file, assets) {
     if (size.width !== entry.width || size.height !== entry.height) {
       throw new Error('A picture in this comic file is the wrong size.');
     }
-    const blob = new Blob([bytes], { type: entry.mime });
+    const blob = new Blob([pic], { type: entry.mime });
     if ((await hashBlob(blob)) !== hash) throw new Error('A picture in this comic file is damaged.');
+    // Bytes for this picture were already in the store: this read did not put
+    // them there, so an answer of "not now" must leave them alone.
+    const already = typeof assets.has === 'function' ? await assets.has(hash) : false;
     await assets.put(blob, size);
+    if (!already) wrote.push(hash);
   }
+  if (wrote.length) writtenByRead.set(comic, wrote);
   return comic;
 }
 
