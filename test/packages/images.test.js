@@ -5,6 +5,38 @@ import { addAssetCommand, assetInUse } from '../../src/core/assetEdits.js';
 import { checkPictureFile, pictureMime, pictureSignature, pictureSize, sizeAllowed, MAX_PICTURE_BYTES } from '../../src/packages/images/files.js';
 import { LIMITS, PAGE_SIZE } from '../../src/format/comic.js';
 
+/**
+ * A whole, well-formed PNG that declares the given size: the 8-byte signature,
+ * an IHDR chunk, one (empty) IDAT chunk and the IEND chunk that ends it. The
+ * checks read chunk lengths and types only, never a CRC, so the CRCs here are
+ * zeros; the app's own canvas output carries real ones.
+ * @param {number} width
+ * @param {number} height
+ * @returns {Uint8Array}
+ */
+function completePng(width, height) {
+  const u32 = (value) => [(value >>> 24) & 0xff, (value >>> 16) & 0xff, (value >>> 8) & 0xff, value & 0xff];
+  const chunk = (type, data) => [
+    ...u32(data.length),
+    ...[...type].map((c) => c.charCodeAt(0)),
+    ...data,
+    0, 0, 0, 0, // CRC: not checked by the size reader
+  ];
+  const bytes = [
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+    ...chunk('IHDR', [...u32(width), ...u32(height), 8, 6, 0, 0, 0]),
+    ...chunk('IDAT', []),
+    ...chunk('IEND', []),
+  ];
+  return new Uint8Array(bytes);
+}
+
+/** A PNG stub with only the signature and a bare IHDR: no picture, no end. */
+function pngStub(width, height) {
+  const full = completePng(width, height);
+  return full.slice(0, 24);
+}
+
 describe('fitInside', () => {
   it('shrinks the long side to the limit and keeps the shape', () => {
     expect(fitInside(3200, 2400, 1600)).toEqual({ width: 1600, height: 1200 });
@@ -305,11 +337,9 @@ describe('checkPictureFile', () => {
 describe('pictureSize', () => {
   it('reads PNG and JPEG sizes without decoding', async () => {
     const { pictureSize, sizeAllowed } = await import('../../src/packages/images/files.js');
-    const png = new Uint8Array(24);
-    png.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-    png.set([0x49, 0x48, 0x44, 0x52], 12); // IHDR
-    png.set([0, 0, 0x4e, 0x20], 16); // 20000
-    png.set([0, 0, 0x4e, 0x20], 20);
+    // A complete PNG whose header says 20000 x 20000: signature, IHDR, one
+    // empty IDAT and the IEND that ends it.
+    const png = completePng(20000, 20000);
     expect(pictureSize(png)).toEqual({ width: 20000, height: 20000 });
     expect(sizeAllowed(pictureSize(png))).toBe(false);
     // JPEG: SOI, an APP0 segment, then SOF0 with height 1000 and width 2000.
@@ -331,6 +361,26 @@ describe('pictureSize', () => {
     expect(pictureSignature(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a]))).toBe(null);
     expect(pictureSize(text)).toBe(null);
     expect(sizeAllowed(pictureSize(text))).toBe(false);
+  });
+
+  it('refuses a PNG stub that stops after the header', async () => {
+    const { pictureSize, sizeAllowed } = await import('../../src/packages/images/files.js');
+    // 24 bytes: the signature and a bare IHDR, so no IDAT (no pixels) and no
+    // IEND. Its size is still readable, but there is no picture behind it.
+    const stub = pngStub(64, 64);
+    expect(stub.length).toBe(24);
+    expect(pictureSignature(stub)).toBe('image/png');
+    expect(pictureSize(stub)).toBe(null);
+    expect(sizeAllowed(pictureSize(stub))).toBe(false);
+  });
+
+  it('refuses a PNG whose chunks run off the end of the bytes', async () => {
+    const { pictureSize } = await import('../../src/packages/images/files.js');
+    const whole = completePng(32, 32);
+    // The IHDR length field now claims more data than the file holds.
+    const lying = whole.slice();
+    lying.set([0x7f, 0xff, 0xff, 0xff], 8);
+    expect(pictureSize(lying)).toBe(null);
   });
 
   it('finds a JPEG size after a 100 KB camera EXIF block', async () => {
@@ -357,6 +407,13 @@ describe('checkPictureBytes', () => {
     const { checkPictureBytes } = await import('../../src/packages/images/files.js');
     const text = new Blob(['not a picture'], { type: 'image/png' });
     expect(await checkPictureBytes(text)).toEqual({ ok: false, message: 'That picture is not a PNG or JPEG.' });
+  });
+
+  it('refuses a PNG stub that is only a header and a signature', async () => {
+    const { checkPictureBytes } = await import('../../src/packages/images/files.js');
+    const checked = await checkPictureBytes(new Blob([pngStub(64, 64)], { type: 'image/png' }));
+    expect(checked.ok).toBe(false);
+    expect(checked.message).toBe('That picture could not be read. Please try another one.');
   });
 
   it('accepts a real PNG from its bytes and reports its size', async () => {

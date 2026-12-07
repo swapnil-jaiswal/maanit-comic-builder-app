@@ -68,6 +68,44 @@ export const MAX_SIZE_SCAN = 1024 * 1024;
 const PNG_SIGNATURE = Object.freeze([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const JPEG_SIGNATURE = Object.freeze([0xff, 0xd8, 0xff]);
 
+/** The most chunks the PNG walk will look at before it calls a file broken. */
+const MAX_PNG_CHUNKS = 1000;
+
+/**
+ * Does this really look like a PNG with a picture in it? A PNG is a chain of
+ * chunks: a signature and a size header are not a picture, so at least one IDAT
+ * chunk (the pixels, compressed) and the IEND chunk (the end) must be there too.
+ * The walk follows each chunk's length, bounded in both chunks and bytes, so a
+ * broken or hand-made file cannot keep it here.
+ *
+ * The app reads a megabyte of the file, so a very large real PNG can stop
+ * before its end. That is not damage: once pixel data has been seen, bytes that
+ * simply run out are accepted. Bytes that run out before any IDAT are not.
+ * @param {Uint8Array} b at least the signature and the IHDR chunk
+ * @returns {boolean}
+ */
+function pngHasPixels(b) {
+  let at = 8;
+  let pixels = false;
+  for (let n = 0; n < MAX_PNG_CHUNKS; n += 1) {
+    if (at + 8 > b.length) return pixels;
+    // The chunk's length counts its data only, and must fit in 31 bits.
+    const length = ((b[at] << 24) | (b[at + 1] << 16) | (b[at + 2] << 8) | b[at + 3]) >>> 0;
+    if (length > 0x7fffffff) return false;
+    const type = String.fromCharCode(b[at + 4], b[at + 5], b[at + 6], b[at + 7]);
+    if (!/^[A-Za-z]{4}$/.test(type)) return false;
+    if (n === 0 && type !== 'IHDR') return false;
+    if (type === 'IDAT') pixels = true;
+    if (type === 'IEND') return pixels;
+    const next = at + 12 + length; // length + type + data + CRC
+    if (next <= at) return false;
+    if (next > b.length) return pixels; // the bytes given stop partway through
+    at = next;
+  }
+  // A thousand chunks without an end is not a picture a child made.
+  return false;
+}
+
 /**
  * The real picture type, from the bytes themselves. A file's name or declared
  * type is never trusted: only a complete PNG signature or a JPEG start-of-image
@@ -96,6 +134,8 @@ export function pictureSize(bytes) {
     // The IHDR chunk must come first; its width and height are at bytes 16..23.
     if (b.length < 24) return null;
     if (b[12] !== 0x49 || b[13] !== 0x48 || b[14] !== 0x44 || b[15] !== 0x52) return null;
+    // A header alone is not a picture: the pixel data and the end must follow.
+    if (!pngHasPixels(b)) return null;
     const u32 = (i) => ((b[i] << 24) >>> 0) + (b[i + 1] << 16) + (b[i + 2] << 8) + b[i + 3];
     const width = u32(16);
     const height = u32(20);

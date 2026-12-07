@@ -281,11 +281,17 @@ describe('.comic files', () => {
 
   it('refuses a huge picture hiding behind a small declared size', async () => {
     const assets = await AssetStore.open();
-    // A PNG header that says 30000 x 30000, declared as 100 x 100.
-    const huge = new Uint8Array(33);
-    huge.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-    huge.set([0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52], 8);
-    huge.set([0, 0, 0x75, 0x30, 0, 0, 0x75, 0x30], 16); // 30000 x 30000
+    // A whole PNG (header, one IDAT, IEND) whose header says 30000 x 30000,
+    // declared as 100 x 100. CRCs are not read, so these are zeros.
+    const huge = new Uint8Array([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+      0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52,
+      0, 0, 0x75, 0x30, 0, 0, 0x75, 0x30, // 30000 x 30000
+      8, 6, 0, 0, 0,
+      0, 0, 0, 0, // IHDR CRC
+      0, 0, 0, 0, 0x49, 0x44, 0x41, 0x54, 0, 0, 0, 0, // IDAT, empty
+      0, 0, 0, 0, 0x49, 0x45, 0x4e, 0x44, 0, 0, 0, 0, // IEND
+    ]);
     const hash = await hashBlob(new Blob([huge]));
     const comic = createComic('Huge');
     comic.assets[hash] = { hash, mime: 'image/png', width: 100, height: 100 };
