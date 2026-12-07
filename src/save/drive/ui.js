@@ -51,9 +51,12 @@ const NOTICE_MS = 1500;
  * @param {object} [options.auth] the sign-in object (tests)
  * @param {object} [options.drive] the Drive client (tests)
  * @param {object} [options.sync] the sync rules (tests)
+ * @param {() => string} [options.saveWords] the words on the Save button now
+ *   (`saveLabelNow` from src/save/ui.js); this file never imports the page's
+ *   own module, so the words are handed in
  * @returns {{ refresh: () => void, connected: () => boolean }}
  */
-export function setupDrive({ editor, store, saver, say, dialog, switchTo, pin: pinGiven, auth: authGiven, drive: driveGiven, sync: syncGiven }) {
+export function setupDrive({ editor, store, saver, say, dialog, switchTo, pin: pinGiven, auth: authGiven, drive: driveGiven, sync: syncGiven, saveWords }) {
   const pin = pinGiven || createGrownUpPin();
   const auth = authGiven || createAuth({ askPin: pin.askPin });
 
@@ -241,7 +244,7 @@ export function setupDrive({ editor, store, saver, say, dialog, switchTo, pin: p
   /** @param {any} error */
   function failWith(error) {
     if (error && error.code === 'auth') auth.forget();
-    setNotice(driveMessage(error));
+    setNotice(driveMessage(error, saveWords && saveWords()));
   }
 
   /** Open the conflict dialog and answer with the button that was pressed. */
@@ -459,7 +462,7 @@ export function setupDrive({ editor, store, saver, say, dialog, switchTo, pin: p
     const answer = auth.connect();
     clearNotice();
     render();
-    answer.then(showConnectResult, () => setNotice(driveMessage({ code: 'auth' })));
+    answer.then(showConnectResult, () => setNotice(driveMessage({ code: 'auth' }, saveWords && saveWords())));
   });
   saveBtn.addEventListener('click', () => {
     onSave();

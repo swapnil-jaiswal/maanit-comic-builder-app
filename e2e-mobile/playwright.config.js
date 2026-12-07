@@ -132,7 +132,7 @@ export default defineConfig({
       // another piece), and the laptop would then be compared with itself and
       // pass while it changed. Starting our own is the only way to know the
       // build on that port is main's -- and laptop-same.spec.js reads main's
-      // own Save words off the page to prove it.
+      // own Save words out of main's own src/save/ui.js to prove it.
       reuseExistingServer: false,
       // Installing main's dependencies is the slow part of a cold laptop run,
       // and happens once per main.

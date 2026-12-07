@@ -5,7 +5,7 @@
  * so only the wiring is exercised: it shows once, on a phone or a tablet, in
  * words a child can follow, and it goes away for good.
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
   setupInstallNote,
   initInstallNote,
@@ -28,12 +28,32 @@ function memoryStorage(initial = {}) {
 const phone = () => true;
 const laptop = () => false;
 
+/**
+ * A `matchMedia` that answers the phone rule as a given size would, with the
+ * listener methods the label code uses. The note is not fed its words: it asks
+ * the same question the button's label asks (src/save/ui.js's `saveLabelNow`).
+ * @param {(query: string) => boolean} matchesFor
+ */
+function matchMediaAnswering(matchesFor) {
+  return vi.fn((query) => ({
+    matches: Boolean(matchesFor(query)),
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+    addListener: vi.fn(),
+    removeListener: vi.fn(),
+  }));
+}
+
 function noteFrom(document) {
   return document.querySelector('[data-install-note]');
 }
 
 beforeEach(() => {
   document.body.innerHTML = '';
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
 });
 
 describe('the first-run note', () => {
@@ -56,12 +76,44 @@ describe('the first-run note', () => {
   });
 
   it('says that the two piles are separate, and names both buttons', () => {
+    // A phone: the Save button reads its long sentence there (src/save/ui.js).
+    document.body.innerHTML = '<button type="button" id="save-file">💾 Save an editable copy</button>';
     setupInstallNote({ storage: memoryStorage(), isSmallScreen: phone });
     const text = noteFrom(document).textContent;
     expect(text.toLowerCase()).toContain('separate');
     // The two buttons that already exist, exactly as they are labelled.
     expect(text).toContain('Save an editable copy');
     expect(text).toContain('Open file');
+  });
+
+  it("quotes the words on the button, whatever they are", () => {
+    // The note never types the button's words itself: it asks the button. A
+    // label written into the note is the finding this guards.
+    document.body.innerHTML = '<button type="button" id="save-file">💾 Save a copy</button>';
+    setupInstallNote({ storage: memoryStorage(), isSmallScreen: phone });
+    const text = noteFrom(document).textContent;
+    expect(text).toContain('tap 💾 Save a copy,');
+    expect(text).not.toContain('Save an editable copy');
+  });
+
+  it("quotes the phone's long words on a phone", () => {
+    // 390x844: the phone rule matches, so the button is renamed to the long
+    // sentence and the note must say that.
+    vi.stubGlobal('matchMedia', matchMediaAnswering(() => true));
+    setupInstallNote({ storage: memoryStorage(), isSmallScreen: phone });
+    expect(noteFrom(document).textContent).toContain('tap 💾 Save an editable copy,');
+  });
+
+  it('quotes the short words on an iPad, which shows the note but is not a phone', () => {
+    // 1024x768 with a finger: the note is for a finger, and it shows, but the
+    // button reads the laptop's short words (the phone rule is 700 px wide,
+    // 500 px tall), so the note must name those and not the long sentence it
+    // used to name.
+    vi.stubGlobal('matchMedia', matchMediaAnswering(() => false));
+    setupInstallNote({ storage: memoryStorage(), isSmallScreen: phone });
+    const text = noteFrom(document).textContent;
+    expect(text).toContain('tap 💾 Save a copy,');
+    expect(text).not.toContain('Save an editable copy');
   });
 
   it('remembers being read, and does not come back', () => {

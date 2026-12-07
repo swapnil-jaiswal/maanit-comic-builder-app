@@ -63,53 +63,63 @@ function refuseSnapshotUpdates(testInfo, state) {
 }
 
 /**
- * Whatever main's own Save button says, read from main's own file.
+ * Whatever main's own Save button says, read from main's own save code.
  *
  * The second build on the other port has to be main, not a second copy of this
  * branch: two copies of the branch would paint the same picture, pass every
- * assertion here, and say nothing about the laptop. Main's Save words are
- * written in its `index.html` and were never changed, so reading them from the
- * page main's build was made from is the cheapest honest proof of which build
- * answered.
+ * assertion here, and say nothing about the laptop. Main's page does not hold
+ * the words that reach the screen: `index.html` says "Save file" and then
+ * `src/save/ui.js` renames the button as the page loads, so the words a
+ * browser paints come from that file. Reading the file main was built from is
+ * therefore the honest proof of which build answered, and it is the words
+ * main itself puts on a laptop, not the ones this branch puts there.
  *
- * In CI the job hands us main's build in MAIN_BUILD_DIR, and then its own
- * built page is read: that is the file the server on the second port serves,
- * so it cannot disagree with what is on screen, and the check needs no git ref
- * at all (a shallow or detached checkout need not have origin/main). Elsewhere
- * the branch's own git has origin/main, and that is read instead.
+ * In CI the job hands us a checkout of main in MAIN_BUILD_DIR (main-build.js
+ * builds it there), and its own source is read; the check then needs no git
+ * ref at all (a shallow or detached checkout need not have origin/main).
+ * Elsewhere the branch's own git has origin/main, and that is read instead.
+ *
+ * There is deliberately no fallback to a page: an unbuilt `index.html` holds
+ * the words from before the rename, so it would name a label the browser never
+ * shows -- the guard would pass while proving only that index.html had not
+ * changed.
  * @returns {string}
  */
 function mainSaveLabel() {
-  const served = mainBuildIndex();
-  const html = served ? readFileSync(served, 'utf8') : gitShowMainIndex();
-  const button = html.match(/<button[^>]*id="save-file"[^>]*>([^<]*)<\/button>/);
-  if (!button) {
-    throw new Error(`${served || 'origin/main\'s index.html'} has no #save-file button: main cannot be told apart from this branch`);
+  const source = mainSaveSource();
+  // Which constant main hands the button is main's business: take the name
+  // from the line that puts it there, then read that constant's words.
+  const puts = source.match(/getElementById\('save-file'\)[\s\S]*?\.textContent\s*=\s*([A-Za-z_$][\w$]*)/);
+  if (!puts) {
+    throw new Error("main's src/save/ui.js no longer says which words it puts on #save-file (looked for getElementById('save-file') ... .textContent = NAME): without that line this check cannot tell main from this branch");
   }
-  return button[1].trim();
+  const name = puts[1];
+  const declared = source.match(new RegExp(`(?:export\\s+)?const\\s+${name}\\s*=\\s*'([^'\\n]*)'`));
+  if (!declared || !declared[1].trim()) {
+    throw new Error(`main's src/save/ui.js puts ${name} on #save-file but does not declare it as a single-quoted string: this check cannot tell main from this branch`);
+  }
+  return declared[1].trim();
 }
 
 /**
- * Main's own built page in MAIN_BUILD_DIR, or null when the job did not set it.
- *
- * `dist/index.html` is the built page the preview server serves (main-build.js
- * checks for it in the same place); a checkout's own `index.html` is the same
- * words before the build.
- * @returns {string|null}
+ * Main's own save code, `src/save/ui.js`: from CI's checkout of main, or from
+ * the ref the branch's clone has.
+ * @returns {string}
  */
-function mainBuildIndex() {
+function mainSaveSource() {
   const dir = process.env.MAIN_BUILD_DIR;
-  if (!dir) return null;
-  const built = join(dir, 'dist', 'index.html');
-  if (existsSync(built)) return built;
-  const source = join(dir, 'index.html');
-  if (existsSync(source)) return source;
-  throw new Error(`MAIN_BUILD_DIR is ${dir}, but it holds no index.html: the job builds main before the tests run`);
-}
-
-/** Main's own `index.html`, read from the ref the branch's clone has. */
-function gitShowMainIndex() {
-  return execFileSync('git', ['show', 'origin/main:index.html'], { cwd: REPO_ROOT, encoding: 'utf8' });
+  if (dir) {
+    const file = join(dir, 'src', 'save', 'ui.js');
+    if (!existsSync(file)) {
+      throw new Error(`MAIN_BUILD_DIR is ${dir}, but it holds no src/save/ui.js: the job hands us main's own checkout, source and all, and the Save words are read from it`);
+    }
+    return readFileSync(file, 'utf8');
+  }
+  try {
+    return execFileSync('git', ['show', 'origin/main:src/save/ui.js'], { cwd: REPO_ROOT, encoding: 'utf8' });
+  } catch {
+    throw new Error("neither MAIN_BUILD_DIR nor origin/main:src/save/ui.js could be read: this check needs main's own save code, and will not guess the words");
+  }
 }
 
 /**
@@ -199,10 +209,11 @@ async function openApp(page, url, errors) {
  * A picture of the whole 1366x768 window, pixel for pixel (S9).
  *
  * Everything is compared as painted, except the row of buttons in the top bar.
- * Main's backup button says "Save file" and this branch's says "Save a copy":
- * the row is laid out from its right edge, so a wider button moves every button
- * in the row. That one row is therefore the only place where the two builds are
- * allowed to differ, and its pixels are taken out of both pictures -- by hiding
+ * Main's backup button says "Save an editable copy" and this branch's says
+ * "Save a copy": the row is laid out from its right edge, so a wider button
+ * moves every button in the row. That one row is therefore the only place
+ * where the two builds are allowed to differ, and its pixels are taken out of
+ * both pictures -- by hiding
  * it with `visibility`, which leaves the layout alone, rather than by
  * Playwright's `mask`, whose pink box would be as wide as the row and so a few
  * pixels wider on this branch. The row holds #saved, #my-comics, #open-file,
@@ -316,7 +327,7 @@ for (const state of STATES) {
     const before = await context.newPage();
     await openApp(before, MAIN_URL, errors);
     // The second build really is main, and not a second copy of this branch:
-    // main's own Save words, read from main's own index.html, and not the words
+    // main's own Save words, read from main's own save code, and not the words
     // this branch paints. A run whose MAIN_URL answered with the branch would
     // compare the branch with itself, pass, and say nothing about the laptop.
     const mainLabel = mainSaveLabel();

@@ -87,4 +87,14 @@ describe('the laptop screenshots', () => {
     expect(LAPTOP_SPEC).toMatch(/toHaveText\(BRANCH_SAVE_LABEL\)/);
     expect(LAPTOP_SPEC).not.toContain('💾 Save an editable copy');
   });
+
+  it("read main's own Save words from main's own save code, and never from a page", () => {
+    // main renames the button as the page loads (src/save/ui.js), so its
+    // index.html holds words no browser ever shows: reading the page would
+    // name the wrong label and the guard would prove nothing.
+    expect(LAPTOP_SPEC).not.toMatch(/origin\/main:index\.html/);
+    expect(LAPTOP_SPEC).toContain("'src', 'save', 'ui.js'");
+    // And a file it cannot read is an error, never a guessed label.
+    expect(LAPTOP_SPEC).toMatch(/neither MAIN_BUILD_DIR nor origin\/main:src\/save\/ui\.js/);
+  });
 });

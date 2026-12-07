@@ -931,7 +931,7 @@ function setupMyComics(editor, store, saver, say, openComics) {
     }
   }
 
-  const drive = setupDrive({ editor, store, saver, say, dialog, switchTo });
+  const drive = setupDrive({ editor, store, saver, say, dialog, switchTo, saveWords: () => saveLabelNow() });
 
   /** @type {HTMLButtonElement} */ (dialog.querySelector('[data-new]')).addEventListener('click', () => {
     const name = nameInput.value.trim().slice(0, 80) || 'My comic';
