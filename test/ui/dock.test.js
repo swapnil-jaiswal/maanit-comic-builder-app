@@ -5,18 +5,20 @@
  * The object bar and the style popovers used to float over the page and cover
  * the thing being styled. The dock puts them beside the page when the stage
  * has room, and above or below the selected object when it does not, so the
- * two things this file checks are:
+ * three things this file checks are:
  *
  * - choosePlacement(): the pure geometry. A Tall page at 1366x768 leaves about
  *   400 px on the right, so the dock goes there; a Wide page leaves about 86,
  *   so it floats above or below the selected object, inside the stage, and it
- *   never covers that object.
+ *   never covers that object, nor a panel floating beside it (the Story text
+ *   panel), nor more of a page-sized object than it must.
  * - setupDock(): a package's own panel element is moved into a section (its
  *   class names and buttons untouched), object actions come first, the dock
- *   hides when nothing is selected and while the child is drawing.
+ *   hides when nothing is selected, while the child is drawing and while an
+ *   object is being dragged.
  */
 import { describe, it, expect, afterEach } from 'vitest';
-import { choosePlacement, setupDock, currentDock, SIDE_MIN } from '../../src/ui/dock.js';
+import { choosePlacement, setupDock, currentDock, SIDE_MIN, MIN_WIDTH, SQUEEZE_MIN } from '../../src/ui/dock.js';
 
 /** A box in the shape getBoundingClientRect() returns the useful part of. */
 function box(left, top, right, bottom) {
@@ -110,8 +112,76 @@ describe('choosePlacement: no room beside the page', () => {
   });
 });
 
+/** The Story text panel at 1366x768: 360 px of fields on the right. */
+const STORY_PANEL = box(994, 72, 1354, 632);
+
+describe('choosePlacement: panels floating over the stage', () => {
+  it('cuts the stage at the panel and takes the free left side of a Tall page', () => {
+    const spot = choosePlacement({ stage: STAGE, page: TALL_PAGE, obstacles: [STORY_PANEL] });
+    expect(spot.mode).toBe('side');
+    // The right-hand strip is the panel's: the dock takes the other side, so
+    // the page, the dock and the panel are all on screen at once.
+    expect(spot.left + spot.width).toBeLessThanOrEqual(TALL_PAGE.left);
+    expect(overlaps(placed(spot), STORY_PANEL)).toBe(false);
+    expect(overlaps(placed(spot), TALL_PAGE)).toBe(false);
+    expect(spot.width).toBeGreaterThanOrEqual(SIDE_MIN);
+  });
+
+  it('floats clear of the panel when the page has no room beside it', () => {
+    const caption = box(420, 120, 760, 220);
+    const spot = choosePlacement({
+      stage: STAGE, page: WIDE_PAGE, anchor: caption, obstacles: [STORY_PANEL],
+    });
+    expect(overlaps(placed(spot), caption), 'the dock covers the caption').toBe(false);
+    expect(overlaps(placed(spot), STORY_PANEL), 'the dock covers the Story text panel').toBe(false);
+    expect(spot.left + spot.width).toBeLessThanOrEqual(STORY_PANEL.left);
+  });
+
+  it('stands the dock down only when a panel leaves no room at all', () => {
+    const everywhere = box(STAGE.left, STAGE.top, STAGE.right, STAGE.bottom);
+    expect(choosePlacement({
+      stage: STAGE, page: WIDE_PAGE, anchor: box(600, 300, 700, 400), obstacles: [everywhere],
+    })).toBeNull();
+  });
+});
+
+describe('choosePlacement: an object with nowhere clean to sit beside', () => {
+  /** A caption dragged out to nearly the page on a Wide page. */
+  const nearlyPage = box(292, 105, 1120, 635);
+
+  it('squeezes into the strip beside it rather than covering it', () => {
+    const spot = choosePlacement({ stage: STAGE, page: WIDE_PAGE, anchor: nearlyPage });
+    expect(overlaps(placed(spot), nearlyPage), 'the dock covers the caption').toBe(false);
+    // The strip is narrower than a normal dock, and worth using all the same.
+    expect(spot.width).toBeLessThan(MIN_WIDTH);
+    expect(spot.width).toBeGreaterThanOrEqual(SQUEEZE_MIN);
+    expect(spot.left).toBeGreaterThanOrEqual(nearlyPage.right);
+  });
+
+  it('takes the stage edge farthest from the object when it fills the stage', () => {
+    const huge = box(180, 70, 1350, 640);
+    const spot = choosePlacement({ stage: STAGE, page: WIDE_PAGE, anchor: huge });
+    expect(spot).not.toBeNull();
+    // Still inside the stage, and on the far side of the object's centre: the
+    // object's near handles stay where the child can reach them.
+    expect(spot.left).toBeGreaterThanOrEqual(STAGE.left + 8);
+    expect(spot.left + spot.width).toBeLessThanOrEqual(STAGE.right - 8);
+    expect(spot.top + spot.maxHeight).toBeLessThanOrEqual(STAGE.bottom - 8);
+    expect(spot.left + spot.width / 2).toBeGreaterThan((huge.left + huge.right) / 2);
+  });
+
+  it('prefers a short dock in the gap left over to one on top of the object', () => {
+    // 100 px under the object, and no strip beside it: less than a roomy dock,
+    // more than nothing, and still clear of the object.
+    const tall = box(300, 100, 1200, 520);
+    const spot = choosePlacement({ stage: STAGE, page: WIDE_PAGE, anchor: tall });
+    expect(overlaps(placed(spot), tall), 'the dock covers the object').toBe(false);
+    expect(spot.top).toBeGreaterThanOrEqual(tall.bottom);
+  });
+});
+
 /** A stage, a page element and an editor stub the dock can measure. */
-function harness({ page = TALL_PAGE, drawing = false } = {}) {
+function harness({ page = TALL_PAGE, drawing = false, canvasEvents = false } = {}) {
   document.body.innerHTML = '';
   document.body.classList.toggle('drawing-on', drawing);
 
@@ -125,13 +195,25 @@ function harness({ page = TALL_PAGE, drawing = false } = {}) {
 
   const listeners = new Map();
   const objects = [{ id: 'object-1', type: 'bubble', x: 100, y: 100, w: 300, h: 200 }];
+  /** Fabric's event surface, for the drag tests. */
+  const handlers = new Map();
+  const fabricCanvas = {
+    upperCanvasEl: canvasEl,
+    on(name, fn) {
+      if (!handlers.has(name)) handlers.set(name, new Set());
+      handlers.get(name).add(fn);
+    },
+    off(name, fn) {
+      handlers.get(name)?.delete(fn);
+    },
+  };
   const editor = {
     selection: [],
     currentPage: { id: 'page-1', objects },
     currentPageId: 'page-1',
     comic: { page: { width: 1240, height: 1754 } },
     view: {
-      canvas: { upperCanvasEl: canvasEl },
+      canvas: canvasEvents ? fabricCanvas : { upperCanvasEl: canvasEl },
       pageToScreen: ({ x, y }) => ({
         x: page.left + (x / 1240) * page.width,
         y: page.top + (y / 1754) * page.height,
@@ -146,7 +228,11 @@ function harness({ page = TALL_PAGE, drawing = false } = {}) {
       for (const fn of listeners.get(name) || []) fn();
     },
   };
-  return { stage, canvasEl, editor, objects };
+  /** Fire a Fabric event, the way a drag in the canvas does. */
+  editor.fabric = (name) => {
+    for (const fn of handlers.get(name) || []) fn();
+  };
+  return { stage, canvasEl, editor, objects, handlers };
 }
 
 /** Let a laid-out dock settle (its MutationObserver is a microtask). */
@@ -309,5 +395,113 @@ describe('the dock itself', () => {
     expect(at('top') + at('maxHeight')).toBeLessThanOrEqual(STAGE.bottom - 8);
     const dockBox = box(at('left'), at('top'), at('left') + at('width'), at('top') + at('maxHeight'));
     expect(overlaps(dockBox, selected)).toBe(false);
+  });
+
+  /** The dock's box, from the styles it set (jsdom has no layout). */
+  function dockBoxOf(dock) {
+    const at = (prop) => Number.parseFloat(dock.element.style[prop]);
+    return box(at('left'), at('top'), at('left') + at('width'), at('top') + at('maxHeight'));
+  }
+
+  it('measures a turned object by its turned box, not its upright one', async () => {
+    const { editor, objects } = harness({ page: WIDE_PAGE });
+    // A caption turned 45 degrees: its corners reach well past its page box.
+    Object.assign(objects[0], { x: 200, y: 100, w: 400, h: 100, rotation: 45 });
+    editor.selection = ['object-1'];
+    const dock = setupDock(editor);
+    stops.push(dock.destroy);
+
+    const panel = document.createElement('div');
+    panel.hidden = false;
+    document.body.append(panel);
+    dock.add({ id: 'objects', title: '🧰 This thing', order: 10, element: panel });
+    dock.refresh();
+
+    // The turned corners in page units, mapped the same way the app maps them.
+    const cx = 200 + 400 / 2;
+    const cy = 100 + 100 / 2;
+    const turn = Math.PI / 4;
+    const corners = [[200, 100], [600, 100], [600, 200], [200, 200]].map(([x, y]) => editor.view.pageToScreen({
+      x: cx + (x - cx) * Math.cos(turn) - (y - cy) * Math.sin(turn),
+      y: cy + (x - cx) * Math.sin(turn) + (y - cy) * Math.cos(turn),
+    }));
+    const turned = {
+      left: Math.min(...corners.map((at) => at.x)),
+      right: Math.max(...corners.map((at) => at.x)),
+      top: Math.min(...corners.map((at) => at.y)),
+      bottom: Math.max(...corners.map((at) => at.y)),
+    };
+    turned.width = turned.right - turned.left;
+    turned.height = turned.bottom - turned.top;
+    // The turned box is taller than the upright one, which is the point.
+    expect(turned.bottom).toBeGreaterThan(WIDE_PAGE.top + (200 / 1754) * WIDE_PAGE.height + 20);
+    expect(overlaps(dockBoxOf(dock), turned), 'the dock covers the turned caption').toBe(false);
+  });
+
+  it('measures a bubble by its tail, which reaches past its box', async () => {
+    const { editor, objects } = harness({ page: WIDE_PAGE });
+    Object.assign(objects[0], { x: 600, y: 200, w: 300, h: 120, tail: { x: 750, y: 440 } });
+    editor.selection = ['object-1'];
+    const dock = setupDock(editor);
+    stops.push(dock.destroy);
+
+    const panel = document.createElement('div');
+    panel.hidden = false;
+    document.body.append(panel);
+    dock.add({ id: 'objects', title: '🧰 This thing', order: 10, element: panel });
+    dock.refresh();
+
+    const tip = editor.view.pageToScreen({ x: 750, y: 440 });
+    const dockBox = dockBoxOf(dock);
+    expect(dockBox.top, 'the dock starts below the tail').toBeGreaterThanOrEqual(tip.y);
+  });
+
+  it('steps away while an object is dragged and comes back when it is dropped', async () => {
+    const { editor } = harness({ page: TALL_PAGE, canvasEvents: true });
+    editor.selection = ['object-1'];
+    const dock = setupDock(editor);
+    stops.push(dock.destroy);
+
+    const panel = document.createElement('div');
+    panel.hidden = false;
+    document.body.append(panel);
+    dock.add({ id: 'objects', title: '🧰 This thing', order: 10, element: panel });
+    dock.refresh();
+    expect(dock.element.hidden).toBe(false);
+
+    // A child drags the bubble: the dock gets out of the way of the pointer.
+    editor.fabric('object:moving');
+    expect(dock.element.hidden).toBe(true);
+    dock.refresh();
+    expect(dock.element.hidden, 'the dock stays away for the whole drag').toBe(true);
+
+    editor.fabric('object:modified');
+    await settle();
+    expect(dock.element.hidden).toBe(false);
+  });
+
+  it('moves aside for the Story text panel instead of hiding behind it', async () => {
+    const { editor } = harness({ page: TALL_PAGE });
+    editor.selection = ['object-1'];
+    const dock = setupDock(editor);
+    stops.push(dock.destroy);
+
+    const panel = document.createElement('div');
+    panel.hidden = false;
+    document.body.append(panel);
+    dock.add({ id: 'objects', title: '🧰 This thing', order: 10, element: panel });
+
+    // The Story text panel, drawn on the stage's right-hand strip.
+    const story = document.createElement('div');
+    story.className = 'captions-panel';
+    story.getBoundingClientRect = () => STORY_PANEL;
+    document.body.append(story);
+    dock.refresh();
+
+    expect(dock.element.hidden).toBe(false);
+    const placed = dockBoxOf(dock);
+    // The page stays uncovered on the right: the dock took the free left side.
+    expect(placed.right).toBeLessThanOrEqual(TALL_PAGE.left);
+    expect(overlaps(placed, STORY_PANEL), 'the dock covers the Story text panel').toBe(false);
   });
 });

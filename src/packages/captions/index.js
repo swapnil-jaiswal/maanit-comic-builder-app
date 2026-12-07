@@ -955,15 +955,12 @@ function setupStoryPanel(editor) {
   panel.setAttribute('role', 'dialog');
   panel.setAttribute('aria-label', 'Story text');
 
-  // The panel is 360 px of fields on the right of the window; a Tall page's
-  // dock is the same right-hand strip. While the child is typing a story the
-  // panel is the one thing they need, so the dock steps aside instead of
-  // showing through underneath it (round 2 follow-up). The dock measures
-  // itself on its own events, so hiding it here lasts until the panel closes.
-  const dock = currentDock();
-  const showDock = (show) => {
-    if (dock && dock.element) dock.element.style.display = show ? '' : 'none';
-  };
+  // The panel is 360 px of fields on the right of the window, the same strip a
+  // Tall page's dock uses. The dock now measures this panel and takes the free
+  // side of the page instead of hiding (dock.js OBSTACLES), so the child keeps
+  // Delete, Lock and the style controls while writing the story: both stay on
+  // screen and neither covers the other. Escape, from inside the panel, closes
+  // it the way ✖ does.
 
   const head = document.createElement('div');
   head.className = 'captions-panel-head';
@@ -1118,15 +1115,24 @@ function setupStoryPanel(editor) {
     if (first) first.focus();
   });
 
-  /** Show the panel, and stand the dock down while it is up (or undo that). */
+  /** Show or hide the panel. The dock measures it and moves aside by itself. */
   const setOpen = (open) => {
     panel.hidden = !open;
-    showDock(!open);
   };
 
   closeBtn.addEventListener('click', () => {
     editor.stack.sealLast();
     setOpen(false);
+  });
+
+  // Escape closes the panel, from any field in it: the child's hands are on the
+  // keyboard while typing a story, and a stray Escape must do what ✖ does
+  // rather than nothing at all.
+  panel.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape' || panel.hidden) return;
+    event.preventDefault();
+    event.stopPropagation();
+    closeBtn.click();
   });
 
   const offs = [

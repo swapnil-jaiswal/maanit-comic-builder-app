@@ -14,8 +14,17 @@
  * - when there is not enough room (Wide and Square pages, a zoomed-in page),
  *   the dock keeps today's floating look but never over the selected object:
  *   it goes above or below it, inside the stage, and scrolls inside itself;
- * - it never overlaps the page strip (it is bounded by the stage's own box)
- *   and it hides while the child is drawing (body.drawing-on).
+ * - a panel floating on the stage beside the page (the Story text panel, the
+ *   characters shelf, the cartoon bar) is an obstacle, not a reason to hide:
+ *   the dock cuts the usable stage at that panel's edge and takes the free
+ *   side, so the child keeps Delete, Lock and the style controls while the
+ *   panel is open, and only stands down when nothing is left clear;
+ * - it never covers the selected object's own outline, turned or with its tail,
+ *   nor the handles around it: it is placed from Fabric's box, not the page
+ *   object's upright one, and a page-sized object gets the strip beside it;
+ * - it never overlaps the page strip (it is bounded by the stage's own box) and
+ *   it hides while the child is drawing (body.drawing-on) and while an object
+ *   is being dragged, resized or turned, so a drop can never land on it.
  *
  * A package keeps its own panel element and its own class names: the dock
  * moves that element into a section and stops it floating (see dock.css), so
@@ -41,41 +50,113 @@ export const FLOAT_MIN = 120;
 export const MIN_HEIGHT = 96;
 /** Least width a dock ever takes. */
 export const MIN_WIDTH = 260;
+/**
+ * The narrowest a dock may be squeezed to. A strip between the selected object
+ * and the edge of the stage is worth a narrow dock (it still shows a section
+ * head and folds) over covering the object's handles with a wide one.
+ */
+export const SQUEEZE_MIN = 180;
 /** Margin kept inside the stage, clear of the top bar and the page strip. */
 export const PAD = 8;
+
+/**
+ * Panels that float over the stage on their own (they are not dock sections)
+ * and that the dock must never cover: the Story text panel, the characters
+ * shelf and the cartoon bar all live on the stage's right-hand strip.
+ */
+export const OBSTACLES = ['.captions-panel', '.mychars-bar', '.flipbook-bar'];
 
 /** @param {number} value @param {number} lo @param {number} hi */
 function clamp(value, lo, hi) {
   return Math.max(lo, Math.min(hi, value));
 }
 
+/** True when two boxes overlap by more than a pixel each way. */
+function intersects(a, b) {
+  return Math.min(a.right, b.right) - Math.max(a.left, b.left) > 1
+    && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 1;
+}
+
+/** A box grown by `by` pixels on every side (the room an object's handles need). */
+function grown(box, by) {
+  return { left: box.left - by, top: box.top - by, right: box.right + by, bottom: box.bottom + by };
+}
+
 /**
- * Where the dock goes, from the stage, the page and the selected object, all
- * in screen pixels.
- *
- * Beside the page when there is room (the page is not covered at all). With no
- * room, under the selected object if that leaves a usable height, otherwise
- * over it, otherwise beside it, always inside the stage and never over the
- * object itself.
- *
- * @param {{ stage: object, page: object, anchor?: object | null, sideWidth?: number, floatWidth?: number }} input
- * @returns {{ mode: 'side' | 'float', left: number, top: number, width: number, maxHeight: number }}
+ * The nearest left edge from `wanted` that keeps a dock of `width` clear of the
+ * panels beside it, inside `left` .. `right`; null when every spot is taken.
+ * @param {{ wanted: number, width: number, top: number, bottom: number, left: number, right: number, panels: object[] }} input
  */
-export function choosePlacement({ stage, page, anchor = null, sideWidth = SIDE_WIDTH, floatWidth = FLOAT_WIDTH }) {
+function clearLeft({ wanted, width, top, bottom, left, right, panels }) {
+  const lo = left;
+  const hi = Math.max(lo, right - width);
+  const near = clamp(wanted, lo, hi);
+  const blocking = panels.filter((panel) => intersects(
+    { left: lo, right: hi + width, top, bottom },
+    panel,
+  ));
+  if (blocking.length === 0) return near;
+  // The wanted spot is taken: try the spots just clear of each panel, nearest
+  // first, before giving up on this side of the stage.
+  const spots = [near];
+  for (const panel of blocking) spots.push(panel.left - EDGE - width, panel.right + EDGE);
+  let best = null;
+  for (const spot of spots) {
+    const at = clamp(spot, lo, hi);
+    const box = { left: at, right: at + width, top, bottom };
+    if (blocking.some((panel) => intersects(box, panel))) continue;
+    if (best === null || Math.abs(at - near) < Math.abs(best - near)) best = at;
+  }
+  return best;
+}
+
+/**
+ * Where the dock goes, from the stage, the page, the selected object and the
+ * panels floating beside it, all in screen pixels.
+ *
+ * 1. Beside the page when the stage has room for it: the page stays uncovered.
+ *    A panel on the right (the Story text panel) cuts the usable stage at its
+ *    left edge, so the dock takes the free side instead of hiding behind it.
+ * 2. Otherwise under, above or beside the selected object, whichever fits
+ *    without covering it; a strip beside it may be narrow (SQUEEZE_MIN) and lie
+ *    over the page, never over the object.
+ * 3. A short dock in the gap above or below the object is better than one on
+ *    top of it.
+ * 4. With nowhere clear at all (a page-sized object, a zoomed-in page) the dock
+ *    goes to the stage edge farthest from the object's centre, so the object's
+ *    near handles stay reachable.
+ * It is always inside the stage and never covers the panels it was told about;
+ * null means no such place exists and the dock should stay away.
+ *
+ * @param {{ stage: object, page: object, anchor?: object | null, obstacles?: object[], sideWidth?: number, floatWidth?: number }} input
+ * @returns {{ mode: 'side' | 'float', left: number, top: number, width: number, maxHeight: number } | null}
+ */
+export function choosePlacement({
+  stage, page, anchor = null, obstacles = [], sideWidth = SIDE_WIDTH, floatWidth = FLOAT_WIDTH,
+}) {
   const top = stage.top + PAD;
   const bottom = stage.bottom - PAD;
-  const left = stage.left + PAD;
-  const right = stage.right - PAD;
+
+  // A panel over the stage's right-hand strip cuts the stage at its left edge;
+  // one on the left cuts it at its right edge. Both stay visible this way.
+  let left = stage.left + PAD;
+  let right = stage.right - PAD;
+  const pageCentre = (page.left + page.right) / 2;
+  const panels = obstacles.filter((panel) => panel && panel.bottom > top + 1 && panel.top < bottom - 1);
+  for (const panel of panels) {
+    if ((panel.left + panel.right) / 2 >= pageCentre) right = Math.min(right, panel.left - EDGE);
+    else left = Math.max(left, panel.right + EDGE);
+  }
+  if (right - left < SQUEEZE_MIN || bottom - top < MIN_HEIGHT) return null;
 
   const rightRoom = right - page.right;
   const leftRoom = page.left - left;
-  const beside = Math.max(rightRoom, leftRoom);
 
-  if (beside >= SIDE_MIN) {
-    const width = Math.max(MIN_WIDTH, Math.min(sideWidth, beside - EDGE));
+  if (Math.max(rightRoom, leftRoom) >= SIDE_MIN) {
+    const width = Math.max(MIN_WIDTH, Math.min(sideWidth, Math.max(rightRoom, leftRoom) - EDGE));
     // The right is where a child's eye goes for tools (the story panel and the
-    // tool popovers live there); the left is used only when the page is really
-    // pushed against the right of the stage (a zoomed, scrolled page).
+    // tool popovers live there); the left is used when the right is taken, by
+    // the Story text panel or by a page pushed against the right of the stage.
     const wanted = rightRoom + EDGE >= leftRoom ? page.right + EDGE : page.left - EDGE - width;
     return {
       mode: 'side',
@@ -87,55 +168,68 @@ export function choosePlacement({ stage, page, anchor = null, sideWidth = SIDE_W
   }
 
   const target = anchor || page;
-  const width = Math.max(MIN_WIDTH, Math.min(floatWidth, right - left));
+  const bandWidth = right - left;
+  const width = Math.max(SQUEEZE_MIN, Math.min(floatWidth, bandWidth));
+  const centre = target.left + (target.right - target.left) / 2;
+
+  /** Turn a candidate into a placement, or null when it cannot be made to fit. */
+  const settle = ({
+    left: fixed = null, top: atTop, maxHeight, boxWidth = width, least = MIN_HEIGHT, clearOfAnchor = true,
+  }) => {
+    const w = Math.round(Math.min(boxWidth, bandWidth));
+    const h = Math.min(maxHeight, bottom - atTop);
+    if (w < SQUEEZE_MIN || h < least) return null;
+    const at = fixed === null
+      ? clearLeft({ wanted: centre - w / 2, width: w, top: atTop, bottom: atTop + h, left, right, panels })
+      : fixed;
+    if (at === null || at < left - 0.5 || at + w > right + 0.5) return null;
+    const box = { left: at, right: at + w, top: atTop, bottom: atTop + h };
+    if (panels.some((panel) => intersects(box, panel))) return null;
+    if (clearOfAnchor && anchor && intersects(box, grown(anchor, HANDLE))) return null;
+    return {
+      mode: 'float', left: Math.round(at), top: Math.round(atTop), width: w, maxHeight: h,
+    };
+  };
+
   const belowTop = target.bottom + HANDLE;
   const below = bottom - belowTop;
+  const aboveTop = top;
   const above = target.top - HANDLE - top;
+  const stripRight = right - (target.right + HANDLE);
+  const stripLeft = target.left - HANDLE - left;
 
-  /** @type {{ top: number, maxHeight: number }} */
-  let place;
-  if (below >= FLOAT_MIN) {
-    place = { top: belowTop, maxHeight: below };
-  } else if (above >= FLOAT_MIN) {
-    place = { top: target.top - HANDLE - above, maxHeight: above };
-  } else {
-    // A very tall object leaves no room above or below: sit beside it, inside
-    // the stage. The page may be under the dock, the selected object never is.
-    const sideRight = right - target.right - HANDLE;
-    const sideLeft = target.left - HANDLE - left;
-    const side = Math.max(sideRight, sideLeft);
-    if (side >= MIN_WIDTH) {
-      const sideWidth = Math.min(floatWidth, side);
-      const sideLeftEdge = sideRight >= sideLeft
-        ? target.right + HANDLE
-        : target.left - HANDLE - sideWidth;
-      return {
-        mode: 'float',
-        left: Math.round(clamp(sideLeftEdge, left, Math.max(left, right - sideWidth))),
-        top,
-        width: sideWidth,
-        maxHeight: Math.max(MIN_HEIGHT, bottom - top),
-      };
-    }
-    // Nothing fits anywhere: take the bigger of the two gaps and scroll.
-    place = below >= above
-      ? { top: belowTop, maxHeight: Math.max(MIN_HEIGHT, below) }
-      : { top: target.top - HANDLE - Math.max(MIN_HEIGHT, above), maxHeight: Math.max(MIN_HEIGHT, above) };
+  /** @type {{ left?: number, top: number, maxHeight: number, boxWidth?: number, least?: number }[]} */
+  const tries = [
+    // Under the object, then over it: the roomiest spots, and the ones a
+    // child's eye expects after the object bar.
+    { top: belowTop, maxHeight: below, least: FLOAT_MIN },
+    { top: aboveTop, maxHeight: above, least: FLOAT_MIN },
+    // Beside the object: as wide as the strip allows, even a narrow one, and
+    // over the page rather than over the object.
+    { left: target.right + HANDLE, top, maxHeight: bottom - top, boxWidth: Math.min(floatWidth, stripRight) },
+    { left: target.left - HANDLE - Math.min(floatWidth, stripLeft), top, maxHeight: bottom - top, boxWidth: Math.min(floatWidth, stripLeft) },
+    // A short dock that scrolls, in the gap that is left, still clear of it.
+    { top: belowTop, maxHeight: below },
+    { top: aboveTop, maxHeight: above },
+  ];
+  for (const attempt of tries) {
+    const spot = settle(attempt);
+    if (spot) return spot;
   }
 
-  // Keep the whole dock inside the stage, whatever the object did.
-  const wantedTop = clamp(place.top, top, Math.max(top, bottom - place.maxHeight));
-  return {
-    mode: 'float',
-    left: Math.round(clamp(
-      target.left + (target.right - target.left) / 2 - width / 2,
-      left,
-      Math.max(left, right - width),
-    )),
-    top: Math.round(wantedTop),
-    width,
-    maxHeight: Math.max(MIN_HEIGHT, Math.min(place.maxHeight, bottom - wantedTop)),
+  // Nowhere clear at all. Take the stage edge farthest from the object's
+  // centre: the object's handles on the near side stay reachable, and a giant
+  // object (a page-sized caption, a zoomed-in page) can never swallow the dock.
+  const toRight = right - centre;
+  const toLeft = centre - left;
+  const edge = {
+    left: toRight >= toLeft ? right - width : left,
+    top,
+    maxHeight: bottom - top,
+    boxWidth: width,
+    clearOfAnchor: false,
   };
+  return settle(edge);
 }
 
 /** The dock setupDock() built, for a package that wants to put a panel in it. */
@@ -202,36 +296,184 @@ export function setupDock(editor) {
     return { stage, page };
   }
 
-  /** The selected objects' box in screen pixels, or null. */
+  /**
+   * Every box a drawn object really covers: Fabric's own turned box, plus its
+   * parts (a speech bubble's tail is drawn past the group's box).
+   * @param {object} fo a Fabric object
+   */
+  function visualBoxes(fo) {
+    const boxes = [];
+    const add = (rect) => {
+      if (!rect || !(rect.width > 0) || !(rect.height > 0)) return;
+      boxes.push({ left: rect.left, top: rect.top, right: rect.left + rect.width, bottom: rect.top + rect.height });
+    };
+    if (typeof fo.setCoords === 'function') fo.setCoords();
+    if (typeof fo.getBoundingRect === 'function') add(fo.getBoundingRect());
+    if (typeof fo.getObjects === 'function') {
+      for (const part of fo.getObjects()) {
+        if (typeof part.setCoords === 'function') part.setCoords();
+        if (typeof part.getBoundingRect === 'function') add(part.getBoundingRect());
+      }
+    }
+    return boxes;
+  }
+
+  /**
+   * The selected objects' box in screen pixels, or null.
+   *
+   * A page object's x/y/w/h is only its upright box: a turned caption covers a
+   * bigger, turned patch, and a speech bubble's tail reaches out past its box.
+   * Both would let the dock sit on the thing it is acting on, so the box comes
+   * from what Fabric draws (getBoundingRect, turned, plus the parts), and from
+   * the page-space geometry turned the same way when there is no canvas yet.
+   */
   function selectedBox() {
     const view = editor.view;
     const ids = editor.selection || [];
     const page = editor.currentPage;
-    if (!view || typeof view.pageToScreen !== 'function' || !page || ids.length === 0) return null;
-    const chosen = page.objects.filter((object) => ids.includes(object.id));
-    if (chosen.length === 0) return null;
-    const x1 = Math.min(...chosen.map((object) => object.x));
-    const y1 = Math.min(...chosen.map((object) => object.y));
-    const x2 = Math.max(...chosen.map((object) => object.x + object.w));
-    const y2 = Math.max(...chosen.map((object) => object.y + object.h));
-    const a = view.pageToScreen({ x: x1, y: y1 });
-    const b = view.pageToScreen({ x: x2, y: y2 });
+    if (!view || !page || ids.length === 0) return null;
+    const bounds = [];
+    const canvas = view.canvas;
+    const drawn = canvas && typeof canvas.getObjects === 'function'
+      ? canvas.getObjects().filter((fo) => ids.includes(fo.comicId))
+      : [];
+    if (drawn.length > 0) {
+      const el = canvas.upperCanvasEl || canvas.lowerCanvasEl
+        || (typeof canvas.getElement === 'function' ? canvas.getElement() : null);
+      const at = el && typeof el.getBoundingClientRect === 'function'
+        ? el.getBoundingClientRect()
+        : { left: 0, top: 0 };
+      // Fabric measures in page units; the viewport transform (zoom and pan)
+      // puts them on the screen, the same way it puts them on the canvas.
+      const vpt = Array.isArray(canvas.viewportTransform) && canvas.viewportTransform.length === 6
+        ? canvas.viewportTransform
+        : [1, 0, 0, 1, 0, 0];
+      const toScreen = (x, y) => ({
+        x: at.left + vpt[0] * x + vpt[2] * y + vpt[4],
+        y: at.top + vpt[1] * x + vpt[3] * y + vpt[5],
+      });
+      for (const fo of drawn) {
+        for (const box of visualBoxes(fo)) {
+          const corners = [
+            toScreen(box.left, box.top), toScreen(box.right, box.top),
+            toScreen(box.right, box.bottom), toScreen(box.left, box.bottom),
+          ];
+          bounds.push({
+            left: Math.min(...corners.map((corner) => corner.x)),
+            top: Math.min(...corners.map((corner) => corner.y)),
+            right: Math.max(...corners.map((corner) => corner.x)),
+            bottom: Math.max(...corners.map((corner) => corner.y)),
+          });
+        }
+      }
+    } else if (typeof view.pageToScreen === 'function') {
+      // No canvas to measure (the unit tests, or a page not drawn yet): turn the
+      // object's own box and its tail by its angle, in page units, then map it.
+      for (const object of page.objects.filter((o) => ids.includes(o.id))) {
+        const cx = object.x + object.w / 2;
+        const cy = object.y + object.h / 2;
+        const angle = (Number(object.rotation) || 0) * (Math.PI / 180);
+        const cos = Math.cos(angle);
+        const sin = Math.sin(angle);
+        const points = [
+          [object.x, object.y], [object.x + object.w, object.y],
+          [object.x + object.w, object.y + object.h], [object.x, object.y + object.h],
+        ];
+        if (object.tail && Number.isFinite(object.tail.x) && Number.isFinite(object.tail.y)) {
+          points.push([object.tail.x, object.tail.y]);
+        }
+        const mapped = points.map(([x, y]) => view.pageToScreen({
+          x: cx + (x - cx) * cos - (y - cy) * sin,
+          y: cy + (x - cx) * sin + (y - cy) * cos,
+        }));
+        bounds.push({
+          left: Math.min(...mapped.map((at) => at.x)),
+          top: Math.min(...mapped.map((at) => at.y)),
+          right: Math.max(...mapped.map((at) => at.x)),
+          bottom: Math.max(...mapped.map((at) => at.y)),
+        });
+      }
+    }
+    if (bounds.length === 0) return null;
     return {
-      left: Math.min(a.x, b.x),
-      top: Math.min(a.y, b.y),
-      right: Math.max(a.x, b.x),
-      bottom: Math.max(a.y, b.y),
+      left: Math.min(...bounds.map((box) => box.left)),
+      top: Math.min(...bounds.map((box) => box.top)),
+      right: Math.max(...bounds.map((box) => box.right)),
+      bottom: Math.max(...bounds.map((box) => box.bottom)),
     };
+  }
+
+  /**
+   * The panels floating over the stage that the dock must stay clear of: the
+   * Story text panel and the other fixed panels on the stage's edges. A panel
+   * inside the dock is not an obstacle (the dock owns where it sits).
+   * @param {{ top: number, bottom: number }} stage
+   */
+  function obstacles(stage) {
+    const found = [];
+    for (const node of document.querySelectorAll(OBSTACLES.join(','))) {
+      if (element.contains(node)) continue;
+      const rect = node.getBoundingClientRect();
+      // A hidden panel has no box, so it takes no room on the stage.
+      if (!(rect.width > 1 && rect.height > 1)) continue;
+      if (rect.bottom <= stage.top || rect.top >= stage.bottom) continue;
+      found.push({ left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom });
+    }
+    return found;
+  }
+
+  /** The floating panels already watched for opening and closing. */
+  const watchedPanels = new WeakSet();
+
+  /** Start watching every floating panel the dock must keep clear of, once each. */
+  function watchPanels() {
+    for (const node of document.querySelectorAll(OBSTACLES.join(','))) {
+      if (watchedPanels.has(node)) continue;
+      watchedPanels.add(node);
+      panelWatch.observe(node, { attributes: true, attributeFilter: ['hidden', 'style', 'class'] });
+    }
+  }
+
+  /** True while the child is dragging, resizing or turning an object. */
+  let transforming = false;
+  /** The Fabric canvas whose transform events are being watched. */
+  let watched = null;
+  /** @type {(() => void)[]} */
+  let unwatch = [];
+
+  /** The fabric canvas, once the view has made one. */
+  function wireCanvas() {
+    const canvas = editor.view && editor.view.canvas;
+    if (!canvas || canvas === watched || typeof canvas.on !== 'function') return;
+    watched = canvas;
+    // While an object is being dragged, resized or turned it may pass under
+    // the dock, which is fixed and would swallow the drop. The dock steps away
+    // for the length of the gesture and comes back where the object now is.
+    const start = () => {
+      if (transforming) return;
+      transforming = true;
+      element.hidden = true;
+    };
+    const stop = () => {
+      if (!transforming) return;
+      transforming = false;
+      schedule();
+    };
+    const pairs = [['object:moving', start], ['object:scaling', start],
+      ['object:rotating', start], ['object:modified', stop], ['mouse:up', stop]];
+    for (const [name, fn] of pairs) canvas.on(name, fn);
+    unwatch = pairs.map(([name, fn]) => () => canvas.off(name, fn));
   }
 
   /** Show, hide and place the dock from what is on screen right now. */
   function layout() {
     queued = 0;
+    wireCanvas();
     const open = [...sections.values()].filter((section) => !section.element.hidden);
     for (const section of sections.values()) section.node.hidden = section.element.hidden;
 
     const drawing = document.body.classList.contains('drawing-on');
-    if (drawing || open.length === 0) {
+    if (drawing || transforming || open.length === 0) {
       element.hidden = true;
       return;
     }
@@ -241,12 +483,20 @@ export function setupDock(editor) {
       return;
     }
 
-    element.hidden = false;
     const spot = choosePlacement({
       stage: found.stage,
       page: found.page,
       anchor: selectedBox(),
+      obstacles: obstacles(found.stage),
     });
+    // No place left clear of the object, the panels and the stage: stay away
+    // rather than hide the thing the child is working on.
+    if (!spot) {
+      element.hidden = true;
+      return;
+    }
+
+    element.hidden = false;
     element.classList.toggle('dock-side', spot.mode === 'side');
     element.classList.toggle('dock-float', spot.mode === 'float');
     // A different set of controls (a caption was selected, a sound word was
@@ -373,6 +623,19 @@ export function setupDock(editor) {
   const bodyWatch = new MutationObserver(schedule);
   if (document.body) bodyWatch.observe(document.body, { attributes: true, attributeFilter: ['class'] });
 
+  // The Story text panel and the other floating panels are obstacles: the dock
+  // must move when one of them opens, closes or appears, and their own package
+  // has no reason to tell the dock. Their `hidden` attribute is the signal.
+  const panelWatch = new MutationObserver(() => { watchPanels(); schedule(); });
+  const panelSpawn = new MutationObserver(() => { watchPanels(); schedule(); });
+  if (document.body) panelSpawn.observe(document.body, { childList: true });
+  watchPanels();
+
+  const unwatchPanels = () => {
+    panelWatch.disconnect();
+    panelSpawn.disconnect();
+  };
+
   const api = {
     element,
     add,
@@ -387,6 +650,10 @@ export function setupDock(editor) {
         stageEl.removeEventListener('page-rendered', schedule);
       }
       bodyWatch.disconnect();
+      unwatchPanels();
+      for (const off of unwatch) off();
+      unwatch = [];
+      watched = null;
       if (queued) cancelFrame(queued);
       queued = 0;
       for (const section of [...sections.values()]) section.handle.remove();

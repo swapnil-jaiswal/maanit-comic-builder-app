@@ -10,9 +10,9 @@
  * file) and mapped through the drawn page, the same way e2e/bubbles-v4.spec.js
  * does it, so the check is on what the app saved, not on a label.
  */
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { unzipSync, strFromU8 } from 'fflate';
+import { unzipSync, strFromU8, zipSync, strToU8 } from 'fflate';
 import { test, expect } from '@playwright/test';
 
 const WIDE_FIXTURE = fileURLToPath(new URL('../test/fixtures/wide-3page.comic', import.meta.url));
@@ -246,6 +246,38 @@ test('the dock hides while the child is drawing', async ({ page }) => {
 });
 
 /**
+ * A child can drag a bubble anywhere, including under the dock, which is fixed
+ * and would swallow the drop. The dock steps away for the whole gesture and
+ * comes back where the object now is.
+ */
+test('the dock steps away while an object is dragged, and comes back after', async ({ page }) => {
+  await blankPage(page);
+  await page.keyboard.press('b');
+  await expect(page.locator('.dock')).toBeVisible();
+
+  const comic = await savedComic(page);
+  const box = (await mapper(page, comic))(newest(comic, 'bubble'));
+  const from = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  await page.mouse.move(from.x + 60, from.y + 40, { steps: 6 });
+
+  // Mid-drag: no floating dock for the pointer to land on.
+  await expect(page.locator('.dock')).toBeHidden();
+
+  await page.mouse.move(from.x + 120, from.y + 80, { steps: 6 });
+  await page.mouse.up();
+  await expect(page.locator('.dock')).toBeVisible();
+
+  // And it is placed from where the bubble ended up, still clear of it.
+  const final = await savedComic(page);
+  const after = (await mapper(page, final))(newest(final, 'bubble'));
+  const dock = await page.locator('.dock').boundingBox();
+  expect(overlaps(dock, after), 'the dock covers the bubble it was dragged with').toBe(false);
+  await expectInsideStage(page);
+});
+
+/**
  * At 1366x768 the characters picker and the expression bar are dock sections:
  * they keep their own class, cards and "🧍 <name>" names but the dock owns
  * where they sit, so neither can reach past the dock's right edge (the follow-
@@ -328,38 +360,193 @@ async function expectNoOverlapAmong(page, selectors) {
 }
 
 /**
- * The Story text panel is a 360 px dialog on the right, exactly where a Tall
- * page's dock sits. It now takes the screen alone: the dock steps aside while
- * the panel is open, so the two boxes can never intersect on a Tall or a Wide
- * page, and the dock comes back when the panel closes.
+ * The Story text panel is a 360 px dialog on the right (z 45), exactly where a
+ * Tall page's dock sits. Hiding the dock while it was open took Delete, Lock
+ * and the style controls away from the child, so the dock now measures the
+ * panel and takes the free side of the page: both are on screen, neither covers
+ * the other, and every dock button can still be tapped. Escape, from a field in
+ * the panel, closes it.
  */
 for (const shape of ['Tall', 'Wide']) {
-  test(`the Story text panel and the dock never share the screen, on a ${shape} page`, async ({ page }) => {
+  test(`the Story text panel and the dock stand side by side, on a ${shape} page`, async ({ page }) => {
     const errors = [];
     page.on('pageerror', (e) => errors.push(e.message));
     await blankPageOf(page, shape === 'Wide' ? 'wide' : 'tall');
 
-    // A character, so the dock is up with both of its sections to be covered.
-    await page.locator('#tools button[data-tool="character"]').click();
-    await page.getByRole('button', { name: '🧍 JJ', exact: true }).click();
+    // A caption, so the dock is up with its object actions and its style
+    // panel — the controls the child needs while writing the story.
+    await page.locator('#tools button[data-tool="caption"]').click();
+    await expect(page.locator('.captions-style')).toBeVisible();
     await expect(page.locator('.dock')).toBeVisible();
 
     await page.locator('#tools button[data-tool="story"]').click();
     const panel = page.locator('.captions-panel');
     await expect(panel).toBeVisible();
-    // The dock stands down: no two visible floating boxes share the screen.
-    await expect(page.locator('.dock')).toBeHidden();
-    await expectNoOverlapAmong(page, ['.dock', '.captions-panel']);
 
-    // Closing the panel brings the dock back, still clear of the character.
-    await panel.locator('.captions-close').click();
+    // Both on screen, side by side, and the caption stays uncovered.
+    await expect(page.locator('.dock')).toBeVisible();
+    await expectNoOverlapAmong(page, ['.dock', '.captions-panel']);
+    const comic = await savedComic(page);
+    const box = (await mapper(page, comic))(newest(comic, 'caption'));
+    await expectUncovered(page, box, 'caption');
+    await expectInsideStage(page);
+    // Delete, Lock, the style swatches: all still where the child can tap them.
+    await expectControlsReachable(page);
+
+    // Escape, with the cursor in the story fields, closes the panel.
+    await panel.locator('.captions-input').first().click();
+    await page.keyboard.press('Escape');
     await expect(panel).toBeHidden();
     await expect(page.locator('.dock')).toBeVisible();
-    const comic = await savedComic(page);
-    const box = (await mapper(page, comic))(newest(comic, 'character'));
-    expect(overlaps(await page.locator('.dock').boundingBox(), box), `the dock covers the character on a ${shape} page`).toBe(false);
-    await expectNoOverlapAmong(page, ['.dock', '.captions-panel']);
 
     expect(errors).toEqual([]);
   });
 }
+
+/** The Wide page's own size, for mapping page units to the screen. */
+const WIDE_PAGE_SIZE = { width: 1760, height: 990 };
+
+/** A written-out comic: the checked-in Wide one with these objects on page 1. */
+function wideWith(objects, file) {
+  const entries = unzipSync(new Uint8Array(readFileSync(WIDE_FIXTURE)));
+  const comic = JSON.parse(strFromU8(entries['comic.json']));
+  comic.pages[0].objects = [...(comic.pages[0].objects || []), ...objects];
+  writeFileSync(file, Buffer.from(zipSync({ 'comic.json': strToU8(JSON.stringify(comic)) })));
+  return file;
+}
+
+/** A caption object in the shape the app writes, for a fixture that needs one. */
+function captionObject(props) {
+  return {
+    id: `obj_test_${Math.round(props.x)}_${Math.round(props.y)}`,
+    type: 'caption',
+    x: 0,
+    y: 0,
+    w: 1000,
+    h: 260,
+    rotation: 0,
+    flipX: false,
+    flipY: false,
+    locked: false,
+    panelId: null,
+    text: 'Hello there!',
+    fill: '#ffcc00',
+    stroke: '#000000',
+    font: 'core/comic-body',
+    fontSize: null,
+    color: '#000000',
+    align: 'center',
+    ...props,
+  };
+}
+
+/** An object's upright box on screen, through the drawn page's own box. */
+async function screenBox(page, object) {
+  const box = await page.locator('#stage canvas.lower-canvas').boundingBox();
+  const scale = box.width / WIDE_PAGE_SIZE.width;
+  return {
+    x: box.x + object.x * scale,
+    y: box.y + object.y * scale,
+    width: object.w * scale,
+    height: object.h * scale,
+  };
+}
+
+/**
+ * What a turned object really covers. Fabric turns an object about its own
+ * top-left corner (originX/originY are 'left'/'top' in src/canvas/page.js), so
+ * a turned caption reaches well past the upright box it is saved with.
+ */
+function turnedBounds(upright, degrees) {
+  const turn = (Number(degrees) || 0) * (Math.PI / 180);
+  const corners = [[0, 0], [1, 0], [1, 1], [0, 1]].map(([px, py]) => {
+    const dx = px * upright.width;
+    const dy = py * upright.height;
+    return {
+      x: upright.x + dx * Math.cos(turn) - dy * Math.sin(turn),
+      y: upright.y + dx * Math.sin(turn) + dy * Math.cos(turn),
+    };
+  });
+  const xs = corners.map((corner) => corner.x);
+  const ys = corners.map((corner) => corner.y);
+  return {
+    x: Math.min(...xs),
+    y: Math.min(...ys),
+    width: Math.max(...xs) - Math.min(...xs),
+    height: Math.max(...ys) - Math.min(...ys),
+    corners,
+  };
+}
+
+/** A point inside a turned object: the middle of the four turned corners. */
+function middleOf(shape) {
+  const corners = shape.corners;
+  return {
+    x: corners.reduce((sum, corner) => sum + corner.x, 0) / corners.length,
+    y: corners.reduce((sum, corner) => sum + corner.y, 0) / corners.length,
+  };
+}
+
+/** Open a .comic file from the top bar and select the object it holds. */
+async function openAndSelect(page, object, file) {
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await page.goto('./');
+  await expect(page.locator('#stage canvas.lower-canvas')).toBeVisible();
+  const chooser = page.waitForEvent('filechooser');
+  await page.locator('#open-file').click();
+  await (await chooser).setFiles(file);
+  await expect(page.locator('.page-thumb')).toHaveCount(3);
+
+  const upright = await screenBox(page, object);
+  const shape = turnedBounds(upright, object.rotation);
+  const at = middleOf(shape);
+  await page.mouse.click(at.x, at.y);
+  await expect(page.locator('.dock')).toBeVisible();
+  return shape;
+}
+
+/**
+ * A caption turned 30 degrees reaches well past its upright box. Measured by
+ * that box alone, the dock used to sit under a corner the child can see, which
+ * is where the resize handles are.
+ */
+test('a rotated caption on a Wide page: the dock clears its turned corners', async ({ page }, testInfo) => {
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  const object = captionObject({ x: 300, y: 260, w: 700, h: 200, rotation: 30 });
+  const turned = await openAndSelect(page, object, wideWith([object], testInfo.outputPath('turned.comic')));
+
+  const dock = await page.locator('.dock').boundingBox();
+  expect(overlaps(dock, turned), 'the dock covers the turned caption').toBe(false);
+  // Beside a Wide page the dock floats, inside the stage.
+  expect(dock.y >= turned.y + turned.height || dock.y + dock.height <= turned.y,
+    'the dock is above or below the turned caption, not over it').toBe(true);
+  await expectInsideStage(page);
+  await expectControlsReachable(page);
+  expect(errors).toEqual([]);
+});
+
+/**
+ * A caption dragged out to nearly the page: the gaps above and below it are too
+ * small for a dock, so the old fallback clamped the dock onto the caption
+ * itself, over the handles. The dock now squeezes into the strip between the
+ * caption and the stage's edge, over the page, never over the caption.
+ */
+test('a nearly page-sized caption on a Wide page: the dock never covers it', async ({ page }, testInfo) => {
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  const object = captionObject({ x: 60, y: 60, w: 1450, h: 870 });
+  const bounds = await openAndSelect(page, object, wideWith([object], testInfo.outputPath('big.comic')));
+
+  // Nothing above or below it, and the page leaves no room of its own: only the
+  // strip beside the caption is left.
+  const stage = await page.locator('#stage').boundingBox();
+  expect(stage.y + 120 > bounds.y, 'no room above the caption').toBe(true);
+
+  const dock = await page.locator('.dock').boundingBox();
+  expect(overlaps(dock, bounds), 'the dock covers the caption').toBe(false);
+  expect(dock.x, 'the dock squeezed into the strip on the right').toBeGreaterThanOrEqual(bounds.x + bounds.width);
+  await expectInsideStage(page);
+  await expectControlsReachable(page);
+  expect(errors).toEqual([]);
+});

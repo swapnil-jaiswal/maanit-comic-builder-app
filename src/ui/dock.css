@@ -119,17 +119,19 @@
 .dock-panel > .captions-hint { display: none; }
 
 /* The dock scrolls. On a laptop Chromium draws overlay scrollbars, which are
-   invisible until the child scrolls, so a fade marks the bottom while there is
-   more to reach (the same cue as the tool rail's). */
+   invisible until the child scrolls, so a thin fade marks the very bottom while
+   there is more to reach (the same cue as the tool rail's). It sits mostly in
+   the dock's own padding: a tall fade washed out the last row of controls and
+   made a button look disabled. */
 .dock::after {
   content: '';
   position: absolute;
   left: 9px;
   right: 9px;
-  bottom: 9px;
-  height: 30px;
+  bottom: 4px;
+  height: 12px;
   border-radius: 0 0 12px 12px;
-  background: linear-gradient(to bottom, rgba(255, 255, 255, 0), var(--surface, #ffffff) 78%);
+  background: linear-gradient(to bottom, rgba(255, 255, 255, 0), var(--surface, #ffffff) 85%);
   opacity: 0;
   pointer-events: none;
   transition: opacity 120ms;
