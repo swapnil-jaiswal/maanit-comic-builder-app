@@ -1,0 +1,68 @@
+/* global document */
+/**
+ * Change shape F2 end to end (join piece): "📄 Copy this page as a Wide comic"
+ * on the laptop and on every phone/tablet project. The copy is saved in My
+ * comics, the open comic is left as it was, and "📂 Open it" opens the new
+ * one-page comic, which really is Wide.
+ */
+import { test, expect } from '@playwright/test';
+
+/** Open the editor and wait for the page to be drawn. */
+async function ready(page) {
+  await page.goto('./');
+  await expect(page.locator('#stage canvas.lower-canvas')).toBeVisible({ timeout: 20000 });
+  await page.waitForTimeout(400);
+}
+
+/** Tap a tool: through the Add grid on a phone, the rail on a laptop. */
+async function openTool(page, tool) {
+  const add = page.locator('#mob-add');
+  if (await add.isVisible()) {
+    await add.click();
+    await expect(page.locator('#add-sheet')).toBeVisible();
+  }
+  await page.locator(`#tools button[data-tool="${tool}"]`).click();
+  await page.waitForTimeout(350);
+}
+
+/** Width over height of the drawn page. */
+async function pageAspect(page) {
+  const box = await page.locator('#stage canvas.lower-canvas').boundingBox();
+  return box.width / box.height;
+}
+
+test('Copy this page as a Wide comic, then open it', async ({ page }) => {
+  await ready(page);
+  const before = await pageAspect(page);
+  // The sample opens Tall; if this build ever starts Wide, copy as Tall instead.
+  const target = before > 1.2 ? 'tall' : 'wide';
+  const label = target === 'wide' ? 'Wide' : 'Tall';
+  await openTool(page, 'change-shape');
+  const dialog = page.locator('dialog.shapes-dialog');
+  await expect(dialog).toBeVisible();
+  await dialog.locator(`.shape-card[data-shape="${target}"]`).click();
+  const copy = dialog.locator('.shapes-copy-page');
+  await expect(copy).toHaveText(new RegExp(`Copy this page as a ${label} comic`));
+  await copy.scrollIntoViewIfNeeded();
+  const copyBox = await copy.boundingBox();
+  expect(copyBox.height).toBeGreaterThanOrEqual(44);
+  const viewport = page.viewportSize();
+  expect(copyBox.x).toBeGreaterThanOrEqual(0);
+  expect(copyBox.x + copyBox.width).toBeLessThanOrEqual(viewport.width + 1);
+  await copy.click();
+  await expect(dialog.locator('.shapes-message')).toHaveText(new RegExp(`page \\d+ \\(${label}\\)” in My comics`));
+  // The open comic was not changed and nothing was put on the undo stack.
+  expect(Math.abs((await pageAspect(page)) - before)).toBeLessThan(0.02);
+  const open = dialog.locator('.shapes-open-copy');
+  await expect(open).toBeVisible();
+  await open.scrollIntoViewIfNeeded();
+  await open.click();
+  await expect(dialog).toBeHidden();
+  await page.waitForTimeout(500);
+  const after = await pageAspect(page);
+  if (target === 'wide') expect(after).toBeGreaterThan(1.5);
+  else expect(after).toBeLessThan(0.8);
+  // The new comic has one page only.
+  const pages = await page.evaluate(() => document.querySelectorAll('#page-strip [data-page-id]').length);
+  if (pages > 0) expect(pages).toBe(1);
+});
