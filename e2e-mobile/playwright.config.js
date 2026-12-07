@@ -43,6 +43,39 @@ const LAPTOP_ONLY = 'laptop-same.spec.js';
  * the phone projects (which run them), and the laptop has laptop-same.spec.js.
  */
 const PHONE_ONLY = ['mob-draw.spec.js'];
+const LAPTOP_PROJECT = 'chromium-laptop-1366x768';
+
+/**
+ * Does this run ask for the laptop project?
+ *
+ * Main's build is only for laptop-same.spec.js, and building it (installing
+ * main's dependencies, building it) is the slowest part of a cold run. CI runs
+ * the projects in groups and names them with --project; a person typing one
+ * phone project deserves the same speed. A run that names no project runs them
+ * all, laptop included.
+ *
+ * @returns {boolean}
+ */
+function runsLaptopProject() {
+  /** @type {string[]} */
+  const names = [];
+  const args = process.argv.slice(2);
+  for (let i = 0; i < args.length; i += 1) {
+    if (args[i] === '--project' && args[i + 1]) names.push(args[i + 1]);
+    else if (args[i].startsWith('--project=')) names.push(args[i].slice('--project='.length));
+  }
+  if (!names.length && process.env.PW_PROJECTS) {
+    names.push(...process.env.PW_PROJECTS.split(',').map((name) => name.trim()).filter(Boolean));
+  }
+  if (!names.length) return true;
+  // A project can be named with a star ("chromium*"), as Playwright allows.
+  const matches = (pattern) => {
+    if (!pattern.includes('*')) return pattern === LAPTOP_PROJECT;
+    const [before, after] = pattern.split('*');
+    return LAPTOP_PROJECT.startsWith(before) && LAPTOP_PROJECT.endsWith(after || '');
+  };
+  return names.some(matches);
+}
 
 export default defineConfig({
   testDir: '.',
@@ -80,10 +113,12 @@ export default defineConfig({
       // served under: every asset URL in index.html is written with it.
       env: { BASE_PATH: base },
     },
-    {
-      // Main's build beside it: the laptop's "before" picture. In CI the job
-      // builds it and sets MAIN_BUILD_DIR; on a laptop the script makes a
-      // worktree of origin/main and builds it once per main.
+    // Main's build beside it: the laptop's "before" picture. In CI the job
+    // builds it and sets MAIN_BUILD_DIR; on a laptop the script makes a
+    // worktree of origin/main and builds it once per main. Only started when
+    // the laptop project is in this run: no phone check looks at main, and
+    // building it is the slowest part of a cold run.
+    ...(runsLaptopProject() ? [{
       command: 'node e2e-mobile/main-build.js serve',
       cwd: '..',
       url: MAIN_URL,
@@ -92,7 +127,7 @@ export default defineConfig({
       // and happens once per main.
       timeout: 300000,
       env: { BASE_PATH: base },
-    },
+    }] : []),
   ],
   projects: [
     // A phone held upright and then turned sideways, in Safari's engine.

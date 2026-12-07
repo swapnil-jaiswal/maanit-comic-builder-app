@@ -6,6 +6,12 @@ name: Mobile E2E
 #
 # A job of its own, next to CI, because it runs the current Playwright rather
 # than the Chromium 112 that CI pins for the old laptop.
+#
+# The suite is one long run of 612 checks on six browser projects, and on a cold
+# runner installing the browsers alone can take as long as the checks. So the
+# projects are split into groups that run as separate jobs, side by side, each
+# with the same 25-minute cap: no group can eat the time another group needs,
+# and a slow apt mirror slows one leg instead of cancelling the whole run.
 
 on:
   pull_request:
@@ -15,13 +21,39 @@ permissions:
   contents: read
 
 jobs:
-  mobile-e2e:
+  mobile-e2e-tests:
+    name: mobile-e2e (${{ matrix.group }})
     runs-on: ubuntu-latest
-    # Five browser projects, three engines: a stuck run stops here rather than
-    # holding a runner for the hour GitHub's default allows.
+    # A stuck group stops here rather than holding a runner for the hour
+    # GitHub's default allows.
     timeout-minutes: 25
+    strategy:
+      # One broken group must not cancel the others: the run should say which
+      # phones passed and which failed, in one go.
+      fail-fast: false
+      matrix:
+        include:
+          # Safari's engine, on the phone in both orientations and the tablet.
+          - group: webkit
+            projects: webkit-iphone-390x844,webkit-iphone-844x390,webkit-ipad-1024x768
+            browsers: webkit
+            main-build: false
+          # One Android phone in each of the other two engines.
+          - group: chromium-firefox
+            projects: chromium-pixel-412x915,firefox-412x915
+            browsers: chromium firefox
+            main-build: false
+          # The laptop the app was made for. Only this group photographs main,
+          # so only this group builds it.
+          - group: chromium-laptop
+            projects: chromium-laptop-1366x768
+            browsers: chromium
+            main-build: true
     env:
       BASE_PATH: /${{ github.event.repository.name }}/
+      # The projects this leg runs, so the suite starts main's server only where
+      # laptop-same.spec.js is going to look at it.
+      PW_PROJECTS: ${{ matrix.projects }}
       # The build of main that the laptop is compared against. Outside the
       # checkout on purpose: a second copy of the repository inside it would be
       # picked up by npm test and check:private.
@@ -45,18 +77,47 @@ jobs:
       # painted by this runner's own fonts and rasteriser: no committed PNG
       # baseline, and nothing that can drift from the machine it was taken on.
       - name: A build of main, to compare the laptop against
+        if: matrix.main-build
         run: |
           git fetch --no-tags --depth=1 origin main
-          git worktree add --detach "$RUNNER_TEMP/main-build" FETCH_HEAD
+          git worktree add --detach "$MAIN_BUILD_DIR" FETCH_HEAD
       - run: npm ci
+        if: matrix.main-build
         working-directory: ${{ runner.temp }}/main-build
       - run: npm run build
+        if: matrix.main-build
         working-directory: ${{ runner.temp }}/main-build
       # The suite's own Playwright, so its browser versions are its own.
       - run: npm ci
         working-directory: e2e-mobile
-      # WebKit and Firefox need libraries a bare runner does not have.
-      - run: npx playwright install --with-deps chromium webkit firefox
+      # WebKit and Firefox need libraries a bare runner does not have. Each leg
+      # installs only the engines its own projects use.
+      - run: npx playwright install --with-deps ${{ matrix.browsers }}
         working-directory: e2e-mobile
-      - run: npx playwright test --reporter=line
+      - name: The suite, one group of projects
+        run: |
+          projects=()
+          for project in $(echo "$PW_PROJECTS" | tr ',' ' '); do
+            projects+=("--project=$project")
+          done
+          npx playwright test --reporter=line "${projects[@]}"
         working-directory: e2e-mobile
+
+  # The check name branch protection requires, kept as it was: one job named
+  # "mobile-e2e" that passes only when every group above passed. The groups
+  # themselves are "mobile-e2e (webkit)" and so on, and are not required.
+  mobile-e2e:
+    name: mobile-e2e
+    needs: mobile-e2e-tests
+    # Run even when a group failed or was cancelled, or the run would be green
+    # with no result at all.
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Every group of phones, tablets and the laptop passed
+        run: |
+          echo "mobile-e2e-tests: ${{ needs.mobile-e2e-tests.result }}"
+          if [ "${{ needs.mobile-e2e-tests.result }}" != "success" ]; then
+            echo "::error::a group of the phone and tablet checks did not pass"
+            exit 1
+          fi
