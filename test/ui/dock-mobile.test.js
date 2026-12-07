@@ -144,8 +144,16 @@ function harness({ stage = box(0, 52, 390, 680), page = box(40, 80, 350, 670) } 
 
   const listeners = new Map();
   const objects = [{ id: 'object-1', type: 'bubble', x: 100, y: 100, w: 300, h: 200 }];
+  // The real editor has no setter either: every change goes through select(),
+  // which says "selection". The stub does the same, so the dock sees a change
+  // at the moment it happens and not only when its next pass runs.
+  let picked = [];
   const editor = {
-    selection: [],
+    get selection() { return [...picked]; },
+    set selection(next) {
+      picked = [...next];
+      this.emit('selection');
+    },
     currentPage: { id: 'page-1', objects },
     currentPageId: 'page-1',
     comic: { page: { width: 1240, height: 1754 } },
@@ -190,9 +198,12 @@ describe('the dock as a phone sheet', () => {
   const stops = [];
 
   beforeEach(() => {
-    // Only the clock is faked: a press lasts a quarter of a second, and no test
-    // should have to sit through that.
-    vi.useFakeTimers({ toFake: ['Date'] });
+    // The clock is faked: a press lasts a quarter of a second, and no test
+    // should have to sit through that. `performance` goes with it, because the
+    // press is judged on the moment a selection changes, and that is read with
+    // performance.now() -- a reading that must not jump when the wall clock is
+    // corrected, which jsdom's Date is.
+    vi.useFakeTimers({ toFake: ['Date', 'performance'] });
   });
 
   afterEach(() => {
@@ -320,7 +331,7 @@ describe('the dock as a phone sheet', () => {
 
     // A new selection brings it back -- once the press that opened the sheet is
     // over, which is a quarter of a second, not one pass.
-    vi.setSystemTime(Date.now() + 300);
+    vi.advanceTimersByTime(300);
     editor.selection = ['object-2'];
     dock.refresh();
     expect(dock.element.hidden).toBe(false);
@@ -394,8 +405,53 @@ describe('the dock as a phone sheet', () => {
 
     // A press of the child's own, after that quarter of a second, still brings
     // the dock back: the sheet has had its turn.
-    vi.setSystemTime(Date.now() + 300);
+    vi.advanceTimersByTime(300);
     editor.selection = ['object-3'];
+    await dock.refresh();
+    expect(dock.element.hidden).toBe(false);
+  });
+
+  it('keeps the sheet\'s own pick even when the dock first looks at it late', async () => {
+    // The window after a sheet announces itself is a moment, not a number of
+    // passes. On a busy machine the dock's next layout can run 300 ms after the
+    // sheet opened: by then the window is over, but the selection was made
+    // inside it, in the same press. Judged when the dock finally looks, that
+    // pick looked like the child's own and the dock reopened over the sheet.
+    lookLikePhone();
+    const { editor } = harness();
+    const dock = setupDock(editor);
+    stops.push(dock.destroy);
+
+    editor.selection = ['object-1'];
+    dock.add({ id: 'objects', title: '🧰 This thing', order: 10, element: panelFor() });
+    dock.refresh();
+    expect(dock.element.hidden).toBe(false);
+
+    // Pages opens, and its own handler moves the selection in the same press...
+    document.dispatchEvent(new CustomEvent('comic:sheet-open', { detail: { id: 'pages' } }));
+    editor.selection = ['object-2'];
+    // ...but the dock does not get to look until a third of a second later.
+    vi.advanceTimersByTime(300);
+    await dock.refresh();
+    expect(dock.element.hidden).toBe(true);
+  });
+
+  it('brings the dock back for the child\'s own pick once the press is over', async () => {
+    lookLikePhone();
+    const { editor } = harness();
+    const dock = setupDock(editor);
+    stops.push(dock.destroy);
+
+    editor.selection = ['object-1'];
+    dock.add({ id: 'objects', title: '🧰 This thing', order: 10, element: panelFor() });
+    dock.refresh();
+    document.dispatchEvent(new CustomEvent('comic:sheet-open', { detail: { id: 'pages' } }));
+    await dock.refresh();
+    expect(dock.element.hidden).toBe(true);
+
+    // The press is over, so the next pick is the child's, and hers to see.
+    vi.advanceTimersByTime(300);
+    editor.selection = ['object-2'];
     await dock.refresh();
     expect(dock.element.hidden).toBe(false);
   });
