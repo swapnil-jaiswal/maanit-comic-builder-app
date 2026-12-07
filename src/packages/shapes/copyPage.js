@@ -45,9 +45,8 @@ const UNTITLED = 'My comic';
  * @returns {string}
  */
 export function pageCopyTitle(comic, pageNumber, shape) {
-  const label = SHAPE_LABELS[shape] || SHAPE_LABELS.tall;
   // A shape this version does not know is named after the page it is really on.
-  const name = SHAPE_LABELS[shape] ? label : SHAPE_LABELS[shapeOf(comic && comic.page)];
+  const name = SHAPE_LABELS[shape] || SHAPE_LABELS[shapeOf(comic && comic.page)];
   const tail = ` - page ${Number(pageNumber) || 1} (${name})`;
   const raw = comic && typeof comic.title === 'string' ? comic.title.trim() : '';
   let head = raw || UNTITLED;
