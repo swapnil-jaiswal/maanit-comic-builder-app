@@ -51,10 +51,14 @@ function num(v) {
 
 /**
  * The order a child reads the panels in (plan D1): the top of the panels is
- * sorted, a panel whose top is within half the smallest panel height of the
- * row's first top joins that row, and each row is then read left to right. So
+ * sorted, a panel whose top is within half the row's own height of the row's
+ * first top joins that row, and each row is then read left to right. So
  * a tall panel on the right that starts level with the top-left panel is read
  * second, which is how the eye goes.
+ *
+ * The tolerance belongs to the row, not to the page: one thin leftover strip at
+ * the bottom of a page must not shrink the tolerance of the row above it, which
+ * would split two panels that a child sees as side by side.
  * @param {Array<Box & { id?: string }>} panels
  * @returns {number[]} indices into `panels`, in reading order
  */
@@ -67,14 +71,14 @@ export function readingOrder(panels) {
     y: num(panel && panel.y),
     h: Math.abs(num(panel && panel.h)),
   }));
-  const tolerance = Math.min(...rows.map((row) => row.h)) / 2;
   const byTop = [...rows].sort(compareRows);
   const order = [];
   let row = [];
   let rowTop = null;
+  let tolerance = 0;
 
   const flush = () => {
-    row.sort(compareRows);
+    row.sort(compareRow);
     for (const entry of row) order.push(entry.index);
     row = [];
   };
@@ -83,11 +87,25 @@ export function readingOrder(panels) {
     if (rowTop === null || entry.y > rowTop + tolerance) {
       flush();
       rowTop = entry.y;
+      tolerance = entry.h / 2;
     }
     row.push(entry);
   }
   flush();
   return order;
+}
+
+/**
+ * Reading order inside one row: left to right is what the child reads, so a
+ * small difference in tops never puts the right-hand panel first.
+ * @param {{ x: number, y: number, index: number }} a
+ * @param {{ x: number, y: number, index: number }} b
+ * @returns {number}
+ */
+function compareRow(a, b) {
+  if (Math.abs(a.x - b.x) > 1e-9) return a.x - b.x;
+  if (Math.abs(a.y - b.y) > 1e-9) return a.y - b.y;
+  return a.index - b.index;
 }
 
 /**

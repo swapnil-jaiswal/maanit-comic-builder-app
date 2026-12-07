@@ -92,6 +92,37 @@ describe('readingOrder', () => {
   it('keeps a plain stack in order', () => {
     expect(readingOrder(stackedTall(4))).toEqual([0, 1, 2, 3]);
   });
+
+  it('reads two panels level with each other left to right, even when the right one starts higher', () => {
+    // A child drags the right panel up ten units: still one row, still read L then R.
+    const panels = [
+      { x: 0, y: 200, w: 400, h: 300 },
+      { x: 500, y: 190, w: 400, h: 300 },
+    ];
+    expect(readingOrder(panels)).toEqual([0, 1]);
+  });
+
+  it('reads a hand-made 2x2 left to right when the bottom-right panel sits 6 units higher', () => {
+    const panels = [
+      { x: 0, y: 0, w: 400, h: 300 },
+      { x: 500, y: 0, w: 400, h: 300 },
+      { x: 0, y: 400, w: 400, h: 300 },
+      { x: 500, y: 394, w: 400, h: 300 },
+    ];
+    expect(readingOrder(panels)).toEqual([0, 1, 2, 3]);
+  });
+
+  it('does not let a thin leftover panel shrink the tolerance of a normal row', () => {
+    // The strip at the bottom is 40 high. Its height must not decide that a
+    // 30-unit gap in the row above is a new row, or the row is read top-first
+    // instead of left-first.
+    const panels = [
+      { x: 0, y: 30, w: 400, h: 300 },
+      { x: 500, y: 0, w: 400, h: 300 },
+      { x: 0, y: 900, w: 60, h: 40 },
+    ];
+    expect(readingOrder(panels)).toEqual([0, 1, 2]);
+  });
 });
 
 describe('chooseGrid', () => {
