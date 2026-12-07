@@ -386,7 +386,49 @@ async function main() {
   });
 }
 
-main().catch((e) => {
-  console.error(e);
-  say('Something went wrong while starting. Please reload the page.', { sticky: true });
-});
+/**
+ * Is this page inside another page? A page that frames the app can cover it
+ * with something else and send the child's clicks to the app's own buttons -
+ * 🗑️ Bin, say. A meta tag cannot carry frame-ancestors, and the app is a static
+ * file with no server of its own, so the app checks for itself.
+ * @returns {boolean}
+ */
+function insideAnotherPage() {
+  return window.top !== window.self;
+}
+
+/**
+ * A plain way out instead of the editor: say what happened, and open the app in
+ * its own tab. Nothing of the editor starts, so a framed copy is only a
+ * message, and no click can reach a button that changes a comic.
+ * @returns {void}
+ */
+function showOwnTabOnly() {
+  const note = document.createElement('main');
+  note.setAttribute('role', 'alert');
+  // The editor's own stylesheet is still loaded (this is the same page), and
+  // it lays the body out as a two-column grid: undo that, so the message is a
+  // page of its own rather than one narrow column of it.
+  document.body.style.cssText = 'display:block;margin:0;background:#fdfaf3;color:#222;font:1.15rem/1.6 system-ui,sans-serif';
+  note.style.cssText = 'max-width:34rem;margin:14vh auto;padding:0 1.5rem;box-sizing:border-box';
+  const text = document.createElement('p');
+  text.textContent = 'Comic Studio can only run in its own tab. This page is hiding it, and a page that hides it could make your clicks press the wrong button.';
+  const link = document.createElement('a');
+  link.href = window.location.href;
+  link.target = '_blank';
+  link.rel = 'noopener';
+  link.textContent = 'Open Comic Studio in its own tab';
+  link.style.cssText = 'display:inline-block;padding:0.7rem 1.1rem;border-radius:10px;background:#1b6ef3;color:#fff;text-decoration:none;font-weight:700';
+  note.append(text, link);
+  document.body.replaceChildren(note);
+  document.title = 'Comic Studio needs its own tab';
+}
+
+if (insideAnotherPage()) {
+  showOwnTabOnly();
+} else {
+  main().catch((e) => {
+    console.error(e);
+    say('Something went wrong while starting. Please reload the page.', { sticky: true });
+  });
+}
