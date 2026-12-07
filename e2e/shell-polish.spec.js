@@ -410,6 +410,34 @@ test('two objects nudge together and one undo takes the whole gesture back', asy
   expect(bubbleXs(await comicDoc(page))).toEqual(before);
 });
 
+test('an object-bar button keeps the arrow keys, and every other shortcut still works', async ({ page }) => {
+  await page.goto('./');
+  await expect(page.locator('#stage canvas.lower-canvas')).toBeVisible();
+  await addBubble(page);
+
+  const pageIndex = 1;
+  const x0 = lastOfType(await comicDoc(page), 'bubble', pageIndex).x;
+  await page.keyboard.press('ArrowRight');
+  expect(lastOfType(await comicDoc(page), 'bubble', pageIndex).x).toBe(x0 + 1);
+
+  // The focus is on a button of the object bar, which is a toolbar: a child who
+  // has just clicked Lock never left the page, so the shortcuts must still work.
+  const lock = page.locator('.objects-bar').getByRole('button', { name: '🔒 Lock' });
+  await lock.focus();
+  await expect(lock).toBeFocused();
+
+  // The arrow keys still belong to the bar: nothing nudges.
+  await page.keyboard.press('ArrowRight');
+  expect(lastOfType(await comicDoc(page), 'bubble', pageIndex).x).toBe(x0 + 1);
+  await expect(page.locator('#undo')).toHaveAttribute('title', 'Undo nudge');
+
+  // Ctrl+Z reaches the page again, and so does Ctrl+Y.
+  await page.keyboard.press('Control+z');
+  expect(lastOfType(await comicDoc(page), 'bubble', pageIndex).x).toBe(x0);
+  await page.keyboard.press('Control+y');
+  expect(lastOfType(await comicDoc(page), 'bubble', pageIndex).x).toBe(x0 + 1);
+});
+
 test('the first-step buttons move off the page once it has a panel colour', async ({ page }) => {
   await page.goto('./');
   await expect(page.locator('#stage canvas.lower-canvas')).toBeVisible();

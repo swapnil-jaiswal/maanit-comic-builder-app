@@ -273,17 +273,30 @@ async function main() {
     return true;
   }
 
+  /** Elements that take every key: a field, a dialog, a popover list. */
+  const OWNS_EVERY_KEY = 'input, textarea, select, [contenteditable]:not([contenteditable="false"]), ' +
+    'dialog, [role="dialog"], [role="listbox"]';
+  /** Elements that take the arrow keys, to walk their own buttons. */
+  const OWNS_ARROWS = '[role="toolbar"], [role="menu"]';
+
   /**
-   * True when the keys belong to something that has the child's attention: a
+   * True when the key belongs to something that has the child's attention: a
    * field, an open dialog, a package popover (Panel colour, the characters
-   * picker, the shapes chooser) or a toolbar such as the drawing bar.
+   * picker, the shapes chooser), or - for the arrow keys only - a toolbar or a
+   * menu such as the drawing bar or the object bar, which walks its own buttons
+   * with them.
+   *
+   * Every other key stays with the page even while a toolbar button has the
+   * focus: tabbing to an object-bar button must not stop Ctrl+Z, Ctrl+Y, Delete
+   * or a tool's letter (review 20).
    * @param {EventTarget | null} target the focused element
+   * @param {string} key the pressed key, lower case
    */
-  function keysBelongElsewhere(target) {
-    if (target instanceof Element && target.closest(
-      'input, textarea, select, [contenteditable]:not([contenteditable="false"]), dialog, ' +
-      '[role="dialog"], [role="toolbar"], [role="menu"], [role="listbox"]',
-    )) return true;
+  function keysBelongElsewhere(target, key) {
+    if (target instanceof Element) {
+      if (target.closest(OWNS_EVERY_KEY)) return true;
+      if (ARROWS[key] && target.closest(OWNS_ARROWS)) return true;
+    }
     if (document.querySelector('dialog[open]')) return true;
     // A popover stays in the page when it closes, hidden; one that is on screen
     // still owns the keys, wherever the focus was left.
@@ -292,8 +305,9 @@ async function main() {
   }
 
   document.addEventListener('keydown', (e) => {
-    if (keysBelongElsewhere(e.target)) return; // keys belong to the field, dialog or popover
-    const key = e.key.toLowerCase();
+    const key = (e.key || '').toLowerCase();
+    // The field, dialog or popover owns this key.
+    if (keysBelongElsewhere(e.target, key)) return;
     const mod = e.ctrlKey || e.metaKey;
     if (mod && key === 'z' && !e.shiftKey) { e.preventDefault(); editor.stack.undo(); return; }
     if (mod && (key === 'y' || (key === 'z' && e.shiftKey))) { e.preventDefault(); editor.stack.redo(); return; }
