@@ -327,8 +327,21 @@ export const PAINT_SOURCE = [
  * Run PAINT_SOURCE once, here, so the app's own tests can compare the reader's
  * painter with the app's call for call. In the published page the same source is
  * pasted into the reader's script and makes the same global by itself.
+ *
+ * The app imports this module (publish/reader.js pastes PAINT_SOURCE), and the
+ * app's page runs under a policy that forbids `new Function`. So the source is
+ * run on the first call, not at load: importing the module must never throw,
+ * or the Publish tool would not load at all. Only the tests call these
+ * functions, and they run in Node, where running a string is allowed.
+ * @type {object | null}
  */
-const READER_PAINTER = new Function(`${PAINT_SOURCE}\nreturn csFlip;`)();
+let READER_PAINTER = null;
+
+/** The reader's painter, run once. @returns {object} */
+function readerPainter() {
+  if (!READER_PAINTER) READER_PAINTER = new Function(`${PAINT_SOURCE}\nreturn csFlip;`)();
+  return READER_PAINTER;
+}
 
 /**
  * @param {number} boxW
@@ -336,7 +349,7 @@ const READER_PAINTER = new Function(`${PAINT_SOURCE}\nreturn csFlip;`)();
  * @returns {{ x: number, y: number, scale: number, width: number, height: number }}
  */
 export function fitStageEs5(boxW, boxH) {
-  return READER_PAINTER.fitStage(boxW, boxH);
+  return readerPainter().fitStage(boxW, boxH);
 }
 
 /**
@@ -347,7 +360,7 @@ export function fitStageEs5(boxW, boxH) {
  * @returns {{ index: number, beat: number, filmBeat: number, filmMs: number, done: boolean }}
  */
 export function atTimeEs5(holds, fps, elapsedMs, opts) {
-  return READER_PAINTER.atTime(holds, fps, elapsedMs, opts);
+  return readerPainter().atTime(holds, fps, elapsedMs, opts);
 }
 
 /**
@@ -357,7 +370,7 @@ export function atTimeEs5(holds, fps, elapsedMs, opts) {
  * @returns {{ x: number, y: number, scale: number, rot: number, flipX: boolean, hide: boolean, sprite: string | null }}
  */
 export function poseAtEs5(book, actorIndex, filmMs) {
-  return READER_PAINTER.poseAt(book, actorIndex, filmMs);
+  return readerPainter().poseAt(book, actorIndex, filmMs);
 }
 
 /**
@@ -368,5 +381,5 @@ export function poseAtEs5(book, actorIndex, filmMs) {
  * @param {{ sprites?: ((spriteKey: string) => CanvasImageSource | null) | null, paper?: string | null }} [opts]
  */
 export function paintAtEs5(ctx, book, filmMs, fit, opts) {
-  READER_PAINTER.paintAt(ctx, book, filmMs, fit, opts);
+  readerPainter().paintAt(ctx, book, filmMs, fit, opts);
 }
