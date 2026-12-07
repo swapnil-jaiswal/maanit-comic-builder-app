@@ -775,6 +775,12 @@ export function setup(editor) {
   const showLook = (show) => {
     lookPop.hidden = !show;
     lookButton.setAttribute('aria-expanded', String(show));
+    // Beside the page the panel is a section of the scrolling dock, and the
+    // Style controls open below the fold: bring them into view where the child
+    // tapped, instead of leaving a folded section showing nothing new.
+    if (show && typeof lookPop.scrollIntoView === 'function') {
+      lookPop.scrollIntoView({ block: 'nearest' });
+    }
   };
   lookButton.addEventListener('click', () => showLook(lookPop.hidden));
 
