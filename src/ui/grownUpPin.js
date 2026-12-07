@@ -43,6 +43,13 @@ export const FIRST_LOCK_MS = 30000;
 /** A lock never grows past this, so a grown-up is never shut out for long. */
 export const MAX_LOCK_MS = 30 * 60 * 1000;
 
+/**
+ * The most wrong tries the lockout remembers. The lock itself stops growing
+ * well before this (see lockMillis), so a bigger count can only be a value put
+ * in by hand: keep it small, so a planted number is never written back out.
+ */
+export const MAX_FAILURES = FREE_TRIES + 10;
+
 /** A lowercase SHA-256 hex digest has 64 characters. */
 const HASH_PATTERN = /^[0-9a-f]{64}$/;
 
@@ -260,9 +267,14 @@ export function createLockout(now, store = null, key = LOCK_KEY) {
       const saved = JSON.parse(raw);
       if (saved && typeof saved === 'object') {
         if (typeof saved.failures === 'number' && Number.isFinite(saved.failures) && saved.failures > failures) {
-          failures = saved.failures;
+          failures = Math.min(saved.failures, MAX_FAILURES);
         }
-        if (typeof saved.until === 'number' && Number.isFinite(saved.until) && saved.until > until) {
+        // A lock that ends later than the longest real one lets a child who can
+        // write localStorage shut the PIN (and Drive Connect) out for ever, so
+        // such a value is ignored as if there were no lock at all.
+        const latest = clock() + MAX_LOCK_MS;
+        if (typeof saved.until === 'number' && Number.isFinite(saved.until) &&
+            saved.until > until && saved.until <= latest) {
           until = saved.until;
         }
       }
@@ -308,7 +320,7 @@ export function createLockout(now, store = null, key = LOCK_KEY) {
      */
     fail() {
       mergeLock();
-      failures += 1;
+      failures = Math.min(failures + 1, MAX_FAILURES);
       const wait = lockMillis(failures);
       if (wait > 0) until = clock() + wait;
       saveLock();

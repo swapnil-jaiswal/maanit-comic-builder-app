@@ -20,6 +20,7 @@ import {
   FIRST_LOCK_MS,
   MAX_LOCK_MS,
   createGrownUpPin,
+  createLockout,
 } from '../../src/ui/grownUpPin.js';
 
 const HASH_1234 = '03ac674216f3e15c761ee1a5e255f067953623c8b388b4459e13f978d7c846f4';
@@ -78,6 +79,47 @@ describe('PIN rules and hashing', () => {
     expect(lockMillis(3)).toBe(FIRST_LOCK_MS);
     expect(lockMillis(4)).toBe(FIRST_LOCK_MS * 2);
     expect(lockMillis(100)).toBe(MAX_LOCK_MS);
+  });
+});
+
+describe('a planted lock cannot shut the PIN for ever', () => {
+  it('ignores an end time far past the longest real lock', () => {
+    // A child with the developer tools open can write the lock itself. A value
+    // like {"until":1e15} would otherwise keep the PIN (and Drive Connect)
+    // locked for about thirty thousand years.
+    const lock = memoryStorage();
+    lock.setItem(LOCK_KEY, JSON.stringify({ until: 1e15, failures: 0 }));
+    const clock = { t: 1_000_000 };
+    const lockout = createLockout(() => clock.t, lock);
+    expect(lockout.blocked()).toBe(false);
+    expect(lockout.remaining()).toBe(0);
+  });
+
+  it('ignores an end time that is not a number at all', () => {
+    const lock = memoryStorage();
+    lock.setItem(LOCK_KEY, JSON.stringify({ until: '1e15', failures: 0 }));
+    const clock = { t: 1_000_000 };
+    expect(createLockout(() => clock.t, lock).blocked()).toBe(false);
+  });
+
+  it('still honours the longest real lock', () => {
+    const lock = memoryStorage();
+    const clock = { t: 1_000_000 };
+    lock.setItem(LOCK_KEY, JSON.stringify({ until: clock.t + MAX_LOCK_MS, failures: 3 }));
+    const lockout = createLockout(() => clock.t, lock);
+    expect(lockout.blocked()).toBe(true);
+    expect(lockout.remaining()).toBe(MAX_LOCK_MS);
+  });
+
+  it('caps a planted failure count so the lock stays at the ceiling', () => {
+    const lock = memoryStorage();
+    lock.setItem(LOCK_KEY, JSON.stringify({ until: 0, failures: 1e15 }));
+    const clock = { t: 1_000_000 };
+    const lockout = createLockout(() => clock.t, lock);
+    expect(lockout.attempts()).toBeLessThanOrEqual(20);
+    expect(lockout.fail()).toBe(MAX_LOCK_MS);
+    // And the count stays a small number the app can write back.
+    expect(lockout.attempts()).toBeLessThanOrEqual(20);
   });
 });
 
