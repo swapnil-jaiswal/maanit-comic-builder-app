@@ -1,0 +1,243 @@
+// @vitest-environment jsdom
+/**
+ * The phone shell (src/ui/mobileShell.js): the phone test, the two bars, the
+ * More menu and the Add grid, all built from the elements the laptop already
+ * uses - no second copy of a tool tile and no second handler.
+ */
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import {
+  phoneKind, pageNav, stepPage, setupMobileShell,
+} from '../../src/ui/mobileShell.js';
+
+/** A pretend editor with three pages. */
+function fakeEditor() {
+  return {
+    comic: { pages: [{ id: 'p1' }, { id: 'p2' }, { id: 'p3' }] },
+    currentPageId: 'p2',
+    setCurrentPage(id) {
+      if (!this.comic.pages.some((p) => p.id === id)) throw new Error(`no page ${id}`);
+      this.currentPageId = id;
+      this.emit('page', id);
+    },
+    listeners: new Map(),
+    on(name, fn) {
+      if (!this.listeners.has(name)) this.listeners.set(name, new Set());
+      this.listeners.get(name).add(fn);
+      return () => this.listeners.get(name).delete(fn);
+    },
+    emit(name, value) {
+      for (const fn of this.listeners.get(name) || []) fn(value);
+    },
+  };
+}
+
+/** The parts of the real page the shell works with. */
+function buildPage() {
+  document.body.innerHTML = `
+    <header class="topbar">
+      <h1 class="brand">Comic Studio</h1>
+      <div class="topbar-actions">
+        <span class="saved" id="saved"></span>
+        <button id="my-comics">&#128218; My comics</button>
+        <button id="open-file">&#128194; Open file</button>
+        <button id="save-file">&#128190; Save an editable copy</button>
+        <button id="edit-words" hidden>&#9999;&#65039; Edit words</button>
+        <span class="zoom"><button id="zoom-in">+</button></span>
+        <button id="undo">Undo</button>
+        <button id="redo">Redo</button>
+        <button id="update" hidden>Update available</button>
+      </div>
+    </header>
+    <div class="tools-wrap" id="tools-wrap">
+      <nav class="tools" id="tools">
+        <button type="button" data-tool="bubble" aria-pressed="false">Bubble</button>
+        <button type="button" data-tool="draw" aria-pressed="false">Draw</button>
+      </nav>
+    </div>
+    <main class="stage" id="stage"></main>
+    <footer class="pages" id="pages"></footer>`;
+  return document.getElementById('tools').children.length;
+}
+
+beforeEach(() => {
+  document.body.innerHTML = '';
+});
+
+describe('phoneKind', () => {
+  it('calls a narrow or short window a phone, the way the CSS does', () => {
+    expect(phoneKind(390, 844)).toBe('portrait');
+    expect(phoneKind(412, 915)).toBe('portrait');
+    expect(phoneKind(844, 390)).toBe('landscape');
+    expect(phoneKind(700, 900)).toBe('portrait');
+  });
+
+  it('leaves a laptop, a tablet and a wide window alone', () => {
+    expect(phoneKind(1366, 768)).toBe(null);
+    expect(phoneKind(768, 1024)).toBe(null);
+    expect(phoneKind(1024, 768)).toBe(null);
+    expect(phoneKind(701, 501)).toBe(null);
+    // One side inside the limit is enough: a short window is a phone.
+    expect(phoneKind(701, 500)).toBe('landscape');
+    expect(phoneKind(1024, 400)).toBe('landscape');
+  });
+
+  it('says nothing before the page has a size', () => {
+    expect(phoneKind(0, 0)).toBe(null);
+  });
+});
+
+describe('pageNav and stepPage', () => {
+  it('reads "2/3" and the pages either side', () => {
+    const editor = fakeEditor();
+    expect(pageNav(editor.comic, 'p2')).toEqual({
+      index: 1, count: 3, label: '2/3', prevId: 'p1', nextId: 'p3',
+    });
+  });
+
+  it('stops at the first and last page rather than wrapping round', () => {
+    expect(pageNav({ pages: [{ id: 'a' }, { id: 'b' }] }, 'a')).toMatchObject({ label: '1/2', prevId: null, nextId: 'b' });
+    expect(pageNav({ pages: [{ id: 'a' }, { id: 'b' }] }, 'b')).toMatchObject({ label: '2/2', prevId: 'a', nextId: null });
+  });
+
+  it('steps the page, and does nothing at either end', () => {
+    const editor = fakeEditor();
+    expect(stepPage(editor, 1)).toBe(true);
+    expect(editor.currentPageId).toBe('p3');
+    expect(stepPage(editor, 1)).toBe(false);
+    expect(editor.currentPageId).toBe('p3');
+    expect(stepPage(editor, -1)).toBe(true);
+    expect(editor.currentPageId).toBe('p2');
+  });
+});
+
+describe('setupMobileShell', () => {
+  /** @type {{ width: number, height: number }} */
+  let size;
+  /** @type {object} */
+  let shell;
+
+  beforeEach(() => {
+    buildPage();
+  });
+
+  function start({ coarse = true } = {}) {
+    size = { width: 390, height: 844 };
+    const editor = fakeEditor();
+    shell = setupMobileShell(editor, {
+      viewport: () => ({ ...size }),
+      coarse: () => coarse,
+    });
+    return editor;
+  }
+
+  afterEach(() => {
+    if (shell) shell.destroy();
+    shell = null;
+  });
+
+  it('marks the page a phone in portrait, and touch', () => {
+    start();
+    expect(document.documentElement.dataset.phone).toBe('portrait');
+    expect(document.documentElement.dataset.touch).toBe('1');
+  });
+
+  it('moves the laptop buttons it cannot fit into the More menu', () => {
+    start();
+    const more = document.getElementById('more-sheet');
+    for (const id of ['my-comics', 'open-file', 'save-file', 'edit-words', 'update']) {
+      expect(more.contains(document.getElementById(id))).toBe(true);
+    }
+    // The saved line and Undo/Redo stay in the top bar, where the plan puts them.
+    expect(document.querySelector('.topbar-actions').contains(document.getElementById('undo'))).toBe(true);
+    expect(document.querySelector('.topbar-actions').contains(document.getElementById('saved'))).toBe(true);
+  });
+
+  it('puts the real tool tiles in the Add grid, without a second copy', () => {
+    start();
+    const add = document.getElementById('add-sheet');
+    expect(add.contains(document.getElementById('tools-wrap'))).toBe(true);
+    expect(document.querySelectorAll('[data-tool]').length).toBe(2);
+    expect(document.querySelectorAll('#tools button[data-tool]').length).toBe(2);
+  });
+
+  it('shows the bar, the page count, and leaves the laptop page strip alone', () => {
+    start();
+    const bar = document.getElementById('mobile-bar');
+    expect(bar.hidden).toBe(false);
+    expect(document.getElementById('mob-pages').textContent).toContain('2/3');
+  });
+
+  it('calls the laptop buttons rather than copying what they do', () => {
+    const editor = start();
+    const undo = document.getElementById('undo');
+    const draw = document.querySelector('#tools button[data-tool="draw"]');
+    const onUndo = vi.fn();
+    const onDraw = vi.fn();
+    undo.addEventListener('click', onUndo);
+    draw.addEventListener('click', onDraw);
+    document.getElementById('mob-undo').click();
+    expect(onUndo).toHaveBeenCalledTimes(1);
+    document.getElementById('mob-draw').click();
+    expect(onDraw).toHaveBeenCalledTimes(1);
+    // A press on the phone's Edit is the laptop's Edit words.
+    const words = document.getElementById('edit-words');
+    const onWords = vi.fn();
+    words.addEventListener('click', onWords);
+    document.getElementById('mob-edit').click();
+    expect(onWords).toHaveBeenCalledTimes(1);
+    expect(editor.currentPageId).toBe('p2');
+  });
+
+  it('steps the page with the arrows, and asks for the tray with the label', () => {
+    const editor = start();
+    const asked = vi.fn();
+    window.addEventListener('comic:open-pages', asked);
+    document.getElementById('mob-next').click();
+    expect(editor.currentPageId).toBe('p3');
+    expect(document.getElementById('mob-pages').textContent).toContain('3/3');
+    document.getElementById('mob-prev').click();
+    expect(editor.currentPageId).toBe('p2');
+    document.getElementById('mob-pages').click();
+    expect(asked).toHaveBeenCalledTimes(1);
+    window.removeEventListener('comic:open-pages', asked);
+  });
+
+  it('keeps one sheet open at a time and says which one', () => {
+    start();
+    const opened = vi.fn();
+    window.addEventListener('comic:sheet-open', opened);
+    document.getElementById('mob-add').click();
+    expect(document.getElementById('add-sheet').hidden).toBe(false);
+    document.getElementById('mob-more').click();
+    expect(document.getElementById('add-sheet').hidden).toBe(true);
+    expect(document.getElementById('more-sheet').hidden).toBe(false);
+    expect(opened).toHaveBeenCalled();
+    expect(opened.mock.calls.at(-1)[0].detail.id).toBe('more');
+    window.removeEventListener('comic:sheet-open', opened);
+  });
+
+  it('closes the Add grid once a tool is picked', () => {
+    start();
+    document.getElementById('mob-add').click();
+    document.querySelector('#tools button[data-tool="bubble"]').click();
+    expect(document.getElementById('add-sheet').hidden).toBe(true);
+  });
+
+  it('puts everything back for a laptop, and can go on again', () => {
+    const topbar = document.querySelector('.topbar-actions');
+    const order = [...topbar.children].map((node) => node.id || node.className);
+    start();
+    expect(document.querySelector('.topbar-actions').children.length).toBeLessThan(order.length);
+    size = { width: 1366, height: 768 };
+    window.dispatchEvent(new Event('resize'));
+    expect(document.documentElement.dataset.phone).toBeUndefined();
+    expect(document.getElementById('mobile-bar').hidden).toBe(true);
+    expect([...topbar.children].map((node) => node.id || node.className)).toEqual(order);
+    expect(document.getElementById('tools-wrap').parentElement).toBe(document.body);
+    // Back to a phone: it can be put on again after being taken off.
+    size = { width: 844, height: 390 };
+    window.dispatchEvent(new Event('resize'));
+    expect(document.documentElement.dataset.phone).toBe('landscape');
+    expect(document.getElementById('more-sheet').contains(document.getElementById('my-comics'))).toBe(true);
+  });
+});

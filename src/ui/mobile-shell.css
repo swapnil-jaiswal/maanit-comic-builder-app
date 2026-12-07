@@ -1,0 +1,356 @@
+/* A phone's own layout (plan: mobile piece "mob-shell").
+ *
+ * Every rule here is inside the phone test the plan fixed - up to 700 px wide
+ * or up to 500 px tall - or inside (pointer: coarse), so the 1366x768 mouse
+ * laptop in CI gets exactly the stylesheet it had before. The layout also waits
+ * for `data-phone`, which src/ui/mobileShell.js puts on <html>: with the script
+ * still loading, or broken, the page keeps the laptop layout instead of showing
+ * a half-made phone one.
+ *
+ * Portrait: a 48 px top bar (More, saved, Undo, Redo), the page, a 56 px bottom
+ * bar (Add, Draw, pages, Edit).
+ * Landscape: one 56 px left rail (Undo, Redo, Add, Draw, pages, Edit, More) and
+ * no header or footer, so the page has the whole height.
+ */
+
+@media (max-width: 700px), (max-height: 500px), (pointer: coarse) {
+  :root {
+    /* What src/ui/mobileShell.js measures and writes again; the values here
+       are the honest default for a screen without a notch. */
+    --safe-top: env(safe-area-inset-top, 0px);
+    --safe-right: env(safe-area-inset-right, 0px);
+    --safe-bottom: env(safe-area-inset-bottom, 0px);
+    --safe-left: env(safe-area-inset-left, 0px);
+    --mobar-height: 56px;
+    --motop-height: 48px;
+  }
+}
+
+/* ---------- the phone frame ---------- */
+@media (max-width: 700px), (max-height: 500px) {
+  html[data-phone] {
+    /* dvh follows a phone's moving toolbars; the vh line above it is the
+       fallback for a browser that has never heard of dvh. */
+    height: 100vh;
+    height: 100dvh;
+    overflow: hidden;
+    -webkit-text-size-adjust: 100%;
+  }
+
+  html[data-phone] body {
+    height: 100%;
+    min-height: 0;
+    /* A swipe that runs off the end of the page must not drag the page itself
+       (iOS bounces the whole window otherwise, and the bars come with it). */
+    overscroll-behavior: none;
+    overflow: hidden;
+    /* Room for the thumb: the page is fitted to what is left, never scrolled
+       sideways. */
+    font-size: 16px;
+  }
+
+  html[data-phone] .topbar {
+    grid-area: top;
+    height: calc(var(--motop-height) + var(--safe-top));
+    padding: var(--safe-top) calc(6px + var(--safe-right)) 0 calc(6px + var(--safe-left));
+    align-items: center;
+    min-width: 0;
+  }
+
+  /* The name lives in the tab and on the home screen; on a phone the bar has
+     room for buttons only. */
+  html[data-phone] .brand { display: none; }
+
+  html[data-phone] .topbar-actions {
+    flex: 1 1 auto;
+    min-width: 0;
+    gap: 4px;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  html[data-phone] .topbar-actions > button,
+  html[data-phone] #top-more {
+    height: 44px;
+    min-height: 44px;
+    padding: 0 8px;
+    font-size: 0.85rem;
+    line-height: 1.1;
+    white-space: nowrap;
+    touch-action: manipulation;
+  }
+
+  /* "Saved ✓" must not push Undo and Redo off a 390 px bar. */
+  html[data-phone] .saved {
+    min-width: 0;
+    flex: 0 1 auto;
+    font-size: 0.75rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  html[data-phone] .stage {
+    grid-area: stage;
+    padding: 8px;
+    min-height: 0;
+    min-width: 0;
+    overflow: auto;
+    overscroll-behavior: contain;
+    /* The page under a finger must not select text or zoom the whole app. */
+    -webkit-user-select: none;
+    user-select: none;
+  }
+
+  /* The page strip is replaced by "◂ Pages n/m ▸" in the bar. */
+  html[data-phone] .pages { display: none; }
+
+  html[data-phone] .status {
+    left: calc(6px + var(--safe-left));
+    right: calc(6px + var(--safe-right));
+    bottom: calc(var(--mobar-height) + var(--safe-bottom) + 6px);
+    max-width: none;
+  }
+
+  html[data-phone] button { touch-action: manipulation; }
+
+  /* ---------- the bar ---------- */
+  html[data-phone] #mobile-bar {
+    display: flex;
+    gap: 3px;
+    align-items: center;
+    background: var(--panel);
+    color: var(--ink);
+    z-index: 20;
+  }
+
+  html[data-phone] #mobile-bar > button[hidden] { display: none; }
+
+  html[data-phone] #mobile-bar > button {
+    flex: 1 1 0;
+    min-width: 44px;
+    min-height: 44px;
+    height: 44px;
+    padding: 0 2px;
+    font-size: 0.78rem;
+    line-height: 1.05;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    touch-action: manipulation;
+  }
+
+  /* Portrait: top bar above, page in the middle, bar below. */
+  html[data-phone='portrait'] body {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: calc(var(--motop-height) + var(--safe-top)) minmax(0, 1fr) calc(var(--mobar-height) + var(--safe-bottom));
+    grid-template-areas: 'top' 'stage' 'bar';
+  }
+
+  html[data-phone='portrait'] #mobile-bar {
+    grid-area: bar;
+    padding: 6px calc(4px + var(--safe-right)) calc(6px + var(--safe-bottom)) calc(4px + var(--safe-left));
+    border-top: 2px solid var(--ink);
+  }
+
+  /* The top bar already has the real Undo and Redo, and More itself. */
+  html[data-phone='portrait'] #mob-undo,
+  html[data-phone='portrait'] #mob-redo,
+  html[data-phone='portrait'] #mob-more { display: none; }
+
+  /* The page count holds the middle of the bar, the arrows either side. */
+  html[data-phone='portrait'] #mob-pages { flex: 1.4 1 0; }
+  html[data-phone='portrait'] #mob-prev,
+  html[data-phone='portrait'] #mob-next { flex: 0 1 44px; font-size: 1rem; }
+
+  /* Landscape: no header and no footer, one rail down the left edge. */
+  html[data-phone='landscape'] body {
+    grid-template-columns: calc(var(--mobar-height) + var(--safe-left)) minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+    grid-template-areas: 'bar stage';
+  }
+
+  html[data-phone='landscape'] .topbar,
+  html[data-phone='landscape'] .pages { display: none; }
+
+  html[data-phone='landscape'] #mobile-bar {
+    grid-area: bar;
+    flex-direction: column;
+    gap: 2px;
+    padding: var(--safe-top) 0 var(--safe-bottom) var(--safe-left);
+    border-right: 2px solid var(--ink);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
+  html[data-phone='landscape'] #mobile-bar > button {
+    flex: 0 0 auto;
+    width: 44px;
+    min-width: 44px;
+    height: 44px;
+    min-height: 44px;
+    padding: 0 1px;
+    font-size: 0.6rem;
+    line-height: 1;
+    white-space: normal;
+    word-break: break-word;
+    text-align: center;
+  }
+
+  /* The rail has one Pages button: the arrows would cost two more 44 px and
+     the tray has them anyway. */
+  html[data-phone='landscape'] #mob-prev,
+  html[data-phone='landscape'] #mob-next { display: none; }
+
+  html[data-phone='landscape'] .status {
+    left: calc(var(--mobar-height) + var(--safe-left) + 6px);
+    bottom: calc(6px + var(--safe-bottom));
+  }
+
+  /* ---------- the sheets (Add and More) ---------- */
+  html[data-phone] .mobile-sheet {
+    position: fixed;
+    inset: 0;
+    z-index: 40;
+    display: flex;
+    align-items: flex-end;
+    justify-content: center;
+    margin: 0;
+    padding: 0;
+    background: rgba(29, 29, 29, 0.45);
+  }
+
+  html[data-phone] .mobile-sheet[hidden] { display: none; }
+
+  html[data-phone] .sheet-card {
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    max-height: calc(82% - var(--safe-top));
+    min-height: 0;
+    padding-bottom: var(--safe-bottom);
+    background: var(--panel);
+    border-top: 3px solid var(--ink);
+    border-radius: 16px 16px 0 0;
+    box-shadow: 0 -6px 24px rgba(0, 0, 0, 0.3);
+    overscroll-behavior: contain;
+  }
+
+  html[data-phone] .sheet-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 4px 6px 4px 14px;
+    border-bottom: 2px solid var(--ink);
+  }
+
+  html[data-phone] .sheet-head h2 {
+    margin: 0;
+    font-size: 1.1rem;
+  }
+
+  html[data-phone] .sheet-close {
+    min-width: 44px;
+    min-height: 44px;
+    height: 44px;
+    padding: 0;
+    font-size: 1.1rem;
+    line-height: 1;
+  }
+
+  html[data-phone] .sheet-body {
+    min-height: 0;
+    padding: 8px;
+    overflow: auto;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior: contain;
+  }
+
+  /* The Add grid is the laptop's tool rail, moved in here: three tiles to a
+     row, each with its own icon and words, and no sideways strip to hunt
+     through. */
+  html[data-phone] .mobile-sheet .tools-wrap {
+    position: static;
+    display: block;
+    border: none;
+    min-height: 0;
+  }
+
+  html[data-phone] .mobile-sheet .tools {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
+    padding: 0;
+    overflow: visible;
+  }
+
+  html[data-phone] .mobile-sheet .tools button {
+    min-height: 56px;
+    padding: 4px 2px;
+    font-size: 0.8rem;
+  }
+
+  html[data-phone] .mobile-sheet .tool-icon { font-size: 1.3em; }
+  html[data-phone] .mobile-sheet .tool-label { font-size: 0.85em; }
+  /* The "there is more below" fade and arrow belong to a rail, not a grid. */
+  html[data-phone] .mobile-sheet .tools-more,
+  html[data-phone] .mobile-sheet .tools-wrap::after { display: none; }
+
+  /* ---------- the More menu ---------- */
+  html[data-phone] .more-items {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+  }
+
+  html[data-phone] .more-items > button,
+  html[data-phone] .more-items .zoom button {
+    min-height: 44px;
+    height: 44px;
+    font-size: 0.95rem;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  html[data-phone] .more-items > button[hidden] { display: none; }
+
+  html[data-phone] .more-items .zoom {
+    display: grid;
+    grid-template-columns: 44px minmax(0, 1fr) 44px;
+    gap: 6px;
+    align-items: center;
+  }
+
+  html[data-phone='landscape'] .mobile-sheet {
+    align-items: stretch;
+    justify-content: flex-start;
+    padding-left: calc(var(--mobar-height) + var(--safe-left));
+  }
+
+  html[data-phone='landscape'] .sheet-card {
+    width: min(420px, 62%);
+    max-height: 100%;
+    padding-bottom: 0;
+    border-top: none;
+    border-left: 3px solid var(--ink);
+    border-radius: 0 16px 16px 0;
+    box-shadow: 6px 0 24px rgba(0, 0, 0, 0.3);
+  }
+}
+
+/* ---------- tablets and other touch screens ----------
+   A 768 px tablet is not a phone by the plan's own test, so it keeps the
+   laptop's layout above the 700 px line. Two things still have to hold on it:
+   nothing may stick out sideways, and a finger still needs a 44 px target. */
+@media (pointer: coarse) and (min-width: 701px) {
+  body { overflow-x: hidden; }
+
+  .topbar-actions {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    row-gap: 4px;
+  }
+
+  button { touch-action: manipulation; }
+}

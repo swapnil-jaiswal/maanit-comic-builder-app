@@ -2,7 +2,13 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <!-- A phone may reach under the notch (viewport-fit) and the keyboard may
+         shrink the page instead of covering it (interactive-widget). -->
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
+    <!-- The colour of a phone's own frame: the top bar's white panel. -->
+    <meta name="theme-color" content="#ffffff" />
+    <!-- Made by piece "mob-home": the home-screen app and its icon. -->
+    <link rel="manifest" href="./manifest.webmanifest" />
     <!-- The app is its own files, its own pictures (blob:/data:), and Google's
          sign-in for Drive; nothing else. A meta tag cannot carry
          frame-ancestors, so src/main.js refuses to start inside a frame. -->
