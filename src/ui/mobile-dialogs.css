@@ -28,6 +28,8 @@
      (keyboard.js also sets this as an inline max-height; this is the fallback
      for a browser that never reports a visual viewport.) */
   html[data-keyboard="1"] dialog[open] {
+    /* vh first: a browser that has never heard of dvh keeps a usable height. */
+    max-height: calc(var(--kbd-height, 100vh) - 24px);
     max-height: calc(var(--kbd-height, 100dvh) - 24px);
   }
 
