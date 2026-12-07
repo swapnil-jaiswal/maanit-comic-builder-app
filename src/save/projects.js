@@ -615,17 +615,110 @@ export async function renameComic(store, comic, title) {
   return name;
 }
 
+/** The words a copy of an opened file gets, when the file is older than the comic here. */
+export const IMPORT_OLDER_SUFFIX = ' (older copy)';
+/** The words a copy of an opened file gets, when it is a different edit of the comic here. */
+export const IMPORT_COPY_SUFFIX = ' (copy)';
+/** The words the comic that was here gets when a file replaces it (finding 4). */
+export const IMPORT_REPLACE_BACKUP_SUFFIX = ' (before replace)';
+
 /**
- * Decide how to store a comic opened from a file. If this browser already
- * has a newer version of the same comic, the file is opened as a copy with
- * a new id, so the newer work is never overwritten.
+ * A copy of a comic under a new id, so both versions can be kept.
+ * @param {object} comic
+ * @param {string} suffix the words added to the title, such as " (copy)"
+ * @returns {object}
+ */
+export function copyOfComic(comic, suffix) {
+  return { ...comic, id: newId('comic'), title: `${comic.title}${suffix}`.slice(0, 120) };
+}
+
+/**
+ * The same fields with the same values, in any key order (a .comic's
+ * comic.json may list its keys in another order than the stored copy).
+ * @param {unknown} value
+ * @returns {string}
+ */
+function stableJson(value) {
+  if (Array.isArray(value)) return `[${value.map(stableJson).join(',')}]`;
+  if (value && typeof value === 'object') {
+    return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${stableJson(value[key])}`).join(',')}}`;
+  }
+  return JSON.stringify(value);
+}
+
+/**
+ * Do these two comics hold the same thing? Images are named by their own hash,
+ * so an unchanged picture has the same key on both sides.
+ * @param {unknown} a
+ * @param {unknown} b
+ * @returns {boolean}
+ */
+export function sameComicContents(a, b) {
+  return stableJson(a) === stableJson(b);
+}
+
+/**
+ * Decide how to store a comic opened from a file.
+ *
+ * Opening a file must never quietly replace the comic saved here (finding 3):
+ * a file with the same id but different contents is a question — "open this as
+ * a copy, or replace yours?" — and `ask` is that question. The answer is
+ * 'copy' (the default and the safest), 'replace', or 'cancel' (do nothing).
+ * A file with the same id and the same contents simply opens: there is nothing
+ * to ask and nothing to lose.
+ *
+ * With no `ask` at all (a caller that cannot ask) a changed file is opened as
+ * a copy, so a comic is never overwritten on a guess.
+ *
  * @param {object} comic from readComicFile
  * @param {ComicStore} store
- * @returns {Promise<{ comic: object, copied: boolean }>}
+ * @param {{ ask?: ((existing: object, file: object) => 'copy' | 'replace' | 'cancel' | Promise<'copy' | 'replace' | 'cancel'>) | null }} [options]
+ * @returns {Promise<{ comic: object, copied: boolean, cancelled?: boolean }>}
+ *   `cancelled` means the child said "not now": nothing may be saved or opened
  */
-export async function prepareImport(comic, store) {
-  const existing = await store.info(comic.id);
-  if (!existing || !(existing.updatedAt > comic.updatedAt)) return { comic, copied: false };
-  const copy = { ...comic, id: newId('comic'), title: `${comic.title} (older copy)`.slice(0, 120) };
-  return { comic: copy, copied: true };
+export async function prepareImport(comic, store, { ask = null } = {}) {
+  const existing = await savedCopyOf(store, comic.id);
+  if (!existing || sameComicContents(existing, comic)) return { comic, copied: false };
+  const choice = typeof ask === 'function' ? await ask(existing, comic) : 'copy';
+  if (choice === 'cancel') return { comic, copied: false, cancelled: true };
+  if (choice === 'replace') {
+    // A file dated earlier than the comic saved here is the older of the two:
+    // replacing with it would throw away newer work, so that work is kept as a
+    // copy first (finding 4). Both are then here, and nothing is lost.
+    const kept = String(existing.updatedAt || '') > String(comic.updatedAt || '') ? await keepBeforeReplace(existing, store) : '';
+    return { comic, copied: false, replaced: true, kept };
+  }
+  const older = String(existing.updatedAt || '') > String(comic.updatedAt || '');
+  return { comic: copyOfComic(comic, older ? IMPORT_OLDER_SUFFIX : IMPORT_COPY_SUFFIX), copied: true };
+}
+
+/**
+ * Keep the comic that was here under a new id before a file replaces it, so a
+ * newer comic is never lost to an older file. Only the row is written; the
+ * pictures are the same bytes, stored once per hash, and stay where they are.
+ * @param {object} existing
+ * @param {{ save?: (comic: object) => Promise<unknown> }} store
+ * @returns {Promise<string>} the new title, or '' when nothing could be kept
+ */
+async function keepBeforeReplace(existing, store) {
+  if (!store || typeof store.save !== 'function') return '';
+  if (typeof existing.title !== 'string' || !existing.pages) return '';
+  const kept = copyOfComic(existing, IMPORT_REPLACE_BACKUP_SUFFIX);
+  await store.save(kept);
+  return kept.title;
+}
+
+/**
+ * The comic saved here under that id, contents and all. A store that keeps no
+ * contents (a small stand-in) cannot prove the file holds the same comic, so
+ * the answer is the row alone: the file counts as a different comic, which
+ * makes it a copy, never a replacement.
+ * @param {{ load?: (id: string) => Promise<object | null>, info?: (id: string) => Promise<object | null> }} store
+ * @param {string} id
+ * @returns {Promise<object | null>}
+ */
+async function savedCopyOf(store, id) {
+  if (typeof store.load === 'function') return store.load(id);
+  if (typeof store.info === 'function') return (await store.info(id)) ? { id } : null;
+  return null;
 }

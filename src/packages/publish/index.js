@@ -115,10 +115,16 @@ function readNickname() {
   }
 }
 
-/** @param {string} nickname */
+/**
+ * Keep the nickname for next time — or forget it, when the box was emptied.
+ * Forgetting matters on a shared laptop: an empty box must not bring back
+ * whoever published before.
+ * @param {string} nickname the cleaned nickname, "" when the box is empty
+ */
 function rememberNickname(nickname) {
   try {
     if (nickname) window.localStorage.setItem(NICKNAME_KEY, nickname);
+    else window.localStorage.removeItem(NICKNAME_KEY);
   } catch {
     // Private mode or a full disk: the nickname is simply not remembered.
   }

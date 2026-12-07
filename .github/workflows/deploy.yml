@@ -5,10 +5,9 @@ on:
     branches: [main]
   workflow_dispatch:
 
+# Nothing here needs the right to publish: only the deploy job asks for it (below).
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
   group: pages
@@ -20,14 +19,21 @@ jobs:
     # the repository variable DEPLOY_PAGES = true and set Pages to "GitHub Actions".
     if: vars.DEPLOY_PAGES == 'true'
     runs-on: ubuntu-latest
+    # This job runs `npm ci`, so install scripts run here: it must not be able
+    # to publish anything. The deploy job is the only one that can.
+    # `pages: read` is needed by actions/configure-pages below, which asks the
+    # Pages API for the site's base path (without it that call is a 403).
+    permissions:
+      contents: read
+      pages: read
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 22
           cache: npm
       - id: pages
-        uses: actions/configure-pages@v6
+        uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6
       - run: npm ci
       - run: npm run lint
       - run: npm test
@@ -37,16 +43,19 @@ jobs:
           # so renaming the repository needs no code change.
           BASE_PATH: ${{ steps.pages.outputs.base_path }}/
       - run: node scripts/build-gallery.mjs comics dist
-      - uses: actions/upload-pages-artifact@v5
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5
         with:
           path: dist
 
   deploy:
     needs: build
     runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - id: deployment
-        uses: actions/deploy-pages@v5
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5

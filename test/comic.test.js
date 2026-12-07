@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  createComic, createPage, createObject, validateComic, migrateComic, newId, FORMAT_VERSION, LIMITS, OBJECT_TYPES,
+  createComic, createPage, createObject, validateComic, migrateComic, newId, FORMAT_VERSION, LIMITS, MAX_ERRORS, OBJECT_TYPES,
 } from '../src/format/comic.js';
 
 const HASH = 'a'.repeat(64);
@@ -222,5 +222,44 @@ describe('🧺 My stuff fields on a picture entry (lead step L4)', () => {
     expect(validateComic(withShelf({})).ok).toBe(true);
     const old = JSON.parse(JSON.stringify(fullComic()));
     expect(validateComic(old)).toEqual({ ok: true, errors: [] });
+  });
+});
+
+describe('validation limits', () => {
+  it('stops at the page limit instead of walking every page', () => {
+    const c = createComic('Too many pages');
+    c.pages = Array.from({ length: LIMITS.maxPages + 1 }, () => createPage());
+    const result = validateComic(c);
+    expect(result.ok).toBe(false);
+    expect(result.errors).toEqual([`pages: more than ${LIMITS.maxPages} pages`]);
+  });
+
+  it('stops at the object limit instead of walking every object', () => {
+    const c = createComic('Too many objects');
+    c.pages[0].objects = Array.from({ length: LIMITS.maxObjectsPerPage + 1 }, () => createObject('bubble'));
+    const result = validateComic(c);
+    expect(result.ok).toBe(false);
+    expect(result.errors).toHaveLength(1);
+    expect(result.errors[0]).toContain(`more than ${LIMITS.maxObjectsPerPage} objects`);
+  });
+
+  it('caps the errors it reports', () => {
+    const c = createComic('Many mistakes');
+    c.pages[0].objects = Array.from({ length: LIMITS.maxObjectsPerPage }, (_, i) => ({
+      id: `obj_${i}`, type: 'laser',
+    }));
+    const errors = validateComic(c).errors;
+    expect(errors.length).toBe(MAX_ERRORS);
+    expect(MAX_ERRORS).toBeLessThanOrEqual(20);
+  });
+
+  it('keeps unknown fields when validating and migrating', () => {
+    const c = fullComic();
+    c.fromTheFuture = { lens: 'wide' };
+    c.pages[1].objects[0].futureField = true;
+    migrateComic(c);
+    expect(validateComic(c).ok).toBe(true);
+    expect(c.fromTheFuture).toEqual({ lens: 'wide' });
+    expect(c.pages[1].objects[0].futureField).toBe(true);
   });
 });

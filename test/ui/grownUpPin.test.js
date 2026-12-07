@@ -8,6 +8,7 @@ import { readFileSync } from 'node:fs';
 import {
   PIN_KEY,
   LEGACY_PIN_KEY,
+  LOCK_KEY,
   PIN_NOTE,
   readPinHash,
   savePinHash,
@@ -19,6 +20,7 @@ import {
   FIRST_LOCK_MS,
   MAX_LOCK_MS,
   createGrownUpPin,
+  createLockout,
 } from '../../src/ui/grownUpPin.js';
 
 const HASH_1234 = '03ac674216f3e15c761ee1a5e255f067953623c8b388b4459e13f978d7c846f4';
@@ -36,6 +38,7 @@ function memoryStorage() {
 beforeEach(() => {
   document.body.textContent = '';
   document.head.textContent = '';
+  localStorage.clear();
   sessionStorage.clear();
 });
 
@@ -76,6 +79,47 @@ describe('PIN rules and hashing', () => {
     expect(lockMillis(3)).toBe(FIRST_LOCK_MS);
     expect(lockMillis(4)).toBe(FIRST_LOCK_MS * 2);
     expect(lockMillis(100)).toBe(MAX_LOCK_MS);
+  });
+});
+
+describe('a planted lock cannot shut the PIN for ever', () => {
+  it('ignores an end time far past the longest real lock', () => {
+    // A child with the developer tools open can write the lock itself. A value
+    // like {"until":1e15} would otherwise keep the PIN (and Drive Connect)
+    // locked for about thirty thousand years.
+    const lock = memoryStorage();
+    lock.setItem(LOCK_KEY, JSON.stringify({ until: 1e15, failures: 0 }));
+    const clock = { t: 1_000_000 };
+    const lockout = createLockout(() => clock.t, lock);
+    expect(lockout.blocked()).toBe(false);
+    expect(lockout.remaining()).toBe(0);
+  });
+
+  it('ignores an end time that is not a number at all', () => {
+    const lock = memoryStorage();
+    lock.setItem(LOCK_KEY, JSON.stringify({ until: '1e15', failures: 0 }));
+    const clock = { t: 1_000_000 };
+    expect(createLockout(() => clock.t, lock).blocked()).toBe(false);
+  });
+
+  it('still honours the longest real lock', () => {
+    const lock = memoryStorage();
+    const clock = { t: 1_000_000 };
+    lock.setItem(LOCK_KEY, JSON.stringify({ until: clock.t + MAX_LOCK_MS, failures: 3 }));
+    const lockout = createLockout(() => clock.t, lock);
+    expect(lockout.blocked()).toBe(true);
+    expect(lockout.remaining()).toBe(MAX_LOCK_MS);
+  });
+
+  it('caps a planted failure count so the lock stays at the ceiling', () => {
+    const lock = memoryStorage();
+    lock.setItem(LOCK_KEY, JSON.stringify({ until: 0, failures: 1e15 }));
+    const clock = { t: 1_000_000 };
+    const lockout = createLockout(() => clock.t, lock);
+    expect(lockout.attempts()).toBeLessThanOrEqual(20);
+    expect(lockout.fail()).toBe(MAX_LOCK_MS);
+    // And the count stays a small number the app can write back.
+    expect(lockout.attempts()).toBeLessThanOrEqual(20);
   });
 });
 
@@ -244,12 +288,12 @@ describe('after a PIN is set', () => {
     expect(await first).toBe(false);
   });
 
-  it('the lock survives a reload in the same tab (sessionStorage)', async () => {
+  it('the lock survives a reload, kept in localStorage', async () => {
     const storage = memoryStorage();
-    const session = memoryStorage();
+    const lock = memoryStorage();
     const clock = { t: 1_000_000 };
     savePinHash(HASH_1234, storage);
-    const first = createGrownUpPin({ doc: document, storage, session, now: () => clock.t });
+    const first = createGrownUpPin({ doc: document, storage, lockStore: lock, now: () => clock.t });
     const answer = first.askPin('☁️ Connect Google Drive');
     for (let i = 0; i < 3; i += 1) {
       type('[data-pin]', '0000');
@@ -258,15 +302,78 @@ describe('after a PIN is set', () => {
     }
     q('[data-cancel]').click();
     await answer;
-    expect(session.map.size).toBeGreaterThan(0);
-    // A page reload: a new dialog reads the same sessionStorage.
+    expect(lock.map.size).toBeGreaterThan(0);
+    expect(JSON.parse(lock.getItem(LOCK_KEY)).failures).toBe(3);
+    // A page reload: a new dialog reads the same storage.
     document.body.textContent = '';
-    const second = createGrownUpPin({ doc: document, storage, session, now: () => clock.t });
+    const second = createGrownUpPin({ doc: document, storage, lockStore: lock, now: () => clock.t });
     const again = second.askPin('☁️ Connect Google Drive');
     expect(q('[data-ok]').disabled).toBe(true);
     expect(message()).toMatch(/Too many tried PINs/);
     q('[data-cancel]').click();
     expect(await again).toBe(false);
+  });
+
+  it('a lock made in another tab applies here too, even to a box opened later', async () => {
+    const storage = memoryStorage();
+    const lock = memoryStorage(); // the localStorage both tabs share
+    const clock = { t: 1_000_000 };
+    savePinHash(HASH_1234, storage);
+    // This tab was open before the other one used up its tries: it has seen no
+    // lock at all, so only a read at the moment of the question can know.
+    const otherTab = createGrownUpPin({ doc: document, storage, lockStore: lock, now: () => clock.t });
+    const thisTab = createGrownUpPin({ doc: document, storage, lockStore: lock, now: () => clock.t });
+    const answer = thisTab.askPin('☁️ Connect Google Drive');
+    for (let i = 0; i < 3; i += 1) {
+      type('[data-pin]', '0000');
+      ok();
+      await vi.waitFor(() => expect(q('[data-pin]').value).toBe(''));
+    }
+    q('[data-cancel]').click();
+    await answer;
+    // The grown-up now clicks Connect in the other tab.
+    document.body.textContent = '';
+    const asked = otherTab.askPin('☁️ Connect Google Drive');
+    expect(q('[data-ok]').disabled).toBe(true);
+    expect(message()).toMatch(/Too many tried PINs/);
+    q('[data-cancel]').click();
+    expect(await asked).toBe(false);
+  });
+
+  it('keeps the lock in localStorage rather than sessionStorage, so a new tab cannot start afresh', async () => {
+    const storage = memoryStorage();
+    savePinHash(HASH_1234, storage);
+    const pin = createGrownUpPin({ doc: document, storage });
+    const answer = pin.askPin('☁️ Connect Google Drive');
+    for (let i = 0; i < 3; i += 1) {
+      type('[data-pin]', '0000');
+      ok();
+      await vi.waitFor(() => expect(q('[data-pin]').value).toBe(''));
+    }
+    expect(JSON.parse(localStorage.getItem(LOCK_KEY)).failures).toBe(3);
+    expect(sessionStorage.getItem(LOCK_KEY)).toBe(null);
+    q('[data-cancel]').click();
+    await answer;
+  });
+
+  it('the lock lifts by itself when its time is up, and the PIN works again', async () => {
+    const clock = { t: 1_000_000 };
+    const { pin } = withPin(clock);
+    const answer = pin.askPin('☁️ Connect Google Drive');
+    for (let i = 0; i < 3; i += 1) {
+      type('[data-pin]', '0000');
+      ok();
+      await vi.waitFor(() => expect(q('[data-pin]').value).toBe(''));
+    }
+    expect(q('[data-ok]').disabled).toBe(true);
+    q('[data-cancel]').click();
+    await answer;
+    clock.t += FIRST_LOCK_MS + 1;
+    const again = pin.askPin('☁️ Connect Google Drive');
+    expect(q('[data-ok]').disabled).toBe(false);
+    type('[data-pin]', '1234');
+    ok();
+    expect(await again).toBe(true);
   });
 
   it('changePin checks the old PIN, then saves the new one', async () => {

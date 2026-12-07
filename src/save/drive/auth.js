@@ -8,8 +8,9 @@
  * error message. Every renewal needs a click, which is what keeps a child
  * from reaching Drive on their own unless the grown-up allows it.
  *
- * Nothing here touches the network until `loadGis()` is called, and piece D
- * calls that when My comics opens, not at start-up. A shared `askPin(title)`
+ * Nothing here touches the network until `loadGis()` is called, and `connect()`
+ * is the only caller: it begins the load as the PIN box opens, so showing My
+ * comics never fetches Google's script. A shared `askPin(title)`
  * function (piece E, `src/ui/grownUpPin.js`) is injected, so this module has
  * no UI of its own and can be tested with a stub.
  */
@@ -23,8 +24,11 @@ import {
   driveClientId,
 } from './config.js';
 
-/** Said when the script has not arrived yet. */
-export const NOT_READY_MESSAGE = 'Google sign-in is still loading. Try again in a moment.';
+/** Said while Google's script is still on its way after the PIN was accepted. */
+export const STARTING_MESSAGE = 'One moment… press Connect again in a second.';
+
+/** Said when Google's script could not load at all. */
+export const SIGNIN_FAILED_MESSAGE = 'Google sign-in could not load. Check the internet.';
 
 /** Said after a disconnect when there was no live token to revoke. */
 export const NO_TOKEN_DISCONNECT = 'A grown-up can remove Comic Studio from the Google account at https://myaccount.google.com/connections.';
@@ -133,6 +137,8 @@ export function createAuth(options = {}) {
   let expiresAt = 0;
   /** @type {Promise<void> | null} One script load shared by every caller. */
   let loadPromise = null;
+  /** @type {boolean} The last script load failed (so the wifi really was down). */
+  let loadFailed = false;
   /** @type {{ requestAccessToken: (options?: any) => void } | null} */
   let tokenClient = null;
   /** @type {((result: AuthResult) => void) | null} */
@@ -228,10 +234,16 @@ export function createAuth(options = {}) {
   function loadGis() {
     if (loadPromise) return loadPromise;
     const started = Promise.resolve().then(() => loadScript(GIS_URL));
-    loadPromise = started.catch((error) => {
-      loadPromise = null;
-      throw error;
-    });
+    loadPromise = started.then(
+      () => {
+        loadFailed = false;
+      },
+      (error) => {
+        loadPromise = null;
+        loadFailed = true;
+        throw error;
+      },
+    );
     return loadPromise;
   }
 
@@ -252,18 +264,29 @@ export function createAuth(options = {}) {
    * await in between, because Firefox blocks a popup that is not tied to a
    * user gesture.
    *
+   * Google's script is fetched here and nowhere else: the load begins as the
+   * PIN box opens, so it is usually there by the time the PIN is typed. If it
+   * is not, the grown-up is asked to press Connect again rather than a popup
+   * being opened without a click behind it.
+   *
    * While one connect is in flight a second call gets the same promise, so a
    * double tap opens one popup and both callers hear the one answer.
    * @returns {Promise<AuthResult>}
    */
   function connect() {
-    if (!ready()) return Promise.resolve({ ok: false, message: NOT_READY_MESSAGE });
     if (connecting) return connecting;
     const started = (async () => {
+      if (!ready()) loadGis().catch(() => {});
       const allowed = await askPin(CONNECT_TITLE);
       if (!allowed) return { ok: false, message: '' };
       const api = oauth2();
-      if (!api) return { ok: false, message: NOT_READY_MESSAGE };
+      if (!api) {
+        // The script has not arrived. No popup without a click: one turn of the
+        // event loop, so a load that has already failed says so plainly;
+        // otherwise "One moment…" and Connect is pressed again.
+        await new Promise((done) => setTimeout(done, 0));
+        return { ok: false, message: loadFailed ? SIGNIN_FAILED_MESSAGE : STARTING_MESSAGE };
+      }
       if (!tokenClient) {
         tokenClient = api.initTokenClient({
           client_id: clientId,

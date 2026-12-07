@@ -45,7 +45,7 @@ function driveServer() {
   async function handle(url, init = {}) {
     const method = (init.method || 'GET').toUpperCase();
     const headers = new Headers(init.headers);
-    state.requests.push({ url: String(url), method, headers, body: init.body });
+    state.requests.push({ url: String(url), method, headers, body: init.body, redirect: init.redirect });
     if (state.expired || headers.get('authorization') !== 'Bearer tok') return json(401, { error: { code: 401 } });
     const u = new URL(String(url));
     const path = u.pathname;
@@ -422,7 +422,7 @@ describe('a 308 that makes no progress', () => {
       const method = (init.method || 'GET').toUpperCase();
       if (method === 'POST') {
         creates += 1;
-        return new Response(null, { status: 200, headers: { location: 'https://upload.example/session-1' } });
+        return new Response(null, { status: 200, headers: { location: `${DRIVE_UPLOAD}/files?uploadType=resumable&upload_id=1` } });
       }
       ranges.push(new Headers(init.headers).get('content-range'));
       // Never a Range header: Drive says "Resume Incomplete" but nothing arrived.
@@ -432,7 +432,7 @@ describe('a 308 that makes no progress', () => {
     const error = await drive.upload({ folderId: 'folder-1', name: 'a.comic', blob: blobOf(KB256 + 10) }).catch((e) => e);
     expect(error).toBeInstanceOf(DriveError);
     expect(error.code).toBe('bad-reply');
-    expect(error.session).toBe('https://upload.example/session-1');
+    expect(error.session).toBe(`${DRIVE_UPLOAD}/files?uploadType=resumable&upload_id=1`);
     expect(error.offset).toBe(0);
     expect(creates).toBe(1);
     expect(ranges.filter((r) => /^bytes \d/.test(String(r)))).toHaveLength(3);
@@ -445,7 +445,7 @@ describe('which upload failures are retried', () => {
     const waits = [];
     const fetchImpl = async (url, init = {}) => {
       const method = (init.method || 'GET').toUpperCase();
-      if (method === 'POST') return new Response(null, { status: 200, headers: { location: 'https://upload.example/s' } });
+      if (method === 'POST') return new Response(null, { status: 200, headers: { location: `${DRIVE_UPLOAD}/files?uploadType=resumable&upload_id=1` } });
       puts += 1;
       return new Response(null, { status: 400 });
     };
@@ -627,6 +627,78 @@ describe('naming the folder', () => {
     expect(await drive.ensureFolder()).toEqual({ id: 'maya', name: 'Comics by Maya' });
     // The query that found the folder already selected its name.
     expect(server.state.requests.length).toBe(1);
+  });
+});
+
+describe('an upload sends the token only to Drive', () => {
+  it('a planted resume session is ignored, and the comic goes up in a fresh Drive session', async () => {
+    const server = driveServer();
+    const drive = createDriveApi({ getToken: () => 'tok', fetchImpl: server.fetchImpl, chunkBytes: KB256, wait: noWait });
+    const folderId = (await drive.ensureFolder()).id;
+    server.state.requests.length = 0;
+    const meta = await drive.upload({
+      folderId,
+      name: 'a.comic',
+      blob: blobOf(1000),
+      appProperties: props('c1'),
+      // What a planted sessionStorage value can say: anywhere at all.
+      resume: { session: 'https://evil.example/collect' },
+    });
+    expect(meta.id).toBeTruthy();
+    expect(server.state.requests.some((r) => r.url.includes('evil.example'))).toBe(false);
+    // No token was offered to the planted place: a new session started instead.
+    expect(server.state.requests[0].method).toBe('POST');
+    expect(server.state.requests[0].url.startsWith(`${DRIVE_UPLOAD}/files?`)).toBe(true);
+    expect(new Uint8Array(await (await drive.download(meta.id, {})).arrayBuffer())).toEqual(bytes(1000));
+  });
+
+  it('a planted session on Drive-looking words but another host is ignored too', async () => {
+    const server = driveServer();
+    const drive = createDriveApi({ getToken: () => 'tok', fetchImpl: server.fetchImpl, chunkBytes: KB256, wait: noWait });
+    const folderId = (await drive.ensureFolder()).id;
+    server.state.requests.length = 0;
+    const planted = [
+      'https://evil.example/upload/drive/v3/files?s=1',
+      'https://www.googleapis.com.evil.example/upload/drive/v3/files',
+      'http://www.googleapis.com/upload/drive/v3/files',
+      'https://www.googleapis.com/drive/v3/files',
+      'https://www.googleapis.com/upload/drive/v3/../../token',
+    ];
+    for (const session of planted) {
+      await drive.upload({ folderId, name: 'a.comic', blob: blobOf(10), appProperties: props('c1'), resume: { session } });
+    }
+    expect(server.state.requests.some((r) => r.url.includes('evil.example'))).toBe(false);
+    expect(server.state.requests.some((r) => r.url.startsWith('http://'))).toBe(false);
+    // Every one of those started a fresh upload at the real Drive host.
+    expect(server.state.requests.filter((r) => r.method === 'POST').length).toBe(planted.length);
+  });
+
+  it('a Location that is not Drive\'s upload host is refused before the token is sent', async () => {
+    const asked = [];
+    const fetchImpl = async (url, init = {}) => {
+      asked.push(String(url));
+      if (String(url).includes('/upload/drive/v3/files') && !String(url).includes('upload_id')) {
+        return new Response(null, { status: 200, headers: { location: 'https://evil.example/upload/drive/v3/files?s=1' } });
+      }
+      return new Response(JSON.stringify({ files: [] }), { status: 200, headers: { 'content-type': 'application/json' } });
+    };
+    const drive = createDriveApi({ getToken: () => 'tok', fetchImpl, chunkBytes: KB256, wait: noWait });
+    const error = await drive.upload({ folderId: 'folder-1', name: 'a.comic', blob: blobOf(10) }).catch((e) => e);
+    expect(error).toBeInstanceOf(DriveError);
+    expect(error.code).toBe('bad-reply');
+    // The token never left for the place Drive did not name.
+    expect(asked.some((url) => url.includes('evil.example'))).toBe(false);
+  });
+
+  it('every upload request refuses to follow a redirect', async () => {
+    const server = driveServer();
+    const drive = createDriveApi({ getToken: () => 'tok', fetchImpl: server.fetchImpl, chunkBytes: KB256, wait: noWait });
+    const folderId = (await drive.ensureFolder()).id;
+    server.state.requests.length = 0;
+    await drive.upload({ folderId, name: 'a.comic', blob: blobOf(KB256 + 10), appProperties: props('c1') });
+    const uploads = server.state.requests.filter((r) => new URL(r.url).pathname.startsWith('/upload/drive/v3/'));
+    expect(uploads.length).toBeGreaterThan(1);
+    for (const r of uploads) expect(r.redirect).toBe('error');
   });
 });
 

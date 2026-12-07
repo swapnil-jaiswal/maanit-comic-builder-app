@@ -347,6 +347,63 @@ describe('the where-are-my-comics line', () => {
   });
 });
 
+describe('Google is asked for its sign-in script only when Connect is pressed', () => {
+  function wired(overrides = {}) {
+    const loads = [];
+    const auth = {
+      ...stubAuth(),
+      ready: () => false,
+      connected: () => false,
+      loadGis: () => {
+        loads.push('gis');
+        return Promise.resolve();
+      },
+      connect: vi.fn(async () => {
+        loads.push('connect');
+        return { ok: false, message: 'One moment… press Connect again in a second.' };
+      }),
+      ...overrides,
+    };
+    const editor = stubEditor({ id: 'c1', updatedAt: '2026-12-06T10:00:00.000Z', title: 'Space Cats' });
+    const setup = setupDrive({
+      editor,
+      store: {},
+      saver: { flush: async () => {} },
+      say: () => {},
+      dialog: null,
+      switchTo: async () => {},
+      pin: { askPin: async () => true, changePin: async () => true, hasPin: () => true },
+      auth,
+      drive: {},
+      sync: gatedSync(),
+    });
+    return { auth, loads, setup };
+  }
+
+  it('opening My comics, or the network coming back, fetches nothing from Google', () => {
+    const { loads, setup } = wired();
+    setup.refresh();
+    window.dispatchEvent(new Event('online'));
+    window.dispatchEvent(new Event('offline'));
+    expect(loads).toEqual([]);
+  });
+
+  it('leaves Connect pressable before the script has arrived', () => {
+    wired();
+    const connectBtn = document.querySelector('[data-drive-connect]');
+    expect(connectBtn.hidden).toBe(false);
+    expect(connectBtn.disabled).toBe(false);
+    expect(document.querySelector('[data-drive-status]').textContent).toBe('');
+  });
+
+  it('presses Connect the moment the button is clicked, with no wait before it', () => {
+    const { auth, loads } = wired();
+    document.querySelector('[data-drive-connect]').click();
+    expect(loads).toEqual(['connect']);
+    expect(auth.connect).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('the list of comics on Drive', () => {
   /** The block showing that list, over a Drive folder that is already known. */
   function listed(entries) {

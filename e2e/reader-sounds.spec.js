@@ -126,9 +126,11 @@ test('a sound word plays only when it is tapped, and the mute toggle works', asy
   expect(html).toContain('csPlaySound');
   expect(html).not.toContain('http://');
   expect(html).not.toContain('https://');
-  expect(html).toContain(
-    `content="default-src 'none'; img-src 'self' file:; style-src 'unsafe-inline'; script-src 'unsafe-inline'"`,
+  // The page names its own script by hash, and no other inline script runs.
+  expect(html).toMatch(
+    /content="default-src 'none'; img-src 'self' file:; style-src 'unsafe-inline'; script-src 'sha256-[A-Za-z0-9+/=]+'"/,
   );
+  expect(html).not.toContain("script-src 'unsafe-inline'");
 
   // 3. Read it from file:// with the WebAudio stand-in in place.
   const context = await browser.newContext({ viewport: { width: 1024, height: 800 }, hasTouch: true });

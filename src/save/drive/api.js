@@ -2,6 +2,9 @@
  * A small Google Drive v3 client over plain `fetch` (plan sections 1 and 5).
  *
  * No gapi, no dependencies, no secret: the caller supplies an access token.
+ * The token is only ever attached to Drive itself: an upload session URI is
+ * checked against Drive's own upload root before use (a planted one is
+ * ignored), and an upload request never follows a redirect.
  * Uploads are always resumable, so a broken connection continues where it
  * stopped. A chunk is a `Blob.slice()` of the zip; it is copied once into an
  * ArrayBuffer only to send it: the browser cannot state a length for a Blob
@@ -24,6 +27,31 @@ export const APP_TAG = 'comic-studio';
 export const FOLDER_TAG = 'comic-studio-folder';
 /** Bytes per upload chunk: 8 MB, a multiple of the 256 KB Drive requires. */
 export const CHUNK_BYTES = 8 * 1024 * 1024;
+
+/** The one place the upload token may go: Drive's own resumable-upload root. */
+const UPLOAD_ORIGIN = 'https://www.googleapis.com';
+const UPLOAD_PATH = '/upload/drive/v3/';
+
+/**
+ * Is this a place the upload token may be sent? A resumable session URI comes
+ * back from `Location` and is kept in sessionStorage between visits, so a
+ * planted value can name any site at all. Only Drive's own upload root, over
+ * https, with nothing odd in the URL, is allowed.
+ * @param {unknown} url
+ * @returns {boolean}
+ */
+export function uploadUrlAllowed(url) {
+  let parsed;
+  try {
+    parsed = new URL(String(url));
+  } catch {
+    return false;
+  }
+  if (parsed.origin !== UPLOAD_ORIGIN) return false;
+  if (parsed.username || parsed.password) return false;
+  // The path before the query: no ".." tricks, and a real upload path.
+  return parsed.pathname === '/upload/drive/v3' || parsed.pathname.startsWith(UPLOAD_PATH);
+}
 
 const KB256 = 256 * 1024;
 const META_FIELDS = 'id,name,size,version,modifiedTime,appProperties,trashed';
@@ -170,6 +198,24 @@ export function createDriveApi({
     const res = await send(url, init, place);
     if (res.status === 401) throw new DriveError('auth', 401, place ? place() : undefined);
     return res;
+  }
+
+  /**
+   * The URL check every upload request goes through before the token is
+   * attached: only Drive's own upload root, and never a redirect, because a
+   * redirect would carry the token wherever it points.
+   * @param {string} url @param {object} [init] @param {Function} [place]
+   * @returns {Promise<Response>}
+   */
+  async function uploadCall(url, init, place) {
+    if (!uploadUrlAllowed(url)) throw new DriveError('bad-reply', 0, place ? place() : undefined);
+    return call(url, { redirect: 'error', ...init }, place);
+  }
+
+  /** As uploadCall(), for a request whose own status is read by the caller. @param {string} url @param {object} [init] @param {Function} [place] @returns {Promise<Response>} */
+  async function uploadSend(url, init, place) {
+    if (!uploadUrlAllowed(url)) throw new DriveError('bad-reply', 0, place ? place() : undefined);
+    return send(url, { redirect: 'error', ...init }, place);
   }
 
   /** The error for an answer the method did not expect. @param {Response} res @param {Function} [place] @returns {DriveError} */
@@ -350,7 +396,7 @@ export function createDriveApi({
       ? `${DRIVE_UPLOAD}/files/${encodeURIComponent(fileId)}?uploadType=resumable&fields=${encodeURIComponent(META_FIELDS)}`
       : `${DRIVE_UPLOAD}/files?uploadType=resumable&fields=${encodeURIComponent(META_FIELDS)}`;
     const meta = fileId ? { name, appProperties } : { name, mimeType: 'application/zip', parents: [folderId], appProperties };
-    const res = await call(where, {
+    const res = await uploadCall(where, {
       method: fileId ? 'PATCH' : 'POST',
       headers: {
         'Content-Type': 'application/json; charset=UTF-8',
@@ -362,6 +408,9 @@ export function createDriveApi({
     if (res.status !== 200 && res.status !== 201) throw failure(res, place);
     const session = res.headers.get('location');
     if (!session) throw new DriveError('bad-reply', res.status, { message: 'Drive did not say where to send the comic.' });
+    // Where to send the rest comes back in a header, so it is checked here too:
+    // the token only ever goes to Drive's own upload root.
+    if (!uploadUrlAllowed(session)) throw new DriveError('bad-reply', res.status);
     return session;
   }
 
@@ -387,6 +436,9 @@ export function createDriveApi({
     if (size > MAX_FILE_BYTES) throw new DriveError('too-big', 0);
     /** @type {string | undefined} */
     let session = resume && resume.session ? String(resume.session) : undefined;
+    // A resumed session is read back from sessionStorage, where a planted value
+    // can name any site: never offer the token there, just start a fresh one.
+    if (session && !uploadUrlAllowed(session)) session = undefined;
     let offset = 0;
     const place = () => ({ session, offset });
     /** Report the last chunk, then hand back the file meta. */
@@ -399,11 +451,11 @@ export function createDriveApi({
      * has a size the browser can state up front and the network layer can see,
      * where a Blob body streams past every proxy and test harness.
      */
-    const put = (body, contentRange) => send(session, { method: 'PUT', headers: { 'Content-Range': contentRange }, body }, place);
+    const put = (body, contentRange) => uploadSend(session, { method: 'PUT', headers: { 'Content-Range': contentRange }, body }, place);
 
     if (session) {
       // Continue an earlier upload: ask Drive how much of the comic it has.
-      const ask = await call(session, { method: 'PUT', headers: { 'Content-Range': `bytes */${size}` } }, place);
+      const ask = await uploadCall(session, { method: 'PUT', headers: { 'Content-Range': `bytes */${size}` } }, place);
       if (ask.status === 200 || ask.status === 201) return finish(ask);
       if (ask.status === 308) {
         offset = Math.min(offsetFromRange(ask.headers.get('range')), size);
@@ -466,7 +518,7 @@ export function createDriveApi({
       }
     }
     // Every byte is in but Drive has not answered with the file: ask once.
-    const last = await call(session, { method: 'PUT', headers: { 'Content-Range': `bytes */${size}` } }, place);
+    const last = await uploadCall(session, { method: 'PUT', headers: { 'Content-Range': `bytes */${size}` } }, place);
     if (last.status === 200 || last.status === 201) return finish(last);
     throw failure(last, place);
   }

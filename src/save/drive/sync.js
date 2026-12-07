@@ -12,7 +12,6 @@
  */
 import { newId } from '../../format/comic.js';
 import { readComicFile, writeComicFile } from '../comicFile.js';
-import { prepareImport } from '../projects.js';
 import { FOLDER_NAME } from './api.js';
 import {
   UPLOAD_KEY,
@@ -292,17 +291,34 @@ export function createSync({
   }
 
   /**
+   * Does this Drive file say it holds that comic? Every upload here writes
+   * `appProperties.comicId`, so a file that names another comic (or none) is
+   * not ours to overwrite, whatever a stored record claims.
+   * @param {RemoteMeta | null | undefined} meta
+   * @param {string} comicId
+   * @returns {boolean}
+   */
+  function claimsComic(meta, comicId) {
+    return Boolean(meta) && String((meta.appProperties && meta.appProperties.comicId) || '') === String(comicId);
+  }
+
+  /**
    * The Drive file for a comic: the one this device recorded, else one with
    * the same comic id in the folder (another laptop made it).
+   *
+   * A record in storage is only a hint (finding 1): someone who plants one can
+   * point it at another comic's Drive file, and saving would overwrite that
+   * comic's copy. So the recorded file is used only when it says it holds this
+   * comic; otherwise the folder is searched for the file that does.
    * @param {DriveState} state
    * @param {string} comicId
    * @returns {Promise<RemoteMeta | null>}
    */
   async function findRemote(state, comicId) {
     const record = state.records[comicId];
-    if (record) {
+    if (record && record.fileId) {
       const meta = await drive.getMeta(record.fileId);
-      if (meta) return meta;
+      if (claimsComic(meta, comicId)) return meta;
     }
     if (!state.folderId) return null;
     return (await drive.findByComicId(state.folderId, comicId)) || null;
@@ -459,6 +475,15 @@ export function createSync({
         : (remote.appProperties && remote.appProperties.updatedAt) || '';
       if (snap.updatedAt !== baseAt) await store.save(copyOf(snap, ' (this laptop)'));
       const fromDrive = await readRemote(remote.id, onProgress);
+      // The downloaded comic only keeps its own id when the Drive file says it
+      // holds that comic (finding 2): a file someone else put in the folder
+      // must never be linked to the comic saved here, so it opens as a copy
+      // and no sync record is written for it.
+      if (!claimsComic(remote, fromDrive.id)) {
+        const copy = copyOf(fromDrive, ' (from Drive)');
+        await store.save(copy, { takeOutOfBin: true });
+        return { open: copy };
+      }
       // "Use the Drive one" opens it here, so it is an explicit open too: it
       // comes out of the bin rather than being opened while queued for
       // deletion (finding 1).
@@ -514,43 +539,54 @@ export function createSync({
 
   /**
    * Open a Drive comic here. Work this laptop has that was never sent to Drive
-   * is kept as a "(this laptop)" copy first, like "Use the Drive one", and a
-   * newer local edit opens as a copy instead (prepareImport), so nothing is
-   * overwritten.
+   * is kept as a " (this laptop)" copy first, like "Use the Drive one", and a
+   * newer local edit opens as a copy instead, so nothing is overwritten.
+   *
+   * The downloaded comic only keeps its own id when the Drive file says it is
+   * that comic (`appProperties.comicId`, written by every upload here). A file
+   * that claims another id, or claims none, is opened as a copy under a new id:
+   * a Drive file that someone else put in the folder can never take over, or be
+   * linked to, a comic saved on this laptop (finding 3).
    * @param {string} fileId
    * @param {{ onProgress?: (done: number, total: number) => void }} [options]
    * @returns {Promise<{ comic: object, copied: boolean }>}
    */
   async function openRemote(fileId, { onProgress } = {}) {
     const state = await readyState();
+    const meta = await drive.getMeta(fileId);
     const downloaded = await readRemote(fileId, onProgress);
+    const recordedId = meta && meta.appProperties ? String(meta.appProperties.comicId || '') : '';
+    if (!recordedId || recordedId !== downloaded.id) {
+      // Not this comic as far as Drive is concerned: open it as a copy, and
+      // never touch (or relink) the comic that has that id here.
+      const copy = copyOf(downloaded, ' (copy)');
+      await store.save(copy, { takeOutOfBin: true });
+      return { comic: copy, copied: true };
+    }
     const here = await store.info(downloaded.id);
     const record = state.records[downloaded.id] || null;
+    const localIsNewer = here && here.updatedAt > downloaded.updatedAt;
     // The Drive copy is about to take this comic's id. If this laptop has an
     // edit that never reached Drive, save it as its own comic first.
-    const localIsNewer = here && here.updatedAt > downloaded.updatedAt;
     const baseHere = record ? record.updatedAt : downloaded.updatedAt;
     if (here && !localIsNewer && here.updatedAt !== baseHere) {
       const local = await store.load(downloaded.id);
       if (local) await store.save(copyOf(local, ' (this laptop)'));
     }
-    const imported = await prepareImport(downloaded, store);
+    const opened = localIsNewer ? copyOf(downloaded, ' (older copy)') : downloaded;
     // Opening from Drive is the child choosing this comic to work on, so it
     // comes out of the bin on the way in (finding 1), before it becomes the
     // open comic. An ordinary save would carry the stamp forward and leave a
     // comic that is open while queued for deletion, whose edits then go with
     // it when the bin is emptied or its 30 days run out.
-    await store.save(imported.comic, { takeOutOfBin: true });
-    if (!imported.copied) {
+    await store.save(opened, { takeOutOfBin: true });
+    if (!localIsNewer) {
       // Only the original id belongs to that Drive file; a copy is not synced
       // until it is saved to Drive itself.
-      const meta = await drive.getMeta(fileId);
-      if (meta) {
-        writeRecord(imported.comic.id, recordFor(meta, imported.comic.updatedAt));
-        rememberBase(imported.comic.id, meta.version, imported.comic.updatedAt);
-      }
+      writeRecord(opened.id, recordFor(meta, opened.updatedAt));
+      rememberBase(opened.id, meta.version, opened.updatedAt);
     }
-    return { comic: imported.comic, copied: imported.copied };
+    return { comic: opened, copied: Boolean(localIsNewer) };
   }
 
   /**

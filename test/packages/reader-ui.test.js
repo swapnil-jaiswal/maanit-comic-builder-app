@@ -9,9 +9,10 @@
  * These tests are about the reader page's text: what it embeds, what it must
  * never contain (touch events that an old browser handles badly), the one row
  * of phone buttons (design review 13) and the content security policy, which
- * must stay exactly as strict as it was.
+ * may name only the page's own script, by its hash.
  */
 import { describe, it, expect } from 'vitest';
+import { createHash } from 'node:crypto';
 import { readerHtml, scriptJson } from '../../src/packages/publish/reader.js';
 
 const PAGES = ['pages/page-01.jpg', 'pages/page-02.jpg', 'pages/page-03.jpg'];
@@ -138,12 +139,18 @@ describe('readerHtml: the buttons on a phone', () => {
   });
 });
 
-describe('readerHtml: the content security policy is unchanged', () => {
-  it('still allows nothing but its own page pictures and inline style/script', () => {
+describe('readerHtml: the content security policy names the script by hash', () => {
+  /** The sha256 the browser will compute for the page's own script. */
+  function hashOf(html) {
+    const script = html.slice(html.indexOf('<script>') + '<script>'.length, html.lastIndexOf('</script>'));
+    return `sha256-${createHash('sha256').update(Buffer.from(script, 'utf8')).digest('base64')}`;
+  }
+
+  it('allows that one script and no other inline script', () => {
     const html = readerHtml({ title: 'Wide', credit: 'MJ', pageFiles: PAGES, pageSize: PAGE_SIZE, stops: STOPS });
-    expect(html).toContain(
-      `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file:; style-src 'unsafe-inline'; script-src 'unsafe-inline'">`,
-    );
+    // No 'unsafe-inline' any more: only the exact script the page wrote runs.
+    expect(html).toContain(`content="default-src 'none'; img-src 'self' file:; style-src 'unsafe-inline'; script-src '${hashOf(html)}'"`);
+    expect(html).not.toContain("script-src 'unsafe-inline'");
     expect(html).not.toContain('http://');
     expect(html).not.toContain('https://');
   });

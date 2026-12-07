@@ -118,12 +118,17 @@ function stubDrive() {
 }
 
 /** A laptop: a page with Google stubbed and a test client id. */
-async function laptop(context, drive, { clientId = 'e2e.apps.googleusercontent.com' } = {}) {
-  const page = await context.newPage();
+async function laptop(context, drive, { clientId = 'e2e.apps.googleusercontent.com', page: given = null } = {}) {
+  const page = given || await context.newPage();
   page.errors = [];
   page.on('pageerror', (e) => page.errors.push(e.message));
+  // How many times this tab has fetched Google's sign-in script.
+  page.gsi = 0;
   await page.addInitScript((id) => { if (id) globalThis.__COMIC_DRIVE_TEST_CLIENT_ID__ = id; }, clientId);
-  await page.route('https://accounts.google.com/gsi/client', (route) => route.fulfill({ status: 200, contentType: 'text/javascript', body: GIS_STUB }));
+  await page.route('https://accounts.google.com/gsi/client', (route) => {
+    page.gsi += 1;
+    return route.fulfill({ status: 200, contentType: 'text/javascript', body: GIS_STUB });
+  });
   await page.route('https://www.googleapis.com/**', (route) => drive.handle(route));
   await page.goto('./');
   await expect.poll(() => page.locator('.page-thumb').count()).toBeGreaterThan(0);
@@ -407,4 +412,71 @@ test('a renamed comic is saved to Drive under its new name, over its own file', 
   expect(drive.comics().length).toBe(1);
   expect(drive.comics()[0].name).toBe('Moon Cats.comic');
   expect(page.errors).toEqual([]);
+});
+
+// The sign-in script is fetched when a grown-up presses Connect, and not
+// before: showing My comics, or the wifi coming back, must not contact Google
+// or run its code.
+test('Google\'s sign-in script is fetched only when Connect is pressed', async ({ page, context }) => {
+  const drive = stubDrive();
+  page = await laptop(context, drive);
+  await newComic(page, 'Space Cats');
+  await openMyComics(page);
+  const connectBtn = driveBlock(page).getByRole('button', { name: /Connect Google Drive/ });
+  // Pressable straight away: the press is what fetches the script.
+  await expect(connectBtn).toBeEnabled();
+  expect(page.gsi).toBe(0);
+
+  // Losing and regaining the internet does not fetch it either.
+  await context.setOffline(true);
+  await expect(driveBlock(page)).toContainText('Needs the internet');
+  await context.setOffline(false);
+  await expect(connectBtn).toBeEnabled();
+  expect(page.gsi).toBe(0);
+
+  // Connect does: the PIN box opens and the script is on its way while it is up.
+  await connectBtn.click();
+  const pin = page.locator('dialog.grown-up-pin');
+  await expect(pin.getByRole('heading', { name: /Set a grown-up PIN/ })).toBeVisible();
+  await expect.poll(() => page.gsi).toBe(1);
+  await pin.locator('[data-new-pin]').fill('1234');
+  await pin.locator('[data-again-pin]').fill('1234');
+  await pin.locator('[data-ok]').click();
+  await expect(driveBlock(page).getByRole('button', { name: /Save to Drive/ })).toBeVisible();
+  // One script, however many times the grown-up connects.
+  expect(page.gsi).toBe(1);
+  expect(page.errors).toEqual([]);
+});
+
+// The lockout lives in localStorage, so a new tab cannot hand out fresh tries.
+test('three wrong PINs in one tab lock the PIN in another tab', async ({ page, context }) => {
+  const drive = stubDrive();
+  page = await laptop(context, drive);
+  // A second tab was open before anything went wrong here.
+  const other = await laptop(context, drive, { page: await context.newPage() });
+  await newComic(page, 'Space Cats');
+  await connect(page);
+
+  const pin = page.locator('dialog.grown-up-pin');
+  const disconnect = driveBlock(page).getByRole('button', { name: /Disconnect Drive/ });
+  for (let i = 1; i <= 3; i += 1) {
+    await disconnect.click();
+    await expect(pin.locator('[data-stage="check"]')).toBeVisible();
+    await pin.locator('[data-pin]').fill('0000');
+    await pin.locator('[data-ok]').click();
+    if (i < 3) await expect(pin.locator('[data-msg]')).toHaveText('That PIN is not right.');
+    else await expect(pin.locator('[data-msg]')).toContainText('Too many tried PINs');
+    await pin.locator('[data-cancel]').click();
+    await expect(pin).toBeHidden();
+  }
+
+  // The other tab asks for Connect and finds the PIN locked.
+  await openMyComics(other);
+  await driveBlock(other).getByRole('button', { name: /Connect Google Drive/ }).click();
+  const otherPin = other.locator('dialog.grown-up-pin');
+  await expect(otherPin.locator('[data-stage="check"]')).toBeVisible();
+  await expect(otherPin.locator('[data-ok]')).toBeDisabled();
+  await expect(otherPin.locator('[data-msg]')).toContainText('Too many tried PINs');
+  expect(page.errors).toEqual([]);
+  expect(other.errors).toEqual([]);
 });

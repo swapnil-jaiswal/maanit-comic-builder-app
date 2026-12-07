@@ -197,12 +197,70 @@ describe('connecting', () => {
     expect(auth.token()).toBe(null);
   });
 
-  it('refuses to connect before the script is ready, without asking for the PIN', async () => {
-    const { auth, pins } = setup();
+  it('begins loading Google as the PIN box opens, so the popup is ready by the OK', async () => {
+    let finishLoad;
+    let loaded = false;
+    let acceptPin;
+    const gis = fakeGis(grant);
+    const loads = [];
+    const auth = createAuth({
+      clientId: 'x.apps.googleusercontent.com',
+      askPin: () => new Promise((resolve) => { acceptPin = resolve; }),
+      userAgent: CR131,
+      loadScript: (url) => {
+        loads.push(url);
+        return new Promise((resolve) => { finishLoad = () => { loaded = true; resolve(); }; });
+      },
+      getGoogle: () => (loaded ? gis.google : undefined),
+    });
+    expect(loads).toEqual([]);
+    const answer = auth.connect();
+    await new Promise((done) => setTimeout(done, 0));
+    // The PIN box is open and Google's script is on its way: nothing was
+    // fetched by merely showing My comics.
+    expect(loads).toEqual([GIS_URL]);
+    finishLoad();
+    await new Promise((done) => setTimeout(done, 0));
+    acceptPin(true);
+    expect(await answer).toEqual({ ok: true, message: '' });
+    expect(gis.calls.request.length).toBe(1);
+  });
+
+  it('with the script still on its way it says "One moment…" and opens no popup', async () => {
+    let finishLoad;
+    let loaded = false;
+    const gis = fakeGis(grant);
+    const auth = createAuth({
+      clientId: 'x.apps.googleusercontent.com',
+      askPin: async () => true,
+      userAgent: CR131,
+      loadScript: () => new Promise((resolve) => { finishLoad = () => { loaded = true; resolve(); }; }),
+      getGoogle: () => (loaded ? gis.google : undefined),
+    });
+    const first = await auth.connect();
+    expect(first.ok).toBe(false);
+    expect(first.message).toMatch(/one moment/i);
+    // Not a popup: the grown-up presses Connect again, from a real click.
+    expect(gis.calls.request.length).toBe(0);
+    finishLoad();
+    await new Promise((done) => setTimeout(done, 0));
+    expect(await auth.connect()).toEqual({ ok: true, message: '' });
+    expect(gis.calls.request.length).toBe(1);
+  });
+
+  it("says plainly when Google's script could not load", async () => {
+    const auth = createAuth({
+      clientId: 'x.apps.googleusercontent.com',
+      askPin: async () => true,
+      userAgent: CR131,
+      loadScript: async () => {
+        throw new Error('offline');
+      },
+      getGoogle: () => undefined,
+    });
     const result = await auth.connect();
     expect(result.ok).toBe(false);
-    expect(result.message).toMatch(/moment/i);
-    expect(pins.length).toBe(0);
+    expect(result.message).toBe('Google sign-in could not load. Check the internet.');
   });
 
   it('keeps the token in memory only', async () => {

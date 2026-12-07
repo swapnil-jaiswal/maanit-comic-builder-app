@@ -198,9 +198,9 @@ describe('readerHtml', () => {
 
   it('has the strict content security policy', () => {
     const html = readerHtml({ title: 'x', credit: 'y', pageFiles: pages });
-    expect(html).toContain(
-      `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file:; style-src 'unsafe-inline'; script-src 'unsafe-inline'">`,
-    );
+    // Any inline script is refused; the page's own script is named by its hash.
+    expect(html).toMatch(/<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file:; style-src 'unsafe-inline'; script-src 'sha256-[A-Za-z0-9+/=]+'">/);
+    expect(html).not.toContain("script-src 'unsafe-inline'");
     // Nothing may be loaded from anywhere else: no external files or fonts.
     expect(html).not.toContain('http://');
     expect(html).not.toContain('https://');
@@ -300,7 +300,7 @@ const READER_HTML_BEFORE_SOUNDS = `<!DOCTYPE html>
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file:; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file:; style-src 'unsafe-inline'; script-src 'sha256-g/GvVqjiG5pZhD8S+i291RZaFcw61+yAR3GAGPjVjyQ='">
   <title>Boom test</title>
   <style>
 :root { color-scheme: dark; }
@@ -677,9 +677,10 @@ describe('readerHtml: sound spots', () => {
     // Still nothing from the network, and still the same lock.
     expect(html).not.toContain('http://');
     expect(html).not.toContain('https://');
-    expect(html).toContain(
-      `content="default-src 'none'; img-src 'self' file:; style-src 'unsafe-inline'; script-src 'unsafe-inline'"`,
+    expect(html).toMatch(
+      /content="default-src 'none'; img-src 'self' file:; style-src 'unsafe-inline'; script-src 'sha256-[A-Za-z0-9+/=]+'"/,
     );
+    expect(html).not.toContain("script-src 'unsafe-inline'");
   });
 
   it('drops a spot it cannot trust and one for a page that is not there', () => {
