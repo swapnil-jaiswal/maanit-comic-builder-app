@@ -270,6 +270,20 @@ describe('the phone suite workflow', () => {
     expect(jobEnv).not.toContain('runner.temp');
   });
 
+  it('fetches main by name, so the worktree can say which commit built it', () => {
+    // laptop-same.spec.js asks `git -C $MAIN_BUILD_DIR rev-parse HEAD` against
+    // `origin/main`, and a worktree answers from the repository it belongs to:
+    // so the fetch must name the branch (a bare `FETCH_HEAD`-only checkout of a
+    // SHA leaves no origin/main behind and the laptop would fall back to the
+    // bytes alone).
+    expect(FLAGS).toContain('git fetch --no-tags --depth=1 origin main');
+    expect(FLAGS).toContain('git worktree add --detach "$RUNNER_TEMP/main-build" FETCH_HEAD');
+    // And main is built for the same BASE_PATH the branch was, or every asset
+    // URL in its index.html 404s under the Pages path and the app never starts.
+    expect(FLAGS).toContain('working-directory: ${{ runner.temp }}/main-build');
+    expect(WORKFLOW).toMatch(/env:\n\s+BASE_PATH: \/\$\{\{ github\.event\.repository\.name \}\}\//);
+  });
+
   it('keeps the engines between runs, and installs them only on a cache miss', () => {
     expect(FLAGS).toContain('path: ~/.cache/ms-playwright');
     // One key per leg's engines, not one key for the whole run: each leg
