@@ -260,9 +260,12 @@ test.describe('a phone held upright', () => {
 
     // A sheet's own press may move the selection itself (the tray clears what
     // the page being left had selected), so the dock gives that press a quarter
-    // of a second before a new selection is taken as the child's own. A child's
-    // next tap comes after that; wait it out, and then a tap is news again.
-    await page.waitForTimeout(400);
+    // of a second before a new selection is taken as the child's own. The dock
+    // says when that moment is over: `data-sheet-press` is on it for exactly
+    // that window. Wait for the word to go, not for a guessed number of
+    // milliseconds, and a tap after it is news again.
+    await page.waitForFunction(() => !document.querySelector('.dock')?.dataset.sheetPress,
+      null, { timeout: 5000 });
 
     // Picking another thing opens the dock again.
     await page.keyboard.press('b');
