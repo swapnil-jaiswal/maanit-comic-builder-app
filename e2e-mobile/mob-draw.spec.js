@@ -25,6 +25,29 @@ const SIZES = [
 /** The tallest the bar may be, in CSS px. */
 const BAR_LIMIT = 120;
 
+/**
+ * Can this project's browser take a finger at all?
+ *
+ * Two separate facts are needed, and the app cannot supply either of them:
+ *
+ * - the CDP touch protocol used below is Chromium's, so WebKit and Firefox
+ *   cannot be driven this way (they are checked by hand, and by the panels'
+ *   specs, which use taps of their own);
+ * - the browser process must have been LAUNCHED with touch support, which
+ *   Playwright decides from the project's own `use.hasTouch`. A file's
+ *   `test.use({ hasTouch: true })` only tells the page that a finger may
+ *   arrive: on the 1366x768 laptop project the browser itself has no touch
+ *   support, so Chromium silently drops every touch event handed to it - the
+ *   cancelled-stroke test would then pass by never drawing anything at all,
+ *   which is worse than not running.
+ */
+function fingerBrowser() {
+  const project = test.info().project;
+  return project.name.startsWith('chromium') && Boolean(project.use.hasTouch);
+}
+const WHY_NO_FINGER = 'a finger needs Chromium launched for touch, which only the phone projects are';
+
+
 /** Open the app and wait for the page to be drawn. */
 async function ready(page) {
   await page.goto('./');
@@ -154,7 +177,7 @@ for (const size of SIZES) {
     });
 
     test('a cancelled finger stroke leaves no line, and the next one still draws', async ({ page }) => {
-      test.skip(test.info().project.name.includes('webkit') || test.info().project.name.includes('firefox'), 'the touch protocol used here is Chromium\'s');
+      test.skip(!fingerBrowser(), WHY_NO_FINGER);
       const errors = [];
       page.on('pageerror', (e) => errors.push(e.message));
       await ready(page);
@@ -173,7 +196,7 @@ for (const size of SIZES) {
     });
 
     test('a second finger throws the unfinished stroke away, then drawing works again', async ({ page }) => {
-      test.skip(test.info().project.name.includes('webkit') || test.info().project.name.includes('firefox'), 'the touch protocol used here is Chromium\'s');
+      test.skip(!fingerBrowser(), WHY_NO_FINGER);
       const errors = [];
       page.on('pageerror', (e) => errors.push(e.message));
       await ready(page);
@@ -199,7 +222,7 @@ for (const size of SIZES) {
     });
 
     test('one finger stroke is one saved path, however long it is', async ({ page }) => {
-      test.skip(test.info().project.name.includes('webkit') || test.info().project.name.includes('firefox'), 'the touch protocol used here is Chromium\'s');
+      test.skip(!fingerBrowser(), WHY_NO_FINGER);
       const errors = [];
       page.on('pageerror', (e) => errors.push(e.message));
       await ready(page);
