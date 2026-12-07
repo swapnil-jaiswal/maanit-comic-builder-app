@@ -277,8 +277,14 @@ export function thinStroke(flat) {
  */
 function fromFinger(event) {
   const native = event && event.e;
-  const type = native && typeof native.pointerType === 'string' ? native.pointerType : '';
-  return type === 'touch' || type === 'pen';
+  if (!native) return false;
+  const type = typeof native.pointerType === 'string' ? native.pointerType : '';
+  if (type) return type === 'touch' || type === 'pen';
+  // Fabric is driven by TouchEvents on a phone (enablePointerEvents is off in
+  // src/canvas/view.js), and a TouchEvent has no `pointerType` at all: it
+  // carries lists of touches instead. A finger must still be a finger here,
+  // or a long scribble is saved in pieces that a cancel cannot take back.
+  return Array.isArray(native.touches) || Array.isArray(native.changedTouches);
 }
 
 /**
@@ -316,7 +322,12 @@ const pointersDown = new Set();
 
 /** Record a finger on the page, whatever element it landed on. */
 function onAnyPointerDown(event) {
-  if (event && typeof event.pointerId === 'number') pointersDown.add(event.pointerId);
+  if (!event) return;
+  // A phone can lose a pointerup (iOS does when the app takes the touch), and
+  // one stale id would make every later stroke look like a two-finger move.
+  // The first finger of a new touch is marked primary: start counting again.
+  if (event.isPrimary) pointersDown.clear();
+  if (typeof event.pointerId === 'number') pointersDown.add(event.pointerId);
 }
 
 /** A finger left the page, or the browser took it away. */
@@ -330,42 +341,26 @@ function movingThePage() {
   return pointersDown.size > 1;
 }
 
-/** A finger the browser took away: the stroke so far was never meant. */
+/** Forget every finger: the page was put away, or lost the focus. */
+function forgetPointers() {
+  pointersDown.clear();
+  mode.touchStroke = false;
+}
+
+/**
+ * A finger the browser took away: the stroke so far was never meant. The stroke
+ * goes; the canvas keeps working, because the page now lets the last finger's
+ * `up` through to Fabric (src/canvas/gestures.js), so Fabric re-arms itself.
+ */
 function onPointerGone() {
   if (!mode.active) return;
-  dropStroke();
-  rearmCanvas(canvasOf(mode.editor));
+  forgetPointers();
+  if (mode.start) dropStroke();
 }
 
 /** Two fingers are down, so the page is being moved: no stroke is wanted. */
 function onGestureStart() {
   if (mode.active) dropStroke();
-}
-
-/** The pinch is over: the canvas can hear the next finger again. */
-function onGestureEnd() {
-  if (mode.active) rearmCanvas(canvasOf(mode.editor));
-}
-
-/**
- * Put Fabric's own listeners back on the canvas after the page was moved.
- *
- * Fabric takes `pointerdown` off the canvas when a press starts and puts it
- * back only when the press ends. A phone can end a press without an up: the
- * browser cancels the pointer, or a pinch swallows the fingers lifting. Left
- * alone, the next stroke on the page would be lost, so the listeners are put
- * back by hand. Fabric's own call does it (src/canvas/gestures.js leaves this
- * to the drawing mode), and asking twice for the same listener changes
- * nothing: the browser keeps one.
- * @param {object} canvas the Fabric canvas, or null
- */
-function rearmCanvas(canvas) {
-  if (!canvas || typeof canvas.addOrRemove !== 'function') return;
-  try {
-    canvas.addOrRemove((el, ...args) => el.addEventListener(...args));
-  } catch {
-    // An older Fabric has no addOrRemove: the next press re-arms itself.
-  }
 }
 
 /** A stroke's fill colour, or '' when it has none (the format's own rule). */
@@ -975,12 +970,14 @@ function enterDrawing(editor) {
   window.addEventListener('pointerup', onWindowUp);
   window.addEventListener('pointercancel', onPointerGone);
   window.addEventListener('comic:gesture-start', onGestureStart);
-  window.addEventListener('comic:gesture-end', onGestureEnd);
   // Counted on the way down, before a pinch swallows the events, so drawing
   // mode always knows how many fingers are on the page.
   window.addEventListener('pointerdown', onAnyPointerDown, true);
   window.addEventListener('pointerup', onAnyPointerUp, true);
   window.addEventListener('pointercancel', onAnyPointerUp, true);
+  // A finger that is never reported up again: start counting from scratch.
+  window.addEventListener('blur', forgetPointers);
+  document.addEventListener('visibilitychange', forgetPointers);
   document.body.classList.add('drawing-on');
   mode.bar.hidden = false;
   // Room for the bar at the bottom of the window, so nothing hides under it,
@@ -1012,10 +1009,11 @@ function leaveDrawing(editor) {
   window.removeEventListener('pointerup', onWindowUp);
   window.removeEventListener('pointercancel', onPointerGone);
   window.removeEventListener('comic:gesture-start', onGestureStart);
-  window.removeEventListener('comic:gesture-end', onGestureEnd);
   window.removeEventListener('pointerdown', onAnyPointerDown, true);
   window.removeEventListener('pointerup', onAnyPointerUp, true);
   window.removeEventListener('pointercancel', onAnyPointerUp, true);
+  window.removeEventListener('blur', forgetPointers);
+  document.removeEventListener('visibilitychange', forgetPointers);
   pointersDown.clear();
   document.body.classList.remove('drawing-on');
   clearPreview();

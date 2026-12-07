@@ -42,6 +42,12 @@ vi.mock('fabric', () => {
     setActiveObject() {}
     getWidth() { return this.width; }
     getHeight() { return this.height; }
+    getRetinaScaling() { return this.enableRetinaScaling ? 2 : 1; }
+    toDataURL(options) {
+      this.dataUrls = this.dataUrls || [];
+      this.dataUrls.push(options);
+      return 'data:image/jpeg;base64,x';
+    }
   }
   class ActiveSelection {
     constructor(objs) { this.objs = objs; }
@@ -115,6 +121,29 @@ describe('CanvasView on a touch screen', () => {
     view.setZoom(0);
     expect(view.pixelRatio).toBe(2);
     expect(view.canvas.enableRetinaScaling).toBe(true);
+  });
+
+  it('makes page-strip thumbnails the same number of pixels as on the laptop', async () => {
+    const { view } = makeView();
+    await flush();
+    // Retina is on: the page itself is drawn at 2x.
+    expect(view.canvas.getRetinaScaling()).toBe(2);
+    expect(view.thumbnail(120)).toBe('data:image/jpeg;base64,x');
+    const options = view.canvas.dataUrls[0];
+    expect(options.format).toBe('jpeg');
+    // The call says what it wants: no scale left for Fabric to apply by itself.
+    expect(typeof options.enableRetinaScaling).toBe('boolean');
+    // Whatever retina does to the page, the strip's little picture is exactly
+    // 120 pixels across, as it is on the laptop: the multiplier carries the
+    // scale, so Fabric never applies it twice.
+    const retina = options.enableRetinaScaling ? view.canvas.getRetinaScaling() : 1;
+    expect(Math.round(view.canvas.getWidth() * options.multiplier * retina)).toBe(120);
+    // Made once per page, not four times the pixels of the laptop's.
+    const laptop = makeView();
+    await flush();
+    laptop.view.canvas.enableRetinaScaling = false;
+    laptop.view.thumbnail(120);
+    expect(Math.round(laptop.view.canvas.getWidth() * laptop.view.canvas.dataUrls[0].multiplier)).toBe(120);
   });
 });
 

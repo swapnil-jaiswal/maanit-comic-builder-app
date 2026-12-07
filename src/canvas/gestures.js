@@ -28,6 +28,12 @@ export const DOUBLE_TAP_MS = 300;
 export const DOUBLE_TAP_PX = 20;
 /** How long a still finger must stay down to count as a long press. */
 export const LONG_PRESS_MS = 500;
+/**
+ * How far a finger may drift before a long press is off. Much smaller than the
+ * double-tap distance: a finger resting on a sticker does not stay put to a
+ * pixel, but a finger that has started a slow drag is dragging, not pressing.
+ */
+export const LONG_PRESS_PX = 6;
 
 /** The sharpest a phone may draw the page: 2x, and at most 3 megapixels. */
 export const MAX_PIXEL_RATIO = 2;
@@ -103,12 +109,19 @@ export function restoreStart(target, original) {
  */
 export class GestureTracker {
   /**
-   * @param {{ doubleTapMs?: number, doubleTapPx?: number, longPressMs?: number }} [options]
+   * @param {{ doubleTapMs?: number, doubleTapPx?: number, longPressMs?: number,
+   *           longPressPx?: number }} [options]
    */
-  constructor({ doubleTapMs = DOUBLE_TAP_MS, doubleTapPx = DOUBLE_TAP_PX, longPressMs = LONG_PRESS_MS } = {}) {
+  constructor({
+    doubleTapMs = DOUBLE_TAP_MS,
+    doubleTapPx = DOUBLE_TAP_PX,
+    longPressMs = LONG_PRESS_MS,
+    longPressPx = LONG_PRESS_PX,
+  } = {}) {
     this.doubleTapMs = doubleTapMs;
     this.doubleTapPx = doubleTapPx;
     this.longPressMs = longPressMs;
+    this.longPressPx = longPressPx;
     /** @type {Map<number, {x: number, y: number}>} */
     this.pointers = new Map();
     /** @type {{ ids: number[], start: number, mid: {x: number, y: number}, lastMid: {x: number, y: number}, scale: number } | null} */
@@ -120,6 +133,8 @@ export class GestureTracker {
     this.downY = 0;
     this.moved = false;
     this.pressed = false;
+    /** Has the finger drifted far enough that it is no longer a still press? */
+    this.drifted = false;
   }
 
   /** Are two or more fingers down, so the page is being moved? */
@@ -146,6 +161,7 @@ export class GestureTracker {
       this.downY = y;
       this.moved = false;
       this.pressed = false;
+      this.drifted = false;
       return [{ type: 'down', count: 1, x, y }];
     }
     // A second finger is never a tap, a double-tap or a long press.
@@ -181,7 +197,11 @@ export class GestureTracker {
         return [{ type: 'pinch', scale: this.pinch.scale, mid }];
       }
     }
-    if (!this.moved && Math.hypot(x - this.downX, y - this.downY) > this.doubleTapPx) this.moved = true;
+    const away = Math.hypot(x - this.downX, y - this.downY);
+    if (!this.moved && away > this.doubleTapPx) this.moved = true;
+    // A long press is a finger held still: a few pixels of drift end it, long
+    // before the finger counts as having moved for a tap.
+    if (!this.drifted && away > this.longPressPx) this.drifted = true;
     return [];
   }
 
@@ -245,7 +265,7 @@ export class GestureTracker {
    * @returns {boolean}
    */
   longPressDue(t = this.downAt + this.longPressMs) {
-    if (this.pressed || this.moved || this.pinch || this.pointers.size !== 1) return false;
+    if (this.pressed || this.moved || this.drifted || this.pinch || this.pointers.size !== 1) return false;
     if (t - this.downAt < this.longPressMs) return false;
     this.pressed = true;
     return true;
@@ -287,6 +307,8 @@ export class StageGestures {
     this.scale = 1;
     this.longPressTimer = null;
     this.savedOverflow = '';
+    /** Is Fabric moving something right now? Then the finger is a drag. */
+    this.dragging = false;
 
     this.handlers = {
       down: (e) => this.onDown(e),
@@ -300,6 +322,13 @@ export class StageGestures {
         // sees them, and so the page never scrolls under the fingers.
         this.stage.addEventListener(`pointer${type}`, handler, true);
       }
+    }
+    // Fabric says when an object has really started to move under the finger.
+    // A press that is turning into a drag is not a press held still.
+    if (this.canvas && typeof this.canvas.on === 'function') {
+      this.canvas.on('object:moving', () => {
+        this.dragging = true;
+      });
     }
     // Only the canvas is scroll-proof: every other part of the app may scroll.
     if (this.touch) {
@@ -332,14 +361,26 @@ export class StageGestures {
 
   onUp(e) {
     if (e.pointerType === 'mouse') return;
+    // Ask before the tracker forgets: after this `up` the pinch may be over,
+    // and the finger that ended it is the one Fabric needs to hear about.
+    const wasNavigating = this.navigating;
     const events = this.tracker.up(e.pointerId, e.clientX, e.clientY, Date.now());
-    if (this.navigating) stop(e);
+    const endsNavigation = wasNavigating && events.some((event) => event.type === 'release' && event.count === 0);
+    // Every up during a pinch belongs to the page, except the last one: that
+    // one ends the pinch, and Fabric is told nothing is being transformed
+    // (abandonDrag) before it arrives, so it clears its own touch state.
+    if (wasNavigating && !endsNavigation) stop(e);
     this.run(events);
   }
 
   onCancel(e) {
     if (e.pointerType === 'mouse') return;
+    const wasNavigating = this.navigating;
     const events = this.tracker.cancel(e.pointerId);
+    // A finger the phone took away never finished what it was doing: put a
+    // half-dragged object back exactly where it started, and leave Undo alone.
+    // (A pinch already did this when its second finger arrived.)
+    if (!wasNavigating) this.abandonDrag();
     if (this.navigating) stop(e);
     this.run(events);
   }
@@ -397,6 +438,11 @@ export class StageGestures {
     canvas._currentTransform = null;
     canvas._groupSelector = null;
     if (transform && transform.target && transform.original) restoreStart(transform.target, transform.original);
+    // Fabric also keeps the touch it is following (`mainTouchId`) and the
+    // event data it cached for it. Left behind, the next finger is treated as
+    // part of a touch that is already over.
+    if ('mainTouchId' in canvas) delete canvas.mainTouchId;
+    if (typeof canvas._resetTransformEventData === 'function') canvas._resetTransformEventData();
     if (typeof canvas.requestRenderAll === 'function') canvas.requestRenderAll();
   }
 
@@ -461,11 +507,32 @@ export class StageGestures {
     this.disarmLongPress();
     // Drawing owns the canvas while it is on: a long press there is a stroke.
     if (this.canvas && this.canvas.skipTargetFind) return;
+    // Each new press starts with no drag behind it.
+    this.dragging = false;
     this.longPressTimer = setTimeout(() => {
       this.longPressTimer = null;
+      // A slow drag that pauses is a drag: the finger has drifted, or Fabric
+      // is already moving an object under it.
+      if (this.dragging || this.hasMovedTarget()) return;
       if (!this.tracker.longPressDue()) return;
       this.onLongPress();
     }, this.tracker.longPressMs);
+  }
+
+  /**
+   * Is Fabric holding a transform that has already changed the object? A
+   * finger that pressed on an object has one from the moment it went down, so
+   * only a change of geometry means the drag has begun.
+   * @returns {boolean}
+   */
+  hasMovedTarget() {
+    const transform = this.canvas && this.canvas._currentTransform;
+    if (!transform || !transform.target || !transform.original) return false;
+    const target = transform.target;
+    const original = transform.original;
+    return TRANSFORM_FIELDS.some((field) => (
+      original[field] !== undefined && target[field] !== undefined && target[field] !== original[field]
+    ));
   }
 
   disarmLongPress() {
@@ -478,6 +545,9 @@ export class StageGestures {
    * what the app already listens for, so nothing is duplicated.
    */
   fireDoubleClick() {
+    // Drawing owns the canvas while it is on: two quick pen dots are two dots,
+    // never the words editor.
+    if (this.canvas && this.canvas.skipTargetFind) return;
     if (this.canvas && typeof this.canvas.fire === 'function') this.canvas.fire('mouse:dblclick', {});
   }
 

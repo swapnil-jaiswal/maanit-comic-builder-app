@@ -87,15 +87,24 @@ function cancelPointer(canvas) {
   canvas.upperCanvasEl.dispatchEvent(new Event('pointercancel', { bubbles: true }));
 }
 
+/**
+ * One step of a finger stroke the way Fabric's TouchEvents hand it to the
+ * app: a TouchEvent has no `pointerType` at all, only lists of touches.
+ */
+function atTouch(x, y) {
+  return { scenePoint: { x, y }, e: { touches: [{ clientX: x, clientY: y }], changedTouches: [{ clientX: x, clientY: y }] } };
+}
+
 /** The stage says a second finger arrived, which is how a pinch starts. */
 function secondFinger() {
   window.dispatchEvent(new CustomEvent('comic:gesture-start', { detail: {}, bubbles: true }));
 }
 
 /** A pointer going down or up anywhere on the page, as a phone sends it. */
-function pointerEvent(type, pointerId) {
+function pointerEvent(type, pointerId, isPrimary = false) {
   const event = new window.Event(type, { bubbles: true });
   Object.defineProperty(event, 'pointerId', { value: pointerId });
+  Object.defineProperty(event, 'isPrimary', { value: isPrimary });
   return event;
 }
 
@@ -190,6 +199,66 @@ describe('an interrupted finger stroke', () => {
     expect(calls).toEqual([]);
     window.dispatchEvent(pointerEvent('pointerup', 1));
     window.dispatchEvent(pointerEvent('pointerup', 2));
+  });
+
+  it('is thrown away while a whole finger stroke is being drawn', () => {
+    // Fabric is driven by TouchEvents on a phone, so a finger arrives with no
+    // pointerType at all. It must still be a finger: a stroke saved in pieces
+    // as it grows cannot be taken back by a cancel.
+    open = harness();
+    const { canvas, calls, live } = open;
+    canvas.handlers.get('mouse:down')(atTouch(100, 100));
+    for (let i = 1; i <= 2200; i += 1) canvas.handlers.get('mouse:move')(atTouch(100 + (i % 40) * 3, 100 + Math.floor(i / 40) * 3));
+    expect(calls).toEqual([]); // nothing saved in pieces while the finger is down
+    cancelPointer(canvas);
+    expect(live).toEqual([]);
+    expect(calls).toEqual([]); // no line, no Undo step
+    // The finger coming back up must not save the stroke either.
+    canvas.handlers.get('mouse:up')(atTouch(150, 150));
+    expect(calls).toEqual([]);
+  });
+
+  it('saves one long finger stroke as one undo step', () => {
+    open = harness();
+    const { canvas, calls } = open;
+    canvas.handlers.get('mouse:down')(atTouch(100, 100));
+    for (let i = 1; i <= 2200; i += 1) canvas.handlers.get('mouse:move')(atTouch(100 + (i % 40) * 3, 100 + Math.floor(i / 40) * 3));
+    canvas.handlers.get('mouse:up')(atTouch(100, 260));
+    expect(calls).toHaveLength(1);
+    expect(calls[0].label).toBe('add drawing');
+  });
+
+  it('forgets a pointer that never came back up', () => {
+    open = harness();
+    const { canvas, calls } = open;
+    // A first finger whose up the phone never sent (the usual iOS loss).
+    window.dispatchEvent(pointerEvent('pointerdown', 11, true));
+    // The next stroke starts with a primary pointer, which is a fresh start.
+    window.dispatchEvent(pointerEvent('pointerdown', 12, true));
+    canvas.handlers.get('mouse:down')(at(100, 100));
+    canvas.handlers.get('mouse:move')(at(140, 130));
+    canvas.handlers.get('mouse:up')(at(140, 130));
+    expect(calls).toHaveLength(1);
+    window.dispatchEvent(pointerEvent('pointerup', 12, true));
+  });
+
+  it('forgets lost pointers when the page is put away or loses focus', () => {
+    open = harness();
+    const { canvas, calls } = open;
+    window.dispatchEvent(pointerEvent('pointerdown', 21, true));
+    window.dispatchEvent(pointerEvent('blur'));
+    canvas.handlers.get('mouse:down')(at(100, 100));
+    canvas.handlers.get('mouse:move')(at(150, 150));
+    canvas.handlers.get('mouse:up')(at(150, 150));
+    expect(calls).toHaveLength(1);
+
+    window.dispatchEvent(pointerEvent('pointerdown', 22, true));
+    document.dispatchEvent(new window.Event('visibilitychange'));
+    canvas.handlers.get('mouse:down')(at(200, 200));
+    canvas.handlers.get('mouse:move')(at(250, 250));
+    canvas.handlers.get('mouse:up')(at(250, 250));
+    expect(calls).toHaveLength(2);
+    window.dispatchEvent(pointerEvent('pointerup', 22, true));
   });
 
   it('leaves the next stroke alone: one tap, one saved path', () => {

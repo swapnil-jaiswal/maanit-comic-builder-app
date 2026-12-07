@@ -143,6 +143,12 @@ function fakeCanvas() {
       this.fired.push(name);
       for (const fn of this.handlers.get(name) || []) fn(arg);
     },
+    // Fabric's own cache of the touch it is processing, cleared after each.
+    _resetTransformEventData() {
+      this._targetInfo = undefined;
+      this._viewportPoint = undefined;
+      this._scenePoint = undefined;
+    },
   };
 }
 
@@ -335,6 +341,106 @@ describe('StageGestures', () => {
     stage.dispatchEvent(pointerEvent('pointerdown', { id: 3, x: 50, y: 60 }));
     vi.advanceTimersByTime(LONG_PRESS_MS + 50);
     expect(clicks).toHaveLength(1);
+  });
+
+  it('lets the last finger of a pinch go, so the page learns the touch ended', () => {
+    const { view, canvas, stage } = fakeView();
+    new StageGestures(view);
+    // Anything listening where Fabric listens (the event's own target, after
+    // the stage's capture handlers) only sees an up if the stage lets it past.
+    const seen = [];
+    stage.addEventListener('pointerup', (e) => seen.push(e.pointerId));
+    stage.dispatchEvent(pointerEvent('pointerdown', { id: 1, x: 100, y: 100 }));
+    stage.dispatchEvent(pointerEvent('pointerdown', { id: 2, x: 200, y: 100 }));
+    // One finger lifting while the pinch goes on is the page's business.
+    stage.dispatchEvent(pointerEvent('pointerup', { id: 2, x: 200, y: 100 }));
+    expect(seen).toEqual([]);
+    // The last finger ends the pinch, and that up must reach Fabric, or it
+    // keeps waiting for a finger that is no longer there.
+    stage.dispatchEvent(pointerEvent('pointerup', { id: 1, x: 100, y: 100 }));
+    expect(seen).toEqual([1]);
+    expect(canvas._currentTransform).toBeNull();
+    expect(view.zoomCalls).toHaveLength(1);
+  });
+
+  it('a cancelled finger puts a dragged object back and hides it from Fabric', () => {
+    const { view, canvas, stage } = fakeView();
+    const target = draggedObject();
+    canvas._currentTransform = {
+      target,
+      original: { left: 10, top: 20, scaleX: 1, scaleY: 1, angle: 0, skewX: 0, skewY: 0, width: 100, height: 80 },
+    };
+    // Fabric's own touch state while a finger is down: the touch id it is
+    // following and the event data it cached for that touch.
+    canvas.mainTouchId = 7;
+    canvas._targetInfo = { target };
+    canvas._scenePoint = { x: 50, y: 60 };
+    new StageGestures(view);
+
+    stage.dispatchEvent(pointerEvent('pointerdown', { id: 1, x: 50, y: 60 }));
+    stage.dispatchEvent(pointerEvent('pointercancel', { id: 1, x: 50, y: 60 }));
+
+    // The object is where the drag found it, and nothing was saved.
+    expect(target.left).toBe(10);
+    expect(target.top).toBe(20);
+    expect(target.scaleX).toBe(1);
+    expect(target.angle).toBe(0);
+    expect(view.stackCalls()).toBe(0);
+    expect(canvas.fired).not.toContain('object:modified');
+    // Fabric no longer believes a finger is still dragging that object.
+    expect(canvas._currentTransform).toBeNull();
+    expect(canvas.mainTouchId).toBeUndefined();
+    expect(canvas._targetInfo).toBeUndefined();
+    expect(canvas._scenePoint).toBeUndefined();
+  });
+
+  it('never fires a double-tap while drawing is on', () => {
+    const { view, canvas, stage } = fakeView();
+    // Drawing mode owns the canvas: a tap there is a pen dot, never Edit.
+    canvas.skipTargetFind = true;
+    new StageGestures(view);
+    stage.dispatchEvent(pointerEvent('pointerdown', { id: 1, x: 50, y: 60 }));
+    stage.dispatchEvent(pointerEvent('pointerup', { id: 1, x: 50, y: 60 }));
+    stage.dispatchEvent(pointerEvent('pointerdown', { id: 2, x: 52, y: 61 }));
+    stage.dispatchEvent(pointerEvent('pointerup', { id: 2, x: 52, y: 61 }));
+    expect(canvas.fired).not.toContain('mouse:dblclick');
+  });
+
+  it('a slow drag with a pause is not a long press', () => {
+    vi.useFakeTimers();
+    const { view, canvas, stage } = fakeView();
+    const edit = document.createElement('button');
+    edit.id = 'edit-words';
+    const clicks = [];
+    edit.addEventListener('click', () => clicks.push(1));
+    document.body.append(edit);
+    new StageGestures(view);
+    stage.dispatchEvent(pointerEvent('pointerdown', { id: 1, x: 50, y: 60 }));
+    // A few pixels: not enough to count as a drag elsewhere, but a finger on
+    // the move is never a press held still.
+    stage.dispatchEvent(pointerEvent('pointermove', { id: 1, x: 58, y: 60 }));
+    vi.advanceTimersByTime(LONG_PRESS_MS + 50);
+    expect(clicks).toHaveLength(0);
+
+    // And once Fabric is moving an object, the finger belongs to the drag:
+    // the press lands, then Fabric reports the object moving under it.
+    stage.dispatchEvent(pointerEvent('pointerup', { id: 1, x: 58, y: 60 }));
+    const target = draggedObject();
+    canvas._currentTransform = { target, original: { left: 50, top: 60 } };
+    stage.dispatchEvent(pointerEvent('pointerdown', { id: 2, x: 58, y: 60 }));
+    canvas.fire('object:moving', { target });
+    vi.advanceTimersByTime(LONG_PRESS_MS + 50);
+    expect(clicks).toHaveLength(0);
+
+    // The same, when only the object's own geometry shows the drag: a press
+    // that has already moved the object is never a press held still.
+    stage.dispatchEvent(pointerEvent('pointerup', { id: 2, x: 58, y: 60 }));
+    const moved = draggedObject();
+    moved.left = 66;
+    canvas._currentTransform = { target: moved, original: { left: 50, top: 60 } };
+    stage.dispatchEvent(pointerEvent('pointerdown', { id: 3, x: 50, y: 60 }));
+    vi.advanceTimersByTime(LONG_PRESS_MS + 50);
+    expect(clicks).toHaveLength(0);
   });
 
   it('a finger that moves is only a drag: no long press', () => {

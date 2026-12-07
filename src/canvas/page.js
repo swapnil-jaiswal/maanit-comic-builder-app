@@ -13,11 +13,13 @@ import { isTouchScreen } from './gestures.js';
 fabric.FabricObject.ownDefaults.originX = 'left';
 fabric.FabricObject.ownDefaults.originY = 'top';
 // Big, easy-to-grab handles for a child using a mouse (plan B4). On a touch
-// screen they grow to the 44 px a finger needs (plan: bigger handles on touch
-// only), so the mouse laptop keeps exactly the handles it has today.
+// screen the drawn handle stays small (24 px, so four dots do not cover a
+// little sticker) and only the area a finger may hit grows to the 44 px a
+// fingertip needs (`touchCornerSize`). The mouse laptop keeps exactly the
+// handles it has today.
 const TOUCH = isTouchScreen();
 Object.assign(fabric.InteractiveFabricObject.ownDefaults, {
-  cornerSize: TOUCH ? 44 : 22,
+  cornerSize: TOUCH ? 24 : 22,
   touchCornerSize: TOUCH ? 44 : 34,
   transparentCorners: false,
   cornerColor: '#2f6fdf',

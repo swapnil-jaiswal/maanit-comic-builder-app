@@ -377,7 +377,20 @@ export class CanvasView {
     // Never touch the selection here: that would break a drag in progress.
     // toDataURL leaves out the selection handles by itself.
     if (this.isTransforming()) return null;
-    return this.canvas.toDataURL({ format: 'jpeg', quality: 0.6, multiplier: width / this.canvas.getWidth() });
+    const canvas = this.canvas;
+    // A phone draws the page at 2x (retina). The strip's pictures are made
+    // once per page and shown a finger-width wide, so they stay the size they
+    // are on the laptop: the retina scale is folded into the multiplier and
+    // Fabric is asked to apply it, so the scale is never counted twice and the
+    // JPEG is exactly `width` pixels on every screen.
+    const retina = typeof canvas.getRetinaScaling === 'function' ? canvas.getRetinaScaling() || 1 : 1;
+    const cssWidth = Math.max(1, canvas.getWidth());
+    return canvas.toDataURL({
+      format: 'jpeg',
+      quality: 0.6,
+      multiplier: width / (cssWidth * retina),
+      enableRetinaScaling: true,
+    });
   }
 
   /** True while the child is dragging, resizing or turning something. */
