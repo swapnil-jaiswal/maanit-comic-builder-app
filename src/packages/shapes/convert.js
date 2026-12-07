@@ -10,11 +10,12 @@
  *
  * The rules are plan v2 section 4, rules 1 to 5:
  *
- * 1. Frames are effectivePanels. Saved panels keep their ids, are mapped by
- *    count to the new shape's template, and a set that is not a template keeps
- *    its own arrangement, contain-fitted into the new content area as one
- *    piece (not snapped to a grid). Implicit frames stay implicit: the page
- *    keeps `panels: []` and only its layout changes.
+ * 1. Frames are effectivePanels. Saved panels keep their ids. A set that is
+ *    the shape's own template is mapped by count to the new shape's template;
+ *    a set a child arranged by hand is re-flowed into a grid of equal cells
+ *    that suits the new content area (reflow.js), read row by row. Implicit
+ *    frames stay implicit: the page keeps `panels: []` and only its layout
+ *    changes.
  * 2. An object follows the panel it belongs to (its panelId, or else the frame
  *    that holds it, plan C3), and a background or a picture across the page
  *    follows the page content area. Each move is a uniform, centred
@@ -38,9 +39,10 @@ import { PAGE_SIZES, SHAPES, shapeOf } from '../../format/shapes.js';
 import { effectivePanels, frameOf } from '../panels/effective.js';
 import { isPanelColour, panelBox } from '../panels/isColour.js';
 import {
-  contentArea, layoutFor, panelsForLayout, reservesStoryText,
+  contentArea, layoutFor, metricsFor, panelsForLayout, reservesStoryText,
 } from '../panels/layouts.js';
 import { rotatedBounds, roundBox, visibleShift } from './bounds.js';
+import { reflowPanels } from './reflow.js';
 
 /** The font range a converted text object stays in (format limits). */
 const MIN_FONT_SIZE = 8;
@@ -100,7 +102,14 @@ function convertPage(comic, page, toShape, pageSize) {
   });
   const custom = saved.length > 0 && !matchesTemplate(saved, comic.page, oldLayout, titleBar);
   const panels = custom
-    ? customPanels(saved, contentArea(pageSize, { titleBar, storyText: reservesStoryText(layout) }))
+    // A hand-arranged page is read row by row and put back into a grid of
+    // equal cells that suits the new content area, so the page looks tidy in
+    // the new shape instead of keeping boxes made for the old one.
+    ? reflowPanels(
+      saved,
+      contentArea(pageSize, { titleBar, storyText: reservesStoryText(layout) }),
+      metricsFor(pageSize).gutter,
+    )
     : saved.length
       // A panel the page did not have keeps its place with a fresh id: every
       // layout keeps its panel count today, but a template with one panel more
@@ -204,51 +213,6 @@ function matchesTemplate(panels, pageSize, layout, titleBar) {
       Math.abs(panel.w - frame.w) <= TEMPLATE_SLACK &&
       Math.abs(panel.h - frame.h) <= TEMPLATE_SLACK;
   });
-}
-
-/**
- * Panels a child arranged by hand keep their arrangement: the whole set is
- * contain-fitted into the new content area as one piece, so a tall panel stays
- * tall and the order the child drew in stays the reading order.
- * @param {Array<Box & { id?: string }>} panels
- * @param {Box} dst  the new content area
- * @returns {Frame[]}
- */
-function customPanels(panels, dst) {
-  const bounds = unionOf(panels);
-  const transform = containFit(bounds, dst);
-  return panels.map((panel) => ({
-    id: typeof panel.id === 'string' ? panel.id : null,
-    ...roundBox({
-      x: transform.ox + panel.x * transform.s,
-      y: transform.oy + panel.y * transform.s,
-      w: panel.w * transform.s,
-      h: panel.h * transform.s,
-    }),
-  }));
-}
-
-/**
- * @param {Array<Box & { id?: string }>} panels
- * @returns {Box} the box that holds every panel
- */
-function unionOf(panels) {
-  let minX = Infinity;
-  let minY = Infinity;
-  let maxX = -Infinity;
-  let maxY = -Infinity;
-  for (const panel of panels) {
-    const x = Number(panel.x) || 0;
-    const y = Number(panel.y) || 0;
-    const w = Number(panel.w) || 0;
-    const h = Number(panel.h) || 0;
-    minX = Math.min(minX, x);
-    minY = Math.min(minY, y);
-    maxX = Math.max(maxX, x + w);
-    maxY = Math.max(maxY, y + h);
-  }
-  if (!Number.isFinite(minX) || !Number.isFinite(minY)) return { x: 0, y: 0, w: 1, h: 1 };
-  return { x: minX, y: minY, w: Math.max(maxX - minX, 1), h: Math.max(maxY - minY, 1) };
 }
 
 /**
