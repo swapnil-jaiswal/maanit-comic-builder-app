@@ -2,8 +2,9 @@
  * The phone suite's plumbing: the workflow that runs it (S10) and the strictness
  * of its laptop screenshots (S9).
  *
- * None of this runs on a child's machine, so a test keeps it honest: a job with
- * no timeout can hold a runner for an hour, a cache keyed on one lockfile
+ * None of this runs on a child's machine, so a test keeps it honest: a leg with
+ * no timeout can hold a runner for an hour, a shard plan that drops a third of
+ * the checks looks green while testing less, a cache keyed on one lockfile
  * restores a store the other `npm ci` cannot use, and a screenshot allowance
  * that creeps back up lets a moved button through as "a few pixels".
  */
@@ -37,18 +38,134 @@ function jobLines(text, name) {
   return out;
 }
 
+/**
+ * The matrix legs, read as plain text: one object per `- group:` entry, keyed
+ * by the field names beside it (`group`, `shard`, `shards`, `projects`...).
+ *
+ * The workflow is read as text on purpose: this suite has no YAML parser among
+ * its dependencies, and the shape that matters here (a leg's shard, a leg's
+ * projects, whether it builds main) is visible line by line.
+ *
+ * @returns {Record<string, string>[]}
+ */
+function matrixLegs(text) {
+  const legs = [];
+  let leg = null;
+  for (const line of text.split('\n')) {
+    const trimmed = line.trim();
+    // The include block ends where the job's own keys start (`env:` and below).
+    if (indentOf(line) === 4 && trimmed && !trimmed.startsWith('#')) leg = null;
+    if (trimmed.startsWith('- group:')) {
+      leg = {};
+      legs.push(leg);
+    }
+    if (!leg || !trimmed || trimmed.startsWith('#')) continue;
+    const field = /^-?\s*([a-z][a-z-]*):\s*(\S.*)$/.exec(trimmed);
+    if (field) leg[field[1]] = field[2].trim();
+  }
+  return legs;
+}
+
+const LEGS = matrixLegs(WORKFLOW);
+const group = (name) => LEGS.filter((leg) => leg.group === name);
+const shardsOf = (legs) => legs.map((leg) => Number(leg.shard)).sort((a, b) => a - b);
+const FLAGS = jobLines(WORKFLOW, 'mobile-e2e-tests').join('\n');
+
 describe('the phone suite workflow', () => {
-  it('stops each group of projects after 25 minutes instead of an hour', () => {
+  it('runs nine legs: WebKit in four shards, the phones in three, the laptop in two', () => {
+    expect(LEGS).toHaveLength(9);
+    expect(shardsOf(group('webkit'))).toEqual([1, 2, 3, 4]);
+    expect(shardsOf(group('phones'))).toEqual([1, 2, 3]);
+    expect(shardsOf(group('laptop'))).toEqual([1, 2]);
+    // Every leg of a group agrees on how many shards there are, or Playwright
+    // runs some checks twice and skips others.
+    for (const name of ['webkit', 'phones', 'laptop']) {
+      const legs = group(name);
+      const total = legs[0].shards;
+      expect(legs.every((leg) => leg.shards === total), `${name} shard totals`).toBe(true);
+      expect(Number(total)).toBe(legs.length);
+    }
+  });
+
+  it('gives each leg its group\'s own browser projects, and no others', () => {
+    const projects = (name) => [...new Set(group(name).map((leg) => leg.projects))];
+    expect(projects('webkit')).toEqual(['webkit-iphone-390x844,webkit-iphone-844x390,webkit-ipad-1024x768']);
+    expect(projects('phones')).toEqual(['chromium-pixel-412x915,firefox-412x915']);
+    expect(projects('laptop')).toEqual(['chromium-laptop-1366x768']);
+    // Only the engines this leg actually launches, so a phone shard does not
+    // spend its time downloading Safari's engine for nothing.
+    expect(group('webkit').every((leg) => leg.browsers === 'webkit')).toBe(true);
+    expect(group('phones').every((leg) => leg.browsers === 'chromium firefox')).toBe(true);
+    expect(group('laptop').every((leg) => leg.browsers === 'chromium')).toBe(true);
+  });
+
+  it('stops each leg after fifteen minutes instead of holding a runner for an hour', () => {
     const lines = jobLines(WORKFLOW, 'mobile-e2e-tests').map((line) => line.trim());
-    expect(lines).toContain('timeout-minutes: 25');
+    expect(lines).toContain('timeout-minutes: 15');
     expect(lines).toContain('fail-fast: false');
   });
 
-  it('keeps the required "mobile-e2e" check, passing only when every group passed', () => {
+  it('asks Playwright for this leg\'s shard, with two workers', () => {
+    expect(FLAGS).toContain('--shard "${{ matrix.shard }}/${{ matrix.shards }}"');
+    expect(FLAGS).toContain('--workers=2');
+    // The projects come from the leg's matrix entry, as before.
+    expect(FLAGS).toContain('--project=$project');
+    expect(FLAGS).toContain('PW_PROJECTS');
+  });
+
+  it('builds main only on the laptop legs, and not in the job-level env', () => {
+    expect(group('laptop').every((leg) => leg['main-build'] === 'true')).toBe(true);
+    expect(LEGS.filter((leg) => leg['main-build'] === 'true')).toHaveLength(2);
+    expect(group('webkit').every((leg) => leg['main-build'] === 'false')).toBe(true);
+    expect(group('phones').every((leg) => leg['main-build'] === 'false')).toBe(true);
+    // The worktree, its install and its build are all guarded by the leg's own
+    // matrix flag: a phone leg never pays for main's build.
+    const buildGuards = FLAGS.split('\n').filter((line) => line.trim() === 'if: matrix.main-build');
+    expect(buildGuards.length).toBeGreaterThanOrEqual(3);
+    expect(FLAGS).toContain('git worktree add --detach "$RUNNER_TEMP/main-build" FETCH_HEAD');
+    expect(FLAGS).toContain('MAIN_BUILD_DIR: ${{ runner.temp }}/main-build');
+    // The runner context does not exist at job level, so the value lives on the
+    // step that runs the suite.
+    const jobEnv = WORKFLOW.slice(WORKFLOW.indexOf('    env:'), WORKFLOW.indexOf('    steps:'));
+    expect(jobEnv).not.toContain('runner.temp');
+  });
+
+  it('keeps the engines between runs, and installs them only on a cache miss', () => {
+    expect(FLAGS).toContain('path: ~/.cache/ms-playwright');
+    expect(FLAGS).toContain("key: playwright-${{ runner.os }}-${{ hashFiles('e2e-mobile/package-lock.json') }}");
+    expect(FLAGS).toContain('id: engines');
+    expect(FLAGS).toContain("if: steps.engines.outputs.cache-hit != 'true'");
+    expect(FLAGS).toContain('npx playwright install --with-deps ${{ matrix.browsers }}');
+    // A restored cache still needs the system libraries the engines link
+    // against on a bare runner.
+    expect(FLAGS).toContain("if: steps.engines.outputs.cache-hit == 'true'");
+    expect(FLAGS).toContain('npx playwright install-deps ${{ matrix.browsers }}');
+  });
+
+  it('keeps a failed leg\'s traces under a name with its group and shard', () => {
+    expect(FLAGS).toContain('if: failure()');
+    expect(FLAGS).toContain('name: traces-${{ matrix.group }}-${{ matrix.shard }}-of-${{ matrix.shards }}');
+    expect(FLAGS).toContain('path: e2e-mobile/test-results');
+    // Nine legs, nine names: every one is distinct.
+    const names = LEGS.map((leg) => `traces-${leg.group}-${leg.shard}-of-${leg.shards}`);
+    expect(new Set(names).size).toBe(LEGS.length);
+  });
+
+  it('keeps the required "mobile-e2e" check, passing only when every shard passed', () => {
     const lines = jobLines(WORKFLOW, 'mobile-e2e').map((line) => line.trim());
     expect(lines).toContain('needs: mobile-e2e-tests');
     expect(lines).toContain('if: always()');
-    expect(lines.join('\n')).toContain('needs.mobile-e2e-tests.result');
+    const text = lines.join('\n');
+    expect(text).toContain('needs.mobile-e2e-tests.result');
+    // Cancelled and skipped are not "success", and the job says so out loud.
+    expect(text).toContain('"$result" != "success"');
+    expect(text).toContain('exit 1');
+    expect(text).toContain('cancelled and skipped count as failure');
+  });
+
+  it('asks for nothing but a read of the repository', () => {
+    expect(WORKFLOW).toMatch(/permissions:\n\s+contents: read\n/);
+    expect(WORKFLOW).not.toMatch(/permissions: write-all/);
   });
 
   it('caches both lockfiles, so each npm ci gets the store it needs', () => {

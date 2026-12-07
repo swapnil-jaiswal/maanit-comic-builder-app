@@ -36,6 +36,24 @@ Pass that in the environment too: `BASE_PATH=/mj-comic-studio/ npx playwright
 test`. `MOB_PORT` and `MAIN_PORT` move the two servers off 4273/4274 when
 another suite has them.
 
+## Shards
+
+CI runs this suite as nine legs, side by side: the three WebKit projects cut
+into four shards, the two Android phone engines into three, the laptop into two,
+each leg with two workers. A leg is one `--shard i/n` of its group's projects,
+so running one shard by hand needs the same build and the same job the whole
+suite needs:
+
+```sh
+BASE_PATH=/mj-comic-studio/ npm run build
+cd e2e-mobile && MOB_PORT=4661 MAIN_PORT=4662 BASE_PATH=/mj-comic-studio/ \
+  npx playwright test --project chromium-pixel-412x915 --shard 1/3 --workers=2
+```
+
+`--shard 1/4` for the WebKit projects and `--shard 1/2` for the laptop. Only the
+laptop's legs build and serve main, so a phone shard never waits for it: name its
+port only to keep it off another suite's.
+
 ## Adding a spec
 
 Put `e2e-mobile/<piece>.spec.js` here and import `test`/`expect` from
