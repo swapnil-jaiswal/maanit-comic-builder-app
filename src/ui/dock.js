@@ -31,8 +31,116 @@
  * every button, class and e2e locator stays exactly where it was.
  */
 
+// The phone look. Its every rule sits inside the phone media queries, so the
+// laptop bundle draws nothing from it. main.js also loads every mobile-*.css
+// file eagerly (piece "mob-shell"); Vite keeps one copy of a file imported
+// twice, and importing it here means the sheet is styled before that lands.
+import './mobile-dock.css';
+
 /** The dock that setupDock() built, or null before it runs. */
 let liveDock = null;
+
+/* ---------------------------------------------------------------------------
+ * Phones (piece "mob-dock").
+ *
+ * The same screen test as the shell and the mobile CSS, never the user agent:
+ * a phone is a narrow or a short window, whichever way up it is held. On one
+ * of those the dock stops floating over the stage and becomes a sheet under it
+ * (portrait) or a drawer beside it (landscape), and it takes the room it needs
+ * *from the stage*: the view's own ResizeObserver refits the page into what is
+ * left, so the page, and the selected thing on it, can never be under the
+ * sheet. Nothing here runs at 1366x768.
+ * ------------------------------------------------------------------------- */
+
+/** Screens this small are phones: the query the CSS and the shell share. */
+export const PHONE_QUERY = '(max-width: 700px), (max-height: 500px)';
+/** Which way up the phone is held. */
+export const PORTRAIT_QUERY = '(orientation: portrait)';
+/** A phone sheet takes at most this share of the window's height. */
+export const SHEET_SHARE = 0.45;
+/** Least height a sheet ever keeps (its one-row grab, as a tap target). */
+export const MIN_SHEET_H = 64;
+/** Least height of page kept above a sheet, so there is something to work on. */
+export const MIN_PAGE_H = 120;
+/** How wide the landscape drawer is; it takes exactly this from the stage. */
+export const DRAWER_WIDTH = 280;
+
+/** True when a media query matches; a browser without matchMedia says no. */
+function mediaMatches(query) {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
+  try {
+    return Boolean(window.matchMedia(query).matches);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Which way up a phone is, or null when the screen is not a phone's.
+ * @returns {'portrait' | 'landscape' | null}
+ */
+export function phoneTurn() {
+  if (!mediaMatches(PHONE_QUERY)) return null;
+  return mediaMatches(PORTRAIT_QUERY) ? 'portrait' : 'landscape';
+}
+
+/**
+ * Where the phone sheet (or drawer) goes, and how much room it takes from the
+ * stage. All in screen pixels.
+ *
+ * The stage's box must be its box *before* the room was taken, so the numbers
+ * stay the same however often the dock lays itself out again. The bottom of the
+ * sheet is the window's bottom less the stage's own bottom, so a page strip or
+ * the shell's bottom bar is never covered either.
+ *
+ * @param {{ viewport: { width: number, height: number }, stage: object,
+ *   kind?: 'sheet' | 'drawer', wantedHeight?: number, wantedWidth?: number }} input
+ * @returns {{ mode: 'sheet' | 'drawer', left: number, width: number, bottom: number,
+ *   maxHeight: number, height: number, marginBottom?: number, marginRight?: number,
+ *   top?: number }}
+ */
+export function phoneRoom({
+  viewport, stage, kind = 'sheet', wantedHeight = 0, wantedWidth = DRAWER_WIDTH,
+}) {
+  const stageWidth = Math.max(0, stage.right - stage.left);
+  const stageHeight = Math.max(0, stage.bottom - stage.top);
+  const below = Math.max(0, Math.round(viewport.height - stage.bottom));
+
+  if (kind === 'drawer') {
+    const width = Math.round(Math.min(wantedWidth, Math.max(MIN_WIDTH, viewport.width * 0.55)));
+    return {
+      mode: 'drawer',
+      left: Math.round(stage.right - width),
+      width,
+      top: Math.round(stage.top),
+      bottom: below,
+      maxHeight: Math.max(MIN_HEIGHT, Math.round(stageHeight)),
+      height: Math.round(stageHeight),
+      marginRight: width,
+    };
+  }
+
+  // At most 45% of the window, and never so tall that the page has nothing
+  // left to be worked on (a short landscape window, a tablet-sized stage).
+  const budget = Math.max(MIN_SHEET_H, Math.min(
+    Math.round(viewport.height * SHEET_SHARE),
+    Math.round(stageHeight - MIN_PAGE_H),
+  ));
+  const height = wantedHeight > 0
+    ? Math.max(MIN_SHEET_H, Math.min(budget, Math.round(wantedHeight)))
+    : budget;
+  return {
+    mode: 'sheet',
+    left: Math.round(stage.left),
+    width: Math.round(stageWidth),
+    bottom: below,
+    maxHeight: budget,
+    height,
+    // The stage gives up exactly the sheet's height, so the page refits above
+    // it and the sheet's top edge is the stage's new bottom edge.
+    marginBottom: height,
+  };
+}
 
 /** Least room beside the page worth putting the dock in, in pixels. */
 export const SIDE_MIN = 300;
@@ -273,12 +381,40 @@ export function setupDock(editor) {
   element.append(body);
   document.body.append(element);
 
+  // The phone sheet's grab: one row that folds the whole sheet down and opens
+  // it again. It is only in the page while the dock is a sheet (a laptop never
+  // sees it), so its CSS lives in the phone media query with everything else.
+  const grab = document.createElement('button');
+  grab.type = 'button';
+  grab.className = 'dock-grab';
+  grab.setAttribute('aria-expanded', 'true');
+  const grabLabel = document.createElement('span');
+  grabLabel.className = 'dock-grab-label';
+  grabLabel.textContent = 'Tools for this thing';
+  const grabChevron = document.createElement('span');
+  grabChevron.className = 'dock-grab-chevron';
+  grabChevron.setAttribute('aria-hidden', 'true');
+  grabChevron.textContent = '▾';
+  grab.append(grabLabel, grabChevron);
+  grab.addEventListener('click', () => {
+    setTucked(!element.classList.contains('dock-tucked'));
+    schedule();
+  });
+
   /** @type {Map<string, object>} */
   const sections = new Map();
   /** @type {number} */
   let queued = 0;
   /** Which sections are shown in which mode, so the dock starts at its top. */
   let lastKey = '';
+  /** The selection the dock was last placed for, to spot a new one. */
+  let lastSelection = '';
+  /** The id of another sheet that is open in place of this one, or ''. */
+  let suppressedBy = '';
+  /** True while this dock is on screen as a phone sheet. */
+  let shownAsSheet = false;
+  /** True once destroy() has run: a queued pass must do nothing more. */
+  let dead = false;
 
   /** The stage and the drawn page, in screen pixels, or null. */
   function boxes() {
@@ -468,20 +604,45 @@ export function setupDock(editor) {
   /** Show, hide and place the dock from what is on screen right now. */
   function layout() {
     queued = 0;
+    if (dead) return;
     wireCanvas();
     const open = [...sections.values()].filter((section) => !section.element.hidden);
     for (const section of sections.values()) section.node.hidden = section.element.hidden;
 
+    // A fresh selection is a fresh set of controls: a sheet tucked away opens
+    // again, and one that stood aside for another sheet comes back.
+    const selectionKey = (editor.selection || []).join('+');
+    if (selectionKey !== lastSelection) {
+      lastSelection = selectionKey;
+      suppressedBy = '';
+      setTucked(false);
+    }
+
+    // A phone-sized screen gets a sheet under the stage (portrait) or a drawer
+    // beside it (landscape); a laptop screen keeps exactly what it had.
+    const turn = phoneTurn();
     const drawing = document.body.classList.contains('drawing-on');
-    if (drawing || transforming || open.length === 0) {
-      element.hidden = true;
+    // On a phone the dock is never over the page, so a drag cannot land on it
+    // and it stays where the child can see it while they move a thing.
+    const busy = drawing || open.length === 0 || (turn ? Boolean(suppressedBy) : transforming);
+    if (busy) {
+      hide();
       return;
     }
     const found = boxes();
     if (!found) {
-      element.hidden = true;
+      hide();
       return;
     }
+    if (turn) {
+      placeSheet(turn, baseStage(found.stage), open);
+      return;
+    }
+
+    // A laptop: no sheet furniture and no room taken from the stage.
+    if (grab.isConnected) grab.remove();
+    element.classList.remove('dock-sheet', 'dock-drawer', 'dock-tucked');
+    clearRoom();
 
     const spot = choosePlacement({
       stage: found.stage,
@@ -492,7 +653,7 @@ export function setupDock(editor) {
     // No place left clear of the object, the panels and the stage: stay away
     // rather than hide the thing the child is working on.
     if (!spot) {
-      element.hidden = true;
+      hide();
       return;
     }
 
@@ -516,9 +677,129 @@ export function setupDock(editor) {
     element.classList.toggle('is-scrollable', body.scrollHeight > body.clientHeight + 1);
   }
 
+  /** Take the dock off the screen and give the stage back the room it took. */
+  function hide() {
+    element.hidden = true;
+    clearRoom();
+    announceSheet(false);
+  }
+
+  /** Give the stage back the room the sheet or drawer took from it. */
+  function clearRoom() {
+    const stageEl = document.getElementById('stage');
+    if (!stageEl) return;
+    if (stageEl.style.marginBottom) stageEl.style.removeProperty('margin-bottom');
+    if (stageEl.style.marginRight) stageEl.style.removeProperty('margin-right');
+  }
+
+  /**
+   * The stage's box before the sheet took its room. The margin sits directly
+   * under (or right of) the stage, so adding it back gives the same box on
+   * every pass, however often the dock lays itself out again.
+   * @param {object} rect the stage's box now
+   */
+  function baseStage(rect) {
+    const stageEl = document.getElementById('stage');
+    const bottom = stageEl ? Number.parseFloat(stageEl.style.marginBottom) || 0 : 0;
+    const right = stageEl ? Number.parseFloat(stageEl.style.marginRight) || 0 : 0;
+    return { left: rect.left, top: rect.top, right: rect.right + right, bottom: rect.bottom + bottom };
+  }
+
+  /**
+   * Put the dock where a phone wants it, and take the room from the stage.
+   *
+   * The stage giving up its height (or width) is the refit: the view's own
+   * ResizeObserver fits the page into what is left, so the page and everything
+   * on it sits clear of the sheet and the selected thing stays in view.
+   *
+   * @param {'portrait' | 'landscape'} turn
+   * @param {object} stage the stage's box before the room was taken
+   * @param {object[]} open the sections that are showing
+   */
+  function placeSheet(turn, stage, open) {
+    if (!grab.isConnected) element.prepend(grab);
+    const kind = turn === 'portrait' ? 'sheet' : 'drawer';
+    const viewport = { width: window.innerWidth, height: window.innerHeight };
+    const room = phoneRoom({ viewport, stage, kind });
+
+    element.hidden = false;
+    element.classList.toggle('dock-sheet', kind === 'sheet');
+    element.classList.toggle('dock-drawer', kind === 'drawer');
+    element.classList.remove('dock-side', 'dock-float');
+    element.style.removeProperty('width');
+    element.style.top = kind === 'drawer' ? `${room.top}px` : '';
+    element.style.left = `${room.left}px`;
+    element.style.width = `${room.width}px`;
+    element.style.maxHeight = `${room.maxHeight}px`;
+    element.style.bottom = `${room.bottom}px`;
+
+    // However tall the controls really are, that is the room the stage gives
+    // up: a tucked sheet, or a sheet with its sections folded, hands most of it
+    // back and the page grows again.
+    const settled = phoneRoom({
+      viewport, stage, kind, wantedHeight: element.getBoundingClientRect().height,
+    });
+    const stageEl = document.getElementById('stage');
+    if (stageEl) {
+      if (kind === 'sheet') {
+        stageEl.style.marginBottom = `${settled.marginBottom}px`;
+        stageEl.style.removeProperty('margin-right');
+      } else {
+        stageEl.style.marginRight = `${settled.marginRight}px`;
+        stageEl.style.removeProperty('margin-bottom');
+      }
+    }
+    element.classList.toggle('is-scrollable', body.scrollHeight > body.clientHeight + 1);
+
+    const key = `${open.map((section) => section.id).join('+')}|${settled.mode}`;
+    if (key !== lastKey) {
+      lastKey = key;
+      body.scrollTop = 0;
+    }
+    announceSheet(true);
+  }
+
+  /** Fold the sheet down to its one row, or open it again. */
+  function setTucked(tucked) {
+    element.classList.toggle('dock-tucked', tucked);
+    grab.setAttribute('aria-expanded', String(!tucked));
+  }
+
+  /**
+   * Say that this sheet opened or closed, once for each real change, so the
+   * other sheets (the pages tray, the More menu) can stand aside: only one is
+   * open at a time. Dispatched on the document with bubbles, so a listener on
+   * the window hears it too.
+   * @param {boolean} open
+   */
+  function announceSheet(open) {
+    if (open === shownAsSheet) return;
+    shownAsSheet = open;
+    document.dispatchEvent(new CustomEvent(open ? 'comic:sheet-open' : 'comic:sheet-close', {
+      bubbles: true,
+      detail: { id: 'dock', element },
+    }));
+  }
+
+  /** Another sheet took the screen: this one waits for the next selection. */
+  function onOtherSheet(event) {
+    const id = event && event.detail && event.detail.id;
+    if (!id || id === 'dock') return;
+    suppressedBy = id;
+    schedule();
+  }
+
+  /** That sheet closed: this one comes back if it still has something to show. */
+  function onOtherSheetClosed(event) {
+    const id = event && event.detail && event.detail.id;
+    if (!id || id !== suppressedBy) return;
+    suppressedBy = '';
+    schedule();
+  }
+
   /** Place the dock on the next animation frame, once however often it is asked. */
   function schedule() {
-    if (queued) return;
+    if (queued || dead) return;
     queued = nextFrame(layout);
   }
 
@@ -613,6 +894,29 @@ export function setupDock(editor) {
     editor.on('comic', schedule),
   ];
   window.addEventListener('resize', schedule);
+  // Only one sheet is open at a time: the pages tray and the More menu say when
+  // they open, and the dock stands aside for them on a phone-sized screen.
+  // Heard on the document and on the window, so whichever way another piece
+  // sends the news, it arrives (twice at most, which costs one extra pass).
+  for (const target of [document, window]) {
+    target.addEventListener('comic:sheet-open', onOtherSheet);
+    target.addEventListener('comic:sheet-close', onOtherSheetClosed);
+  }
+  // Turning a phone, or dragging a window between sizes, changes which layout
+  // the dock wants without a resize the browser reports here in time.
+  /** @type {object[]} */
+  const mediaQueries = [];
+  for (const query of [PHONE_QUERY, PORTRAIT_QUERY]) {
+    if (typeof window.matchMedia !== 'function') break;
+    try {
+      const mq = window.matchMedia(query);
+      if (typeof mq.addEventListener === 'function') mq.addEventListener('change', schedule);
+      else if (typeof mq.addListener === 'function') mq.addListener(schedule);
+      mediaQueries.push(mq);
+    } catch {
+      // No listener support: the resize pass above still covers it.
+    }
+  }
   const stageEl = document.getElementById('stage');
   if (stageEl) {
     stageEl.addEventListener('scroll', schedule, { passive: true });
@@ -642,8 +946,21 @@ export function setupDock(editor) {
     /** Place the dock now, rather than on the next frame. */
     refresh: layout,
     destroy() {
+      // Once it is gone, a pass that is already queued must not place it again,
+      // hand the stage its room back twice, or say a sheet closed that a new
+      // dock has since opened: a removed section still asks for one more pass.
+      dead = true;
       for (const off of offs) off();
       window.removeEventListener('resize', schedule);
+      for (const target of [document, window]) {
+        target.removeEventListener('comic:sheet-open', onOtherSheet);
+        target.removeEventListener('comic:sheet-close', onOtherSheetClosed);
+      }
+      for (const mq of mediaQueries) {
+        if (typeof mq.removeEventListener === 'function') mq.removeEventListener('change', schedule);
+        else if (typeof mq.removeListener === 'function') mq.removeListener(schedule);
+      }
+      clearRoom();
       if (stageEl) {
         stageEl.removeEventListener('scroll', schedule);
         stageEl.removeEventListener('zoom-changed', schedule);

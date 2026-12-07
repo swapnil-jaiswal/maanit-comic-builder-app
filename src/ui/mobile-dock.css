@@ -1,0 +1,78 @@
+/* The dock on a phone (piece "mob-dock").
+ *
+ * src/ui/dock.js measures exactly where this sits and how much room it takes
+ * from the stage: the page is refitted into what is left, so the selected thing
+ * is never under the sheet. This file only gives the two shapes their look:
+ *
+ * - portrait: a bottom sheet across the stage's width, at most 45% of the
+ *   window tall, folded down to its one-row grab with a tap;
+ * - landscape: a right drawer 280 px wide that takes its own width, so the page
+ *   moves left of it and keeps the full height.
+ *
+ * Every rule is inside the phone query, so a 1366x768 laptop gets nothing new.
+ */
+
+@media (max-width: 700px), (max-height: 500px) {
+  /* Both shapes: a real tap target everywhere, and no double-tap zoom or
+     long-press menu while a child works the controls. */
+  .dock.dock-sheet,
+  .dock.dock-drawer {
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  /* The bottom sheet: square to the bottom of the stage, rounded on top. */
+  .dock.dock-sheet {
+    padding: 4px 8px 8px;
+    border-bottom-width: 0;
+    border-radius: 16px 16px 0 0;
+    box-shadow: 0 -6px 18px rgba(0, 0, 0, 0.22);
+  }
+
+  /* The landscape drawer: its own side, its own width, full height. */
+  .dock.dock-drawer {
+    padding: 8px;
+    border-right-width: 0;
+    border-radius: 16px 0 0 16px;
+    box-shadow: -6px 0 18px rgba(0, 0, 0, 0.22);
+  }
+
+  /* The one row that folds the sheet away and brings it back. 44 px tall, so
+     it is a real tap target, and it carries the count of what is inside. */
+  .dock-grab {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    min-height: 44px;
+    padding: 2px 8px;
+    border: 0;
+    border-radius: 12px;
+    background: #f4f1ea;
+    font: 600 16px/1.15 system-ui, sans-serif;
+    text-align: left;
+    color: var(--ink, #1d1d1d);
+  }
+  .dock-grab-label { flex: 1 1 auto; }
+  .dock-grab-chevron { flex: none; font-size: 1.1em; }
+  /* Tucked: the chevron points up, "tap to open again", and the controls go. */
+  .dock-tucked .dock-grab { margin-bottom: 0; }
+  .dock-tucked .dock-grab-chevron { transform: rotate(180deg); }
+  .dock-tucked .dock-body { display: none; }
+
+  /* Every control in the sheet is a finger target, never a 30 px button. */
+  .dock button,
+  .dock .dock-section-head { min-height: 44px; }
+  /* The dock's own sections sit closer together in a short sheet. */
+  .dock.dock-sheet .dock-body { gap: 4px; }
+  .dock.dock-sheet .dock-section-body { padding: 4px; }
+
+  /* A sheet's fade marks the very bottom while there is more to reach. */
+  .dock.dock-sheet::after { left: 9px; right: 9px; bottom: 2px; }
+
+  /* The landscape drawer is narrow: one column of object actions reads better
+     than two 130 px halves. */
+  .dock.dock-drawer .dock-panel.objects-bar {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
