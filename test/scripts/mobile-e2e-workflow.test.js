@@ -72,9 +72,10 @@ describe('the laptop screenshots', () => {
     expect(LAPTOP_SPEC).toMatch(/maxDiffPixels:\s*0\b/);
   });
 
-  it('compare pixels at a tight threshold', () => {
-    expect(CONFIG).toMatch(/threshold:\s*0\.2\b/);
-    expect(LAPTOP_SPEC).toMatch(/threshold:\s*0\.2\b/);
+  it('compare pixels with no tolerance at all', () => {
+    // A `\b` after the zero would also match "0.2": ask for the closing brace.
+    expect(CONFIG).toMatch(/threshold:\s*0\s*\}/);
+    expect(LAPTOP_SPEC).toMatch(/threshold:\s*0\s*\}/);
   });
 
   it('name the approved save label in the state they record', () => {

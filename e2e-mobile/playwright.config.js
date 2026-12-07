@@ -84,11 +84,11 @@ export default defineConfig({
   expect: {
     timeout: 10000,
     // The laptop must not move by so much as a pixel, so its screenshots get
-    // no pixel allowance at all and a tight per-pixel tolerance: an anti-
-    // aliasing wobble of a single pixel is a real change on this page. The
-    // laptop spec names the same two numbers beside each assertion, so a
-    // comment here cannot loosen them by accident.
-    toHaveScreenshot: { animations: 'disabled', caret: 'hide', maxDiffPixels: 0, threshold: 0.2 },
+    // no pixel allowance and no shade allowance at all: an anti-aliasing
+    // wobble of a single pixel is a real change on this page. The laptop spec
+    // names the same two numbers beside each assertion, so a comment here
+    // cannot loosen them by accident.
+    toHaveScreenshot: { animations: 'disabled', caret: 'hide', maxDiffPixels: 0, threshold: 0 },
   },
   forbidOnly: Boolean(process.env.CI),
   reporter: process.env.CI ? [['line']] : [['list']],
@@ -122,7 +122,13 @@ export default defineConfig({
       command: 'node e2e-mobile/main-build.js serve',
       cwd: '..',
       url: MAIN_URL,
-      reuseExistingServer: !process.env.CI,
+      // Never reused, on a laptop or in CI: a server already answering on this
+      // port may be serving this branch (a stale run, a copy left behind by
+      // another piece), and the laptop would then be compared with itself and
+      // pass while it changed. Starting our own is the only way to know the
+      // build on that port is main's -- and laptop-same.spec.js reads main's
+      // own Save words off the page to prove it.
+      reuseExistingServer: false,
       // Installing main's dependencies is the slow part of a cold laptop run,
       // and happens once per main.
       timeout: 300000,

@@ -17,18 +17,95 @@
  *
  * If a picture differs, the expected, the actual and a diff image are written
  * beside it in `.main-seen/` and in `test-results/`. A moved button, a wider
- * rail or a different colour is the failure this file exists to catch; a single
- * differently-smoothed letter is not, so expect() allows one pixel of difference
- * in a hundred shades -- and nothing else.
+ * rail or a different colour is the failure this file exists to catch, and two
+ * pictures taken by the same browser in the same run either are the same
+ * picture or something moved: so the comparison allows no difference at all,
+ * not one pixel and not one shade of one pixel (maxDiffPixels 0, threshold 0).
+ *
+ * Both pages are given a minute and a half: a cold run installs and builds
+ * main before the first picture is taken, and six states over two builds is
+ * more than Playwright's default 45 seconds on a slow machine.
  */
+import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test, expect } from '@playwright/test';
 import { MAIN_URL } from './targets.js';
 
+test.setTimeout(90000);
+
 /** A Wide comic, three pages, used by the canvas and dock specs too. */
 const WIDE_COMIC = fileURLToPath(new URL('../test/fixtures/wide-3page.comic', import.meta.url));
+
+/** The checkout this spec runs in: main's own files are read from its git. */
+const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url));
+
+/** The approved words on this branch's Save button (plan choice 5). */
+const BRANCH_SAVE_LABEL = '💾 Save an editable copy';
+
+/**
+ * Refuse to run under `--update-snapshots`, before anything is pressed.
+ *
+ * The expected picture is main's, taken in this run and written over the
+ * baseline every time, so the snapshot file is a run artifact and never a
+ * committed one. Under `--update-snapshots` Playwright writes the *actual*
+ * picture into that path instead: main's picture would be replaced by this
+ * branch's, the comparison would then find them identical, and the one check
+ * that says the laptop did not move would say nothing at all.
+ * @param {import('@playwright/test').TestInfo} testInfo
+ * @param {string} state
+ */
+function refuseSnapshotUpdates(testInfo, state) {
+  const mode = testInfo.config.updateSnapshots;
+  if (mode !== 'all' && mode !== 'changed') return;
+  throw new Error(`--update-snapshots (${mode}) cannot be used with ${state}: this spec writes main's own picture over the baseline and compares against it straight away, so updating would write this branch's picture in its place and compare the branch with itself. Run the spec without that flag.`);
+}
+
+/**
+ * Whatever main's own Save button says, read from main's own file.
+ *
+ * The second build on the other port has to be main, not a second copy of this
+ * branch: two copies of the branch would paint the same picture, pass every
+ * assertion here, and say nothing about the laptop. Main's Save words are
+ * written in its `index.html` and were never changed, so reading them from
+ * git is the cheapest honest proof of which build answered.
+ * @returns {string}
+ */
+function mainSaveLabel() {
+  const html = execFileSync('git', ['show', 'origin/main:index.html'], { cwd: REPO_ROOT, encoding: 'utf8' });
+  const button = html.match(/<button[^>]*id="save-file"[^>]*>([^<]*)<\/button>/);
+  if (!button) {
+    throw new Error("origin/main's index.html has no #save-file button: main cannot be told apart from this branch");
+  }
+  return button[1].trim();
+}
+
+/**
+ * The top bar's buttons, as the child sees them: in order, with their words and
+ * whether they can be seen at all.
+ *
+ * The picture leaves this row out (its spacing is the approved change, so its
+ * pixels legitimately differ), and that hiding would also hide a button that
+ * moved, lost its words or vanished. This is the part the picture cannot say:
+ * both builds must offer the same buttons in the same order, saying the same
+ * words, in the same ones of them visible. The Save button's own words are the
+ * approved difference and are compared separately.
+ * @param {import('@playwright/test').Page} page
+ */
+function actionsRow(page) {
+  return page.locator('.topbar-actions button').evaluateAll((buttons) => buttons.map((button) => {
+    const style = getComputedStyle(button);
+    const box = button.getBoundingClientRect();
+    return {
+      id: button.id || '',
+      // The approved label (S9) is the one word this row is allowed to change.
+      text: button.id === 'save-file' ? '' : (button.textContent || '').replace(/\s+/g, ' ').trim(),
+      visible: style.visibility !== 'hidden' && style.display !== 'none'
+        && box.width > 0 && box.height > 0,
+    };
+  }));
+}
 
 /**
  * Wait until the app has finished the painting that a click started.
@@ -89,7 +166,7 @@ async function openApp(page, url, errors) {
  * still fit on one line beside the wider row, and that squeeze is exactly the
  * kind of thing this comparison is here to catch.
  */
-const SAME_AS_MAIN = { maxDiffPixels: 0, threshold: 0.2 };
+const SAME_AS_MAIN = { maxDiffPixels: 0, threshold: 0 };
 
 async function picture(page) {
   await page.addStyleTag({ content: '.topbar-actions { visibility: hidden !important; }' });
@@ -177,6 +254,7 @@ const STATES = [
 
 for (const state of STATES) {
   test(`${state.name}: ${state.why}`, async ({ page, context }, testInfo) => {
+    refuseSnapshotUpdates(testInfo, state.name);
     const errors = [];
 
     // This branch, painted here.
@@ -184,16 +262,35 @@ for (const state of STATES) {
     await state.act(page);
     await settle(page);
     // The approved label, in the state this picture records (S9).
-    await expect(page.locator('#save-file')).toHaveText('💾 Save an editable copy');
-    expect(await barHeight(page), 'the top bar is one row, as it always was').toBe(59);
-    const branch = await picture(page);
+    await expect(page.locator('#save-file')).toHaveText(BRANCH_SAVE_LABEL);
+    const branchRow = await actionsRow(page);
 
     // Main, painted here, in this run: the "before" of the very same picture.
     const before = await context.newPage();
     await openApp(before, MAIN_URL, errors);
+    // The second build really is main, and not a second copy of this branch:
+    // main's own Save words, read from main's own index.html, and not the words
+    // this branch paints. A run whose MAIN_URL answered with the branch would
+    // compare the branch with itself, pass, and say nothing about the laptop.
+    const mainLabel = mainSaveLabel();
+    expect(mainLabel, 'MAIN_URL serves a build that is not main: MOB_PORT and MAIN_PORT must be two different builds').not.toBe(BRANCH_SAVE_LABEL);
+    await expect(before.locator('#save-file')).toHaveText(mainLabel);
     await state.act(before);
     await settle(before);
-    expect(await barHeight(before), "main's top bar is one row too").toBe(59);
+
+    // The bar's own height is the page's first grid row, so it decides where
+    // everything under it lands. It must be main's height, measured by the same
+    // browser in this run -- not the number 59 typed here, which both builds
+    // could drift away from together.
+    const mainHeight = await barHeight(before);
+    expect(mainHeight, "main's top bar is one row").toBeGreaterThan(0);
+    expect(await barHeight(page), "this branch's top bar is exactly as tall as main's").toBe(mainHeight);
+
+    // The picture leaves the actions row out, so the row is checked here: same
+    // buttons, same order, same words, same ones of them visible.
+    expect(await actionsRow(before), 'the two builds offer the same top-bar buttons, in the same order, saying the same words').toEqual(branchRow);
+
+    const branch = await picture(page);
     const main = await picture(before);
 
     // Written first, compared second: the expected picture is main's, taken a
