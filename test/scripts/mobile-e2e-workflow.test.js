@@ -71,11 +71,47 @@ const group = (name) => LEGS.filter((leg) => leg.group === name);
 const shardsOf = (legs) => legs.map((leg) => Number(leg.shard)).sort((a, b) => a - b);
 const FLAGS = jobLines(WORKFLOW, 'mobile-e2e-tests').join('\n');
 
+/**
+ * The project names a leg runs, split on the commas the workflow joins them
+ * with.
+ *
+ * @param {Record<string, string>} leg
+ * @returns {string[]}
+ */
+const projectsOf = (leg) => (leg.projects || '').split(',').map((name) => name.trim()).filter(Boolean);
+
+/** The project names declared in e2e-mobile/playwright.config.js, in order. */
+function configuredProjects(text) {
+  // Only the `projects:` array, so a `name:` inside a project's `use` (or the
+  // localStorage keys in storageState, which have a `name:` of their own) is
+  // not mistaken for a project.
+  const at = text.indexOf('  projects: [');
+  expect(at, 'no projects array in the suite config').toBeGreaterThan(-1);
+  const list = text.slice(at);
+  return [...list.matchAll(/\bname:\s*'([^']+)'/g)].map((match) => match[1]);
+}
+
 describe('the phone suite workflow', () => {
   it('cancels the previous run of the same branch, so a fix is not queued behind it', () => {
     // A push to a branch in a pull request starts a second run; without this
     // the two wait for each other's runners and the newer answer comes last.
-    expect(WORKFLOW).toContain('concurrency:\n  group: mobile-e2e-${{ github.ref }}\n  cancel-in-progress: true');
+    expect(WORKFLOW).toContain(
+      "concurrency:\n  group: mobile-e2e-${{ github.ref }}\n  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}",
+    );
+  });
+
+  it('never cancels a run on main, only on other refs', () => {
+    // Main's answer must not be thrown away by the Next commit, which would
+    // leave the laptop's "before" picture with no "after" to be compared to.
+    const expression = /cancel-in-progress:\s*(\S.*)/.exec(WORKFLOW);
+    expect(expression, 'no cancel-in-progress').not.toBeNull();
+    const value = expression[1].trim();
+    // A plain `true` cancels on main too; a plain `false` never cancels at all.
+    expect(value).not.toBe('true');
+    expect(value).not.toBe('false');
+    expect(value).toBe("${{ github.ref != 'refs/heads/main' }}");
+    // And the guard names main as the one ref it leaves alone.
+    expect(value).toContain("refs/heads/main");
   });
 
   it('runs seven legs: WebKit in three shards, the phones in two, the laptop in two', () => {
@@ -103,6 +139,33 @@ describe('the phone suite workflow', () => {
     expect(group('webkit').every((leg) => leg.browsers === 'webkit')).toBe(true);
     expect(group('phones').every((leg) => leg.browsers === 'chromium firefox')).toBe(true);
     expect(group('laptop').every((leg) => leg.browsers === 'chromium')).toBe(true);
+  });
+
+  it('covers every project the suite config declares, each in exactly one group', () => {
+    // The list of projects lives in e2e-mobile/playwright.config.js, not here:
+    // a project added there must be run by some leg, and one whose leg was
+    // dropped is a check that silently stopped running.
+    const configured = configuredProjects(CONFIG);
+    expect(configured.length).toBeGreaterThan(0);
+    expect(new Set(configured).size).toBe(configured.length);
+
+    const run = new Set(LEGS.flatMap(projectsOf));
+    expect([...run].sort()).toEqual([...configured].sort());
+
+    // And no project runs in two groups at once: that is the same checks twice
+    // in half the legs, which looks green while testing half as much.
+    /** @type {Map<string, string[]>} */
+    const groups = new Map();
+    for (const leg of LEGS) {
+      for (const name of projectsOf(leg)) {
+        const seen = groups.get(name) || [];
+        if (!seen.includes(leg.group)) seen.push(leg.group);
+        groups.set(name, seen);
+      }
+    }
+    for (const [name, names] of groups) {
+      expect(names, `${name} in more than one group`).toHaveLength(1);
+    }
   });
 
   it('stops a leg after fifteen minutes, twenty when it also builds main', () => {
@@ -144,7 +207,23 @@ describe('the phone suite workflow', () => {
 
   it('keeps the engines between runs, and installs them only on a cache miss', () => {
     expect(FLAGS).toContain('path: ~/.cache/ms-playwright');
-    expect(FLAGS).toContain("key: playwright-${{ runner.os }}-${{ hashFiles('e2e-mobile/package-lock.json') }}");
+    // One key per leg's engines, not one key for the whole run: each leg
+    // installs only its own browsers, so a WebKit leg that saved its store
+    // first would have every Chromium-only leg restore it, skip the install,
+    // and fail with "Executable doesn't exist". Group because the legs of one
+    // group install the same engines; the runner image because a new image's
+    // libraries do not match the browsers cached under the old one.
+    expect(FLAGS).toContain(
+      "key: playwright-${{ runner.os }}-${{ env.ImageOS }}-${{ matrix.group }}-${{ hashFiles('e2e-mobile/package-lock.json') }}",
+    );
+    // Nothing may share a key across groups: no key without the group, and no
+    // restore-keys, which would fall back to another leg's store.
+    const key = /key:\s*(.+)/.exec(FLAGS);
+    expect(key, 'no cache key').not.toBeNull();
+    expect(key[1]).toContain('matrix.group');
+    expect(key[1]).toContain('env.ImageOS');
+    expect(key[1]).toContain("hashFiles('e2e-mobile/package-lock.json')");
+    expect(FLAGS).not.toContain('restore-keys');
     expect(FLAGS).toContain('id: engines');
     expect(FLAGS).toContain("if: steps.engines.outputs.cache-hit != 'true'");
     expect(FLAGS).toContain('npx playwright install --with-deps ${{ matrix.browsers }}');
@@ -216,17 +295,11 @@ describe('the laptop screenshots', () => {
     expect(LAPTOP_SPEC).toMatch(/threshold:\s*0\s*\}/);
   });
 
-  it('name the laptop save label in the state they record', () => {
-    // The short words are the laptop's own; the long sentence belongs to a
-    // phone, where the copy is how a comic reaches the home-screen app. The
-    // words are written once (src/save/labels.js) and imported, so a changed
-    // word cannot drift between the button, this spec and the note's spec.
-    expect(LAPTOP_SPEC).toMatch(/import \{ SAVE_SHORT_LABEL \} from '\.\.\/src\/save\/labels\.js';/);
-    expect(LAPTOP_SPEC).toMatch(/const BRANCH_SAVE_LABEL = SAVE_SHORT_LABEL;/);
-    expect(LAPTOP_SPEC).toMatch(/toHaveText\(BRANCH_SAVE_LABEL\)/);
-    expect(LAPTOP_SPEC).not.toContain('💾 Save an editable copy');
-    expect(read('e2e-mobile/install-note-words.spec.js')).toMatch(/from '\.\.\/src\/save\/labels\.js';/);
-  });
+  // What the save button is called is pinned by the tests of the piece that owns
+  // the button (test/save/save-copy-label.test.js and mob-files.spec.js), never
+  // here: a copy of the words in this file once failed a pull request that
+  // changed nothing about this workflow. This file tests the workflow and the
+  // strictness of the screenshots, not the page.
 
   it("prove the second server is main's build, from the build itself", () => {
     // The bytes: the index.html MAIN_URL hands out, against the file main's own

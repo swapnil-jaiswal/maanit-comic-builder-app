@@ -15,9 +15,9 @@ name: Mobile E2E
 # can eat the time another leg needs, and a leg that hits a slow apt mirror
 # costs a third of one group, not the whole run.
 #
-# The downloaded browsers are kept between runs, keyed on the suite's own
-# lockfile, so a warm leg skips the download and only refreshes the system
-# libraries the engines need.
+# The downloaded browsers are kept between runs: one store per group of legs and
+# per runner image, keyed on the suite's own lockfile, so a warm leg skips the
+# download and only refreshes the system libraries the engines need.
 
 on:
   pull_request:
@@ -28,9 +28,11 @@ permissions:
 
 # A second push to the same branch cancels the run already in flight: the answer
 # for the newest commit should not wait behind the answer for the one before it.
+# Main is the one ref it leaves alone: a run on main is the "before" picture the
+# laptop is compared against, and cancelling it loses that picture entirely.
 concurrency:
   group: mobile-e2e-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   mobile-e2e-tests:
@@ -138,15 +140,20 @@ jobs:
       # The suite's own Playwright, so its browser versions are its own.
       - run: npm ci
         working-directory: e2e-mobile
-      # The engines a cold leg downloads once and every later leg reuses. Keyed
-      # on the suite's lockfile, so a Playwright upgrade is a new key and a full
-      # install, and an unchanged lockfile restores the same browsers.
+      # The engines a cold leg downloads once and every later leg of its own
+      # group reuses. Keyed on the leg's group, because each leg installs only
+      # the browsers its projects launch: one key for the whole run let a WebKit
+      # leg save its store first, every Chromium-only leg restore it, skip the
+      # install, and fail with "Executable doesn't exist". Keyed on the runner
+      # image too (ImageOS, e.g. ubuntu24), so a new image does not inherit
+      # browsers built for the old one's libraries. And on the suite's lockfile,
+      # so a Playwright upgrade is a new key and a full install.
       - name: Keep the engines between runs
         id: engines
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/.cache/ms-playwright
-          key: playwright-${{ runner.os }}-${{ hashFiles('e2e-mobile/package-lock.json') }}
+          key: playwright-${{ runner.os }}-${{ env.ImageOS }}-${{ matrix.group }}-${{ hashFiles('e2e-mobile/package-lock.json') }}
       # WebKit and Firefox need libraries a bare runner does not have. Each leg
       # installs only the engines its own projects use, and only when the cache
       # missed: on a hit, the system libraries still need installing.
