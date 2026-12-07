@@ -63,6 +63,58 @@ function overlaps(a, b) {
 const PANELS = ['.dock', '.objects-bar', '.bubbles-pop', '.captions-style', '.captions-popover', '.sounds-bar', '.characters-pop'];
 
 /**
+ * Let the dock do its own placement pass.
+ *
+ * The dock never lays itself out straight from an event: a click changes the
+ * selection, the dock hears it, and it queues the placement pass on the next
+ * animation frame (nextFrame() in src/ui/dock.js). A box read in the same task
+ * as the click is the box the dock had for the object before it, so every read
+ * of where the dock ended up waits for the frame it put its pass in first.
+ */
+async function dockSettled(page) {
+  await page.evaluate(() => new Promise((done) => {
+    requestAnimationFrame(() => requestAnimationFrame(done));
+  }));
+}
+
+/** The id of the page a written-out .comic file opens on. */
+function firstPageId(file) {
+  const entries = unzipSync(new Uint8Array(readFileSync(file)));
+  return JSON.parse(strFromU8(entries['comic.json'])).pages[0].id;
+}
+
+/**
+ * Start listening for the app's own "this page is drawn" signal.
+ *
+ * Opening a .comic file refits the canvas (which clears it) and draws the new
+ * page's objects a moment later; until then the canvas shows the comic that
+ * was left, or nothing at all. A click that lands in that gap hits no object,
+ * so nothing is selected and the dock, rightly, has nothing to show. The view
+ * says when a page is drawn (#stage's page-rendered, with the page's id), so
+ * the click can wait for the page it is aimed at. Listen before the file is
+ * opened: the draw comes later than the click that opens it.
+ */
+async function watchForDraw(page, pageId) {
+  await page.evaluate((id) => {
+    window.__pageDrawn = new Promise((resolve) => {
+      const stage = document.getElementById('stage');
+      const onDraw = (event) => {
+        if (event.detail && event.detail.pageId === id) {
+          stage.removeEventListener('page-rendered', onDraw);
+          resolve();
+        }
+      };
+      stage.addEventListener('page-rendered', onDraw);
+    });
+  }, pageId);
+}
+
+/** Wait for the page watchForDraw() was set up for to be on the canvas. */
+async function drawnPage(page) {
+  await page.evaluate(() => window.__pageDrawn);
+}
+
+/**
  * Nothing the dock shows may cover the selected object: not the dock itself,
  * and not one of the panels inside it.
  */
@@ -170,6 +222,7 @@ test('a Tall page: the dock sits beside the page, clear of the bubble, caption a
   // ---- a caption, with its big style popover ----
   await page.keyboard.press('t');
   await expect(page.locator('.captions-style')).toBeVisible();
+  await dockSettled(page);
   comic = await savedComic(page);
   const caption = newest(comic, 'caption');
   box = (await mapper(page, comic))(caption);
@@ -182,6 +235,7 @@ test('a Tall page: the dock sits beside the page, clear of the bubble, caption a
   await page.keyboard.press('s');
   await expect(page.locator('.captions-popover')).toBeVisible();
   await expect(page.locator('.sounds-bar')).toBeVisible();
+  await dockSettled(page);
   comic = await savedComic(page);
   const sfx = newest(comic, 'sfx');
   box = (await mapper(page, comic))(sfx);
@@ -200,10 +254,16 @@ test('a Wide page: the dock floats above or below the sound word, still clear of
   await expect(page.locator('#stage canvas.lower-canvas')).toBeVisible();
 
   // The checked-in Wide comic, opened the way a child opens one.
+  await watchForDraw(page, firstPageId(WIDE_FIXTURE));
   const chooser = page.waitForEvent('filechooser');
   await page.locator('#open-file').click();
   await (await chooser).setFiles(WIDE_FIXTURE);
   await expect(page.locator('.page-thumb')).toHaveCount(3);
+  // The page strip answers before the Wide page is drawn, and a blank page
+  // added in that gap would still sit on the canvas of the comic being left:
+  // wait for the page itself, or the boxes mapped below are read off the old
+  // one.
+  await drawnPage(page);
   await page.locator('.page-add').click();
   await expect(page.locator('.page-thumb')).toHaveCount(4);
 
@@ -218,6 +278,7 @@ test('a Wide page: the dock floats above or below the sound word, still clear of
     const type = await add();
     await expect(page.locator('.dock')).toBeVisible();
     await expect(page.locator('.dock')).toHaveClass(/dock-float/);
+    await dockSettled(page);
     const comic = await savedComic(page);
     const object = newest(comic, type);
     const box = (await mapper(page, comic))(object);
@@ -310,6 +371,7 @@ test('a Tall page: the characters picker and expression bar sit inside the dock'
   const bar = page.locator('.characters-pop[aria-label="Expression"]');
   await expect(bar).toBeVisible();
   await expect(bar).toHaveCount(1);
+  await dockSettled(page);
 
   dock = await page.locator('.dock').boundingBox();
   found = await bar.boundingBox();
@@ -333,10 +395,14 @@ async function blankPageOf(page, shape) {
   await page.goto('./');
   await expect(page.locator('#stage canvas.lower-canvas')).toBeVisible();
   if (shape === 'wide') {
+    await watchForDraw(page, firstPageId(WIDE_FIXTURE));
     const chooser = page.waitForEvent('filechooser');
     await page.locator('#open-file').click();
     await (await chooser).setFiles(WIDE_FIXTURE);
     await expect(page.locator('.page-thumb')).toHaveCount(3);
+    // The page strip answers before the Wide page is drawn; a page added in
+    // that gap still lands on the canvas of the comic being left.
+    await drawnPage(page);
   }
   await page.locator('.page-add').click();
   await expect(page.locator('.page-thumb')).toHaveCount(4);
@@ -382,6 +448,9 @@ for (const shape of ['Tall', 'Wide']) {
     await page.locator('#tools button[data-tool="story"]').click();
     const panel = page.locator('.captions-panel');
     await expect(panel).toBeVisible();
+    // The panel is an obstacle the dock measures and moves away from: it moves
+    // from the same event that opened the panel, on its own next frame.
+    await dockSettled(page);
 
     // Both on screen, side by side, and the caption stays uncovered.
     await expect(page.locator('.dock')).toBeVisible();
@@ -492,16 +561,24 @@ async function openAndSelect(page, object, file) {
   await page.setViewportSize({ width: 1366, height: 768 });
   await page.goto('./');
   await expect(page.locator('#stage canvas.lower-canvas')).toBeVisible();
+  await watchForDraw(page, firstPageId(file));
   const chooser = page.waitForEvent('filechooser');
   await page.locator('#open-file').click();
   await (await chooser).setFiles(file);
   await expect(page.locator('.page-thumb')).toHaveCount(3);
+
+  // The page strip answers before the page is drawn (on a loaded machine, over
+  // a second later): click now and the click lands on the comic being left, or
+  // on the canvas the refit just cleared, so nothing is selected and the dock
+  // stays away. Click once the page under the pointer is really drawn.
+  await drawnPage(page);
 
   const upright = await screenBox(page, object);
   const shape = turnedBounds(upright, object.rotation);
   const at = middleOf(shape);
   await page.mouse.click(at.x, at.y);
   await expect(page.locator('.dock')).toBeVisible();
+  await dockSettled(page);
   return shape;
 }
 
