@@ -15,10 +15,11 @@
  * Playing and changing frames are not edits, and neither is this: nothing here
  * touches the command stack or the comic.
  */
-import { FLIP_SIZES, STAGE } from '../../format/flipbook.js';
+import { FLIP_SIZES, STAGE, toPlaybook } from '../../format/flipbook.js';
 import { usedColors, buildPalette } from './palette.js';
-import { frameDelays, gifRepeat, gifFileName } from './gifTiming.js';
-import { encodeFlipbook } from './gifEncode.js';
+import { frameDelays, gifRepeat, gifFileName, samples } from './gifTiming.js';
+import { encodeFlipbook, moves, spriteColors } from './gifEncode.js';
+import { paintAt } from './draw.js';
 
 const STYLE_ID = 'flipbook-gif-style';
 const PAPER = '#ffffff';
@@ -79,7 +80,7 @@ function createProgressDialog(total) {
   ensureStyle();
   const dialog = document.createElement('dialog');
   dialog.className = 'flipbook-gif';
-  dialog.setAttribute('aria-label', 'Making your GIF');
+  dialog.setAttribute('aria-label', `Making your ${GIF_LABEL}`);
 
   const row = document.createElement('div');
   row.className = 'flipbook-gif-row';
@@ -247,8 +248,8 @@ function withTimeout(promise, ms) {
  * @param {Worker} worker
  * @param {{
  *   width: number, height: number, palette: number[][], repeat: number,
- *   frames: object[], delays: number[],
- *   render: (frame: object) => Uint8ClampedArray,
+ *   moments: object[], delayOf: (i: number) => number,
+ *   render: (moment: object) => Uint8ClampedArray,
  *   onProgress: (done: number, total: number) => void,
  *   isCancelled: () => boolean,
  * }} job
@@ -265,16 +266,16 @@ async function encodeWithWorker(worker, job, cancelPromise) {
     if (opened === CANCELLED) return CANCELLED;
     if (!opened || opened.type !== 'ready') return null;
 
-    for (let i = 0; i < job.frames.length; i += 1) {
-      const rgba = job.render(job.frames[i]);
+    for (let i = 0; i < job.moments.length; i += 1) {
+      const rgba = job.render(job.moments[i]);
       if (job.isCancelled()) return CANCELLED;
       // Hand the pixels over rather than copying them.
       const pixels = rgba.buffer;
-      session.send({ type: 'frame', pixels, delay: job.delays[i] }, [pixels]);
+      session.send({ type: 'frame', pixels, delay: job.delayOf(i) }, [pixels]);
       const reply = await wait(session.next());
       if (reply === CANCELLED) return CANCELLED;
       if (!reply || reply.type !== 'frame-done') return null;
-      job.onProgress(i + 1, job.frames.length);
+      job.onProgress(i + 1, job.moments.length);
     }
 
     session.send({ type: 'finish' });
@@ -316,12 +317,51 @@ function freeCanvas(canvas) {
 }
 
 /**
+ * The words on the export: the file is silent, and says so.
+ */
+export const GIF_LABEL = 'Animated GIF · silent';
+
+/**
+ * Every distinct sprite picture a book draws with, as RGBA pixels, for the
+ * palette. Each is drawn at most 256 px on a throwaway canvas, so a big
+ * picture costs little; a sprite that cannot be read is skipped.
+ * @param {{ actors?: object[] }} book a playbook
+ * @param {((key: string) => CanvasImageSource | null) | null} sprites
+ * @returns {Uint8ClampedArray[]}
+ */
+function spritePixels(book, sprites) {
+  if (typeof sprites !== 'function') return [];
+  const out = [];
+  const seen = new Set();
+  for (const actor of book.actors || []) {
+    for (const key of (actor && actor.keys) || []) {
+      if (!key || typeof key.sprite !== 'string' || seen.has(key.sprite)) continue;
+      seen.add(key.sprite);
+      const image = sprites(key.sprite);
+      if (!image) continue;
+      const w = Math.min(256, image.naturalWidth || image.width || 0);
+      const h = Math.min(256, image.naturalHeight || image.height || 0);
+      if (!w || !h) continue;
+      const canvas = document.createElement('canvas');
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      ctx.drawImage(image, 0, 0, w, h);
+      out.push(ctx.getImageData(0, 0, w, h).data);
+      freeCanvas(canvas);
+    }
+  }
+  return out;
+}
+
+/**
  * Make the flipbook's GIF and download it.
- * @param {object} flipbook the flipbook body ({ fps, loop, frames })
+ * @param {object} flipbook the flipbook body ({ fps, loop, pingpong, frames, actors })
  * @param {{
  *   title?: string,
  *   paint: (ctx: CanvasRenderingContext2D, frame: object, fit: object) => void,
  *   makeWorker?: () => Worker,
+ *   sprites?: ((key: string) => CanvasImageSource | null) | null,
  * }} options
  * @returns {Promise<boolean|null>} true when the file was handed over, null when cancelled, false when it failed
  */
@@ -330,16 +370,26 @@ export async function saveGif(flipbook, options = {}) {
     title = '',
     paint,
     makeWorker = () => new Worker(new URL('./gifWorker.js', import.meta.url)),
+    sprites = null,
   } = options;
   if (typeof paint !== 'function') throw new Error('saveGif needs a paint function.');
   const frames = flipbook && Array.isArray(flipbook.frames) ? flipbook.frames : [];
   if (!frames.length) return false;
 
+  const book = toPlaybook(flipbook);
+  const sampled = moves(book);
+  // A book of drawings that only runs forwards keeps today's exact path and
+  // bytes: one GIF frame per drawing, frameDelays. A book with an actor, or a
+  // there-and-back book, is sampled so every change lands on a GIF frame.
+  const moments = sampled ? samples(book) : frames;
+  const delays = sampled ? null : frameDelays(frames.map(holdOf), flipbook && flipbook.fps);
+  // Pen colours first and exact; a sprite's own shades after them, chosen by
+  // gifenc's quantiser, so the palette fits a picture without spoiling a pen.
+  const palette = buildPalette([...usedColors(book), ...spriteColors(spritePixels(book, sprites))]);
+  const repeat = gifRepeat(Boolean(flipbook && flipbook.loop));
+
   const width = FLIP_SIZES.gifWidth;
   const height = FLIP_SIZES.gifHeight;
-  const delays = frameDelays(frames.map(holdOf), flipbook && flipbook.fps);
-  const palette = buildPalette(usedColors(flipbook));
-  const repeat = gifRepeat(Boolean(flipbook && flipbook.loop));
 
   // One hidden canvas for the whole run, white paper, plain 2D.
   const canvas = document.createElement('canvas');
@@ -350,11 +400,13 @@ export async function saveGif(flipbook, options = {}) {
   const fit = gifFit(width, height);
 
   /**
-   * Draw one frame and read its pixels.
-   * @param {object} frame
+   * Draw one moment and read its pixels. A drawing-only book hands the frame
+   * to `paint`, exactly as before; an actor book paints the film at `ms`
+   * through draw.paintAt, the same painter Play uses.
+   * @param {object} moment a raw frame, or a sample { ms, f }
    * @returns {Uint8ClampedArray}
    */
-  function render(frame) {
+  function render(moment) {
     ctx.save();
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.globalAlpha = 1;
@@ -362,11 +414,17 @@ export async function saveGif(flipbook, options = {}) {
     ctx.fillStyle = PAPER;
     ctx.fillRect(0, 0, width, height);
     ctx.restore();
-    paint(ctx, frame, fit);
+    if (sampled && book.actors.length) {
+      paintAt(ctx, book, moment.ms, fit, { sprites, paper: PAPER });
+    } else if (sampled) {
+      paint(ctx, frames[moment.f], fit);
+    } else {
+      paint(ctx, moment, fit);
+    }
     return ctx.getImageData(0, 0, width, height).data;
   }
 
-  const dialog = createProgressDialog(frames.length);
+  const dialog = createProgressDialog(moments.length);
   dialog.open();
 
   /** @type {Worker|null} */
@@ -412,8 +470,8 @@ export async function saveGif(flipbook, options = {}) {
           height,
           palette,
           repeat,
-          frames,
-          delays,
+          moments,
+          delayOf: (i) => (delays ? delays[i] : moments[i].delay),
           render,
           onProgress: (done, total) => dialog.setProgress(done, total),
           isCancelled: () => cancelled,

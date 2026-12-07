@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { usedColors, buildPalette } from '../../src/packages/flipbook/palette.js';
-import { frameDelays, gifRepeat, gifFileName } from '../../src/packages/flipbook/gifTiming.js';
+import { frameDelays, gifRepeat, gifFileName, samples } from '../../src/packages/flipbook/gifTiming.js';
 import { createGifWriter, encodeFlipbook } from '../../src/packages/flipbook/gifEncode.js';
 import { FPS_STEPS, PENS } from '../../src/format/flipbook.js';
 
@@ -164,6 +164,63 @@ describe('delays', () => {
   });
 });
 
+describe('samples', () => {
+  /** Four frames at 6 a second, the third one held for two beats (the acceptance book). */
+  const book = {
+    fps: 6,
+    loop: false,
+    frames: [
+      { hold: 1, strokes: [] },
+      { hold: 1, strokes: [] },
+      { hold: 2, strokes: [] },
+      { hold: 1, strokes: [] },
+    ],
+  };
+
+  it('samples every beat of an actor book four times at 6 fps (min(4, floor(24/fps)))', () => {
+    const list = samples({ ...book, actors: [{}] });
+    expect(list).toHaveLength(20); // 5 beats x 4
+    const starts = [0, 166.7, 333.3, 666.7]; // the acceptance book's four frame starts
+    for (const start of starts) {
+      expect(list.some((s) => Math.abs(s.ms - start) <= 10)).toBe(true);
+    }
+  });
+
+  it('adds up to the cartoon length within 10 ms at every speed', () => {
+    for (const fps of FPS_STEPS) {
+      for (let n = 1; n <= 48; n += 7) {
+        const frames = Array.from({ length: n }, (_, i) => ({ hold: 1 + (i % 3), strokes: [] }));
+        const total = frames.reduce((sum, f) => sum + f.hold, 0);
+        const list = samples({ fps, loop: true, frames, actors: [{}] });
+        const sum = list.reduce((a, s) => a + s.delay, 0);
+        expect(Math.abs(sum - (total * 1000) / fps)).toBeLessThanOrEqual(10);
+        expect(list.every((s) => s.delay >= 10 && s.delay % 10 === 0)).toBe(true);
+      }
+    }
+  });
+
+  it('walks there and back without repeating the end frames', () => {
+    const list = samples({
+      fps: 12,
+      loop: true,
+      pingpong: true,
+      frames: [1, 1, 1].map((hold) => ({ hold, strokes: [] })),
+    });
+    expect(list.map((s) => s.f)).toEqual([0, 0, 1, 1, 2, 2, 1, 1]);
+    // The way back paints the film's own time running backwards.
+    const back = list.slice(4).map((s) => s.ms);
+    expect(back[0]).toBeCloseTo(166.67, 1);
+    expect(back[1]).toBeCloseTo(208.33, 1);
+    expect(back[2]).toBeCloseTo(166.67, 1);
+    expect(back[3]).toBeCloseTo(125, 1);
+  });
+
+  it('samples a book that only has drawings too, so pingpong still runs back', () => {
+    const list = samples({ fps: 12, loop: true, pingpong: true, frames: [{ hold: 1 }, { hold: 1 }] });
+    expect(list.map((s) => s.f)).toEqual([0, 0, 1, 1]);
+  });
+});
+
 describe('GIF encoding (decoded back)', () => {
   const W = 8;
   const H = 6;
@@ -228,6 +285,51 @@ describe('GIF encoding (decoded back)', () => {
     expect(gif.frames.map((f) => f.delay)).toEqual([80, 170, 250]);
     expect(gif.loop).toBe(0);
     expect(gif.frames.map((f) => hex(f.palette[f.indexes[2]]))).toEqual(['#e53935', '#43a047', '#8e24aa']);
+  });
+
+  it('encodeFlipbook gives a drawings-only book the same bytes as the old path', async () => {
+    const flipbook = {
+      fps: 12,
+      loop: true,
+      frames: [
+        { id: 'f1', hold: 1, strokes: [{ color: '#e53935', width: 4, points: [0, 0] }] },
+        { id: 'f2', hold: 2, strokes: [{ color: '#43a047', width: 4, points: [0, 0] }] },
+        { id: 'f3', hold: 1, strokes: [{ color: '#8e24aa', width: 4, points: [0, 0] }] },
+      ],
+    };
+    const render = (frame) => pixels(2, frame.strokes[0].color);
+    // What today's code writes, byte for byte: one frame per drawing, frameDelays.
+    const today = createGifWriter({ width: W, height: H, palette: buildPalette(usedColors(flipbook)), repeat: 0 });
+    frameDelays(flipbook.frames.map((f) => f.hold), 12).forEach((delay, i) => today.addFrame(render(flipbook.frames[i]), delay));
+    const expected = today.finish();
+
+    const got = await encodeFlipbook(flipbook, { width: W, height: H, render });
+    expect(got).toEqual(expected);
+    const gif = readGif(got);
+    expect(gif.frames.map((f) => f.delay)).toEqual([80, 170, 80]);
+  });
+
+  it('encodeFlipbook samples an actor book and walks pingpong back without repeating ends', async () => {
+    const book = {
+      fps: 12,
+      loop: true,
+      pingpong: true,
+      frames: [1, 1, 1].map((hold) => ({ hold, strokes: [] })),
+      actors: [{ w: 10, h: 10, keys: [{ f: 0, x: 0, y: 0, scale: 1, rot: 0, flipX: false }] }],
+    };
+    const painted = [];
+    const bytes = await encodeFlipbook(book, {
+      width: W,
+      height: H,
+      render: (moment) => {
+        painted.push([moment.f, Math.round(moment.ms)]);
+        return pixels(0, '#000000');
+      },
+    });
+    expect(painted.map(([f]) => f)).toEqual([0, 0, 1, 1, 2, 2, 1, 1]);
+    const gif = readGif(bytes);
+    const total = gif.frames.reduce((sum, f) => sum + f.delay, 0);
+    expect(Math.abs(total - 333.33)).toBeLessThanOrEqual(10);
   });
 
   it('encodeFlipbook stops and gives null when cancelled', async () => {
