@@ -424,12 +424,19 @@ describe('the command', () => {
     expect(result.out).not.toContain('zzq7veil');
   });
 
-  it('runs when the script is reached through a symlink', () => {
+  it('runs when the script is reached through a symlink', (ctx) => {
     // A checkout reached by another path must still guard: comparing the two
     // paths as text made the command exit 0 with no output at all.
     const dir = tempDir();
     const link = join(dir, 'check-private.mjs');
-    symlinkSync(join(repoRoot, 'scripts', 'check-private.mjs'), link);
+    try {
+      symlinkSync(join(repoRoot, 'scripts', 'check-private.mjs'), link);
+    } catch {
+      // A Windows drive seen from WSL cannot always make a symlink; there is
+      // then no second path to reach the script by. Linux CI still runs this.
+      ctx.skip();
+      return;
+    }
     const result = spawnSync(process.execPath, [link, repoRoot], { encoding: 'utf8' });
     expect(result.status).toBe(0);
     expect(result.stdout).toContain('no private names or home folder paths');
