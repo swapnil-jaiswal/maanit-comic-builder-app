@@ -39,7 +39,7 @@ Date: 6 December 2026. Status: draft v1, sent for review to two AI models before
 - **Browsers on that laptop:** Firefox stopped 32-bit Linux builds after Firefox 144; Firefox ESR 140 was promised security updates "until at least September 2026" (Mozilla). Ubuntu's last 32-bit Chromium for 18.04 is version 112 (April 2023, Launchpad). So the app must work on Firefox 115+ and Chromium 112+.
 - **32-bit memory limit:** although the laptop has 8 GB RAM, each 32-bit browser process can use only part of it (roughly 2 to 3 GB at most), so the app must be memory-light.
 - **Windows laptop:** current Chrome, Edge or Firefox.
-- **GitHub repository:** github.com/swapnil-jaiswal/maanit-comic-builder-app, public, empty. GitHub Pages is free for public repositories: site up to 1 GB, soft limit of 100 GB bandwidth a month, 10 builds an hour, not for commercial or SaaS use.
+- **GitHub repository:** the repository, under an earlier name, in the swapnil-jaiswal account: public, empty. GitHub Pages is free for public repositories: site up to 1 GB, soft limit of 100 GB bandwidth a month, 10 builds an hour, not for commercial or SaaS use.
 - **Hermes bridge:** tested on 6 December 2026. Two read-only tasks ran in parallel and finished in 8 and 14 seconds. The bridge allows up to 8 concurrent tasks, with a 15-minute default timeout.
 
 ---

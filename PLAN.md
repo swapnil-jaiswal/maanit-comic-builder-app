@@ -35,7 +35,7 @@ Date: 6 December 2026. Status: final plan after review by two AI models: ChatGPT
 - **Ubuntu laptop:** Intel i3-2350M (2011, 2 cores and 4 threads), 8 GB RAM and Ubuntu 18.04 32-bit. The OS will not be reinstalled.
 - **Browsers on it:** Firefox 144 was the last 32-bit Linux release. ESR 140 was promised updates "until at least September 2026", a date that has now passed. Ubuntu's last 32-bit Chromium for 18.04 is version 112. The app therefore targets Firefox 115+ and Chromium 112+.
 - **Memory:** a 32-bit browser process can address far less than 8 GB, so the app must keep its memory use small.
-- **Repository:** `swapnil-jaiswal/maanit-comic-builder-app` is public and empty. GitHub Pages is free for public repositories, with a 1 GB site limit and a soft limit of 100 GB of bandwidth a month. It offers static hosting only, with no publishing API and no secret storage.
+- **Repository:** the repository under an earlier name in the `swapnil-jaiswal` account is public and empty. GitHub Pages is free for public repositories, with a 1 GB site limit and a soft limit of 100 GB of bandwidth a month. It offers static hosting only, with no publishing API and no secret storage.
 - **Hermes:** the bridge runs up to 8 tasks at once, with a 15-minute default timeout. Read-only tasks worked on 6 December 2026, and a coding task with branches has not been tried yet.
 - **Pollinations AI:** the current docs say "All generation requests require an API key", with publishable `pk_` keys allowed in the browser but rate limited. Free keyless use is no longer certain.
 

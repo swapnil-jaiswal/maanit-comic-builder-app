@@ -1,0 +1,7 @@
+# Paths that `npm run check:private` should skip, one git path per line
+# (for example `docs/example.md`). A folder line skips everything under it.
+# `#` starts a comment.
+#
+# Add a line only for a genuine false positive: the guard exists to keep a
+# personal name and home folders out of this public repository, so a real hit
+# must be removed from the file, not listed here.
