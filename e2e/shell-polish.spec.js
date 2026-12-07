@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { addReadyMade } from './helpers.js';
 import { readFileSync } from 'node:fs';
 import { unzipSync, strFromU8 } from 'fflate';
 
@@ -282,8 +283,8 @@ test('a sticky message is not pushed away by a routine line', async ({ page }) =
 test('a chosen expression button looks chosen, and a package keeps its own press look', async ({ page }) => {
   await page.goto('./');
   await expect(page.locator('#stage canvas.lower-canvas')).toBeVisible();
-  await page.locator('#tools button[data-tool="character"]').click();
-  await page.getByRole('button', { name: '🧍 JJ' }).click();
+  // A character with expressions on the page: the ready-made blocky JJ.
+  await addReadyMade(page, 'JJ');
 
   const sad = page.getByRole('button', { name: '😢 Sad' });
   await expect(sad).toBeVisible();

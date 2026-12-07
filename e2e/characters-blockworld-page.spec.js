@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { addBlockyKid, openLibrary } from './helpers.js';
 
 // Review fixes for the block-world pack, browser side: the six ready-made
 // characters on one page, their size next to a blocky kid, the style memory
@@ -207,13 +208,6 @@ const dragOnCanvas = async (page, from, to) => {
   await page.mouse.up();
 };
 
-const openLibrary = async (page) => {
-  await page.locator('#tools button[data-tool="character"]').click();
-  const dialog = page.getByRole('dialog', { name: 'Add a character' });
-  await expect(dialog).toBeVisible();
-  return dialog;
-};
-
 /** Add one character from the library: the undo label says when it is on the page. */
 const addCharacter = async (page, name) => {
   const dialog = await openLibrary(page);
@@ -301,7 +295,7 @@ test('a placed block-world person is as tall as a blocky kid; the fox is smaller
     return box;
   };
 
-  const blocky = await measureOne(() => addCharacter(page, 'JJ'));
+  const blocky = await measureOne(() => addBlockyKid(page, 'Blocky kid'));
   const person = await measureOne(() => addPreset(page, 'Tavi'));
   const fox = await measureOne(() => addPreset(page, 'Pipglint'));
   const dragon = await measureOne(() => addPreset(page, 'Prismback'));
@@ -330,12 +324,9 @@ test('the style memory and the resize cover the block-world frame too', async ({
 
   // A blocky kid, then Change look to Block world: the figure is resized for
   // the new frame and the whole change (look + size) is one undo step.
-  const dialog = await openLibrary(page);
-  await dialog.getByRole('button', { name: '🧍 JJ', exact: true }).click();
-  await expect(dialog).toBeHidden();
-  await expect(page.getByRole('button', { name: '✏️ Change look' })).toBeVisible();
+  await addBlockyKid(page, 'Mover');
   await page.getByRole('button', { name: '✏️ Change look' }).click();
-  const builder = page.getByRole('dialog', { name: '✏️ Change JJ' });
+  const builder = page.getByRole('dialog', { name: '✏️ Change Mover' });
   await expect(builder).toBeVisible();
   const preview = builder.locator('.characters-preview');
   await builder.getByRole('button', { name: '🧊 Block world' }).click();
@@ -390,14 +381,14 @@ test('the style memory and the resize cover the block-world frame too', async ({
   await expect(again).toBeHidden();
 
   // One undo step takes the look and the resize back together: the kid is
-  // JJ in Blocky again, and no second undo is needed for the size.
+  // Mover in Blocky again, and no second undo is needed for the size.
   await expect(page.locator('#undo')).toHaveAttribute('title', 'Undo change Kai');
   await page.keyboard.press('Control+z');
-  await expect(page.locator('#undo')).toHaveAttribute('title', 'Undo add JJ');
+  await expect(page.locator('#undo')).toHaveAttribute('title', 'Undo add Mover');
   await settledBox(page);
   await selectFigure(page);
   await page.getByRole('button', { name: '✏️ Change look' }).click();
-  const undone = page.getByRole('dialog', { name: '✏️ Change JJ' });
+  const undone = page.getByRole('dialog', { name: '✏️ Change Mover' });
   await expect(undone).toBeVisible();
   await expect(undone.getByRole('button', { name: '🧱 Blocky' })).toHaveAttribute('aria-pressed', 'true');
   await undone.getByRole('button', { name: 'Cancel' }).click();

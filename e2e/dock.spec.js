@@ -14,6 +14,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { unzipSync, strFromU8, zipSync, strToU8 } from 'fflate';
 import { test, expect } from '@playwright/test';
+import { readyMadePick } from './helpers.js';
 
 const WIDE_FIXTURE = fileURLToPath(new URL('../test/fixtures/wide-3page.comic', import.meta.url));
 
@@ -366,7 +367,8 @@ test('a Tall page: the characters picker and expression bar sit inside the dock'
   expect(found.y).toBeGreaterThanOrEqual(dock.y - 1);
 
   // Adding one selects it: the expression bar takes a section of its own.
-  await picker.getByRole('button', { name: '🧍 JJ', exact: true }).click();
+  // The ready-made blocky JJ — the sample's own JJ is a block-world figure.
+  await readyMadePick(picker, 'JJ').click();
   await expect(picker).toBeHidden();
   const bar = page.locator('.characters-pop[aria-label="Expression"]');
   await expect(bar).toBeVisible();

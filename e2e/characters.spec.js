@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { addReadyMade } from './helpers.js';
 
 test('a character and a sticker can be added, changed and undone', async ({ page }) => {
   const errors = [];
@@ -6,8 +7,8 @@ test('a character and a sticker can be added, changed and undone', async ({ page
   page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
   await page.goto('./');
 
-  await page.locator('#tools button[data-tool="character"]').click();
-  await page.getByRole('button', { name: '🧍 JJ' }).click();
+  // The ready-made blocky JJ (the sample's own JJ is a block-world figure).
+  await addReadyMade(page, 'JJ');
   const sad = page.getByRole('button', { name: '😢 Sad' });
   await expect(sad).toBeVisible();
   await sad.click();

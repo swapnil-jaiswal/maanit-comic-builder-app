@@ -56,6 +56,24 @@ async function savedStickerRefs(page) {
   return refs;
 }
 
+/**
+ * `refs` with one occurrence of each ref in `baseline` taken out (duplicates
+ * are counted, not collapsed), so the sample comic's own block stickers do not
+ * count as stickers this test added.
+ * @param {string[]} refs
+ * @param {string[]} baseline
+ * @returns {string[]}
+ */
+function addedOnly(refs, baseline) {
+  const left = [...baseline];
+  return refs.filter((ref) => {
+    const i = left.indexOf(ref);
+    if (i === -1) return true;
+    left.splice(i, 1);
+    return false;
+  });
+}
+
 test('the block stickers picker adds one sticker per tab, and Undo takes it back', async ({ page }) => {
   const errors = [];
   const missing = [];
@@ -66,6 +84,12 @@ test('the block stickers picker adds one sticker per tab, and Undo takes it back
   });
 
   await page.goto('./');
+
+  // This branch's sample comic already holds one block sticker
+  // (blockworld-stickers/ore-treasure-chest on page 2), so record what it saves
+  // before this test adds anything: the counts below are of the stickers this
+  // test put there, not of the whole page.
+  const baseline = await savedStickerRefs(page);
 
   // The toolbar button is a real button, tall enough for a child's finger.
   const tool = page.locator('#tools button[data-tool="block-stickers"]');
@@ -143,14 +167,15 @@ test('the block stickers picker adds one sticker per tab, and Undo takes it back
   await page.waitForTimeout(500);
   await page.screenshot({ path: 'test-results/bw-stickers.png' });
 
-  // Six stickers really are in the saved comic, each pointing into the pack.
-  const six = await savedStickerRefs(page);
+  // Six stickers this test added really are in the saved comic, each pointing
+  // into the pack (the sample's own block sticker is not one of them).
+  const six = addedOnly(await savedStickerRefs(page), baseline);
   expect(six).toHaveLength(6);
   expect(six).toEqual(chosen.map((id) => `${PACK_ID}/${id}`));
 
   // Undo takes back only the last one.
   await page.locator('#undo').click();
-  const five = await savedStickerRefs(page);
+  const five = addedOnly(await savedStickerRefs(page), baseline);
   expect(five).toHaveLength(5);
   expect(five).toEqual(chosen.slice(0, 5).map((id) => `${PACK_ID}/${id}`));
 

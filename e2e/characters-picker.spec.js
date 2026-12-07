@@ -47,7 +47,7 @@ test('the picker shows a card with a thumbnail, the name and the corner pencil',
 
   // The ✏️ belongs to its own card (JJ is one of this comic's characters) and
   // sits in the card's corner; it is a 44 px tap target.
-  const card = dialog.locator('.characters-card').filter({ hasText: 'JJ' });
+  const card = dialog.locator('.characters-card:has(.characters-card-edit)').filter({ hasText: 'JJ' });
   const pencil = card.getByRole('button', { name: 'Change JJ' });
   await expect(pencil).toBeVisible();
   const cardBox = await card.boundingBox();
