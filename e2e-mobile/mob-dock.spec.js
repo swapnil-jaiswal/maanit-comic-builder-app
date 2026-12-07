@@ -258,6 +258,12 @@ test.describe('a phone held upright', () => {
     const alone = await settled(page);
     expect(alone.stage.height).toBeGreaterThan(open.stage.height);
 
+    // A sheet's own press may move the selection itself (the tray clears what
+    // the page being left had selected), so the dock gives that press a quarter
+    // of a second before a new selection is taken as the child's own. A child's
+    // next tap comes after that; wait it out, and then a tap is news again.
+    await page.waitForTimeout(400);
+
     // Picking another thing opens the dock again.
     await page.keyboard.press('b');
     await expect(page.locator('.dock')).toBeVisible();
