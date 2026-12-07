@@ -27,8 +27,8 @@
  * more than Playwright's default 45 seconds on a slow machine.
  */
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test, expect } from '@playwright/test';
 import { MAIN_URL } from './targets.js';
@@ -68,17 +68,48 @@ function refuseSnapshotUpdates(testInfo, state) {
  * The second build on the other port has to be main, not a second copy of this
  * branch: two copies of the branch would paint the same picture, pass every
  * assertion here, and say nothing about the laptop. Main's Save words are
- * written in its `index.html` and were never changed, so reading them from
- * git is the cheapest honest proof of which build answered.
+ * written in its `index.html` and were never changed, so reading them from the
+ * page main's build was made from is the cheapest honest proof of which build
+ * answered.
+ *
+ * In CI the job hands us main's build in MAIN_BUILD_DIR, and then its own
+ * built page is read: that is the file the server on the second port serves,
+ * so it cannot disagree with what is on screen, and the check needs no git ref
+ * at all (a shallow or detached checkout need not have origin/main). Elsewhere
+ * the branch's own git has origin/main, and that is read instead.
  * @returns {string}
  */
 function mainSaveLabel() {
-  const html = execFileSync('git', ['show', 'origin/main:index.html'], { cwd: REPO_ROOT, encoding: 'utf8' });
+  const served = mainBuildIndex();
+  const html = served ? readFileSync(served, 'utf8') : gitShowMainIndex();
   const button = html.match(/<button[^>]*id="save-file"[^>]*>([^<]*)<\/button>/);
   if (!button) {
-    throw new Error("origin/main's index.html has no #save-file button: main cannot be told apart from this branch");
+    throw new Error(`${served || 'origin/main\'s index.html'} has no #save-file button: main cannot be told apart from this branch`);
   }
   return button[1].trim();
+}
+
+/**
+ * Main's own built page in MAIN_BUILD_DIR, or null when the job did not set it.
+ *
+ * `dist/index.html` is the built page the preview server serves (main-build.js
+ * checks for it in the same place); a checkout's own `index.html` is the same
+ * words before the build.
+ * @returns {string|null}
+ */
+function mainBuildIndex() {
+  const dir = process.env.MAIN_BUILD_DIR;
+  if (!dir) return null;
+  const built = join(dir, 'dist', 'index.html');
+  if (existsSync(built)) return built;
+  const source = join(dir, 'index.html');
+  if (existsSync(source)) return source;
+  throw new Error(`MAIN_BUILD_DIR is ${dir}, but it holds no index.html: the job builds main before the tests run`);
+}
+
+/** Main's own `index.html`, read from the ref the branch's clone has. */
+function gitShowMainIndex() {
+  return execFileSync('git', ['show', 'origin/main:index.html'], { cwd: REPO_ROOT, encoding: 'utf8' });
 }
 
 /**
@@ -89,8 +120,13 @@ function mainSaveLabel() {
  * pixels legitimately differ), and that hiding would also hide a button that
  * moved, lost its words or vanished. This is the part the picture cannot say:
  * both builds must offer the same buttons in the same order, saying the same
- * words, in the same ones of them visible. The Save button's own words are the
- * approved difference and are compared separately.
+ * words, in the same ones of them visible, in the same ones of them inside the
+ * window and in the same ones of them enabled. The row is squeezed to fit one
+ * line at 1366 px, so a button can be pushed past the window's edge -- and a
+ * button whose enabled state changed would look the same in a hidden row --
+ * without either picture saying a word: `inView` and `disabled` are what say it.
+ * The Save button's own words are the approved difference and are compared
+ * separately.
  * @param {import('@playwright/test').Page} page
  */
 function actionsRow(page) {
@@ -103,6 +139,13 @@ function actionsRow(page) {
       text: button.id === 'save-file' ? '' : (button.textContent || '').replace(/\s+/g, ' ').trim(),
       visible: style.visibility !== 'hidden' && style.display !== 'none'
         && box.width > 0 && box.height > 0,
+      // Wholly inside the window, not just measured: the row is laid out from
+      // its right edge, so one wider button can push its left-hand neighbours
+      // off the screen while the hidden row's pixels say nothing.
+      inView: box.left >= 0 && box.right <= window.innerWidth,
+      // A button that stopped being pressable is a different button to a child,
+      // and no picture shows it.
+      disabled: Boolean(button.disabled),
     };
   }));
 }
