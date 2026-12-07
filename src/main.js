@@ -190,6 +190,26 @@ async function main() {
   const sameMovers = (a, b) => a.length === b.length && a.every((id, i) => id === b[i]);
 
   /**
+   * Apply a nudge's parts, and put the parts already applied back if a later
+   * one is refused (a comic at its byte cap). `do()` runs for a new press and
+   * for a redo, so a refused nudge never leaves half a move behind, and the
+   * stack records nothing for it (review 20).
+   * @param {{ do: () => void, undo: () => void }[]} parts
+   */
+  function doAllOrRollBack(parts) {
+    let applied = 0;
+    try {
+      for (const part of parts) {
+        part.do();
+        applied += 1;
+      }
+    } catch (e) {
+      for (let i = applied - 1; i >= 0; i -= 1) parts[i].undo();
+      throw e;
+    }
+  }
+
+  /**
    * Nudge every object in one undo step.
    *
    * One object uses its own command, which merges with the press before it; a
@@ -217,7 +237,7 @@ async function main() {
       pageId: page.id,
       ids,
       commands,
-      do() { for (const command of commands) command.do(); },
+      do() { doAllOrRollBack(commands); },
       undo() { for (let i = commands.length - 1; i >= 0; i -= 1) commands[i].undo(); },
       /**
        * The next press on the same objects: each part takes its new position,
