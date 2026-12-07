@@ -188,8 +188,12 @@ function actionsRow(page) {
         && box.width > 0 && box.height > 0,
       // Wholly inside the window, not just measured: the row is laid out from
       // its right edge, so one wider button can push its left-hand neighbours
-      // off the screen while the hidden row's pixels say nothing.
-      inView: box.left >= 0 && box.right <= window.innerWidth,
+      // off the screen while the hidden row's pixels say nothing. One pixel of
+      // tolerance each side: a fractional layout rounds differently between
+      // the two builds by a hair, and the window's own width is the
+      // documentElement's client width (innerWidth includes the scrollbar the
+      // phone layout may or may not draw).
+      inView: box.left >= -1 && box.right <= document.documentElement.clientWidth + 1,
       // A button that stopped being pressable is a different button to a child,
       // and no picture shows it.
       disabled: Boolean(button.disabled),
