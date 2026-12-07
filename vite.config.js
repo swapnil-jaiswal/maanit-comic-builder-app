@@ -67,9 +67,11 @@ export default defineConfig({
   base: basePath(),
   plugins: [serviceWorker(basePath())],
   build: {
-    // Firefox 115+ and Chromium 112+ (the old 32-bit Ubuntu laptop). Vite only
-    // rewrites syntax; eslint-plugin-compat checks browser APIs.
-    target: ['firefox115', 'chrome112'],
+    // Firefox 115+ and Chromium 112+ (the old 32-bit Ubuntu laptop), plus the
+    // phones and tablets: Safari 16.4 (iOS 16.4 is the first iPhone that runs
+    // the home-screen app without bugs). Vite only rewrites syntax;
+    // eslint-plugin-compat checks browser APIs.
+    target: ['firefox115', 'chrome112', 'safari16.4', 'ios16.4'],
     sourcemap: false,
   },
   test: {

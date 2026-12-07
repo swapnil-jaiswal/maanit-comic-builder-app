@@ -1,0 +1,89 @@
+/* The first-run note about two piles of comics (src/ui/installNote.js).
+   Phone and tablet only, and every rule is inside the phone/touch query, so a
+   1366x768 laptop with a mouse gets no new styles at all.
+   It sits over the stage and never blocks a tool; the button is 44 px. */
+
+@media (pointer: coarse), (max-width: 700px), (max-height: 500px) {
+  .install-note {
+    position: fixed;
+    /* Portrait: under the 48 px top bar the shell draws. Landscape: clear of
+       the left rail. Until the shell sets data-phone the top bar is the safe
+       guess, because that is the only bar the app had before phones. */
+    top: calc(48px + env(safe-area-inset-top, 0px) + 8px);
+    left: calc(8px + env(safe-area-inset-left, 0px));
+    right: calc(8px + env(safe-area-inset-right, 0px));
+    margin-inline: auto;
+    max-width: 26rem;
+    display: flex;
+    flex-direction: column;
+    max-height: min(45vh, 20rem);
+    max-height: min(45dvh, 20rem);
+    /* Only the words scroll: the "Got it" button never leaves the screen, even
+       when the phone is on its side and the note is taller than the screen. */
+    overflow: hidden;
+    padding: 0.75rem 0.9rem;
+    background: var(--panel, #fff);
+    color: var(--ink, #1d1d1d);
+    border: 3px solid var(--ink, #1d1d1d);
+    border-radius: 14px;
+    box-shadow: 0 6px 18px rgb(0 0 0 / 25%);
+    z-index: 30; /* above the page, below the style dock (40) and the dialogs */
+    font-size: 1rem;
+    line-height: 1.35;
+  }
+
+  /* The note is a flex column while it is shown, and `hidden` must win: the
+     browser's own `display: none` for [hidden] is an author-vs-UA tie that a
+     flex rule would beat, so "Got it" would leave it on screen. */
+  .install-note[hidden] {
+    display: none;
+  }
+
+  html[data-phone='landscape'] .install-note {
+    top: calc(8px + env(safe-area-inset-top, 0px));
+    left: calc(56px + env(safe-area-inset-left, 0px) + 8px);
+    max-height: min(70vh, 20rem);
+    max-height: min(70dvh, 20rem);
+  }
+
+  .install-note-title {
+    flex: 0 0 auto;
+    margin: 0 0 0.35rem;
+    font-size: 1.05em;
+  }
+
+  .install-note-text {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
+  .install-note-text p {
+    margin: 0 0 0.4rem;
+  }
+
+  .install-note-text p:last-child {
+    margin-bottom: 0;
+  }
+
+  .install-note-close {
+    flex: 0 0 auto;
+    display: block;
+    width: 100%;
+    min-height: 44px;
+    margin-top: 0.6rem;
+    font: inherit;
+    font-weight: 600;
+    color: #fff;
+    background: var(--primary, #2f6fdf);
+    border: 2px solid var(--ink, #1d1d1d);
+    border-radius: 10px;
+    touch-action: manipulation;
+  }
+
+  .install-note-close:focus-visible {
+    outline: 3px solid var(--ink, #1d1d1d);
+    outline-offset: 2px;
+  }
+}

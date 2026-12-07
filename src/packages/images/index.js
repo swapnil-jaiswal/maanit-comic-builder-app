@@ -19,6 +19,7 @@ import { makePaperTransparent, paperToWhite } from './cleanup.js';
 import { checkPictureBytes, checkPictureFile } from './files.js';
 import { fitInside, placeOnPage } from './resize.js';
 import { clipboardPicture, hasAppMarker, objectsFallbackPasted, panelForPaste, pastePlace, rememberedPanel } from './paste.js';
+import { isTouchView } from '../../core/shareFile.js';
 
 /** How much the "Clean paper" button whitens the paper. */
 const CLEAN_STRENGTH = 0.8;
@@ -349,11 +350,21 @@ function createUi(editor) {
   pop.setAttribute('aria-label', 'Add a picture');
   const fileButton = button('📁 From file');
   const cameraButton = button('📷 Camera');
+  // On a phone the camera app is the reliable way to take a photo: a second
+  // file input with `capture` opens it straight away, and the bytes come back
+  // through the same checks as any other picture.
+  const photoButton = button('📷 Take a photo');
+  const photoInput = document.createElement('input');
+  photoInput.type = 'file';
+  photoInput.accept = 'image/*';
+  photoInput.setAttribute('capture', 'environment');
+  photoInput.dataset.capturePhoto = '';
+  photoInput.hidden = true;
   const popMessage = document.createElement('p');
   popMessage.className = 'images-msg';
   popMessage.hidden = true;
   popMessage.setAttribute('role', 'status');
-  pop.append(fileButton, cameraButton, popMessage);
+  pop.append(fileButton, cameraButton, ...(isTouchView() ? [photoButton] : []), popMessage);
 
   const input = document.createElement('input');
   input.type = 'file';
@@ -405,6 +416,9 @@ function createUi(editor) {
   dialog.append(heading, note, cameraStage, previewStage);
 
   document.body.append(pop, input, dialog);
+  // A finger on the glass gets the camera app; a laptop with a mouse does not
+  // see the extra button or input at all.
+  if (photoButton.isConnected) document.body.append(photoInput);
 
   // --- state -------------------------------------------------------------
   /** @type {HTMLCanvasElement | null} the one full-size working canvas */
@@ -699,9 +713,14 @@ function createUi(editor) {
     input.click();
   });
 
-  input.addEventListener('change', () => {
-    const file = input.files && input.files[0];
-    input.value = '';
+  /**
+   * One picked file — from the file picker or from the camera app — checked
+   * before anything tries to read it.
+   * @param {File | null | undefined} file
+   * @param {HTMLInputElement} from the input it came from
+   */
+  function pickedFile(file, from) {
+    from.value = '';
     if (!file) return;
     const result = checkPictureFile(file);
     if (!result.ok) {
@@ -711,7 +730,17 @@ function createUi(editor) {
     }
     closePopover();
     openFile(file);
+  }
+
+  input.addEventListener('change', () => pickedFile(input.files && input.files[0], input));
+
+  // The phone's own camera app, through an input with `capture`.
+  photoButton.addEventListener('click', () => {
+    clearMessage();
+    photoInput.value = '';
+    photoInput.click();
   });
+  photoInput.addEventListener('change', () => pickedFile(photoInput.files && photoInput.files[0], photoInput));
 
   cameraButton.addEventListener('click', () => {
     closePopover();
@@ -760,6 +789,7 @@ function createUi(editor) {
       if (dialog.open) dialog.close();
       pop.remove();
       input.remove();
+      photoInput.remove();
       dialog.remove();
     },
   };

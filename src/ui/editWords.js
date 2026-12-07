@@ -5,6 +5,9 @@
  */
 import { updateObject } from '../core/edits.js';
 import { LIMITS } from '../format/comic.js';
+// Importing this also starts the phone keyboard watcher (it also loads
+// ui/mobile-dialogs.css), so every dialog is fitted, not only this one.
+import { isPhoneOrTouch, revealField } from './keyboard.js';
 
 /**
  * @param {import('../core/editor.js').Editor} editor
@@ -37,10 +40,17 @@ export function setupEditWords(editor, button, dialog) {
     dialog.showModal();
     textarea.focus();
     textarea.select();
+    // On a phone the keyboard slides over the bottom of the page a moment
+    // after the field takes the focus. keyboard.js keeps the dialog itself
+    // above it; this keeps the field (and the caret) in view too.
+    if (isPhoneOrTouch()) revealField(textarea);
   };
   button.addEventListener('click', open);
 
   dialog.addEventListener('close', () => {
+    // Put the keyboard away again: a phone leaves it up after a dialog closes
+    // unless the field is let go.
+    if (isPhoneOrTouch()) textarea.blur();
     if (dialog.returnValue !== 'save' || !targetId) return;
     const object = editor.currentPage.objects.find((o) => o.id === targetId);
     if (object && object.text !== textarea.value) {

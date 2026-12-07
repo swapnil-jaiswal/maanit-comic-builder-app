@@ -12,6 +12,12 @@ import { renderToolRail, watchRailScroll } from './ui/toolRail.js';
 import { setupShellHint } from './ui/shellHint.js';
 import { setupDock } from './ui/dock.js';
 import './ui/dock.css';
+import { setupMobileShell } from './ui/mobileShell.js';
+import { initInstallNote } from './ui/installNote.js';
+// Every phone stylesheet in ui/ is loaded here (one file per phone piece), so
+// the laptop's own stylesheet is the only one it ever gets: each of these
+// files keeps its rules inside a phone or touch media query.
+import.meta.glob('./ui/mobile-*.css', { eager: true });
 import { ComicStore } from './save/projects.js';
 import { setupSaving } from './save/ui.js';
 import { keepOnlyPinHash } from './save/aiKey.js';
@@ -350,6 +356,12 @@ async function main() {
   const view = new CanvasView(editor, /** @type {HTMLElement} */ (document.getElementById('stage')));
   new PageStrip(editor, view, /** @type {HTMLElement} */ (document.getElementById('pages')));
   setupZoom(view);
+  // The phone's own bars (or nothing at all on a laptop). It runs after the
+  // tools are drawn, because the Add grid is the tool rail itself.
+  setupMobileShell(editor);
+  // The first-run note about the home-screen app and the browser keeping two
+  // piles of comics (piece "mob-home"). It draws nothing on a 1366x768 laptop.
+  initInstallNote();
 
   // The empty-page buttons and the one-time sample note (review 5). The buttons
   // open their tool exactly as a click on the rail does.

@@ -1,0 +1,529 @@
+/**
+ * The phone shell (plan: mobile piece "mob-shell").
+ *
+ * A phone gets its own bars, but no second copy of anything: the Add grid is
+ * the laptop's own tool rail, moved inside a sheet, so every tile keeps its
+ * handler and its aria-pressed ring; Undo, Redo, Draw and Edit are presses on
+ * the laptop's own buttons; Pages steps the same editor the page strip does.
+ *
+ * The page itself is told which shape it is through two attributes on <html>:
+ * `data-phone="portrait"`, `data-phone="landscape"` or nothing at all, and
+ * `data-touch="1"` while a finger is the pointer. The stylesheet keys off those
+ * attributes, so a laptop at 1366x768 never sees a new rule and a page whose
+ * script failed keeps the layout it always had.
+ *
+ * "Phone" is the same test the CSS uses - up to 700 px wide or up to 500 px
+ * tall - never the user agent. Touch is `(pointer: coarse)`.
+ *
+ * A sheet (Add, More) is a fixed panel over the page. Only one is open at a
+ * time: opening one says `comic:sheet-open` on the window, and every sheet
+ * listens, so another piece's sheet can take over the screen the same way.
+ */
+
+/** Widest window still called a phone, in CSS pixels. */
+export const PHONE_MAX_WIDTH = 700;
+/** Shortest window still called a phone (a phone on its side). */
+export const PHONE_MAX_HEIGHT = 500;
+
+/**
+ * Which way round a phone is, or null when the window is not a phone.
+ * The same limits as `(max-width: 700px), (max-height: 500px)`.
+ * @param {number} width
+ * @param {number} height
+ * @returns {'portrait' | 'landscape' | null}
+ */
+export function phoneKind(width, height) {
+  const w = Number(width);
+  const h = Number(height);
+  if (!(w > 0 && h > 0)) return null;
+  if (w > PHONE_MAX_WIDTH && h > PHONE_MAX_HEIGHT) return null;
+  return w > h ? 'landscape' : 'portrait';
+}
+
+/**
+ * Where the child is in the comic: "2/3", and the pages either side.
+ * @param {{ pages: { id: string }[] }} comic
+ * @param {string} currentPageId
+ */
+export function pageNav(comic, currentPageId) {
+  const pages = Array.isArray(comic && comic.pages) ? comic.pages : [];
+  const found = pages.findIndex((page) => page.id === currentPageId);
+  const index = found < 0 ? 0 : found;
+  const count = pages.length;
+  return {
+    index,
+    count,
+    label: count ? `${index + 1}/${count}` : '0/0',
+    prevId: index > 0 ? pages[index - 1].id : null,
+    nextId: index < count - 1 ? pages[index + 1].id : null,
+  };
+}
+
+/**
+ * Turn one page back or forward. The first and last page hold: the bar's
+ * arrows are greyed out there, so a child is never thrown round in a circle.
+ * @param {import('../core/editor.js').Editor} editor
+ * @param {number} by -1 for the page before, +1 for the one after
+ * @returns {boolean} true when the page changed
+ */
+export function stepPage(editor, by) {
+  const nav = pageNav(editor.comic, editor.currentPageId);
+  const id = by < 0 ? nav.prevId : nav.nextId;
+  if (!id) return false;
+  editor.setCurrentPage(id);
+  return true;
+}
+
+/**
+ * The four safe-area insets, in pixels, measured off the browser itself.
+ * A panel with `env(safe-area-inset-*)` padding is asked for its own computed
+ * padding, which is how a browser that has no notch (0 px) and one that has
+ * (44 px on an iPhone) both answer honestly.
+ * @param {Document} doc
+ */
+export function safeAreaInsets(doc) {
+  const win = doc.defaultView;
+  if (!win || !doc.body) return { top: 0, right: 0, bottom: 0, left: 0 };
+  const probe = doc.createElement('div');
+  probe.setAttribute('aria-hidden', 'true');
+  probe.style.cssText = 'position:fixed;top:0;left:0;width:0;height:0;visibility:hidden;pointer-events:none;'
+    + 'padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)';
+  doc.body.append(probe);
+  const style = win.getComputedStyle(probe);
+  const read = (name) => {
+    const value = Number.parseFloat(style ? style[name] : '');
+    return Number.isFinite(value) && value > 0 ? Math.round(value) : 0;
+  };
+  const insets = {
+    top: read('paddingTop'),
+    right: read('paddingRight'),
+    bottom: read('paddingBottom'),
+    left: read('paddingLeft'),
+  };
+  probe.remove();
+  return insets;
+}
+
+/** The laptop's own controls the phone's top bar cannot hold, in More's order. */
+const MORE_ITEMS = [
+  '#my-comics', '#open-file', '#save-file', '.topbar-actions .zoom', '#edit-words', '#update',
+];
+
+/** One plain button, for the shell's own bars. */
+function button(doc, id, label, { title = '', className = '' } = {}) {
+  const node = doc.createElement('button');
+  node.type = 'button';
+  node.id = id;
+  node.className = className;
+  node.textContent = label;
+  if (title) {
+    node.title = title;
+    node.setAttribute('aria-label', title);
+  }
+  return node;
+}
+
+/**
+ * Build the phone shell and wire it to the page.
+ *
+ * @param {import('../core/editor.js').Editor} editor
+ * @param {{
+ *   doc?: Document,
+ *   viewport?: () => { width: number, height: number },
+ *   coarse?: () => boolean
+ * }} [options] viewport and coarse are for the tests.
+ */
+export function setupMobileShell(editor, options = {}) {
+  const doc = options.doc || document;
+  const win = doc.defaultView;
+  // The layout viewport, never `innerWidth`: a phone browser that decides the
+  // page is too wide for the screen widens `innerWidth` to the whole scrolled
+  // page (Chromium reports 775-804 on a 390 px screen) and then no `max-width`
+  // rule matches at all. `documentElement.clientWidth` is the width the phone
+  // actually lays out into - the screen's own width in CSS px - on every
+  // engine, and equals `innerWidth` on a laptop. See the join-up note's
+  // "REAL-PHONE VIEWPORT" point.
+  const viewport = options.viewport || (() => {
+    const rootEl = doc.documentElement;
+    const width = rootEl ? rootEl.clientWidth : 0;
+    const height = rootEl ? rootEl.clientHeight : 0;
+    if (width > 0 && height > 0) return { width, height };
+    return { width: win.innerWidth, height: win.innerHeight };
+  });
+  const coarse = options.coarse
+    || (() => typeof win.matchMedia === 'function' && win.matchMedia('(pointer: coarse)').matches);
+
+  const root = doc.documentElement;
+  const topbarActions = doc.querySelector('.topbar-actions');
+  const toolsWrap = doc.getElementById('tools-wrap');
+  const toolsNav = doc.getElementById('tools');
+  /** @type {Element[]} the top bar's own children, in their laptop order */
+  const topbarOrder = topbarActions ? [...topbarActions.children] : [];
+  /** Where the tool rail came from, so a laptop gets it back. */
+  const railHome = toolsWrap ? { parent: toolsWrap.parentElement, next: toolsWrap.nextElementSibling } : null;
+
+  // ---- the top bar's More button (portrait) ------------------------------
+  const topMore = button(doc, 'top-more', '⋯ More', { title: 'More buttons' });
+  topMore.setAttribute('aria-haspopup', 'dialog');
+  topMore.setAttribute('aria-expanded', 'false');
+  topMore.hidden = true;
+  if (topbarActions) topbarActions.prepend(topMore);
+
+  // ---- the bar (bottom in portrait, left rail on its side) ---------------
+  const bar = doc.createElement('nav');
+  bar.id = 'mobile-bar';
+  bar.className = 'mobile-bar';
+  bar.setAttribute('aria-label', 'Main buttons');
+  bar.hidden = true;
+
+  const barUndo = button(doc, 'mob-undo', '↩️ Undo', { title: 'Undo' });
+  const barRedo = button(doc, 'mob-redo', '↪️ Redo', { title: 'Redo' });
+  const barAdd = button(doc, 'mob-add', '➕ Add', { title: 'Add something' });
+  barAdd.setAttribute('aria-haspopup', 'dialog');
+  barAdd.setAttribute('aria-expanded', 'false');
+  const barDraw = button(doc, 'mob-draw', '✏️ Draw', { title: 'Draw' });
+  const barPrev = button(doc, 'mob-prev', '◂', { title: 'Page before' });
+  const barPages = button(doc, 'mob-pages', 'Pages 1/1', { title: 'All the pages' });
+  barPages.setAttribute('aria-haspopup', 'dialog');
+  barPages.setAttribute('aria-expanded', 'false');
+  const barNext = button(doc, 'mob-next', '▸', { title: 'Page after' });
+  const barEdit = button(doc, 'mob-edit', '✏️ Edit', { title: 'Edit the words' });
+  const barMore = button(doc, 'mob-more', '⋯ More', { title: 'More buttons' });
+  barMore.setAttribute('aria-haspopup', 'dialog');
+  barMore.setAttribute('aria-expanded', 'false');
+  bar.append(barUndo, barRedo, barAdd, barDraw, barPrev, barPages, barNext, barEdit, barMore);
+  doc.body.append(bar);
+  /** The "n/m" part of the Pages button, so a test can read it alone. */
+  const pageCount = doc.createElement('span');
+  pageCount.className = 'mob-page-count';
+  barPages.textContent = 'Pages ';
+  barPages.append(pageCount);
+
+  // ---- the sheets --------------------------------------------------------
+  /** @type {Map<string, { sheet: HTMLElement, body: HTMLElement, trigger: HTMLElement[] }>} */
+  const sheets = new Map();
+
+  /**
+   * One sheet: a panel over the page with a heading and a ✖.
+   * @param {string} key the name this sheet answers to ("add", "more")
+   * @param {string} title
+   */
+  function makeSheet(key, title) {
+    const id = `${key}-sheet`;
+    const sheet = doc.createElement('div');
+    sheet.className = 'mobile-sheet';
+    sheet.id = id;
+    sheet.dataset.sheet = key;
+    sheet.hidden = true;
+    const card = doc.createElement('div');
+    card.className = 'sheet-card';
+    card.setAttribute('role', 'dialog');
+    card.setAttribute('aria-modal', 'true');
+    card.setAttribute('aria-labelledby', `${id}-title`);
+    const head = doc.createElement('div');
+    head.className = 'sheet-head';
+    const heading = doc.createElement('h2');
+    heading.id = `${id}-title`;
+    heading.textContent = title;
+    const close = button(doc, `${id}-close`, '✖', { title: 'Close' });
+    close.className = 'sheet-close';
+    head.append(heading, close);
+    const body = doc.createElement('div');
+    body.className = 'sheet-body';
+    card.append(head, body);
+    sheet.append(card);
+    doc.body.append(sheet);
+
+    close.addEventListener('click', () => closeSheet());
+    // A press on the dark part beside the panel closes it; a press inside the
+    // panel must not.
+    sheet.addEventListener('click', (event) => {
+      if (event.target === sheet) closeSheet();
+    });
+    sheets.set(key, { sheet, body, trigger: [] });
+    return { sheet, body };
+  }
+
+  const add = makeSheet('add', 'Add something');
+  const more = makeSheet('more', 'More');
+  more.body.classList.add('more-items');
+
+  /** Which sheet is on screen, or null. */
+  let openId = null;
+
+  /** @param {string} id */
+  function openSheet(id) {
+    const found = sheets.get(id);
+    if (!found || openId === id) return;
+    if (openId) closeSheet();
+    openId = id;
+    found.sheet.hidden = false;
+    found.sheet.setAttribute('aria-hidden', 'false');
+    for (const trigger of found.trigger) trigger.setAttribute('aria-expanded', 'true');
+    // Told to everyone else, so the dock or another piece's sheet stands down.
+    // `id` and `name` both carry the sheet's name: the pieces were written to
+    // read one or the other, and the join-up makes them the same fact.
+    win.dispatchEvent(new win.CustomEvent('comic:sheet-open', { detail: { id, name: id } }));
+    const first = found.sheet.querySelector('button:not([disabled])');
+    if (first && typeof first.focus === 'function') first.focus({ preventScroll: true });
+  }
+
+  function closeSheet() {
+    if (!openId) return;
+    const found = sheets.get(openId);
+    const was = openId;
+    openId = null;
+    if (found) {
+      found.sheet.hidden = true;
+      found.sheet.removeAttribute('aria-hidden');
+      for (const trigger of found.trigger) trigger.setAttribute('aria-expanded', 'false');
+    }
+    // Both spellings of "closed": the dock listens for `comic:sheet-close`
+    // and the pages tray for `comic:sheet-closed`.
+    const detail = { id: was, name: was };
+    win.dispatchEvent(new win.CustomEvent('comic:sheet-closed', { detail }));
+    win.dispatchEvent(new win.CustomEvent('comic:sheet-close', { detail }));
+  }
+
+  for (const trigger of [barAdd, barMore, topMore]) {
+    const key = trigger === barAdd ? 'add' : 'more';
+    sheets.get(key).trigger.push(trigger);
+    trigger.addEventListener('click', () => (openId === key ? closeSheet() : openSheet(key)));
+  }
+
+  // Picking a tool closes the grid: the child can see the page again at once.
+  if (toolsWrap) {
+    toolsWrap.addEventListener('click', (event) => {
+      const target = event.target instanceof Element ? event.target.closest('button[data-tool]') : null;
+      if (target) closeSheet();
+    });
+  }
+
+  // Another piece's sheet takes the screen: this one stands down.
+  win.addEventListener('comic:sheet-open', (event) => {
+    const detail = /** @type {CustomEvent} */ (event).detail;
+    const id = detail && (detail.id || detail.name);
+    if (openId && id !== openId) closeSheet();
+  });
+
+  const onKey = (event) => {
+    if (event.key === 'Escape' && openId) {
+      event.preventDefault();
+      closeSheet();
+    }
+  };
+  doc.addEventListener('keydown', onKey);
+
+  // ---- moving the laptop's own controls in and out -----------------------
+  let moved = false;
+
+  /** Move the tool rail and the top bar's crowded buttons into the sheets. */
+  function moveIn() {
+    if (moved) return;
+    moved = true;
+    if (toolsWrap) add.body.prepend(toolsWrap);
+    for (const selector of MORE_ITEMS) {
+      const node = doc.querySelector(selector);
+      if (node) more.body.append(node);
+    }
+    // More comes first in a phone's top bar: it is the only menu there.
+    if (topbarActions) topbarActions.prepend(topMore);
+  }
+
+  /** Put every one of them back where the laptop expects it. */
+  function moveOut() {
+    if (!moved) return;
+    moved = false;
+    closeSheet();
+    for (const node of topbarOrder) {
+      if (node !== topMore && topbarActions) topbarActions.append(node);
+    }
+    // Not even a hidden button is left behind on a laptop.
+    topMore.remove();
+    if (toolsWrap && railHome && railHome.parent) railHome.parent.insertBefore(toolsWrap, railHome.next);
+  }
+
+  // ---- the small state the bar shows -------------------------------------
+  /**
+   * The pages strip, when piece mob-pages has made it. It owns the page maths
+   * (nextPage/prevPage/pageLabel) and the tray, so the shell asks it instead
+   * of counting pages a second way.
+   * @returns {any}
+   */
+  function strip() {
+    return /** @type {any} */ (editor).pageStrip || null;
+  }
+
+  /**
+   * Follow the laptop's buttons: a disabled Undo, a pressed Draw tile, an Edit
+   * that is hidden because nothing is selected, and the page the child is on.
+   */
+  function sync() {
+    const undo = doc.getElementById('undo');
+    const redo = doc.getElementById('redo');
+    barUndo.disabled = !undo || undo.disabled;
+    barRedo.disabled = !redo || redo.disabled;
+    if (undo && undo.title) barUndo.title = undo.title; else barUndo.title = 'Undo';
+    if (redo && redo.title) barRedo.title = redo.title; else barRedo.title = 'Redo';
+    const tile = doc.querySelector('#tools button[data-tool="draw"]');
+    barDraw.setAttribute('aria-pressed', tile ? tile.getAttribute('aria-pressed') || 'false' : 'false');
+    const words = doc.getElementById('edit-words');
+    barEdit.hidden = !words || words.hidden;
+    // The words button goes into the More menu, and its own `hidden` changes
+    // in the same turn as the selection: setupEditWords is built after the
+    // shell (src/main.js), so its `selection` listener runs second and unhides
+    // the button after this pass has already read it. Watching the element
+    // itself means the bar catches up in that same turn, wherever the button
+    // has been moved to.
+    watchWords(words);
+    // The label comes from the pages strip when it is there, so "n/m" is the
+    // same number beside the tray's own "Page n of m" after add, delete, undo.
+    const pages = strip();
+    const nav = pageNav(editor.comic, editor.currentPageId);
+    const label = pages && typeof pages.pageLabel === 'function' ? pages.pageLabel() : nav.label;
+    pageCount.textContent = label;
+    barPages.title = `Pages ${label}`;
+    barPrev.disabled = !nav.prevId;
+    barNext.disabled = !nav.nextId;
+  }
+
+  /** A press on our button is a press on the laptop's own button. */
+  function press(id) {
+    const target = doc.getElementById(id);
+    if (target && !target.disabled) target.click();
+  }
+
+  /** ◂ and ▸ step the page the one way the strip knows how (or the shell's own). */
+  function step(by) {
+    const pages = strip();
+    const moved = pages && (by < 0 ? pages.prevPage() : pages.nextPage());
+    if (!pages) stepPage(editor, by);
+    if (moved || !pages) sync();
+  }
+
+  barUndo.addEventListener('click', () => press('undo'));
+  barRedo.addEventListener('click', () => press('redo'));
+  barEdit.addEventListener('click', () => press('edit-words'));
+  barDraw.addEventListener('click', () => {
+    const tile = doc.querySelector('#tools button[data-tool="draw"]');
+    if (tile) tile.click();
+  });
+  barPrev.addEventListener('click', () => step(-1));
+  barNext.addEventListener('click', () => step(1));
+  barPages.addEventListener('click', () => {
+    closeSheet();
+    // One press, one toggle: the pages tray (piece mob-pages) listens for this
+    // and opens if it is closed, closes if it is open. `toggle` says so, so a
+    // second press never opens it twice; the event is the contract the pieces
+    // were written against, so it stays the way the shell asks.
+    const detail = { toggle: true, from: 'mobile-bar' };
+    const stage = doc.getElementById('stage');
+    const target = stage || win;
+    target.dispatchEvent(new win.CustomEvent('comic:open-pages', { detail, bubbles: true }));
+  });
+
+  // The laptop's buttons change on their own (a press, an undo, a selection);
+  // the bar follows without being told.
+  let watching = null;
+  /** The words button's own `hidden` is watched, once, wherever it now lives. */
+  /** @type {Element | null} */
+  let watchedWords = null;
+  /**
+   * Watch the words button itself, not just the menu it sits in.
+   * @param {Element | null} words
+   */
+  function watchWords(words) {
+    if (!watching || !words || words === watchedWords) return;
+    watchedWords = words;
+    watching.observe(words, { attributes: true, attributeFilter: ['hidden'] });
+  }
+  if (topbarActions && typeof win.MutationObserver === 'function') {
+    watching = new win.MutationObserver(() => sync());
+    watching.observe(topbarActions, { attributes: true, attributeFilter: ['disabled', 'hidden', 'aria-pressed', 'title'] });
+    if (toolsNav) {
+      watching.observe(toolsNav, {
+        attributes: true, attributeFilter: ['aria-pressed', 'hidden'], childList: true, subtree: true,
+      });
+    }
+    // ✏️ Edit words lives in the More menu now (MORE_ITEMS moves it there), so
+    // its own `hidden` changes are outside the top bar: watch the menu's body
+    // too, or the bar's Edit button never comes back when a caption is picked.
+    if (more.body) {
+      watching.observe(more.body, { attributes: true, attributeFilter: ['hidden'], subtree: true, childList: true });
+    }
+  }
+
+  const offs = [];
+  if (typeof editor.on === 'function') {
+    for (const name of ['page', 'change', 'comic', 'selection']) offs.push(editor.on(name, () => sync()));
+  }
+
+  // ---- the safe-area numbers, as CSS variables ---------------------------
+  function setInsets() {
+    const insets = safeAreaInsets(doc);
+    root.style.setProperty('--safe-top', `${insets.top}px`);
+    root.style.setProperty('--safe-right', `${insets.right}px`);
+    root.style.setProperty('--safe-bottom', `${insets.bottom}px`);
+    root.style.setProperty('--safe-left', `${insets.left}px`);
+  }
+
+  /**
+   * Put this page into the shape it has now: a phone's bars, or the laptop's
+   * own layout, and the two attributes the stylesheet reads.
+   */
+  function apply() {
+    const size = viewport() || { width: 0, height: 0 };
+    const kind = phoneKind(size.width, size.height);
+    // Touch is its own fact, on any size of screen (a tablet typing with a
+    // finger still needs the bigger handles).
+    if (coarse()) root.dataset.touch = '1';
+    else delete root.dataset.touch;
+    if (!kind) {
+      moveOut();
+      delete root.dataset.phone;
+      bar.hidden = true;
+      topMore.remove();
+      return;
+    }
+    if (root.dataset.phone !== kind) root.dataset.phone = kind;
+    moveIn();
+    bar.hidden = false;
+    topMore.hidden = kind !== 'portrait';
+    setInsets();
+    sync();
+  }
+
+  const onResize = () => apply();
+  win.addEventListener('resize', onResize);
+  win.addEventListener('orientationchange', onResize);
+  if (win.visualViewport && typeof win.visualViewport.addEventListener === 'function') {
+    win.visualViewport.addEventListener('resize', onResize);
+  }
+
+  apply();
+
+  return {
+    apply,
+    sync,
+    openSheet,
+    closeSheet,
+    /** Take it all off again (the unit tests use this). */
+    destroy() {
+      win.removeEventListener('resize', onResize);
+      win.removeEventListener('orientationchange', onResize);
+      if (win.visualViewport && typeof win.visualViewport.removeEventListener === 'function') {
+        win.visualViewport.removeEventListener('resize', onResize);
+      }
+      doc.removeEventListener('keydown', onKey);
+      for (const off of offs) off();
+      if (watching) watching.disconnect();
+      moveOut();
+      bar.remove();
+      for (const { sheet } of sheets.values()) sheet.remove();
+      sheets.clear();
+      topMore.remove();
+      delete root.dataset.phone;
+      delete root.dataset.touch;
+    },
+  };
+}

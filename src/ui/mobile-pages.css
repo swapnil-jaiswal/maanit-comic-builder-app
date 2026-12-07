@@ -1,0 +1,138 @@
+/* The page strip on a phone: the same buttons, turned into a tray.
+ *
+ * The laptop strip is a row of thumbnails along the bottom (src/ui/app.css).
+ * A phone has no room for that row, so the strip comes up over the page when
+ * the child asks for the pages: the shell's Pages button sends
+ * `comic:open-pages` (src/canvas/pageStrip.js listens), and the tray shows the
+ * pages as a grid with a word beside every button.
+ *
+ * Everything here is inside the phone media query, so a 1366x768 laptop gets
+ * none of it. The media query is the same one src/canvas/pageStrip.js uses. */
+
+@media (max-width: 700px), (max-height: 500px) {
+  /* The strip leaves its own row, so the page takes that room back. */
+  body {
+    grid-template-rows: auto 1fr 0;
+  }
+
+  #pages.pages {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 60;
+    /* Head and buttons always on show; only the pages themselves scroll, so
+       Add, Copy, Move, Delete and Undo can never fall off the bottom. */
+    display: flex;
+    flex-direction: column;
+    max-height: min(58vh, 30rem);
+    overflow-x: hidden;
+    overflow-y: auto;
+    padding: 0.6rem;
+    padding-bottom: calc(0.6rem + env(safe-area-inset-bottom, 0px));
+    background: var(--panel);
+    border-top: 3px solid var(--ink);
+    border-radius: 1.1rem 1.1rem 0 0;
+    box-shadow: 0 -8px 26px rgba(0, 0, 0, 0.28);
+    transform: translateY(110%);
+    visibility: hidden;
+    transition: transform 0.18s ease-out;
+    overscroll-behavior: contain;
+    touch-action: manipulation;
+  }
+  #pages.pages[data-open='true'] {
+    transform: none;
+    visibility: visible;
+  }
+
+  /* On its side the tray lives beside the rail, and the phone is only 390 px
+     tall: it gets all of that height less a breath, so the pages list still
+     has room to scroll and the last page can be reached (the join-up found a
+     list with no room left at 844x390). */
+  html[data-phone='landscape'] #pages.pages {
+    left: calc(var(--mobar-height, 56px) + var(--safe-left, 0px));
+    max-height: calc(100vh - 8px);
+    max-height: calc(100dvh - 8px);
+  }
+
+  /* What this is, which page the child is on, and a way out. */
+  .pages-head {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    margin-bottom: 0.5rem;
+  }
+  .pages-title { font-weight: 700; white-space: nowrap; }
+  .pages-count { margin-right: auto; opacity: 0.75; font-size: 0.95em; white-space: nowrap; }
+  .pages-done { min-width: 44px; min-height: 44px; }
+
+  /* The pages wrap into a grid, so every one of them is a big easy target. */
+  .pages-list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.45rem;
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  .pages-list .page-thumb {
+    width: calc(25% - 0.34rem);
+    min-width: 72px;
+    min-height: 44px;
+  }
+  .pages-list .page-thumb[aria-current='true'] {
+    outline: 3px solid var(--accent);
+    outline-offset: 1px;
+  }
+
+  /* Add, copy, move, delete and undo, one under the other, each with a word. */
+  .pages-actions {
+    display: flex;
+    flex-wrap: wrap;
+    flex: none;
+    gap: 0.45rem;
+    margin-top: 0.6rem;
+  }
+  .pages-actions .page-action {
+    flex: 1 1 auto;
+    min-width: 44px;
+    min-height: 44px;
+    padding: 0.3rem 0.6rem;
+    font-size: 0.95em;
+  }
+  .pages-actions .page-add { margin-left: 0; }
+}
+
+/* A phone held sideways is short and wide: the tray is a drawer down the right
+   edge instead of a sheet under the page, so it covers less of the comic. */
+@media (max-height: 500px) and (min-width: 568px) {
+  #pages.pages {
+    top: 0;
+    right: 0;
+    bottom: 0;
+    left: auto;
+    width: min(280px, 70vw);
+    max-height: none;
+    padding-top: calc(0.6rem + env(safe-area-inset-top, 0px));
+    border-top: 0;
+    border-left: 3px solid var(--ink);
+    border-radius: 0;
+    transform: translateX(110%);
+  }
+  /* Short screen: a big picture waits until the tray is opened, and the little
+     ones must fit the drawer's list (a 124 px wide thumb was 172 tall, taller
+     than the list, so the last page could never be fully seen). */
+  .pages-list .page-thumb { width: 72px; min-width: 72px; height: 72px; }
+  /* Two buttons to a row, so all six still fit above the bottom of the
+     screen on a short screen while the pages scroll between them. */
+  .pages-head { gap: 0.35rem; }
+  .pages-done { padding: 0.3rem 0.5rem; }
+  .pages-list { min-height: 44px; }
+  .pages-actions {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 0.4rem;
+  }
+  .pages-actions .page-action { flex: none; font-size: 0.9em; }
+}

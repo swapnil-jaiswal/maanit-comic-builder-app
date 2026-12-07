@@ -125,6 +125,8 @@ const mode = {
   /** One flat page-unit path per stroke a drag makes (shapes, speed lines). */
   paths: [],
   start: null,
+  /** True while the stroke in progress came from a finger or a pen, not a mouse. */
+  touchStroke: false,
   previews: [],
   /** The drawing this session has been adding to, if any. */
   drawingId: null,
@@ -240,6 +242,125 @@ function toPoints(flat) {
   const out = [];
   for (let i = 0; i + 1 < flat.length; i += 2) out.push({ x: flat[i], y: flat[i + 1] });
   return out;
+}
+
+/**
+ * Halve a flat list of page-unit points, keeping the first and the last one.
+ *
+ * A mouse stroke that gets longer than MAX_STROKE_POINTS is saved in pieces so
+ * the old laptop's memory never fills, and each piece is a drawing and an
+ * Undo step of its own. A finger is faster than a mouse and its strokes are
+ * longer, so on a phone that rule would turn one scribble into three drawings
+ * and three Undo steps. Instead the points of a touch stroke are thinned out
+ * (every other one dropped) and the stroke goes on as one line, which is the
+ * plan's promise: one touch stroke, one saved path.
+ * @param {number[]} flat [x, y, ...] in page units
+ * @returns {number[]} a new list, at most about half as long
+ */
+export function thinStroke(flat) {
+  if (!Array.isArray(flat)) return [];
+  if (flat.length <= 6) return flat.slice();
+  const out = [];
+  for (let i = 0; i + 1 < flat.length; i += 4) out.push(flat[i], flat[i + 1]);
+  const lastX = flat[flat.length - 2];
+  const lastY = flat[flat.length - 1];
+  if (out[out.length - 2] !== lastX || out[out.length - 1] !== lastY) out.push(lastX, lastY);
+  return out;
+}
+
+/**
+ * Did this stroke come from a finger or a pen rather than a mouse? Touch is
+ * asked about the event's own pointer, never the user agent, so a laptop with
+ * a mouse keeps every rule it has.
+ * @param {object} event a Fabric TPointerEventInfo
+ * @returns {boolean}
+ */
+function fromFinger(event) {
+  const native = event && event.e;
+  if (!native) return false;
+  const type = typeof native.pointerType === 'string' ? native.pointerType : '';
+  if (type) return type === 'touch' || type === 'pen';
+  // Fabric is driven by TouchEvents on a phone (enablePointerEvents is off in
+  // src/canvas/view.js), and a TouchEvent has no `pointerType` at all: it
+  // carries lists of touches instead. A finger must still be a finger here,
+  // or a long scribble is saved in pieces that a cancel cannot take back.
+  return Array.isArray(native.touches) || Array.isArray(native.changedTouches);
+}
+
+/**
+ * Throw away the stroke being drawn right now: the page keeps what it had, no
+ * line appears and the Undo stack gains nothing.
+ *
+ * Two things call this: the browser cancelling the pointer (`pointercancel`,
+ * which a phone sends when it takes the touch away for a call, a scroll or the
+ * app switching), and a second finger arriving to pinch the page
+ * (`comic:gesture-start`, from src/canvas/gestures.js). In both cases the
+ * child did not mean to draw, so nothing of the stroke may be saved.
+ * @returns {boolean} true when there was a stroke to throw away
+ */
+function dropStroke() {
+  if (!mode.start) return false;
+  mode.start = null;
+  mode.points = [];
+  mode.paths = [];
+  mode.touchStroke = false;
+  clearPreview();
+  return true;
+}
+
+/**
+ * The pointers touching the page right now, by id.
+ *
+ * Fabric is driven by touch events on a phone (`enablePointerEvents` is off in
+ * src/canvas/view.js), so a second finger arrives as another `mouse:down`
+ * after the pinch has already started. Counting the pointers here lets drawing
+ * mode tell one finger from two, and two fingers move the page rather than
+ * draw on it (src/canvas/gestures.js).
+ * @type {Set<number>}
+ */
+const pointersDown = new Set();
+
+/** Record a finger on the page, whatever element it landed on. */
+function onAnyPointerDown(event) {
+  if (!event) return;
+  // A phone can lose a pointerup (iOS does when the app takes the touch), and
+  // one stale id would make every later stroke look like a two-finger move.
+  // The first finger of a new touch is marked primary: start counting again.
+  if (event.isPrimary) pointersDown.clear();
+  if (typeof event.pointerId === 'number') pointersDown.add(event.pointerId);
+}
+
+/** A finger left the page, or the browser took it away. */
+function onAnyPointerUp(event) {
+  if (event && typeof event.pointerId === 'number') pointersDown.delete(event.pointerId);
+  if (pointersDown.size === 0) mode.touchStroke = false;
+}
+
+/** Are more than one fingers on the page, so it is being moved, not drawn on? */
+function movingThePage() {
+  return pointersDown.size > 1;
+}
+
+/** Forget every finger: the page was put away, or lost the focus. */
+function forgetPointers() {
+  pointersDown.clear();
+  mode.touchStroke = false;
+}
+
+/**
+ * A finger the browser took away: the stroke so far was never meant. The stroke
+ * goes; the canvas keeps working, because the page now lets the last finger's
+ * `up` through to Fabric (src/canvas/gestures.js), so Fabric re-arms itself.
+ */
+function onPointerGone() {
+  if (!mode.active) return;
+  forgetPointers();
+  if (mode.start) dropStroke();
+}
+
+/** Two fingers are down, so the page is being moved: no stroke is wanted. */
+function onGestureStart() {
+  if (mode.active) dropStroke();
 }
 
 /** A stroke's fill colour, or '' when it has none (the format's own rule). */
@@ -601,6 +722,12 @@ function pickAt(p) {
 /** @param {object} event */
 function onDown(event) {
   if (!mode.active) return;
+  // Two fingers are moving the page: a second finger arriving must not start
+  // a stroke of its own (a pinch never draws a line).
+  if (movingThePage()) {
+    dropStroke();
+    return;
+  }
   const p = pagePoint(event);
   if (!p) return;
   if (mode.tool === 'fill') {
@@ -612,6 +739,7 @@ function onDown(event) {
     return;
   }
   mode.start = p;
+  mode.touchStroke = fromFinger(event);
   if (FREEHAND.includes(mode.tool) || mode.tool === 'eraser') {
     mode.points = [p.x, p.y];
     mode.paths = [];
@@ -634,20 +762,27 @@ function onMove(event) {
   const p = pagePoint(event);
   if (!p) return;
   if (FREEHAND.includes(mode.tool) || mode.tool === 'eraser') {
-    const n = mode.points.length;
     // A very long scribble is saved in pieces instead of filling memory, so
-    // the line goes on without a gap.
-    if (n / 2 >= MAX_STROKE_POINTS) {
-      const lastX = mode.points[n - 2];
-      const lastY = mode.points[n - 1];
-      const flat = mode.points;
-      clearPreview();
-      if (mode.tool === 'eraser') eraseAt(flat);
-      else commitStrokes([simplify(flat, TOLERANCE)]);
-      mode.points = [lastX, lastY, p.x, p.y];
-      showPreview([mode.points]);
-      return;
+    // the line goes on without a gap. A finger's stroke is never saved in
+    // pieces (that would make several drawings and Undo steps out of one
+    // scribble): its points are thinned out and it carries on as one line.
+    if (mode.points.length / 2 >= MAX_STROKE_POINTS) {
+      if (mode.touchStroke) {
+        mode.points = thinStroke(mode.points);
+      } else {
+        const n = mode.points.length;
+        const lastX = mode.points[n - 2];
+        const lastY = mode.points[n - 1];
+        const flat = mode.points;
+        clearPreview();
+        if (mode.tool === 'eraser') eraseAt(flat);
+        else commitStrokes([simplify(flat, TOLERANCE)]);
+        mode.points = [lastX, lastY, p.x, p.y];
+        showPreview([mode.points]);
+        return;
+      }
     }
+    const n = mode.points.length;
     if (mode.points[n - 2] === p.x && mode.points[n - 1] === p.y) return;
     mode.points.push(p.x, p.y);
     showPreview([mode.points]);
@@ -829,8 +964,20 @@ function enterDrawing(editor) {
   canvas.on('mouse:down', onDown);
   canvas.on('mouse:move', onMove);
   canvas.on('mouse:up', onUp);
-  // A button let go outside the page still ends the stroke.
+  // A button let go outside the page still ends the stroke, and a finger the
+  // browser takes away (`pointercancel`) or a second finger arriving to pinch
+  // (`comic:gesture-start`, from src/canvas/gestures.js) throws it away.
   window.addEventListener('pointerup', onWindowUp);
+  window.addEventListener('pointercancel', onPointerGone);
+  window.addEventListener('comic:gesture-start', onGestureStart);
+  // Counted on the way down, before a pinch swallows the events, so drawing
+  // mode always knows how many fingers are on the page.
+  window.addEventListener('pointerdown', onAnyPointerDown, true);
+  window.addEventListener('pointerup', onAnyPointerUp, true);
+  window.addEventListener('pointercancel', onAnyPointerUp, true);
+  // A finger that is never reported up again: start counting from scratch.
+  window.addEventListener('blur', forgetPointers);
+  document.addEventListener('visibilitychange', forgetPointers);
   document.body.classList.add('drawing-on');
   mode.bar.hidden = false;
   // Room for the bar at the bottom of the window, so nothing hides under it,
@@ -860,11 +1007,20 @@ function leaveDrawing(editor) {
     canvas.off('mouse:up', onUp);
   }
   window.removeEventListener('pointerup', onWindowUp);
+  window.removeEventListener('pointercancel', onPointerGone);
+  window.removeEventListener('comic:gesture-start', onGestureStart);
+  window.removeEventListener('pointerdown', onAnyPointerDown, true);
+  window.removeEventListener('pointerup', onAnyPointerUp, true);
+  window.removeEventListener('pointercancel', onAnyPointerUp, true);
+  window.removeEventListener('blur', forgetPointers);
+  document.removeEventListener('visibilitychange', forgetPointers);
+  pointersDown.clear();
   document.body.classList.remove('drawing-on');
   clearPreview();
   mode.start = null;
   mode.points = [];
   mode.paths = [];
+  mode.touchStroke = false;
   const saved = mode.saved;
   mode.saved = null;
   const drawingId = mode.drawingId;

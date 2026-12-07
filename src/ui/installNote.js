@@ -1,0 +1,160 @@
+/**
+ * The first-run note: comics live in two places.
+ *
+ * Once Comic Studio can be added to a home screen (the manifest and icons next
+ * to this file), the home-screen app and the page in the browser become two
+ * separate piles of comics. Each has its own storage, so a comic made in one is
+ * not in the other, and a child who does not know that thinks their comic has
+ * vanished. This note says it once, in plain words, and shows how to move a
+ * comic across with the two buttons that already exist.
+ *
+ * There is deliberately no "install this app" button anywhere: the plan says no
+ * install nag. The note only explains the two piles, and it remembers being
+ * read.
+ *
+ * It is not a dialog. It sits over the page in the corner of the stage, so it
+ * cannot block a tool, and it goes away with one 44 px button.
+ *
+ * Wiring: mob-shell calls `setupInstallNote()` once at startup (also exported
+ * as `initInstallNote`, the name the plan uses). It draws nothing on a big
+ * screen with a mouse, so a 1366x768 laptop never sees it.
+ */
+// The note's phone look (src/ui/mobile-install-note.css) arrives from
+// src/main.js's single eager glob of ui/mobile-*.css, in that order.
+
+/** Where the "I have read this" flag is kept, beside the app's other flags. */
+export const NOTE_KEY = 'comic-studio.install-note-seen';
+
+/** The phone-sized or finger-driven screens this note is for. */
+export const SMALL_SCREEN = '(max-width: 700px), (max-height: 500px)';
+
+export const NOTE_TITLE = 'Two piles of comics';
+
+/** One sentence a line: the note is short enough for a child to finish. */
+export const NOTE_LINES = Object.freeze([
+  'Comic Studio on your home screen and Comic Studio in your browser keep separate comics. Nothing moves between them on its own.',
+  'To move a comic across, open it and tap Save an editable copy, then tap Open file in the other one.',
+]);
+
+/** The one button, in the child's words. */
+export const NOTE_BUTTON = 'Got it';
+
+/** localStorage, or null when the browser refuses it (private browsing). */
+function safeStorage() {
+  try {
+    return globalThis.localStorage || null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Is this a phone, a tablet or anything else with a finger? Never the user
+ * agent: the same rule the mobile stylesheets use.
+ */
+function defaultIsSmallScreen() {
+  const match = typeof globalThis.matchMedia === 'function' ? globalThis.matchMedia : null;
+  if (!match) return false;
+  try {
+    return Boolean(match(SMALL_SCREEN).matches || match('(pointer: coarse)').matches);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Show the note once, on a small or touch screen.
+ *
+ * @param {object} [options]
+ * @param {{ getItem: (k: string) => string | null, setItem: (k: string, v: string) => void } | null} [options.storage]
+ *   where the "seen" flag lives; a stub in the tests
+ * @param {() => boolean} [options.isSmallScreen]  the phone/touch test; a stub in the tests
+ * @param {HTMLElement} [options.container]  where to put it, `document.body` here
+ * @param {() => void} [options.onDismiss]  called after it goes away
+ * @returns {{ element: HTMLElement, dismiss: () => void, isVisible: () => boolean }}
+ */
+export function setupInstallNote({
+  storage = safeStorage(),
+  isSmallScreen = defaultIsSmallScreen,
+  container = /** @type {HTMLElement | null} */ (globalThis.document ? globalThis.document.body : null),
+  onDismiss = () => {},
+} = {}) {
+  const doc = globalThis.document;
+  /** A browser without a document (a test harness) gets nothing to show. */
+  const element = /** @type {any} */ (doc ? doc.createElement('aside') : null);
+  if (element) {
+    element.className = 'install-note';
+    element.dataset.installNote = '';
+    element.setAttribute('role', 'note');
+    element.setAttribute('aria-labelledby', 'install-note-title');
+    element.hidden = true;
+
+    const heading = doc.createElement('h2');
+    heading.className = 'install-note-title';
+    heading.id = 'install-note-title';
+    heading.textContent = NOTE_TITLE;
+
+    const body = doc.createElement('div');
+    body.className = 'install-note-text';
+    for (const line of NOTE_LINES) {
+      const paragraph = doc.createElement('p');
+      paragraph.textContent = line;
+      body.append(paragraph);
+    }
+
+    const button = doc.createElement('button');
+    button.type = 'button';
+    button.className = 'install-note-close';
+    button.dataset.installNoteClose = '';
+    button.textContent = NOTE_BUTTON;
+    button.addEventListener('click', dismiss);
+
+    element.append(heading, body, button);
+  }
+
+  const read = () => {
+    try {
+      return storage ? storage.getItem(NOTE_KEY) : null;
+    } catch {
+      return null;
+    }
+  };
+
+  function remember() {
+    try {
+      storage && storage.setItem(NOTE_KEY, '1');
+    } catch {
+      // Private browsing: the note simply comes back next visit.
+    }
+  }
+
+  function dismiss() {
+    remember();
+    if (element) element.hidden = true;
+    onDismiss();
+  }
+
+  /** Read the flag, and put the note up only while it is unread and useful. */
+  function refresh() {
+    const show = Boolean(element) && read() !== '1' && Boolean(isSmallScreen());
+    if (!show) {
+      if (element) element.hidden = true;
+      return false;
+    }
+    if (element && !element.isConnected && container) container.append(element);
+    if (element) element.hidden = false;
+    return true;
+  }
+
+  refresh();
+
+  return {
+    element,
+    dismiss,
+    isVisible: () => Boolean(element && element.isConnected && !element.hidden),
+    refresh,
+  };
+}
+
+/** The name the plan gives this hook, so the shell can wire it either way. */
+export const initInstallNote = setupInstallNote;

@@ -1,0 +1,95 @@
+/*
+ * Dialogs on phones and tablets (piece "mob-words").
+ *
+ * Every rule is inside the phone/touch media query, so a 1366x768 mouse
+ * laptop gets nothing new from this file.
+ *
+ * The job: the words editor and every other dialog fit the screen, scroll when
+ * their words are long, keep Save / OK reachable above the on-screen keyboard,
+ * and use 16 px text in fields so iOS does not zoom the page when a field is
+ * chosen. src/ui/keyboard.js does the measuring and sets --kbd-inset and
+ * --kbd-height; this file is what the page looks like once it has.
+ */
+@media (max-width: 700px), (max-height: 500px), (pointer: coarse) {
+  /* A dialog is a sheet on the page: it never runs off the screen, and a long
+     one scrolls inside itself rather than growing past the edges. */
+  dialog[open] {
+    max-width: calc(100vw - 24px);
+    max-height: calc(100vh - 24px);
+    max-height: calc(100dvh - 24px);
+    margin: auto;
+    padding: 12px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  /* While the keyboard is up, the visible strip is the only room there is.
+     (keyboard.js also sets this as an inline max-height; this is the fallback
+     for a browser that never reports a visual viewport.) */
+  html[data-keyboard="1"] dialog[open] {
+    /* vh first: a browser that has never heard of dvh keeps a usable height. */
+    max-height: calc(var(--kbd-height, 100vh) - 24px);
+    max-height: calc(var(--kbd-height, 100dvh) - 24px);
+  }
+
+  /* 16 px is the smallest size iOS does not zoom the page for. !important
+     because a package may size its own field smaller, and a zoomed page is
+     much worse than an unusual text size. */
+  dialog[open] input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+  dialog[open] textarea,
+  dialog[open] select {
+    font-size: max(16px, 1em) !important;
+  }
+
+  /* The row of answers at the bottom of a dialog: a finger-sized button each,
+     and it stays at the bottom edge when the dialog has to scroll, so OK / Save
+     is on screen even with the keyboard up. */
+  dialog[open] .dialog-buttons {
+    position: sticky;
+    bottom: 0;
+    z-index: 1;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 8px;
+    margin-top: 8px;
+    padding-top: 8px;
+    background: var(--surface, #fff);
+  }
+  dialog[open] .dialog-buttons button {
+    min-height: 44px;
+    min-width: 64px;
+    padding: 0 14px;
+  }
+
+  /* The words editor: the field takes what room is left and the buttons stay
+     pinned at the bottom, so Save is on screen whatever the keyboard does. */
+  dialog.words-dialog[open] {
+    display: flex;
+    flex-direction: column;
+  }
+  dialog.words-dialog[open] > form {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    min-height: 0;
+  }
+  dialog.words-dialog[open] textarea {
+    flex: 1 1 auto;
+    min-height: 4.5rem;
+    resize: none;
+  }
+  dialog.words-dialog[open] .dialog-buttons {
+    flex: 0 0 auto;
+  }
+  dialog.words-dialog[open] .dialog-buttons button {
+    flex: 1 1 auto;
+  }
+
+  /* A list of comics inside a dialog keeps its own scrolling, so one long list
+     cannot push the buttons out of reach. */
+  dialog[open] .recent-list {
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+}

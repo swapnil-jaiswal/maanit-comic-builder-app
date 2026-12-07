@@ -26,7 +26,7 @@ export default [
     },
   },
   {
-    files: ['test/**/*.js', 'e2e/**/*.js', '*.config.js'],
+    files: ['test/**/*.js', 'e2e/**/*.js', 'e2e-mobile/**/*.js', '*.config.js'],
     languageOptions: {
       ecmaVersion: 'latest',
       sourceType: 'module',

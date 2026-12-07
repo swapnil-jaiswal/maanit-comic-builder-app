@@ -1,0 +1,12 @@
+{
+  "name": "comic-studio-e2e-mobile",
+  "private": true,
+  "description": "Phone and tablet checks: the real engines on small screens (WebKit, Firefox, Chromium), and the 1366x768 laptop kept pixel-identical.",
+  "type": "module",
+  "scripts": {
+    "test": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.2"
+  }
+}

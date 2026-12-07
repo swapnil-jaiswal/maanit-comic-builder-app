@@ -20,13 +20,14 @@ import { usedColors, buildPalette } from './palette.js';
 import { frameDelays, gifRepeat, gifFileName, samples } from './gifTiming.js';
 import { encodeFlipbook, moves, spriteColors } from './gifEncode.js';
 import { paintAt } from './draw.js';
+// The one way this app hands a finished file to the child (core/shareFile.js):
+// a fresh "Share or save" tap on a phone, the plain download everywhere else.
+import { offerFile } from '../../core/shareFile.js';
 
 const STYLE_ID = 'flipbook-gif-style';
 const PAPER = '#ffffff';
 /** How long the worker has to answer 'start' before the page takes over. */
 const READY_TIMEOUT_MS = 5000;
-/** How long the download link lives before its object URL is released. */
-const LINK_LIFETIME_MS = 1000;
 /** A unique answer that means "the child pressed Cancel". */
 const CANCELLED = { cancelled: true };
 
@@ -289,24 +290,6 @@ async function encodeWithWorker(worker, job, cancelPromise) {
 }
 
 /**
- * Hand a Blob to the browser's downloads and release the URL afterwards.
- * @param {Blob} blob
- * @param {string} name
- */
-function download(blob, name) {
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = name;
-  link.rel = 'noopener';
-  link.style.display = 'none';
-  document.body.append(link);
-  link.click();
-  link.remove();
-  setTimeout(() => URL.revokeObjectURL(url), LINK_LIFETIME_MS);
-}
-
-/**
  * Give a canvas's memory back straight away, for the old laptop.
  * @param {HTMLCanvasElement} canvas
  */
@@ -506,7 +489,10 @@ export async function saveGif(flipbook, options = {}) {
       return null;
     }
 
-    download(new Blob([bytes], { type: 'image/gif' }), gifFileName(title));
+    // The same "Share or save" every other export offers; on a laptop, and in
+    // any browser that cannot share files, it downloads at once exactly as
+    // before (core/shareFile.js keeps that fallback, refusal and all).
+    offerFile(new Blob([bytes], { type: 'image/gif' }), gifFileName(title), { title });
     dialog.close();
     freeCanvas(canvas);
     return true;

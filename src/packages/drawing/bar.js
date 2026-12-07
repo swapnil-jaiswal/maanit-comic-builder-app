@@ -549,6 +549,10 @@ export function buildDrawingBar(doc, state, onChange) {
       ? 'Hide the shapes again'
       : 'Shapes: star, heart, arrow, triangle, polygon, speed lines';
     menuRow.hidden = !view.menuOpen;
+    // A phone shows one group of buttons per line: while the shapes are open
+    // they take the colours' line, so the bar keeps its height (the rule is in
+    // src/ui/mobile-draw.css; nothing here changes the laptop).
+    root.classList.toggle('draw-shapes-open', view.menuOpen);
     penGroup.hidden = !SIZED_TOOLS.includes(view.tool);
     eraserRow.hidden = view.tool !== 'eraser';
     sidesRow.hidden = view.tool !== 'polygon';

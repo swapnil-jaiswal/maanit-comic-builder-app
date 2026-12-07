@@ -6,9 +6,11 @@
  * commands. Other pages are shown only as small JPEG thumbnails.
  */
 import * as fabric from 'fabric';
+import { config } from 'fabric';
 import { updateObject as updateObjectCmd } from '../core/edits.js';
 import { ensureFonts } from '../core/fonts.js';
 import { buildDecorations, buildObject, updateObject, geometryPatch, renderContext } from './page.js';
+import { StageGestures, backingPixelRatio, isTouchScreen } from './gestures.js';
 
 /** Zoom steps, as multiples of "fit the page on screen". */
 export const ZOOM_LEVELS = Object.freeze([1, 1.5, 2, 2.5]);
@@ -55,6 +57,10 @@ export class CanvasView {
     this.zoomIndex = 0;
     /** @type {{ width: number, height: number } | null} page size last fitted */
     this.pageSize = null;
+    /** Is this a phone or tablet? A mouse laptop keeps everything as it was. */
+    this.touch = isTouchScreen();
+    /** The sharpness the page is drawn at; 1 on a mouse. */
+    this.pixelRatio = 1;
 
     this.fit();
     this.resizeObserver = new ResizeObserver(() => this.fit());
@@ -76,6 +82,9 @@ export class CanvasView {
     editor.on('selection', (ids) => this.pullSelection(ids));
     editor.on('change', (change) => this.onChange(change));
     editor.view = this;
+    // One finger edits and draws as before; two fingers pinch and pan, and a
+    // second finger throws away a half-finished drag (canvas/gestures.js).
+    this.gestures = new StageGestures(this, { levels: ZOOM_LEVELS });
     this.renderPage();
   }
 
@@ -86,10 +95,35 @@ export class CanvasView {
     const availW = Math.max(100, this.stage.clientWidth - pad);
     const availH = Math.max(100, this.stage.clientHeight - pad);
     this.zoom = Math.min(availW / width, availH / height) * this.zoomLevel;
-    this.canvas.setDimensions({ width: Math.round(width * this.zoom), height: Math.round(height * this.zoom) });
+    const cssWidth = Math.round(width * this.zoom);
+    const cssHeight = Math.round(height * this.zoom);
+    this.usePixelRatio(cssWidth, cssHeight);
+    this.canvas.setDimensions({ width: cssWidth, height: cssHeight });
     this.canvas.setZoom(this.zoom);
     this.canvas.requestRenderAll();
     this.pageSize = { width, height };
+  }
+
+  /**
+   * How sharp to draw the page: 1x on a mouse, and on a touch screen up to 2x
+   * but never more than 3 megapixels, and only while the page is fitted
+   * (plan: Retina is capped, and a zoomed page falls back to 1x). The laptop
+   * is left exactly as it was.
+   * @param {number} cssWidth @param {number} cssHeight
+   */
+  usePixelRatio(cssWidth, cssHeight) {
+    if (!this.touch) return;
+    const ratio = backingPixelRatio({
+      touch: true,
+      devicePixelRatio: (typeof window !== 'undefined' && window.devicePixelRatio) || 1,
+      zoomLevel: this.zoomLevel,
+      width: cssWidth,
+      height: cssHeight,
+    });
+    this.pixelRatio = ratio;
+    this.canvas.enableRetinaScaling = ratio > 1;
+    // Fabric reads this when it sizes a canvas; only ours is retina-scaled.
+    config.devicePixelRatio = ratio;
   }
 
   /**
@@ -114,16 +148,31 @@ export class CanvasView {
    * @param {number} direction 1 for in, -1 for out, 0 to fit
    */
   zoomStep(direction) {
-    const next = direction === 0 ? 0 : Math.max(0, Math.min(ZOOM_LEVELS.length - 1, this.zoomIndex + direction));
-    // Keep the part of the page in the middle of the screen in the middle.
-    const r = this.stage.getBoundingClientRect();
-    const centre = this.screenToPage({ x: r.left + this.stage.clientWidth / 2, y: r.top + this.stage.clientHeight / 2 });
+    return this.setZoom(direction === 0 ? 0 : this.zoomIndex + direction);
+  }
+
+  /**
+   * Go to one zoom step and keep one spot of the page under one spot on the
+   * screen. The zoom buttons hold the middle of the screen still; a pinch hands
+   * in the spot its fingers grabbed, so it lands there after the snap.
+   * @param {number} index into ZOOM_LEVELS
+   * @param {{ page: {x: number, y: number}, screen: {x: number, y: number} }} [anchor]
+   * @returns {number} the new zoom level
+   */
+  setZoom(index, anchor) {
+    const next = Math.max(0, Math.min(ZOOM_LEVELS.length - 1, Math.round(index) || 0));
+    if (!anchor) {
+      // Keep the part of the page in the middle of the screen in the middle.
+      const r = this.stage.getBoundingClientRect();
+      const screen = { x: r.left + this.stage.clientWidth / 2, y: r.top + this.stage.clientHeight / 2 };
+      anchor = { page: this.screenToPage(screen), screen };
+    }
     this.zoomIndex = next;
     this.zoomLevel = ZOOM_LEVELS[next];
     this.fit();
-    const after = this.pageToScreen(centre);
-    this.stage.scrollLeft += after.x - (r.left + this.stage.clientWidth / 2);
-    this.stage.scrollTop += after.y - (r.top + this.stage.clientHeight / 2);
+    const after = this.pageToScreen(anchor.page);
+    this.stage.scrollLeft += after.x - anchor.screen.x;
+    this.stage.scrollTop += after.y - anchor.screen.y;
     this.stage.dispatchEvent(new CustomEvent('zoom-changed', { detail: { level: this.zoomLevel } }));
     return this.zoomLevel;
   }
@@ -328,7 +377,20 @@ export class CanvasView {
     // Never touch the selection here: that would break a drag in progress.
     // toDataURL leaves out the selection handles by itself.
     if (this.isTransforming()) return null;
-    return this.canvas.toDataURL({ format: 'jpeg', quality: 0.6, multiplier: width / this.canvas.getWidth() });
+    const canvas = this.canvas;
+    // A phone draws the page at 2x (retina). The strip's pictures are made
+    // once per page and shown a finger-width wide, so they stay the size they
+    // are on the laptop: the retina scale is folded into the multiplier and
+    // Fabric is asked to apply it, so the scale is never counted twice and the
+    // JPEG is exactly `width` pixels on every screen.
+    const retina = typeof canvas.getRetinaScaling === 'function' ? canvas.getRetinaScaling() || 1 : 1;
+    const cssWidth = Math.max(1, canvas.getWidth());
+    return canvas.toDataURL({
+      format: 'jpeg',
+      quality: 0.6,
+      multiplier: width / (cssWidth * retina),
+      enableRetinaScaling: true,
+    });
   }
 
   /** True while the child is dragging, resizing or turning something. */

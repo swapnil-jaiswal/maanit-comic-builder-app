@@ -7,14 +7,20 @@ import { renderers, pageLayers } from '../core/renderers.js';
 import { fontFamily } from '../core/fonts.js';
 import { isPanelColour } from '../packages/panels/isColour.js';
 import { fixedGroup, replaceGroupParts } from './fixedGroup.js';
+import { isTouchScreen } from './gestures.js';
 
 // Every object is placed by its top-left corner, matching the comic format.
 fabric.FabricObject.ownDefaults.originX = 'left';
 fabric.FabricObject.ownDefaults.originY = 'top';
-// Big, easy-to-grab handles for a child using a mouse (plan B4).
+// Big, easy-to-grab handles for a child using a mouse (plan B4). On a touch
+// screen the drawn handle stays small (24 px, so four dots do not cover a
+// little sticker) and only the area a finger may hit grows to the 44 px a
+// fingertip needs (`touchCornerSize`). The mouse laptop keeps exactly the
+// handles it has today.
+const TOUCH = isTouchScreen();
 Object.assign(fabric.InteractiveFabricObject.ownDefaults, {
-  cornerSize: 22,
-  touchCornerSize: 34,
+  cornerSize: TOUCH ? 24 : 22,
+  touchCornerSize: TOUCH ? 44 : 34,
   transparentCorners: false,
   cornerColor: '#2f6fdf',
   cornerStrokeColor: '#ffffff',
