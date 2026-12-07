@@ -1,0 +1,236 @@
+/**
+ * The flipbook studio on a phone (piece "mob-flip").
+ *
+ * studio.js and its neighbours each inject their own <style> into <head> when
+ * the studio opens, and an injected sheet comes AFTER this one, so a rule of
+ * equal specificity loses. Every selector here therefore names the studio twice
+ * (`.flipbook-studio.flipbook-studio`) to sit above them, and anything that
+ * lays a piece out is guarded with `:not(.flipbook-playing)` so Cinema Play's
+ * own rules (which hide the bars) still win.
+ *
+ * Phone portrait: one column. The top bar is a single line of Undo, Redo and
+ * Done with a thin ink line under it; the seven tools and eight pens scroll
+ * sideways in one row; the stage takes everything left over; the studio's
+ * buttons (Ghost, Clear, Save as GIF, the two starters), the actor bar and the
+ * play bar each get a sideways-scrolling row; the frame strip is one row of
+ * small pictures with the frame buttons beside it. The stage therefore keeps at
+ * least 340 px of width at 390 x 844.
+ *
+ * Phone landscape: the bars become rails so the height goes to the stage -
+ * tools down the left, the studio's buttons down the right, the actor bar at
+ * the far right, the play bar and the frame strip as two short rows.
+ *
+ * Nothing here applies at 1366 x 768: every rule is inside the phone media
+ * queries, so the laptop draws exactly as it did.
+ */
+
+@media (max-width: 700px), (max-height: 500px) {
+  /* ---------- the dialog itself ---------- */
+
+  .flipbook-studio.flipbook-studio[open] {
+    width: 100%;
+    height: 100vh;
+    height: 100dvh;
+    padding-top: env(safe-area-inset-top);
+    padding-bottom: env(safe-area-inset-bottom);
+    font-size: 16px;
+    overscroll-behavior: contain;
+    -webkit-text-size-adjust: 100%;
+    /* The phone's screen is the one size: a bar that is too wide for it must
+       scroll inside itself, never widen the grid. */
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr) auto auto;
+  }
+  .flipbook-studio.flipbook-studio .flipbook-top,
+  .flipbook-studio.flipbook-studio .flipbook-middle,
+  .flipbook-studio.flipbook-studio .flipbook-playhost,
+  .flipbook-studio.flipbook-studio .flipbook-striphost {
+    min-width: 0; max-width: 100%;
+  }
+  .flipbook-studio.flipbook-studio button { touch-action: manipulation; }
+
+  /* ---------- the top bar: one line, then a thin ink line ---------- */
+
+  .flipbook-studio.flipbook-studio .flipbook-top {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 4px 8px;
+    padding: 6px 8px;
+  }
+  .flipbook-studio.flipbook-studio .flipbook-brand { display: none; }
+  .flipbook-studio.flipbook-studio .flipbook-count { font-size: 16px; }
+  .flipbook-studio.flipbook-studio .flipbook-topbuttons {
+    grid-column: 2; grid-row: 1;
+    display: flex; gap: 6px;
+  }
+  .flipbook-studio.flipbook-studio .flipbook-top button {
+    min-height: 44px; padding: 0 8px; font-size: 15px;
+  }
+  .flipbook-studio.flipbook-studio .flipbook-inkgroup {
+    grid-column: 1 / -1; grid-row: 2;
+    min-width: 0; gap: 6px;
+  }
+  .flipbook-studio.flipbook-studio .flipbook-inkname { display: none; }
+  .flipbook-studio.flipbook-studio .flipbook-ink {
+    height: 8px; border-width: 2px; border-radius: 6px;
+  }
+
+  /* ---------- portrait: one column, stage in the middle ---------- */
+
+  .flipbook-studio.flipbook-studio:not(.flipbook-playing) .flipbook-middle {
+    display: flex; flex-direction: column; gap: 6px;
+    padding: 6px 6px 0; min-height: 0;
+  }
+  .flipbook-studio.flipbook-studio:not(.flipbook-playing) .flipbook-left {
+    order: 1; width: 100%; flex: 0 0 auto;
+    display: flex; flex-direction: row; align-items: center; gap: 6px;
+    overflow-x: auto; overflow-y: hidden;
+    -webkit-overflow-scrolling: touch;
+  }
+  .flipbook-studio.flipbook-studio:not(.flipbook-playing) .flipbook-centre {
+    order: 2; flex: 1 1 auto; min-width: 0; min-height: 0;
+  }
+  .flipbook-studio.flipbook-studio:not(.flipbook-playing) .flipbook-actorhost {
+    order: 3; width: 100%; flex: 0 0 auto; max-height: 96px; overflow-y: auto;
+  }
+  .flipbook-studio.flipbook-studio:not(.flipbook-playing) .flipbook-right {
+    order: 4; width: 100%; flex: 0 0 auto;
+    flex-direction: row; overflow-x: auto; gap: 6px;
+  }
+
+  /* The seven tools and eight pens: one sideways row, never shrunken away. */
+  .flipbook-studio.flipbook-studio .flipbook-tool {
+    flex: 0 0 auto; min-height: 44px; padding: 0 12px; font-size: 16px;
+  }
+  .flipbook-studio.flipbook-studio .flipbook-swatches {
+    display: flex; flex-wrap: nowrap; justify-content: flex-start; margin: 0; gap: 6px;
+  }
+  .flipbook-studio.flipbook-studio .flipbook-swatch {
+    flex: 0 0 44px; width: 44px; height: 44px;
+  }
+
+  /* The stage and its one-line hint. */
+  .flipbook-studio.flipbook-studio .flipbook-centre {
+    display: flex; flex-direction: column;
+  }
+  .flipbook-studio.flipbook-studio .flipbook-status {
+    min-height: 18px; font-size: 14px; padding: 0 4px;
+  }
+  .flipbook-studio.flipbook-studio canvas.flipbook-stage {
+    max-width: 100%; border-width: 2px;
+  }
+
+  /* The studio's own buttons, the actors, and the play bar: sideways rows. */
+  .flipbook-studio.flipbook-studio .flipbook-right button {
+    flex: 0 0 auto; min-height: 44px; padding: 0 12px; font-size: 15px;
+  }
+  .flipbook-studio.flipbook-studio .flipbook-actorbar { padding: 6px; gap: 6px; }
+  .flipbook-studio.flipbook-studio .flipbook-actorbar h3 { font-size: 15px; }
+  .flipbook-studio.flipbook-studio .flipbook-actorbar button {
+    min-height: 44px; padding: 0 10px; font-size: 15px;
+  }
+  .flipbook-studio.flipbook-studio .flipbook-actorbar input,
+  .flipbook-studio.flipbook-studio .flipbook-actorbar select {
+    min-height: 44px; font-size: 16px;
+  }
+  .flipbook-studio.flipbook-studio .flipbook-playbar {
+    flex-wrap: nowrap; justify-content: flex-start; align-items: center;
+    gap: 8px; padding: 6px 8px; overflow-x: auto;
+  }
+  .flipbook-studio.flipbook-studio .flipbook-playbar button {
+    flex: 0 0 auto; min-height: 44px; padding: 0 12px; font-size: 15px;
+  }
+  .flipbook-studio.flipbook-studio .flipbook-playbar .flipbook-step {
+    min-width: 44px; padding: 0 8px;
+  }
+  .flipbook-studio.flipbook-studio .flipbook-playmodes { flex-wrap: nowrap; flex: 0 0 auto; }
+  .flipbook-studio.flipbook-studio .flipbook-speed { min-width: 120px; font-size: 15px; }
+
+  /* The frame strip: small pictures and the frame buttons on one row. */
+  .flipbook-studio.flipbook-studio .flipbook-strip {
+    flex-direction: row; align-items: center; gap: 8px;
+    padding: 4px 8px 6px; overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+  /* The frame buttons come first in the row, so ➕ Next frame is where a thumb
+     lands; the pictures follow and scroll. */
+  .flipbook-studio.flipbook-studio .flipbook-frameactions { order: 1; }
+  .flipbook-studio.flipbook-studio .flipbook-preview { order: 3; }
+  .flipbook-studio.flipbook-studio .flipbook-thumblist {
+    order: 2; flex: 0 0 auto; gap: 6px; padding: 2px; overflow: visible;
+  }
+  .flipbook-studio.flipbook-studio .flipbook-thumb { min-width: 48px; min-height: 48px; }
+  /* strip.js sizes each thumbnail in-line; a phone shows them smaller so the
+     strip stays one short row and the stage keeps the height. */
+  .flipbook-studio.flipbook-studio .flipbook-thumb canvas {
+    height: 44px !important; width: auto !important;
+  }
+  .flipbook-studio.flipbook-studio .flipbook-frameactions {
+    flex: 0 0 auto; flex-wrap: nowrap; justify-content: flex-start; gap: 8px;
+  }
+  .flipbook-studio.flipbook-studio .flipbook-frameactions button {
+    flex: 0 0 auto; min-height: 44px; padding: 0 12px; font-size: 15px;
+  }
+  .flipbook-studio.flipbook-studio .flipbook-frameactions button.flipbook-big {
+    min-height: 44px; padding: 0 14px; font-size: 16px;
+  }
+  .flipbook-studio.flipbook-studio .flipbook-holds-name { font-size: 15px; }
+
+  /* ---------- Cinema Play: the picture, and three controls that fit ---------- */
+
+  .flipbook-studio.flipbook-studio .flipbook-cinema {
+    left: 50%; right: auto; transform: translateX(-50%);
+    width: min(calc(100% - 16px), 380px);
+    bottom: calc(6px + env(safe-area-inset-bottom));
+    gap: 8px; padding: 6px 8px;
+    justify-content: space-between;
+  }
+  .flipbook-studio.flipbook-studio .flipbook-cinema-count {
+    flex: 1 1 auto; min-width: 0; font-size: 15px;
+  }
+  .flipbook-studio.flipbook-studio .flipbook-cinema button {
+    flex: 0 0 auto; min-height: 44px; padding: 0 10px; font-size: 15px;
+  }
+}
+
+@media (orientation: landscape) and (max-height: 500px),
+  (orientation: landscape) and (max-width: 700px) {
+  /* The bars become rails, so the height goes to the stage. */
+  .flipbook-studio.flipbook-studio:not(.flipbook-playing) .flipbook-middle {
+    display: flex; flex-direction: row; gap: 4px;
+    padding: 2px 4px; min-height: 0;
+  }
+  .flipbook-studio.flipbook-studio:not(.flipbook-playing) .flipbook-left {
+    order: 1; width: 108px; flex: 0 0 108px;
+    flex-direction: column; align-items: stretch;
+    overflow-x: hidden; overflow-y: auto;
+  }
+  .flipbook-studio.flipbook-studio:not(.flipbook-playing) .flipbook-right {
+    order: 2; width: 140px; flex: 0 0 140px;
+    flex-direction: column; overflow-x: visible; overflow-y: auto;
+  }
+  .flipbook-studio.flipbook-studio:not(.flipbook-playing) .flipbook-actorhost {
+    order: 3; width: 112px; flex: 0 0 112px;
+    max-height: none; overflow-y: auto;
+  }
+  .flipbook-studio.flipbook-studio .flipbook-tool {
+    width: 100%; padding: 0 6px; font-size: 15px;
+  }
+  .flipbook-studio.flipbook-studio .flipbook-swatches {
+    display: grid; grid-template-columns: repeat(2, 44px); justify-content: center;
+  }
+  .flipbook-studio.flipbook-studio .flipbook-right button {
+    width: 100%; padding: 0 8px; font-size: 15px;
+  }
+  .flipbook-studio.flipbook-studio .flipbook-actorbar button,
+  .flipbook-studio.flipbook-studio .flipbook-actorbar input,
+  .flipbook-studio.flipbook-studio .flipbook-actorbar select {
+    max-width: 100%; font-size: 15px;
+  }
+  /* No room for the ink meter sideways: the status line still says when it ends. */
+  .flipbook-studio.flipbook-studio .flipbook-inkgroup { display: none; }
+  .flipbook-studio.flipbook-studio .flipbook-top { padding: 2px 8px; }
+  .flipbook-studio.flipbook-studio .flipbook-strip { padding: 2px 8px; }
+  .flipbook-studio.flipbook-studio .flipbook-playbar { padding: 2px 8px; }
+}
