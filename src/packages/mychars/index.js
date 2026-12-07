@@ -19,7 +19,7 @@ import { assetInUse } from '../../core/assetEdits.js';
 import { hashBlob } from '../../core/assets.js';
 import { createObject, MAX_POSES } from '../../format/comic.js';
 import { buildObject, renderContext } from '../../canvas/page.js';
-import { checkPictureFile, pictureSize, sizeAllowed } from '../images/files.js';
+import { checkPictureBytes, checkPictureFile } from '../images/files.js';
 import { fitInside } from '../images/resize.js';
 import { clipboardPicture, panelForPaste, rememberedPanel } from '../images/paste.js';
 import { removeBackground, trimTransparent, backgroundProblem } from './background.js';
@@ -1043,11 +1043,11 @@ function showPictureStep(mode, character = null, startingBlob = null) {
     const checked = checkPictureFile(file);
     if (!checked.ok) { say(checked.message); return; }
     try {
-      const head = new Uint8Array(await file.slice(0, 65536).arrayBuffer());
-      if (!sizeAllowed(pictureSize(head))) {
-        say('That picture has too many pixels for this laptop. Try a smaller picture.');
-        return;
-      }
+      // The bytes are checked, not the name: a phone photo can put a 100 KB
+      // EXIF block before its size, so this reads the same (larger) head the
+      // pictures package does and says the same plain things when it refuses.
+      const bytes = await checkPictureBytes(file);
+      if (!bytes.ok) { say(bytes.message); return; }
       step.pristine = await pixelsFromBlob(file);
       if (!current) return;
       showPreview();
