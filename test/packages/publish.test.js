@@ -5,7 +5,7 @@
  * (docs/FORMAT.md §2a, plan B7).
  */
 import { describe, it, expect } from 'vitest';
-import { slugify, cleanCredit, publishTitle, pageFileName, pageFileNames, zipEntryNames } from '../../src/packages/publish/names.js';
+import { slugify, cleanCredit, publishTitle, pageFileName, pageFileNames, spriteFileName, zipEntryNames } from '../../src/packages/publish/names.js';
 import { publicationJson, isoDate } from '../../src/packages/publish/publication.js';
 import { readerHtml, escapeHtml, scriptJson } from '../../src/packages/publish/reader.js';
 
@@ -697,5 +697,121 @@ describe('readerHtml: sound spots', () => {
     expect((html.match(/class="reader-sound"/g) || []).length).toBe(1);
     expect(html).toContain('aria-label="Play the sound: boom"');
     expect(html).not.toContain('klaxon');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Flipbooks in a publication (flipbook plan piece P9)
+// ---------------------------------------------------------------------------
+
+/** One book as publication.json carries it: where, and what to play. */
+const FLIP_BOOK = {
+  page: 0,
+  x: 100,
+  y: 200,
+  w: 400,
+  h: 300,
+  book: {
+    fps: 6,
+    loop: false,
+    pingpong: false,
+    frames: [{ hold: 1, strokes: [{ color: '#000000', width: 4, points: [0, 0, 100, 100] }] }],
+    actors: [],
+  },
+};
+const FLIP_SPRITES = { 'actor_1:art': 'flip/s001.png' };
+
+describe('publicationJson: flipbooks', () => {
+  const base = { title: 'Bouncy', credit: 'MJ', pages: 1, date: new Date(2026, 11, 6) };
+
+  it('writes the books and the sprite names, and stays version 1', () => {
+    const doc = JSON.parse(publicationJson({ ...base, flipbooks: [FLIP_BOOK], flipSprites: FLIP_SPRITES }));
+    expect(doc.version).toBe(1);
+    expect(doc.format).toBe('comic-studio-publication');
+    expect(doc.flipbooks).toEqual([FLIP_BOOK]);
+    expect(doc.flipSprites).toEqual(FLIP_SPRITES);
+  });
+
+  it('writes not one byte of flip data when the comic has no flipbook', () => {
+    const plain = publicationJson(base);
+    expect(plain).toBe(publicationJson({ ...base, flipbooks: [], flipSprites: {} }));
+    expect(plain).not.toContain('flip');
+    // The same document the file had before flipbooks existed.
+    expect(plain).toBe(`${JSON.stringify({
+      format: 'comic-studio-publication',
+      version: 1,
+      title: 'Bouncy',
+      credit: 'MJ',
+      pages: 1,
+      published: '2026-12-06',
+    }, null, 2)}\n`);
+  });
+
+  it('carries the flip data next to the page size and the sounds', () => {
+    const spot = { page: 0, x: 0.25, y: 0.25, w: 0.2, h: 0.1, sound: 'boom' };
+    const doc = JSON.parse(publicationJson({
+      ...base,
+      pageSize: { width: 1240, height: 1754 },
+      stops: [[{ x: 0, y: 0, w: 1, h: 0.2, kind: 'title' }]],
+      sounds: [spot],
+      flipbooks: [FLIP_BOOK],
+      flipSprites: FLIP_SPRITES,
+    }));
+    expect(doc.sounds).toEqual([spot]);
+    expect(doc.stops).toHaveLength(1);
+    expect(doc.flipbooks).toEqual([FLIP_BOOK]);
+    expect(doc.flipSprites).toEqual(FLIP_SPRITES);
+  });
+
+  it('leaves out an empty sprite map rather than write a dead key', () => {
+    const doc = JSON.parse(publicationJson({ ...base, flipbooks: [FLIP_BOOK], flipSprites: {} }));
+    expect(doc.flipbooks).toEqual([FLIP_BOOK]);
+    expect(doc.flipSprites).toBeUndefined();
+    expect(publicationJson({ ...base, flipbooks: [FLIP_BOOK] })).not.toContain('flipSprites');
+  });
+
+  it('never writes sprites without a book to play them', () => {
+    expect(publicationJson({ ...base, flipSprites: FLIP_SPRITES })).not.toContain('flip');
+  });
+
+  it('refuses a sprite name that is not text', () => {
+    const doc = JSON.parse(publicationJson({
+      ...base,
+      flipbooks: [FLIP_BOOK],
+      flipSprites: { 'a:art': 'flip/s001.png', 'b:art': 42, 'c:art': '' },
+    }));
+    expect(doc.flipSprites).toEqual({ 'a:art': 'flip/s001.png' });
+  });
+});
+
+describe('spriteFileName', () => {
+  it('numbers the sprite files with three digits, inside a flip folder', () => {
+    expect(spriteFileName(1)).toBe('flip/s001.png');
+    expect(spriteFileName(42)).toBe('flip/s042.png');
+    expect(spriteFileName(999)).toBe('flip/s999.png');
+    expect(spriteFileName(0)).toBe('flip/s001.png');
+    expect(spriteFileName('x')).toBe('flip/s001.png');
+  });
+});
+
+describe('zipEntryNames: sprite pictures', () => {
+  it('puts the sprites last, inside the comic folder', () => {
+    const names = zipEntryNames('bouncy', pageFileNames(2), ['flip/s001.png', 'flip/s002.png']);
+    expect(names).toEqual([
+      'bouncy/index.html',
+      'bouncy/cover.jpg',
+      'bouncy/publication.json',
+      'bouncy/pages/page-01.jpg',
+      'bouncy/pages/page-02.jpg',
+      'bouncy/flip/s001.png',
+      'bouncy/flip/s002.png',
+    ]);
+  });
+
+  it('is exactly the old list when a comic has no flipbook', () => {
+    expect(zipEntryNames('bouncy', pageFileNames(2), []))
+      .toEqual(zipEntryNames('bouncy', pageFileNames(2)));
+    expect(zipEntryNames('bouncy', pageFileNames(2), undefined))
+      .toEqual(zipEntryNames('bouncy', pageFileNames(2)));
   });
 });

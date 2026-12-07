@@ -249,6 +249,9 @@ function legacyComic() {
       w: 400,
       h: 300,
       rotation: 30,
+      // An old comic keeps the speed it was saved with: new flipbooks start at
+      // 12 frames a second, this one was drawn at 6 and must still play so.
+      fps: 6,
       frames: [{ id: 'f1', hold: 1, strokes: [{ color: '#000000', width: 4, points: [10, 10, 60, 60] }] }],
     }),
     createObject('image', {

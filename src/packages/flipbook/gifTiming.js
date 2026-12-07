@@ -35,6 +35,72 @@ export function frameDelays(holds, fps) {
 }
 
 /**
+ * The GIF's frame list for a book that moves: one entry per GIF frame, in play
+ * order.
+ *
+ * A beat is sampled `min(4, floor(24 / fps))` times, so at 12 a second two
+ * samples land in a beat and every frame change still falls on a GIF frame.
+ * There-and-back books come back through the middle frames (the end frames are
+ * not repeated), and `ms` is always in the film's own forward timeline, the
+ * same number `paintAt` is given, so the GIF matches what Play shows.
+ *
+ * Delays are rounded on the running total (a GIF counts hundredths of a
+ * second), so the file lasts the cartoon's length within 10 ms.
+ *
+ * @param {{ fps?: number, pingpong?: boolean, frames?: object[] }} book
+ * @returns {Array<{ ms: number, delay: number, f: number }>} in play order
+ */
+export function samples(book) {
+  const frames = book && Array.isArray(book.frames) ? book.frames : [];
+  if (!frames.length) return [];
+  const holds = frames.map((frame) => {
+    const hold = Number(frame && frame.hold);
+    return Number.isFinite(hold) && hold >= 1 ? Math.round(hold) : 1;
+  });
+  const speed = Number.isFinite(book.fps) && book.fps > 0 ? book.fps : 1;
+  const perBeat = Math.max(1, Math.min(4, Math.floor(24 / speed)));
+  const last = holds.length - 1;
+
+  // Play order: out through every frame, then back through the middle ones.
+  const order = [];
+  for (let i = 0; i <= last; i += 1) order.push({ f: i, back: false });
+  if (book.pingpong === true && last > 0) {
+    for (let i = last - 1; i >= 1; i -= 1) order.push({ f: i, back: true });
+  }
+
+  const starts = [];
+  let walked = 0;
+  for (const hold of holds) {
+    starts.push(walked);
+    walked += hold;
+  }
+
+  const out = [];
+  let beat = 0; // where the wall clock is, in beats, as the film plays
+  const beatMs = 1000 / speed;
+  const sampleBeats = 1 / perBeat;
+  const round = (ms) => Math.round(ms / DELAY_STEP_MS) * DELAY_STEP_MS;
+  let shown = 0;
+  for (const segment of order) {
+    const len = holds[segment.f];
+    const from = starts[segment.f];
+    for (let k = 0; k < len * perBeat; k += 1) {
+      const offset = k * sampleBeats;
+      // On the way back the film time runs down through this frame's own span.
+      // Step back one sample at the start of it, so the first reversed sample
+      // is still inside this frame instead of exactly on the next one's first
+      // beat (which paints the wrong drawing).
+      const filmBeat = segment.back ? from + len - sampleBeats - offset : from + offset;
+      const end = round((beat + sampleBeats) * beatMs);
+      out.push({ ms: filmBeat * beatMs, delay: end - shown, f: segment.f });
+      shown = end;
+      beat += sampleBeats;
+    }
+  }
+  return out;
+}
+
+/**
  * The GIF's loop setting: 0 loops forever, -1 plays once.
  * @param {boolean} loop the flipbook's Loop switch
  * @returns {number}

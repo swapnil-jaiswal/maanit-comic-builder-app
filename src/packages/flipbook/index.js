@@ -142,7 +142,7 @@ export function setup(editor) {
     play.addEventListener('click', () => {
       const now = editor.currentPage.objects.find((o) => o.id === id);
       if (!now || now.type !== 'flipbook') return;
-      openViewer(now, { title: editor.comic.title });
+      openViewer(now, { title: editor.comic.title, editor });
     });
 
     const edit = button('✏️ Edit frames');

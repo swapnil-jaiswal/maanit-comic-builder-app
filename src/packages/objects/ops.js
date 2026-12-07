@@ -7,6 +7,7 @@
  * src/core/edits.js; nothing in this file changes a comic by itself.
  */
 import { PAGE_SIZE, newId } from '../../format/comic.js';
+import { actorCharacterIds } from '../../format/flipbook.js';
 import { LOOK_LIMITS } from '../../format/look.js';
 
 /** How far a copy lands from its original, in page units. */
@@ -217,8 +218,27 @@ export function flipPatch(object) {
 }
 
 /**
+ * The characters a list of objects needs: the ones they show, and the ones a
+ * flipbook's actors move. One place, so a paste and a picture's poses agree.
+ * @param {object[]} objects
+ * @returns {Set<string>}
+ */
+export function pastedCharacterIds(objects) {
+  const ids = new Set();
+  for (const object of objects || []) {
+    if (!object) continue;
+    if (object.type === 'character' && typeof object.characterId === 'string') ids.add(object.characterId);
+    for (const id of actorCharacterIds(object)) ids.add(id);
+  }
+  return ids;
+}
+
+/**
  * The characters and picture entries that copied objects need, so a paste
  * into another comic (or after an undo) can bring them back.
+ *
+ * A character that only moves as a flipbook actor comes along too, or the
+ * pasted cartoon would name a character the comic does not have.
  *
  * A picture character is only usable with its poses, and every pose is a
  * picture of its own, so those hashes come along too.
@@ -227,7 +247,7 @@ export function flipPatch(object) {
  * @returns {{ characters: object[], assets: object[] }}
  */
 export function clipboardNeeds(objects, comic) {
-  const characterIds = new Set(objects.filter((o) => o.type === 'character').map((o) => o.characterId));
+  const characterIds = pastedCharacterIds(objects);
   const hashes = new Set(objects.filter((o) => o.type === 'image').map((o) => o.assetHash));
   const characters = comic.characters.filter((c) => characterIds.has(c.id));
   for (const character of characters) collectPoseHashes(character, hashes);
@@ -261,7 +281,8 @@ export function collectPoseHashes(character, hashes) {
  */
 export function pastedUses(pasted, characters, hash) {
   if (pasted.some((o) => o.type === 'image' && o.assetHash === hash)) return true;
-  const ids = new Set(pasted.filter((o) => o.type === 'character').map((o) => o.characterId));
+  // A picture character may be on the page or moving as a flipbook actor.
+  const ids = pastedCharacterIds(pasted);
   return (characters || []).some((c) => ids.has(c.id)
     && Array.isArray(c.poses) && c.poses.some((pose) => pose.hash === hash));
 }

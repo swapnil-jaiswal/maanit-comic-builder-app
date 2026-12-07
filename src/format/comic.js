@@ -1,5 +1,5 @@
 /**
- * Comic format v4: the saved shape of a comic.
+ * Comic format v5: the saved shape of a comic.
  *
  * The format is plain JSON in page coordinates and does not depend on
  * Fabric.js. Image bytes are never stored inside the JSON: an image object
@@ -10,10 +10,12 @@
  * Tall, Wide or Square) and the Wide/Square layouts. Version 4 adds looks and
  * sounds: four more bubble styles, joined and curved-tail bubbles, bold/italic
  * letters, a letter outline, a box line and box shape, sound-word art, a second
- * fill and a sound, and a fill on a closed drawing stroke. Every version 4 field
- * is optional and absent at its default, so no existing object is reinterpreted
- * and an old comic keeps its bytes. A version 1, 2 or 3 comic is upgraded in
- * place by migrateComic; the rules of the new fields are in look.js.
+ * fill and a sound, and a fill on a closed drawing stroke. Version 5 adds actor
+ * puppets to a flipbook: `pingpong` and `actors`. Every version 5 field is
+ * optional and absent at its default, so no existing object is reinterpreted
+ * and an old comic keeps its bytes. A version 1, 2, 3 or 4 comic is upgraded in
+ * place by migrateComic; the rules of the new fields are in look.js and
+ * flipbook.js.
  */
 
 import {
@@ -27,7 +29,7 @@ import { validateLook, validateJoins, validateFill } from './look.js';
 export { SHAPES, PAGE_SIZES, shapeOf, isKnownPageSize, pageSizeChoices };
 
 export const FORMAT_NAME = 'comic-studio';
-export const FORMAT_VERSION = 4;
+export const FORMAT_VERSION = 5;
 
 /**
  * The default page size in page units (A4 at 150 dpi), kept under its old name
@@ -359,73 +361,112 @@ function validatePage(pg, p, ids, characterIds, doc, err, full) {
     const o = pg.objects[j];
     const q = `${p}.objects[${j}]`;
     if (!isObj(o)) { err(q, 'not an object'); continue; }
-    checkStr(o.id, `${q}.id`, err);
+    checkObjectFields(o, q, err, { panelIds });
     if (objIds.has(o.id)) err(`${q}.id`, 'duplicate id');
     objIds.add(o.id);
     if (!OBJECT_TYPES.includes(o.type)) { err(`${q}.type`, 'unknown type'); continue; }
-    checkBox(o, q, err);
-    if (typeof o.rotation !== 'number' || !Number.isFinite(o.rotation)) err(`${q}.rotation`, 'must be a number');
-    if (typeof o.flipX !== 'boolean') err(`${q}.flipX`, 'must be true or false');
-    if (typeof o.flipY !== 'boolean') err(`${q}.flipY`, 'must be true or false');
-    if (typeof o.locked !== 'boolean') err(`${q}.locked`, 'must be true or false');
-    if (o.panelId !== null && !panelIds.has(o.panelId)) err(`${q}.panelId`, 'must be null or a panel on this page');
-    switch (o.type) {
-      case 'bubble':
-        if (!BUBBLE_STYLES.includes(o.style)) err(`${q}.style`, 'unknown bubble style');
-        if (!isObj(o.tail) || !isNum(o.tail.x) || !isNum(o.tail.y)) err(`${q}.tail`, 'needs x and y');
-        checkText(o, q, err);
-        // The version 4 look fields, and the joined bubbles a page can hold.
-        validateLook(o, q, err);
-        break;
-      case 'caption':
-      case 'sfx':
-        checkText(o, q, err);
-        validateLook(o, q, err);
-        break;
-      case 'image':
-        if (typeof o.assetHash !== 'string' || !HASH_RE.test(o.assetHash) || !isObj(doc.assets) ||
-            !Object.prototype.hasOwnProperty.call(doc.assets, o.assetHash)) {
-          err(`${q}.assetHash`, 'must name an entry in assets');
-        }
-        break;
-      case 'character':
-        if (!characterIds.has(o.characterId)) err(`${q}.characterId`, 'unknown character');
-        checkStr(o.expression, `${q}.expression`, err);
-        break;
-      case 'sticker':
-        checkRef(o.assetRef, `${q}.assetRef`, err);
-        if (o.tint !== null) checkColor(o.tint, `${q}.tint`, err);
-        break;
-      case 'drawing': {
-        if (!Array.isArray(o.strokes)) { err(`${q}.strokes`, 'must be an array'); break; }
-        if (o.strokes.length > LIMITS.maxStrokesPerDrawing) {
-          err(`${q}.strokes`, `more than ${LIMITS.maxStrokesPerDrawing}`);
-          break;
-        }
-        let points = 0;
-        for (let k = 0; k < o.strokes.length && !full(); k += 1) {
-          const s = o.strokes[k];
-          const r = `${q}.strokes[${k}]`;
-          if (!isObj(s)) { err(r, 'not an object'); continue; }
-          if (Array.isArray(s.points)) points += s.points.length / 2;
-          checkColor(s.color, `${r}.color`, err);
-          if (!isPosNum(s.width)) err(`${r}.width`, 'must be positive');
-          if (!Array.isArray(s.points) || s.points.length % 2 !== 0 || !s.points.every(isNum)) {
-            err(`${r}.points`, 'must be a flat array of x, y numbers');
-          }
-          // A version 4 fill, which only a closed stroke can hold.
-          validateFill(s, r, err);
-        }
-        if (points > LIMITS.maxPointsPerDrawing) err(`${q}.strokes`, `more than ${LIMITS.maxPointsPerDrawing} points`);
-        break;
-      }
-      case 'flipbook':
-        validateFlipbook(o, q, err);
-        break;
-    }
+    // `full` goes with the ctx, so the shared check stops walking a broken file
+    // at MAX_ERRORS too (see checkObjectBody).
+    checkObjectBody(o, q, err, { characterIds, panelIds, assets: doc.assets, full });
   }
   // Version 4: joined bubbles are a rule of the page, not of one object.
   if (!full()) validateJoins(pg, p, err);
+}
+
+/**
+ * The fields every object has, whichever its type is: its name, its box, its
+ * turn, its mirrors, its lock and the panel it sits in. A page object is
+ * checked by validatePage, and an actor's object by flipbook.js through the
+ * checkObj argument, so the rules are written once here and both get them.
+ * @param {object} o the object
+ * @param {string} q the object's path
+ * @param {(path: string, msg: string) => void} err
+ * @param {{ panelIds: Set<string> }} ctx
+ */
+export function checkObjectFields(o, q, err, ctx) {
+  checkStr(o.id, `${q}.id`, err);
+  checkBox(o, q, err);
+  if (typeof o.rotation !== 'number' || !Number.isFinite(o.rotation)) err(`${q}.rotation`, 'must be a number');
+  if (typeof o.flipX !== 'boolean') err(`${q}.flipX`, 'must be true or false');
+  if (typeof o.flipY !== 'boolean') err(`${q}.flipY`, 'must be true or false');
+  if (typeof o.locked !== 'boolean') err(`${q}.locked`, 'must be true or false');
+  if (o.panelId !== null && !ctx.panelIds.has(o.panelId)) err(`${q}.panelId`, 'must be null or a panel on this page');
+}
+
+/**
+ * Check the fields that belong to one object's type. The common fields (id,
+ * box, rotation, flips, locked, panelId) and the type's own name are checked by
+ * the caller — checkObjectFields does the common ones — and this is the one
+ * type switch, shared by the page objects and by a flipbook's actors, so both
+ * accept exactly the same objects.
+ * @param {object} o the object
+ * @param {string} q the object's path
+ * @param {(path: string, msg: string) => void} err
+ * @param {{ characterIds: Set<string>, panelIds: Set<string>, assets: object, full?: () => boolean }} ctx
+ */
+export function checkObjectBody(o, q, err, ctx) {
+  const full = ctx.full || (() => false);
+  switch (o.type) {
+    case 'bubble':
+      if (!BUBBLE_STYLES.includes(o.style)) err(`${q}.style`, 'unknown bubble style');
+      if (!isObj(o.tail) || !isNum(o.tail.x) || !isNum(o.tail.y)) err(`${q}.tail`, 'needs x and y');
+      checkText(o, q, err);
+      // The version 4 look fields, and the joined bubbles a page can hold.
+      validateLook(o, q, err);
+      break;
+    case 'caption':
+    case 'sfx':
+      checkText(o, q, err);
+      validateLook(o, q, err);
+      break;
+    case 'image':
+      if (typeof o.assetHash !== 'string' || !HASH_RE.test(o.assetHash) || !isObj(ctx.assets) ||
+          !Object.prototype.hasOwnProperty.call(ctx.assets, o.assetHash)) {
+        err(`${q}.assetHash`, 'must name an entry in assets');
+      }
+      break;
+    case 'character':
+      if (!ctx.characterIds.has(o.characterId)) err(`${q}.characterId`, 'unknown character');
+      checkStr(o.expression, `${q}.expression`, err);
+      break;
+    case 'sticker':
+      checkRef(o.assetRef, `${q}.assetRef`, err);
+      if (o.tint !== null) checkColor(o.tint, `${q}.tint`, err);
+      break;
+    case 'drawing': {
+      if (!Array.isArray(o.strokes)) { err(`${q}.strokes`, 'must be an array'); break; }
+      if (o.strokes.length > LIMITS.maxStrokesPerDrawing) {
+        err(`${q}.strokes`, `more than ${LIMITS.maxStrokesPerDrawing}`);
+        break;
+      }
+      let points = 0;
+      for (let k = 0; k < o.strokes.length && !full(); k += 1) {
+        const s = o.strokes[k];
+        const r = `${q}.strokes[${k}]`;
+        if (!isObj(s)) { err(r, 'not an object'); continue; }
+        if (Array.isArray(s.points)) points += s.points.length / 2;
+        checkColor(s.color, `${r}.color`, err);
+        if (!isPosNum(s.width)) err(`${r}.width`, 'must be positive');
+        if (!Array.isArray(s.points) || s.points.length % 2 !== 0 || !s.points.every(isNum)) {
+          err(`${r}.points`, 'must be a flat array of x, y numbers');
+        }
+        // A version 4 fill, which only a closed stroke can hold.
+        validateFill(s, r, err);
+      }
+      if (points > LIMITS.maxPointsPerDrawing) err(`${q}.strokes`, `more than ${LIMITS.maxPointsPerDrawing} points`);
+      break;
+    }
+    case 'flipbook':
+      // Version 5: an actor's object may not hold a flipbook of its own, and
+      // this is exactly the call that would allow one, so the caller checks it.
+      // An actor's object gets a page object's whole check: the common fields,
+      // then its type's own fields.
+      validateFlipbook(o, q, err, (obj, bodyPath, bodyErr) => {
+        checkObjectFields(obj, bodyPath, bodyErr, ctx);
+        checkObjectBody(obj, bodyPath, bodyErr, ctx);
+      });
+      break;
+  }
 }
 
 /**
@@ -434,8 +475,8 @@ function validatePage(pg, p, ids, characterIds, doc, err, full) {
  * readComicFile ignore the return value). Each step only raises the version,
  * because no added version reinterprets an existing field: v2 added the
  * flipbook type (new objects only), v3 added page shapes (the page size was
- * already saved, and a Tall page keeps its size) and v4 added optional looks and
- * sounds, absent at their defaults.
+ * already saved, and a Tall page keeps its size), v4 added optional looks and
+ * sounds and v5 optional flipbook actors, both absent at their defaults.
  * @param {object} doc
  * @returns {object} the same document
  */
@@ -448,6 +489,7 @@ export function migrateComic(doc) {
   if (doc.version < 2) doc.version = 2;
   if (doc.version < 3) doc.version = 3;
   if (doc.version < 4) doc.version = 4;
+  if (doc.version < 5) doc.version = 5;
   return doc;
 }
 

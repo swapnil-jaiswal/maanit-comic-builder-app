@@ -83,12 +83,20 @@ function withWholePage(stops) {
  * `sounds` (piece 24) are the reader's 🔊 spots. A sound is a version 4
  * field, written only when there is one: without a spot the text is exactly
  * what it was before, so an old publication keeps its size.
+ *
+ * `flipbooks` and `flipSprites` (flipbook plan P9) are the two optional fields
+ * that let the gallery rebuild a reader which plays the comic's flipbooks: the
+ * books (page, box and playbook each) and the sprite key → `flip/sNNN.png`
+ * map. Both are written only when there are books, and the file stays version
+ * 1; a comic with no flipbook is byte-for-byte the file it was before.
  * @param {{ title?: string, credit?: string, pages?: number, date?: Date,
  *   pageSize?: { width: number, height: number }, stops?: object[][],
- *   sounds?: object[] }} info
+ *   sounds?: object[], flipbooks?: object[], flipSprites?: Record<string, string> }} info
  * @returns {string}
  */
-export function publicationJson({ title, credit, pages, date, pageSize, stops, sounds } = {}) {
+export function publicationJson({
+  title, credit, pages, date, pageSize, stops, sounds, flipbooks, flipSprites,
+} = {}) {
   const count = Math.floor(Number(pages));
   const doc = {
     format: 'comic-studio-publication',
@@ -109,6 +117,18 @@ export function publicationJson({ title, credit, pages, date, pageSize, stops, s
   }
   const spots = Array.isArray(sounds) ? sounds : [];
   if (spots.length) doc.sounds = spots;
+  const books = Array.isArray(flipbooks) ? flipbooks : [];
+  if (books.length) {
+    doc.flipbooks = books;
+    /** @type {Record<string, string>} */
+    const sprites = {};
+    if (flipSprites && typeof flipSprites === 'object' && !Array.isArray(flipSprites)) {
+      for (const [key, file] of Object.entries(flipSprites)) {
+        if (typeof file === 'string' && file) sprites[key] = file;
+      }
+    }
+    if (Object.keys(sprites).length) doc.flipSprites = sprites;
+  }
   return `${JSON.stringify(doc, null, 2)}\n`;
 }
 

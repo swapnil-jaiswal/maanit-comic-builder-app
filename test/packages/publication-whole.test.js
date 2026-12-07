@@ -103,3 +103,48 @@ describe('publicationStops: an uncovered page gets the whole page last', () => {
     expect(doc.stops[0][doc.stops[0].length - 1]).toEqual(WHOLE);
   });
 });
+
+// ---------------------------------------------------------------------------
+// A flipbook on the page (flipbook plan piece P9)
+// ---------------------------------------------------------------------------
+
+/** One flipbook object, as the page draws it: a box in page units. */
+function flipbookBox(x, y, w = 400, h = 300) {
+  return { id: 'obj_flip', type: 'flipbook', x, y, w, h, rotation: 0, frames: [] };
+}
+
+describe('publicationStops: a page with a flipbook', () => {
+  it('reads a flipbook inside a panel like anything else in that panel', () => {
+    const comic = comicWith({ width: 1240, height: 1754 }, {
+      layout: '1',
+      panels: [{ id: 'panel_left', x: 100, y: 100, w: 600, h: 500 }],
+      objects: [flipbookBox(200, 150)],
+    });
+    const { stops } = publicationStops(comic);
+    // The panel holds the flipbook, so no part of the page is hidden.
+    expect(stops[0].some((stop) => stop.kind === 'whole')).toBe(false);
+    expect(stops[0]).toEqual(readingStops(comic, { ...comic.pages[0] }));
+  });
+
+  it('adds the whole page when the flipbook is outside every stop', () => {
+    const comic = comicWith({ width: 1240, height: 1754 }, {
+      layout: '1',
+      panels: [{ id: 'panel_left', x: 100, y: 100, w: 400, h: 300 }],
+      objects: [flipbookBox(1000, 1400, 200, 150)],
+    });
+    const { stops } = publicationStops(comic);
+    // The moving picture must be readable too, so the page comes last.
+    expect(stops[0][stops[0].length - 1]).toEqual(WHOLE);
+  });
+
+  it('carries the flip data next to the stops without changing them', () => {
+    const comic = uncoveredComic();
+    const { pageSize, stops } = publicationStops(comic);
+    const books = [{ page: 0, x: 1, y: 2, w: 3, h: 4, book: { fps: 12, loop: true, pingpong: false, frames: [{ hold: 1, strokes: [] }], actors: [] } }];
+    const doc = JSON.parse(publicationJson({
+      title: 'Moving', credit: 'MJ', pages: 1, date: new Date(2026, 11, 6), pageSize, stops, flipbooks: books,
+    }));
+    expect(doc.stops).toEqual(stops);
+    expect(doc.flipbooks).toEqual(books);
+  });
+});

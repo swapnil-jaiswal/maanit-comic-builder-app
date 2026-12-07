@@ -2,14 +2,14 @@
 
 These are the shared rules every feature package builds on (plan B5, B9 and B10). Change them only through a reviewed pull request.
 
-## 1. Comic format v4
+## 1. Comic format v5
 
 Code: `src/format/comic.js` (`createComic`, `createPage`, `createObject`, `validateComic`, `migrateComic`) and `src/format/shapes.js` (`SHAPES`, `PAGE_SIZES`, `shapeOf`, `isKnownPageSize`).
 
 - The comic is plain JSON. It does not depend on Fabric.js, so the canvas library can change without changing saved files.
 - Every position and size is in **page units**. A page is one of three sizes: **Tall** 1240 x 1754 (A4 at 150 dpi, the default and the only size v1 and v2 have), **Wide** 1760 x 990 (16:9, made for the old laptop's screen and for printing landscape) or **Square** 1240 x 1240. The canvas view scales these units to the screen; nothing else in the format depends on the size.
-- `format` is `"comic-studio"` and `version` is the whole number `4`. A file from a newer version is refused with a friendly message. Format 4 adds only optional looks and sounds (last section); a comic that uses none of them saves the same bytes it did in version 3.
-- A version 1, 2 or 3 file still opens: `migrateComic` upgrades it **in place** (it raises `version` 1 → 2 → 3 → 4 and returns the same document), which is what `Editor.loadComic` and `readComicFile` rely on. No existing object is reinterpreted and no field is rewritten, so an old Tall comic behaves exactly as before.
+- `format` is `"comic-studio"` and `version` is the whole number `5`. A file from a newer version is refused with a friendly message. Format 4 adds only optional looks and sounds, and format 5 only optional flipbook actors (last two sections); a comic that uses none of them saves the same bytes it did in version 3.
+- A version 1, 2, 3 or 4 file still opens: `migrateComic` upgrades it **in place** (it raises `version` 1 → 2 → 3 → 4 → 5 and returns the same document), which is what `Editor.loadComic` and `readComicFile` rely on. No existing object is reinterpreted and no field is rewritten, so an old Tall comic behaves exactly as before.
 - **Older app, newer file.** A comic saved by this version — Tall too — does not open in an older copy of the app until that copy updates, and updating needs a network connection. The older build refuses with the existing "This comic was made with a newer version of the app" message and changes nothing, including a copy it syncs. This is the accepted cost of one format version for all three shapes.
 - `createdAt` and `updatedAt` are ISO date-time strings.
 - Art from a pack is referenced as `"<pack-id>/<item-id>"` (for example `"blocky-basic/head-01"`), because item ids are only unique inside one pack. Fonts are pack items too.
@@ -47,11 +47,11 @@ Every object has `id`, `type`, `x`, `y`, `w`, `h`, `rotation` (degrees), `flipX`
 | `character` | `characterId`, `expression` (for a picture character: the name of one of its poses) |
 | `sticker` | `assetRef` (`"<pack>/<item>"`), `tint` (`null` or a colour) |
 | `drawing` | `strokes: [{ color, width, points: [x1, y1, x2, y2, ...], fill? }]` |
-| `flipbook` | `fps` (2, 3, 4, 6, 8, 10 or 12; default 6), `loop` (default `true`), `frames: [{ id, hold, strokes: [{ color, width, points }] }]` |
+| `flipbook` | `fps` (2, 3, 4, 6, 8, 10 or 12; a new flipbook starts at 12), `loop` (default `true`), `frames: [{ id, hold, strokes: [{ color, width, points }] }]`, and optionally `pingpong` and `actors` (section 7) |
 
-A **flipbook** is a cartoon the child draws frame by frame. Every frame is drawn on a fixed 4:3 **stage**: x runs from 0 to 1000 and y from 0 to 750, as whole numbers, so the stage does not depend on the object's box. `points` is a flat array of x, y pairs (even length, at least one pair; one pair is a dot). Stroke `width` is in stage units, a whole number from 1 to 100, and scales with the stage. `color` is any `#rrggbb` (the studio offers eight pens; an imported file's other colours are kept). Ink is clipped at the stage edge, and the stage is fitted inside the object's box, letterboxed and centred, so the box may be resized freely. Each frame's `id` is unique within its flipbook (frame ids may repeat across flipbooks), `hold` is a whole number from 1 to 3, and the still picture on the page is always frame 1. Frames never use `assets`.
+A **flipbook** is a cartoon the child draws frame by frame. Every frame is drawn on a fixed 4:3 **stage**: x runs from 0 to 1000 and y from 0 to 750, as whole numbers, so the stage does not depend on the object's box. `points` is a flat array of x, y pairs (even length, at least one pair; one pair is a dot). Stroke `width` is in stage units, a whole number from 1 to 100, and scales with the stage. `color` is any `#rrggbb` (the studio offers eight pens; an imported file's other colours are kept). Ink is clipped at the stage edge, and the stage is fitted inside the object's box, letterboxed and centred, so the box may be resized freely. Each frame's `id` is unique within its flipbook (frame ids may repeat across flipbooks), `hold` is a whole number from 1 to 3, and the still picture on the page is always frame 1. Frames never use `assets`. A new flipbook starts at 12 frames a second; a saved one keeps the `fps` in its file, so an older cartoon plays at the speed it was drawn at.
 
-Limits for a flipbook: 1 to 48 frames, 150 strokes and 4,000 points a frame, 40,000 points a flipbook, 2 flipbooks a page, and 200,000 points and 20,000 strokes across all flipbooks in a comic. All of these, and the byte limit below, live only in `src/format/flipbook.js` (`FLIP_LIMITS`, `FLIP_SIZES`), so the laptop test can lower them in one place.
+Limits for a flipbook: 1 to 48 frames, 6 actors, 150 strokes and 4,000 points a frame, 40,000 points a flipbook, 2 flipbooks a page, and 200,000 points and 20,000 strokes across all flipbooks in a comic. All of these, and the byte limit below, live only in `src/format/flipbook.js` (`FLIP_LIMITS`, `FLIP_SIZES`), so the laptop test can lower them in one place.
 
 A drawing's points are not page units: each x and y is from 0 to 1000 across the object's own box, so a drawing stretches with its box when it is resized. A line is 2 points; shapes are stored as strokes too (a closed rectangle is 5 points, an ellipse a closed polyline).
 
@@ -201,3 +201,71 @@ A **closed stroke** is one whose last point is within 20 units of its first poin
 A sound is only an id in the file: the audio itself is synthesised in the published reader (`src/packages/sounds/synth.js`), so a comic carries no audio bytes and the editor plays nothing until the child taps a sound.
 
 Limits live in one place: `maxJoinId` 40, `maxJoined` 4, `maxOutlineWidth` 12, `maxBorderWidth` 16, `closeDistance` 20.
+## Format 5: flipbook actors
+
+Code: `src/format/flipbook.js` (`toPlaybook`, `actorSprite`, `actorCharacterIds`, `EASE_STEPS`,
+`ACTOR_TYPES`, `KEY_LIMITS`, `FLIP_LIMITS.maxActors`, `validateFlipbook`); `src/format/comic.js`
+raises `version` 1, 2, 3 or 4 to 5 in place and holds the one shared object check,
+`checkObjectBody`, that a page object and an actor's object are both checked by.
+
+Format 5 adds two optional fields to a flipbook, and one optional switch to an actor; a flipbook
+with none of them is the cartoon it was and saves the same bytes. None is ever written at its
+default (`createObject('flipbook')` writes no `pingpong` and no `actors`, and an actor writes no
+`squash`).
+
+| Field | Rule |
+| --- | --- |
+| `pingpong` | `true` or `false`. `true` plays the frames forwards and then backwards (there and back) without repeating either end frame; `false` or absent plays once through, as today. |
+| `actors` | 1 to 6 actors that move with the frames. |
+
+An **actor** is a puppet the child poses over their drawing: a **character**, a **sticker** or a
+**sound word**.
+
+| Actor field | Rule |
+| --- | --- |
+| `id` | 1 to 40 characters of `a-z`, `0-9`, `-` or `_`, unique within its flipbook (it becomes part of a file name in a published comic) |
+| `ease` | `even` (straight lines) or `gentle` (a smooth start and stop) |
+| `squash` | optional, and only ever `true`: the actor squashes a little as it lands and stretches a little while it moves fast (the painter rule is below). Absent means off, and a `squash: false` is refused, because a field at its default is never written |
+| `obj` | a real `character`, `sticker` or `sfx` object, made by `createObject` and checked by the same rules as a page object. Its `w` and `h` are the actor's size in stage units; its `x`, `y`, `rotation` and flips are ignored. A sound word's `sound` is the cue it plays. A `bubble`, `caption`, `image`, `drawing` or `flipbook` is refused. |
+| `keys` | 1 to 48 keys, in frame order, at most one a frame, each on a frame of this flipbook |
+
+A **key** says where the actor is at one frame, and holds until the actor's next key:
+
+| Key field | Rule |
+| --- | --- |
+| `frame` | an existing frame id of this flipbook |
+| `x`, `y` | the centre of the actor's box, in stage units, from -500 to 1500 (off the stage is allowed, so an actor can walk in or out) |
+| `scale` | 0.25 to 4: multiplies `w` and `h` |
+| `rot` | -360 to 360 degrees, about that centre |
+| `flipX` | `true` or `false`: mirror the actor |
+| `expression` | optional, characters only: the pose from this key on (`happy`, `sad`, …). Refused on a sticker or a sound word |
+| `hide` | optional, and only ever `true`: hide the actor until its next key. A `hide: false` is refused, because a field at its default is never written |
+
+Rules of play, and the only place they are worked out (`toPlaybook`):
+
+- An actor appears at its first key and holds its last pose until the film ends; before its first
+  key it is not drawn.
+- Movement is tweened by **time**, holds included, so a held frame holds the actor too.
+- A `hide` key hides the actor until its next key, with no tweening across the gap.
+- A sound word's cue fires when the word goes from hidden to shown, on the clock's boundary, never
+  on a timer, and is skipped when it is more than 250 ms late.
+- The playbook is one shape for every painter and for `publication.json`:
+  `{ fps, loop, pingpong, frames: [{ hold, strokes }], actors: [{ w, h, ease, squash?, sound, keys: [{ f, x, y, scale, rot, flipX, hide?, sprite }] }] }`.
+  A key names its frame by index (`f`), and `sprite` is the name of the picture to draw
+  (`actorSprite`: `"<actorId>:<expression>"`, `"<actorId>:art"` or `"<actorId>:word"`), shared by the
+  sprite cache, the published `flip/sNNN.png` file and the reader's lookup. `squash` is `true` or
+  absent, never `false`.
+
+**Squash and stretch** is a painter rule, not an art change, and it is off unless an actor asks for
+it with `squash: true`. Such an actor may give a little as it lands (about `scaleY` 0.85 and
+`scaleX` 1.15 at the moment of landing, easing back to its own scale over about 2 beats) and stretch
+by at most 1.1 while it is moving fast. Both pivot on the BOTTOM CENTRE of the actor's box, so its
+feet stay where they are. It changes no saved frame, sprite or published picture: an actor without
+the switch is drawn exactly as before.
+
+A character used only by an actor counts as in use: `actorCharacterIds(object)` lists the characters
+a flipbook's actors use, so removing a page object or undoing a new character never takes away a
+character the flipbook still shows.
+
+Actors hold no ink: the frame and flipbook point limits count drawn strokes only. Sprites are never
+stored in the comic; a publication carries one PNG per actor and pose.

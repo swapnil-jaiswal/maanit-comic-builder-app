@@ -1,5 +1,6 @@
 /**
- * How a flipbook looks when it is not moving: a still picture of frame 1.
+ * How a flipbook looks when it is not moving: a still picture of the cartoon
+ * at its first moment, actors included (format v5).
  *
  * PNG, PDF, print, page thumbnails, the published comic and the page in the
  * editor all use this renderer, so they agree with each other. It is a normal
@@ -10,10 +11,16 @@
  * mark is editor interface only and is never part of exported art). The stage
  * is drawn on a canvas with see-through bars, so a box that is not 4:3 shows
  * the paper through the bars exactly like the studio does.
+ *
+ * The still picture is painted by the one painter, draw.js's paintAt, at film
+ * time 0, so a character actor stands where Play would have it on the first
+ * frame. Its sprites are made for this picture alone and freed again straight
+ * after, so a page with a flipbook never keeps a second canvas alive.
  */
 import * as fabricModule from 'fabric';
-import { FLIP_SIZES } from '../../format/flipbook.js';
-import { drawFrame, fitStage, posterSize } from './draw.js';
+import { FLIP_SIZES, toPlaybook } from '../../format/flipbook.js';
+import { drawFrame, fitStage, paintAt, posterSize } from './draw.js';
+import { createSprites } from './sprites.js';
 
 /** @type {import('../../core/renderers.js').ObjectRenderer} */
 export const flipbookRenderer = {
@@ -22,29 +29,46 @@ export const flipbookRenderer = {
   /**
    * @param {object} object a flipbook object from the comic
    * @param {import('../../core/renderers.js').RenderContext} ctx
-   * @returns {object} a Fabric group exactly object.w x object.h
+   * @returns {Promise<object>} a Fabric group exactly object.w x object.h
    */
-  create(object, ctx) {
+  async create(object, ctx) {
     const fabric = (ctx && ctx.fabric) || fabricModule;
     const w = Math.max(1, Math.round(object.w));
     const h = Math.max(1, Math.round(object.h));
     const size = posterSize(w, h, FLIP_SIZES.posterMaxSide);
     const frames = object && Array.isArray(object.frames) ? object.frames : [];
     const frame = frames[0] || null;
+    const book = toPlaybook(object);
+    const paint = paintAt;
 
     let element = null;
+    let sprites = null;
     try {
       const canvas = document.createElement('canvas');
       canvas.width = size.width;
       canvas.height = size.height;
       const c2d = canvas.getContext('2d');
       if (c2d) {
-        drawFrame(c2d, frame, fitStage(size.width, size.height));
+        const fit = fitStage(size.width, size.height);
+        if (paint && book.actors.length > 0) {
+          sprites = createSprites({
+            editor: { comic: ctx && ctx.comic, assets: ctx && ctx.assets },
+            fabric,
+          });
+          await sprites.warm(book);
+          paint(c2d, book, 0, fit, { sprites: sprites.lookup(book) });
+        } else if (paint) {
+          paint(c2d, book, 0, fit);
+        } else {
+          drawFrame(c2d, frame, fit);
+        }
         element = canvas;
       }
     } catch (e) {
       console.error('Could not draw the flipbook picture:', e);
       element = null;
+    } finally {
+      if (sprites) sprites.dispose();
     }
 
     if (!element) {

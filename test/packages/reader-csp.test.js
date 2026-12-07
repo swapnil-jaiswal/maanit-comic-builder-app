@@ -44,6 +44,17 @@ const STOPS = [
 ];
 const BASE = { title: 'Hash test', credit: 'MJ', pageFiles: PAGES, pageSize: PAGE_SIZE, stops: STOPS };
 const BOOM = { page: 0, x: 0.1, y: 0.2, w: 0.3, h: 0.15, sound: 'boom' };
+/** A drawings-only flipbook: two frames, so a canvas and a Play button appear. */
+const FLIP_BOOK = {
+  fps: 12,
+  loop: false,
+  frames: [
+    { hold: 1, strokes: [{ color: '#e53935', width: 8, points: [0, 0, 900, 700] }] },
+    { hold: 1, strokes: [] },
+  ],
+  actors: [],
+};
+const FLIP_ENTRY = { page: 0, x: 100, y: 100, w: 500, h: 375, book: FLIP_BOOK };
 
 describe('the published reader: the content security policy names its script by hash', () => {
   it('allows exactly the inline script it wrote, and nothing inline', () => {
@@ -63,6 +74,18 @@ describe('the published reader: the content security policy names its script by 
     expect(directive(policy, 'script-src')).toBe(`'${hashOf(script)}'`);
     // The sounds make a different page, so a different hash.
     expect(directive(policy, 'script-src')).not.toBe(`'${hashOf(page(readerHtml(BASE)).script)}'`);
+  });
+
+  it('hashes the flipbooks\' painter and data too, so a cartoon still plays', () => {
+    const { policy, script } = page(readerHtml({ ...BASE, flipbooks: [FLIP_ENTRY], spriteFiles: {} }));
+    // The reader's own painter (PAINT_SOURCE) and the book are inside the one
+    // script the policy names: nothing else has to be allowed.
+    expect(script).toContain('var csFlip = (function () {');
+    expect(script).toContain('"page":0');
+    expect(directive(policy, 'script-src')).toBe(`'${hashOf(script)}'`);
+    expect(directive(policy, 'script-src')).not.toBe(`'${hashOf(page(readerHtml(BASE)).script)}'`);
+    // The sprite pictures are files beside the page, like the page pictures.
+    expect(directive(policy, 'img-src')).toBe("'self' file:");
   });
 
   it('is not fooled by a line planted in the script', () => {

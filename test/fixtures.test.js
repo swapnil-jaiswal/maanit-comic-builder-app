@@ -70,7 +70,7 @@ describe('wide-3page.comic', () => {
   it('opens through readComicFile as a valid version 3 Wide comic with three pages', async () => {
     const comic = await readComicFile(new Blob([comicBytes()]), await AssetStore.open());
     expect(validateComic(comic)).toEqual({ ok: true, errors: [] });
-    expect(comic.version).toBe(4);
+    expect(comic.version).toBe(5);
     expect(comic.page).toEqual({ width: 1760, height: 990 });
     expect(comic.pages).toHaveLength(3);
     expect(comic.pages.map((page) => page.layout)).toEqual(['splash', 'w3', '4']);
@@ -141,11 +141,11 @@ describe('wide-3page.comic', () => {
 });
 
 describe('tall-legacy-v2.json', () => {
-  it('migrates from v2 to v3 in place and validates as a Tall comic', () => {
+  it('migrates from v2 to the newest version in place and validates as a Tall comic', () => {
     const doc = readFixtureJson('tall-legacy-v2.json');
     expect(doc.version).toBe(2);
     expect(migrateComic(doc)).toBe(doc);
-    expect(doc.version).toBe(4);
+    expect(doc.version).toBe(5);
     expect(validateComic(doc)).toEqual({ ok: true, errors: [] });
     expect(doc.page).toEqual({ width: 1240, height: 1754 });
   });

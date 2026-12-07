@@ -8,8 +8,10 @@
  *
  * The uploaded `index.html` is never published: this script writes its own
  * reader page from the checked title, credit and page list, and copies only
- * `cover.jpg`, `publication.json` and the page pictures. An uploaded file that
- * carries a script therefore cannot end up on the site.
+ * `cover.jpg`, `publication.json`, the page pictures and the flipbook sprite
+ * pictures (`flip/sNNN.png`, a real PNG of at most 256 KB each) that
+ * publication.json names. An uploaded file that carries a script therefore
+ * cannot end up on the site.
  *
  * Usage: node scripts/build-gallery.mjs [comicsDir] [distDir]
  * Node built-ins only. Pure helpers are exported for the unit tests.
@@ -22,6 +24,13 @@ import { pathToFileURL } from 'node:url';
 import { pageFileNames } from '../src/packages/publish/names.js';
 import { readerHtml, scriptJson } from '../src/packages/publish/reader.js';
 import { cleanSpots, SOUND_IDS, MAX_SPOTS_PER_PAGE } from '../src/packages/publish/soundSpots.js';
+import {
+  cleanFlipBooks,
+  cleanFlipSprites,
+  isPngStart,
+  MAX_SPRITE_BYTES,
+  missingSprites,
+} from '../src/packages/publish/flipData.js';
 import { isKnownPageSize } from '../src/format/shapes.js';
 
 /** Folder names we accept. Keeps paths and URLs simple and safe. */
@@ -36,6 +45,8 @@ export const MAX_FOLDER_BYTES = 150 * 1024 * 1024;
 /** The only files a published comic may contain, besides `pages/page-N.jpg`. */
 const ALLOWED_FILES = new Set(['index.html', 'publication.json', 'cover.jpg']);
 const PAGE_FILE_RE = /^pages\/page-\d{1,4}\.jpg$/;
+/** A sprite picture a flipbook needs: `flip/s001.png`, three digits (plan P9). */
+const FLIP_FILE_RE = /^flip\/s\d{3}\.png$/;
 
 const PUBLICATION_FORMAT = 'comic-studio-publication';
 
@@ -203,7 +214,7 @@ export function isJpegStart(bytes) {
 }
 
 /**
- * Read the first three bytes of a file and check them.
+ * Read the first bytes of a file and check them.
  * @param {string} full
  * @returns {Promise<boolean>}
  */
@@ -216,6 +227,67 @@ async function readsAsJpeg(full) {
   } finally {
     await handle.close();
   }
+}
+
+/**
+ * Read the first eight bytes of a file and check they are a PNG's. A sprite is
+ * the one picture in a publication that is not a JPEG, and a renamed text file
+ * must never be published as one (flipbook plan P9).
+ * @param {string} full
+ * @returns {Promise<boolean>}
+ */
+async function readsAsPng(full) {
+  const handle = await open(full, 'r');
+  try {
+    const head = new Uint8Array(8);
+    const { bytesRead } = await handle.read(head, 0, 8, 0);
+    return bytesRead === 8 && isPngStart(head);
+  } finally {
+    await handle.close();
+  }
+}
+
+/**
+ * The flip data a publication.json carries, as the reader may have it (flipbook
+ * plan P9, "Publish and gallery").
+ *
+ * The books and the sprite names are checked with piece P9's own cleaner, the
+ * same one the publisher wrote them with, so a rebuilt reader page plays what
+ * the child published and nothing else. A book that needs a picture the map
+ * does not name is left out with one warning line: its page then shows the
+ * still picture of frame 1, which is what a comic without a flipbook shows, so
+ * nothing is drawn as a hole. Nothing here is ever fatal — an absent or broken
+ * flipbook costs the animation, not the comic.
+ * @param {unknown} flipbooks the `flipbooks` from publication.json
+ * @param {unknown} flipSprites the `flipSprites` from publication.json
+ * @param {number} pages the page count from publication.json
+ * @param {string} [slug] the comic, for the warning lines
+ * @returns {{flipbooks?: object[], flipSprites?: Record<string, string>}}
+ */
+export function cleanFlipData(flipbooks, flipSprites, pages, slug = '') {
+  if (flipbooks === undefined && flipSprites === undefined) return {};
+  const where = slug ? `"${slug}"` : 'a comic';
+  const sprites = cleanFlipSprites(flipSprites);
+  let books = cleanFlipBooks(flipbooks, pages);
+
+  if (Array.isArray(flipbooks) && books.length < flipbooks.length) {
+    warn(`${where} has ${flipbooks.length - books.length} flipbook(s) dropped: the data is not a flipbook this reader can play.`);
+  }
+
+  for (let i = books.length - 1; i >= 0; i -= 1) {
+    const missing = missingSprites([books[i]], sprites);
+    if (missing.length === 0) continue;
+    warn(`${where} has a flipbook on page ${books[i].page + 1} dropped: its picture ${missing[0]} is not in publication.json.`);
+    books = books.slice(0, i).concat(books.slice(i + 1));
+  }
+
+  // A file that names no sprite at all needs none; one that names sprites the
+  // books do not use keeps them (they are its own files and are copied on).
+  if (!books.length && !Object.keys(sprites).length) return {};
+  const out = /** @type {{flipbooks?: object[], flipSprites?: Record<string, string>}} */ ({});
+  if (books.length) out.flipbooks = books;
+  if (Object.keys(sprites).length) out.flipSprites = sprites;
+  return out;
 }
 
 /**
@@ -301,6 +373,12 @@ export async function readPublication(dir) {
   // sounds is published as exactly the page it was before.
   const sounds = cleanSounds(data.sounds, slug);
 
+  // Flipbooks (flipbook plan P9): the books and their sprite pictures, checked
+  // with the same cleaner the publisher used. Both keys are only present when
+  // there is something to play, so a comic without a flipbook is rebuilt as
+  // exactly the page it was before.
+  const flip = cleanFlipData(data.flipbooks, data.flipSprites, data.pages, slug);
+
   return {
     slug,
     title: data.title,
@@ -310,6 +388,7 @@ export async function readPublication(dir) {
     dir,
     ...(shape || {}),
     ...(sounds.length ? { sounds } : {}),
+    ...flip,
   };
 }
 
@@ -339,18 +418,22 @@ async function listFiles(dir) {
 }
 
 /**
- * Check that a comic folder carries exactly the pages it says it does and
- * nothing else.
+ * Check that a comic folder carries exactly the pages it says it does, the
+ * sprite pictures it names, and nothing else.
  *
  * A published comic must never ship scripts or other files, a symlink could
  * point at something outside the folder, and every picture must really be a
- * JPEG, so any of those makes the comic skipped. The page list must match
- * `pageFileNames(pages)` exactly: no page missing, no extra picture.
+ * JPEG (or, for a sprite, a real PNG), so any of those makes the comic
+ * skipped. The page list must match `pageFileNames(pages)` exactly: no page
+ * missing, no extra picture. The flip folder must match the sprite names
+ * publication.json gives, exactly: no sprite missing, no extra picture, no
+ * sprite bigger than 256 KB (flipbook plan P9).
  * @param {string} dir Absolute path to `comics/<slug>`.
  * @param {number} pages the page count from publication.json
+ * @param {string[]} [spriteFiles] the sprite names from publication.json
  * @returns {Promise<{ok: boolean, problems: string[]}>}
  */
-export async function checkFiles(dir, pages) {
+export async function checkFiles(dir, pages, spriteFiles = []) {
   const problems = [];
   let files;
   try {
@@ -360,13 +443,16 @@ export async function checkFiles(dir, pages) {
   }
 
   const expected = new Set(pageFileNames(pages));
+  const expectedSprites = new Set(Array.isArray(spriteFiles) ? spriteFiles : []);
   const foundPages = [];
+  const foundSprites = [];
   let totalBytes = 0;
 
   for (const file of files) {
     totalBytes += file.size;
     const isPage = PAGE_FILE_RE.test(file.path);
-    const isPicture = isPage || file.path === 'cover.jpg';
+    const isSprite = FLIP_FILE_RE.test(file.path);
+    const isPicture = isPage || isSprite || file.path === 'cover.jpg';
     if (file.symlink) {
       problems.push(`${file.path} is a symlink`);
       continue;
@@ -378,6 +464,16 @@ export async function checkFiles(dir, pages) {
       problems.push(`${file.path} is bigger than ${MAX_FILE_BYTES / (1024 * 1024)} MB`);
     }
     if (isPage) foundPages.push(file.path);
+    if (isSprite) {
+      foundSprites.push(file.path);
+      if (file.size > MAX_SPRITE_BYTES) {
+        problems.push(`${file.path} is bigger than ${MAX_SPRITE_BYTES / 1024} KB`);
+      }
+      if (!(await readsAsPng(join(dir, file.path)))) {
+        problems.push(`${file.path} is not a PNG picture`);
+      }
+      continue;
+    }
     if (isPicture && !(await readsAsJpeg(join(dir, file.path)))) {
       problems.push(`${file.path} is not a JPEG picture (it must start with FF D8 FF)`);
     }
@@ -392,6 +488,12 @@ export async function checkFiles(dir, pages) {
   }
   for (const got of foundPages) {
     if (!expected.has(got)) problems.push(`${got} is not one of this comic's pages`);
+  }
+  for (const want of expectedSprites) {
+    if (!foundSprites.includes(want)) problems.push(`${want} is missing`);
+  }
+  for (const got of foundSprites) {
+    if (!expectedSprites.has(got)) problems.push(`${got} is not one of this comic's flip pictures`);
   }
 
   return { ok: problems.length === 0, problems };
@@ -535,12 +637,12 @@ export function withReaderData(html, pageSize, stops) {
 }
 
 /**
- * Publish one checked comic: cover, publication.json and the page pictures are
- * copied, and the reader page is written from the checked values. The uploaded
- * `index.html` is left behind on purpose.
+ * Publish one checked comic: cover, publication.json, the page pictures and any
+ * flipbook sprite pictures are copied, and the reader page is written from the
+ * checked values. The uploaded `index.html` is left behind on purpose.
  * @param {{slug: string, title: string, credit: string, pages: number, dir: string,
  *   pageSize?: {width: number, height: number}, stops?: object[][],
- *   sounds?: object[]}} item
+ *   sounds?: object[], flipbooks?: object[], flipSprites?: Record<string, string>}} item
  * @param {string} distDir
  */
 async function publishComic(item, distDir) {
@@ -553,6 +655,17 @@ async function publishComic(item, distDir) {
   for (const page of pageFiles) {
     await copyFile(join(item.dir, page), join(target, page));
   }
+  // Flipbook sprites (flipbook plan P9) are the only new picture kind; each is
+  // copied under the very name publication.json gives it, so the reader's
+  // lookup and the file on the site can never drift apart.
+  const flipSprites = item.flipSprites && typeof item.flipSprites === 'object' ? item.flipSprites : {};
+  const spriteFiles = [...new Set(Object.values(flipSprites))];
+  if (spriteFiles.length) {
+    await mkdir(join(target, 'flip'), { recursive: true });
+    for (const name of spriteFiles) {
+      await copyFile(join(item.dir, name), join(target, name));
+    }
+  }
   // The gallery writes its own reader page. With a page size and stops it is a
   // phone reader that shows one picture at a time; without them it is exactly
   // the page it was before page shapes.
@@ -560,7 +673,12 @@ async function publishComic(item, distDir) {
   // The sound spots travel with them (next wave piece 25) and are only handed
   // on when there are some, so a comic without sounds gets the page it had.
   const sounds = Array.isArray(item.sounds) && item.sounds.length ? { sounds: item.sounds } : {};
-  let html = readerHtml({ title: item.title, credit: item.credit, pageFiles, ...shape, ...sounds });
+  // The flip data travels on unchanged in kind: a comic without a flipbook gets
+  // the page it had, not one byte more (flipbook plan P9).
+  const flip = Array.isArray(item.flipbooks) && item.flipbooks.length
+    ? { flipbooks: item.flipbooks, spriteFiles: flipSprites }
+    : {};
+  let html = readerHtml({ title: item.title, credit: item.credit, pageFiles, ...shape, ...sounds, ...flip });
   if (shape.pageSize) html = withReaderData(html, shape.pageSize, shape.stops);
   await writeFile(join(target, 'index.html'), html, 'utf8');
 }
@@ -592,7 +710,11 @@ export async function main(comicsDir, distDir) {
       skipped.push(name);
       continue;
     }
-    const files = await checkFiles(dir, publication.pages);
+    const files = await checkFiles(
+      dir,
+      publication.pages,
+      publication.flipSprites ? Object.values(publication.flipSprites) : [],
+    );
     if (!files.ok) {
       warn(`"${name}" is skipped: ${files.problems.join('; ')}.`);
       skipped.push(name);

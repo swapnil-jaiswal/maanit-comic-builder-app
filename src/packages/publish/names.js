@@ -78,6 +78,19 @@ export function pageFileName(index, total) {
   return `pages/page-${String(page).padStart(digits, '0')}.jpg`;
 }
 
+/**
+ * The name of one sprite picture inside the zip, from its 1-based number:
+ * "flip/s001.png". Three digits, so one publication names up to 999 sprites
+ * and they sort in the order the flipbooks ask for them (flipbook plan P9).
+ * @param {number} index 1 for the first sprite
+ * @returns {string}
+ */
+export function spriteFileName(index) {
+  const at = Math.floor(Number(index));
+  const number = Number.isFinite(at) ? Math.min(999, Math.max(1, at)) : 1;
+  return `flip/s${String(number).padStart(3, '0')}.png`;
+}
+
 /** Every page's file name, in reading order. @param {number} total */
 export function pageFileNames(total) {
   const count = Number.isFinite(Math.floor(Number(total))) ? Math.max(0, Math.floor(Number(total))) : 0;
@@ -93,17 +106,23 @@ export function pageFileNames(total) {
  * single `<slug>` folder the parent can drag onto `comics/` (GitHub's "Upload
  * files" page keeps the folders of a dragged folder, and has no box for a
  * folder name).
+ *
+ * Sprite pictures come last and only when a flipbook needs them, so a comic
+ * without one has exactly the entry names it had before (flipbook plan P9).
  * @param {string} slug the folder name, from slugify()
  * @param {string[]} pageFiles from pageFileNames()
+ * @param {string[]} [spriteFiles] from spriteFileName(), in the order to write them
  * @returns {string[]}
  */
-export function zipEntryNames(slug, pageFiles) {
+export function zipEntryNames(slug, pageFiles, spriteFiles) {
   const folder = String(slug === undefined || slug === null ? '' : slug) || FALLBACK_SLUG;
   const pages = Array.isArray(pageFiles) ? pageFiles : [];
+  const sprites = Array.isArray(spriteFiles) ? spriteFiles : [];
   return [
     `${folder}/index.html`,
     `${folder}/cover.jpg`,
     `${folder}/publication.json`,
     ...pages.map((name) => `${folder}/${name}`),
+    ...sprites.map((name) => `${folder}/${name}`),
   ];
 }

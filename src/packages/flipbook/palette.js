@@ -59,20 +59,26 @@ export function mix(rgb, t) {
  * @param {object} flipbook the flipbook body ({ fps, loop, frames })
  * @returns {string[]} e.g. ['#e53935', '#000000']
  */
-export function usedColors(flipbook) {
+export function usedColors(flipbook, { spriteColors = [] } = {}) {
   const out = [];
   const seen = new Set();
   const frames = flipbook && Array.isArray(flipbook.frames) ? flipbook.frames : [];
+  const add = (color) => {
+    if (typeof color !== 'string') return;
+    const lower = color.toLowerCase();
+    if (!COLOR_RE.test(lower) || seen.has(lower)) return;
+    seen.add(lower);
+    out.push(lower);
+  };
   for (const frame of frames) {
     const strokes = frame && Array.isArray(frame.strokes) ? frame.strokes : [];
     for (const stroke of strokes) {
-      if (!stroke || typeof stroke.color !== 'string') continue;
-      const color = stroke.color.toLowerCase();
-      if (!COLOR_RE.test(color) || seen.has(color)) continue;
-      seen.add(color);
-      out.push(color);
+      if (stroke) add(stroke.color);
     }
   }
+  // Sprites come after the pens, so a pen colour is never pushed out of the
+  // palette by a picture's shades: a drawing keeps its exact colour.
+  for (const color of Array.isArray(spriteColors) ? spriteColors : []) add(color);
   return out;
 }
 
