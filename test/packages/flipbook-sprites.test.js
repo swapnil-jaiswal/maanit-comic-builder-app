@@ -13,14 +13,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 /** What the stand-in renderers were asked to draw, and what paintAt painted. */
-const calls = vi.hoisted(() => ({ built: [], painted: [] }));
+const calls = vi.hoisted(() => ({ built: [], painted: [], hold: null }));
 
 // The page renderers, stood in for: a sprite is "drawn" by handing back the
-// object it was asked for.
+// object it was asked for. A test can hold the art back (`calls.hold`) to close
+// the studio while a picture is still being made.
 vi.mock('../../src/canvas/page.js', () => ({
   renderContext: () => ({}),
   buildObject: vi.fn(async (object) => {
     calls.built.push(object);
+    if (calls.hold) await calls.hold;
     return { object };
   }),
 }));
@@ -278,6 +280,53 @@ describe('createSprites', () => {
     await sprites.warm(playbook);
     expect(sprites.keys()).toEqual([]);
     sprites.dispose();
+  });
+
+  it('draws each book its own actor, even when two books give an actor the same id', async () => {
+    // An actor id is unique only inside its own flipbook: two books on one comic
+    // may both hold an actor called "same" showing different art.
+    const same = (assetRef, w, h) => ({
+      id: 'same',
+      ease: 'even',
+      obj: createObject('sticker', { assetRef, w, h }),
+      keys: [key('f1')],
+    });
+    const first = book({ w: 300, h: 200, actors: [same('blocky-basic/star', 160, 160)] });
+    const second = book({ w: 220, h: 180, actors: [same('blocky-basic/moon', 90, 120)] });
+    const comic = createComic('Two books');
+    comic.pages[0].objects.push(first, second);
+    const sprites = createSprites({ editor: { comic, assets: {} }, fabric: fakeFabric() });
+
+    await sprites.warm(toPlaybook(second));
+
+    // The second book's picture, at its own pose, and never the first book's art.
+    expect(calls.built.map((o) => o.assetRef)).toEqual(['blocky-basic/moon']);
+    const picture = sprites.lookup(toPlaybook(second))('same:art');
+    expect(picture).toBeInstanceOf(HTMLCanvasElement);
+    expect([picture.width, picture.height]).toEqual([90, 120]);
+    sprites.dispose();
+  });
+
+  it('stops dead when the studio closes while a picture is being made', async () => {
+    const fb = book({ actors: [stickerActor('actor_star', [key('f1'), key('f4')])] });
+    const comic = comicWith(fb);
+    const fabric = fakeFabric();
+    const sprites = createSprites({ editor: { comic, assets: {} }, fabric });
+    let release;
+    calls.hold = new Promise((done) => { release = done; });
+
+    const warming = sprites.warm(toPlaybook(fb));
+    // Let the first picture start being drawn, then close the studio under it.
+    await new Promise((done) => { setTimeout(done, 0); });
+    expect(calls.built).toHaveLength(1);
+    sprites.dispose();
+    release();
+    calls.hold = null;
+    await warming;
+
+    // The art that came back was dropped, and no throwaway canvas was made.
+    expect(fabric.made).toHaveLength(0);
+    expect(sprites.keys()).toEqual([]);
   });
 });
 
