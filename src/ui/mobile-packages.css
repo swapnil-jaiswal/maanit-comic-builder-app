@@ -1,0 +1,163 @@
+/* The tool panels on a phone (plan: mobile piece "mob-panels").
+ *
+ * Characters, captions, stickers, panels, panel colour, storyboard, change
+ * shape, sounds, My stuff and Make with ChatGPT each build their own panel and
+ * place it at laptop coordinates (`left: 10.5rem`, `width: 21rem`, a 360 px
+ * story panel on the right). At 390 px there is no 10.5rem to spare, so on a
+ * phone every one of them becomes a card that fits the screen and scrolls
+ * inside itself, and the last button is always reachable.
+ *
+ * Every rule is inside the phone query and behind `html[data-phone]`, which
+ * src/ui/mobileShell.js puts on <html> only while the window really is a phone
+ * (up to 700 px wide or up to 500 px tall). A 1366x768 laptop, a 768 px tablet
+ * or a page whose script failed therefore gets exactly the stylesheets it had.
+ *
+ * Two panels - the Characters picker and the Caption style panel, plus the
+ * Sound bar - are moved into the shared dock by src/ui/dock.js, which strips
+ * their own position with `.dock-panel` and would outrank any rule here. Only
+ * their contents are styled: the dock measures itself to fit the screen (and
+ * piece "mob-dock" gives it a bottom sheet or a right drawer on a phone), so
+ * what is checked here is that everything inside those panels is big enough
+ * and scrolls to its last row.
+ */
+
+@media (max-width: 700px), (max-height: 500px) {
+  /* ---------- the panels a package floats over the page ----------
+     Portrait: a card across the page, sitting just above the bottom bar.
+     Landscape: a card on the right, clear of the left rail, using the height.
+     Both: never wider than the screen, never taller than what is left, and
+     scrolling inside itself so the last row of buttons can be reached. */
+  html[data-phone='portrait'] .panels-popover,
+  html[data-phone='portrait'] .panels-colour-popover,
+  html[data-phone='portrait'] .stickers-pop,
+  html[data-phone='portrait'] .captions-panel,
+  html[data-phone='portrait'] .captions-style,
+  html[data-phone='portrait'] .characters-pop {
+    position: fixed;
+    left: calc(6px + var(--safe-left, 0px));
+    right: calc(6px + var(--safe-right, 0px));
+    top: auto;
+    bottom: calc(var(--mobar-height, 56px) + var(--safe-bottom, 0px) + 6px);
+    width: auto;
+    max-width: none;
+    /* dvh follows the phone's own bars; the vh line above it is the fallback. */
+    max-height: calc(100vh - var(--motop-height, 48px) - var(--mobar-height, 56px) - var(--safe-top, 0px) - var(--safe-bottom, 0px) - 18px);
+    max-height: calc(100dvh - var(--motop-height, 48px) - var(--mobar-height, 56px) - var(--safe-top, 0px) - var(--safe-bottom, 0px) - 18px);
+    overflow: auto;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  html[data-phone='landscape'] .panels-popover,
+  html[data-phone='landscape'] .panels-colour-popover,
+  html[data-phone='landscape'] .stickers-pop,
+  html[data-phone='landscape'] .captions-panel,
+  html[data-phone='landscape'] .captions-style,
+  html[data-phone='landscape'] .characters-pop {
+    position: fixed;
+    left: auto;
+    /* The rail owns the left edge; the panel takes the right. */
+    right: calc(6px + var(--safe-right, 0px));
+    top: calc(6px + var(--safe-top, 0px));
+    bottom: calc(6px + var(--safe-bottom, 0px));
+    width: min(24rem, calc(100vw - var(--mobar-height, 56px) - var(--safe-left, 0px) - 18px));
+    max-width: none;
+    max-height: none;
+    overflow: auto;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  /* The pose bar is a row of buttons for the selected picture character. On a
+     phone it goes under the top bar (portrait) or beside the rail (landscape):
+     the bottom of the screen belongs to the bar, and to the dock's own sheet
+     once piece "mob-dock" gives it one. It wraps and scrolls, never sideways. */
+  html[data-phone] .mychars-bar {
+    position: fixed;
+    left: auto;
+    right: calc(6px + var(--safe-right, 0px));
+    top: calc(var(--motop-height, 48px) + var(--safe-top, 0px) + 6px);
+    bottom: auto;
+    width: auto;
+    max-width: calc(100vw - 12px - var(--safe-left, 0px) - var(--safe-right, 0px));
+    max-height: 50vh;
+    max-height: 50dvh;
+    overflow: auto;
+    overscroll-behavior: contain;
+    flex-wrap: wrap;
+  }
+
+  html[data-phone='landscape'] .mychars-bar {
+    left: calc(var(--mobar-height, 56px) + var(--safe-left, 0px) + 6px);
+    right: auto;
+    top: calc(6px + var(--safe-top, 0px));
+  }
+
+  html[data-phone] .mychars-bar .mychars-btn {
+    flex: 1 1 30%;
+  }
+
+  /* ---------- the controls inside them ---------- */
+
+  /* A close ✖ is a real finger target, like every other button in the app. */
+  html[data-phone] .captions-close,
+  html[data-phone] .captions-mini {
+    min-width: 44px;
+    min-height: 44px;
+    height: 44px;
+  }
+
+  /* Fields that would otherwise be a 36 px line to hit. */
+  html[data-phone] .captions-panel .captions-input,
+  html[data-phone] .panels-text,
+  html[data-phone] .mychars-text,
+  html[data-phone] .mychars-select {
+    min-height: 44px;
+    font-size: 16px;
+  }
+
+  /* Change shape's "keep the words" box is 26 px on a laptop; a finger needs
+     the whole 44 px, and the label around it is already that tall. */
+  html[data-phone] .shapes-keep-copy {
+    width: 44px;
+    height: 44px;
+    margin: 0;
+  }
+
+  /* The sound bar is a label, a picker and a Try button on one line: on a
+     narrow sheet it wraps rather than running off the edge. */
+  html[data-phone] .sounds-bar {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  html[data-phone] .sounds-pick {
+    max-width: 100%;
+    flex: 1 1 8rem;
+  }
+
+  /* ---------- the dialogs ----------
+     A dialog is centred by the browser; a phone's own toolbars change what
+     "90vh" means, so the height is capped in dvh with the safe areas taken
+     off, and the body inside scrolls to its last button. */
+  html[data-phone] .storyboard-dialog,
+  html[data-phone] .shapes-dialog,
+  html[data-phone] .mychars-dialog,
+  html[data-phone] .aipic-dialog {
+    max-height: calc(100vh - var(--safe-top, 0px) - var(--safe-bottom, 0px) - 12px);
+    max-height: calc(100dvh - var(--safe-top, 0px) - var(--safe-bottom, 0px) - 12px);
+    width: min(94vw, calc(100vw - 12px - var(--safe-left, 0px) - var(--safe-right, 0px)));
+  }
+
+  /* The storyboard's own list already scrolls; give it the room the smaller
+     cap leaves, rather than the 120 px it asks for. */
+  html[data-phone] .storyboard-list {
+    min-height: 0;
+  }
+
+  /* My stuff's picture area is a phone-sized window, not 42 vh of a laptop. */
+  html[data-phone] .mychars-preview {
+    max-height: 34vh;
+    max-height: 34dvh;
+  }
+}

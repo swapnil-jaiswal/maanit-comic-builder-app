@@ -426,28 +426,6 @@ export function setupMobileShell(editor, options = {}) {
     sync();
   }
 
-  /**
-   * The home-screen icon is piece "mob-home"'s file. It is asked for before it
-   * is linked, so a branch without it leaves no 404 in the console; once the
-   * file is there the link is made the way iOS wants it.
-   */
-  async function addHomeScreenIcon() {
-    if (!coarse() || !doc.head || typeof win.fetch !== 'function') return;
-    if (doc.querySelector('link[rel="apple-touch-icon"]')) return;
-    try {
-      const href = new URL('icons/apple-touch-icon.png', doc.baseURI).href;
-      const answer = await win.fetch(href, { method: 'HEAD', cache: 'no-store' });
-      const type = answer.headers.get('content-type') || '';
-      if (!answer.ok || !type.startsWith('image/')) return;
-      const link = doc.createElement('link');
-      link.rel = 'apple-touch-icon';
-      link.href = href;
-      doc.head.append(link);
-    } catch {
-      // No icon yet: the manifest's own icons still work in Chrome.
-    }
-  }
-
   const onResize = () => apply();
   win.addEventListener('resize', onResize);
   win.addEventListener('orientationchange', onResize);
@@ -456,7 +434,6 @@ export function setupMobileShell(editor, options = {}) {
   }
 
   apply();
-  addHomeScreenIcon();
 
   return {
     apply,
