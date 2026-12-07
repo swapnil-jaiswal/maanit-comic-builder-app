@@ -279,3 +279,179 @@ test('a rename that cannot be saved says why and waits to be read', async ({ pag
   await expect(status).toBeHidden();
   expect(errors).toEqual([]);
 });
+
+/**
+ * The id of the saved comic with this title, read from the browser's own
+ * database (the app never shows ids, but the Drive record is kept by id).
+ * @param {import('@playwright/test').Page} page
+ * @param {string} title
+ */
+async function savedComicId(page, title) {
+  return page.evaluate(async (wanted) => {
+    const db = await new Promise((resolve, reject) => {
+      const open = indexedDB.open('comic-studio');
+      open.onsuccess = () => resolve(open.result);
+      open.onerror = () => reject(open.error);
+    });
+    const all = await new Promise((resolve, reject) => {
+      const get = db.transaction('comics', 'readonly').objectStore('comics').getAll();
+      get.onsuccess = () => resolve(get.result);
+      get.onerror = () => reject(get.error);
+    });
+    db.close();
+    const row = all.find((r) => r.title === wanted);
+    if (!row) throw new Error(`no saved comic called ${wanted}`);
+    return row.id;
+  }, title);
+}
+
+/** Start a comic of my own, so the sample is a saved comic that is not open. */
+async function startComic(page, name) {
+  await page.getByRole('button', { name: /My comics/ }).click();
+  await page.getByLabel('New comic name').fill(name);
+  await page.getByRole('button', { name: /Start a new comic/ }).click();
+  await expect(page.locator('.page-thumb')).toHaveCount(1);
+}
+
+test('a saved comic can be put in the bin and taken back out', async ({ page }) => {
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await page.goto('./');
+  await expect.poll(() => page.locator('.page-thumb').count()).toBeGreaterThan(1);
+  const samplePages = await page.locator('.page-thumb').count();
+  await startComic(page, 'Space Cats');
+
+  await page.getByRole('button', { name: /My comics/ }).click();
+  const dialog = page.locator('#comics-dialog');
+  await expect(dialog).toBeVisible();
+
+  // The comic being worked on is never offered the bin: its own auto-save
+  // would write it straight back.
+  const openRow = dialog.locator('[data-list] .comic-row', { hasText: 'open now' }).first();
+  await expect(openRow.getByRole('button', { name: /Put in the bin/ })).toHaveCount(0);
+
+  const row = dialog.locator('[data-list] .comic-row:not(:has(.comic-now))').first();
+  const title = (await row.locator('.comic-open').innerText()).replace(/^📖\s*/, '').trim();
+  const binButton = row.getByRole('button', { name: /Put in the bin/ });
+  await expect(binButton).toBeVisible();
+  expect((await binButton.boundingBox()).height).toBeGreaterThanOrEqual(44);
+
+  await binButton.click();
+
+  // It left the list, and it says where it went.
+  await expect(dialog.locator('[data-list] .comic-row', { hasText: title })).toHaveCount(0);
+  await expect(page.locator('#status')).toContainText(/is in the bin/);
+
+  // The bin is folded away with a count of what is in it.
+  const binToggle = dialog.locator('.bin-toggle');
+  await expect(binToggle).toBeVisible();
+  await expect(binToggle).toHaveText(/Bin \(1\)/);
+  await expect(binToggle).toHaveAttribute('aria-expanded', 'false');
+  expect((await binToggle.boundingBox()).height).toBeGreaterThanOrEqual(44);
+
+  await binToggle.click();
+  await expect(binToggle).toHaveAttribute('aria-expanded', 'true');
+  const binRow = dialog.locator('.bin-row', { hasText: title });
+  await expect(binRow).toBeVisible();
+  await expect(binRow.locator('.bin-days')).toHaveText('30 days left');
+  const takeBack = binRow.getByRole('button', { name: /Take it back/ });
+  expect((await takeBack.boundingBox()).height).toBeGreaterThanOrEqual(44);
+
+  // Taking it back puts the same comic back in the list, whole.
+  await takeBack.click();
+  await expect(binRow).toHaveCount(0);
+  await expect(binToggle).toBeHidden();
+  const backRow = dialog.locator('[data-list] .comic-row', { hasText: title });
+  await expect(backRow).toBeVisible();
+  await backRow.locator('.comic-open').click();
+  await expect(page.locator('.page-thumb')).toHaveCount(samplePages);
+  expect(errors).toEqual([]);
+});
+
+test('emptying the bin asks first, then the comics are gone for good', async ({ page }) => {
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  // Emptying asks in the app's own words, never with window.confirm.
+  const nativePrompts = [];
+  page.on('dialog', (d) => nativePrompts.push(d.message()));
+
+  await page.goto('./');
+  await expect.poll(() => page.locator('.page-thumb').count()).toBeGreaterThan(1);
+  await startComic(page, 'Space Cats');
+  await startComic(page, 'Moon Bugs');
+
+  await page.getByRole('button', { name: /My comics/ }).click();
+  const dialog = page.locator('#comics-dialog');
+  const savedRows = dialog.locator('[data-list] .comic-row:not(:has(.comic-now))');
+  await expect(savedRows).toHaveCount(2);
+
+  await savedRows.first().getByRole('button', { name: /Put in the bin/ }).click();
+  await expect(savedRows).toHaveCount(1);
+  await savedRows.first().getByRole('button', { name: /Put in the bin/ }).click();
+  await expect(savedRows).toHaveCount(0);
+
+  const binToggle = dialog.locator('.bin-toggle');
+  await expect(binToggle).toHaveText(/Bin \(2\)/);
+  await binToggle.click();
+
+  const ask = page.locator('#empty-bin-dialog');
+  await dialog.getByRole('button', { name: /Empty the bin/ }).click();
+  await expect(ask).toBeVisible();
+  // Plain words, the number, and that there is no way back.
+  await expect(ask).toContainText('2 comics will be thrown away for good.');
+  await expect(ask).toContainText('This cannot be undone.');
+
+  // Saying no keeps them.
+  await ask.getByRole('button', { name: 'Keep them' }).click();
+  await expect(ask).toBeHidden();
+  await expect(dialog.locator('.bin-row')).toHaveCount(2);
+
+  // Saying yes empties it.
+  await dialog.getByRole('button', { name: /Empty the bin/ }).click();
+  await expect(ask).toBeVisible();
+  await ask.getByRole('button', { name: /Yes, throw them away/ }).click();
+  await expect(ask).toBeHidden();
+  await expect(binToggle).toBeHidden();
+  await expect(dialog.locator('.bin-row')).toHaveCount(0);
+  await expect(page.locator('#status')).toContainText(/bin is empty/);
+  expect(nativePrompts).toEqual([]);
+
+  // Gone for good: after a reload only the comic that is open is left.
+  await dialog.getByRole('button', { name: 'Close' }).click();
+  await page.reload();
+  await expect(page.locator('#recover-dialog')).toBeVisible();
+  await page.locator('#recover-dialog').getByRole('button', { name: /Yes, open it/ }).click();
+  await page.getByRole('button', { name: /My comics/ }).click();
+  await expect(dialog.locator('[data-list] .comic-row')).toHaveCount(1);
+  await expect(savedRows).toHaveCount(0);
+  await expect(dialog.locator('.bin-toggle')).toBeHidden();
+  expect(errors).toEqual([]);
+});
+
+test('a binned comic that was saved to Google Drive says where it still is', async ({ page }) => {
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await page.goto('./');
+  await expect.poll(() => page.locator('.page-thumb').count()).toBeGreaterThan(1);
+  await startComic(page, 'Space Cats');
+
+  await page.getByRole('button', { name: /My comics/ }).click();
+  const dialog = page.locator('#comics-dialog');
+  const row = dialog.locator('[data-list] .comic-row:not(:has(.comic-now))').first();
+  const title = (await row.locator('.comic-open').innerText()).replace(/^📖\s*/, '').trim();
+
+  // This browser has already saved that comic to Drive (the app remembers it
+  // by comic id, in localStorage). Nothing is deleted on Drive, ever.
+  const id = await savedComicId(page, title);
+  await page.evaluate((comicId) => {
+    const record = { fileId: 'drive-file-1', version: 1, updatedAt: '2026-12-01T00:00:00.000Z', syncedAt: '2026-12-01T00:00:00.000Z' };
+    localStorage.setItem('comic-studio:drive', JSON.stringify({ folderId: 'folder-1', deviceId: 'device-1', records: { [comicId]: record } }));
+  }, id);
+
+  await row.getByRole('button', { name: /Put in the bin/ }).click();
+  await dialog.locator('.bin-toggle').click();
+  const binRow = dialog.locator('.bin-row', { hasText: title });
+  await expect(binRow).toBeVisible();
+  await expect(binRow.locator('.bin-drive')).toHaveText('Still saved on Google Drive');
+  expect(errors).toEqual([]);
+});

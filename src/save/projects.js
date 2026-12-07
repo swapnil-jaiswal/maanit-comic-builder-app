@@ -4,7 +4,7 @@
  */
 import { COMICS_STORE } from '../core/assets.js';
 import { newId } from '../format/comic.js';
-import { chargeGrowth, guardGrowth, patchDelta } from '../core/sizeBudget.js';
+import { chargeGrowth, guardGrowth, patchDelta, utf8Length } from '../core/sizeBudget.js';
 import { clearHistory } from '../packages/aipicture/history.js';
 
 /**
@@ -76,6 +76,9 @@ export class ComicStore {
   async list() {
     const rows = await this.tx('readonly', (store) => store.getAll());
     return rows
+      // A binned comic is out of My comics but still in the browser: it is
+      // listed by binList instead, and nothing is deleted until it expires.
+      .filter((row) => !row.binnedAt)
       .map(({ id, title, updatedAt, savedAt }) => ({ id, title, updatedAt, savedAt }))
       .sort((a, b) => (a.savedAt < b.savedAt ? 1 : -1));
   }
@@ -100,6 +103,108 @@ export class ComicStore {
     } catch {
       // Nothing to forget.
     }
+  }
+
+  /**
+   * Put a saved comic in the bin: it leaves My comics but stays in this
+   * browser, with all of its bytes, for BIN_DAYS days.
+   *
+   * The comic that is open right now is never binned (pass its id as
+   * `openId`): its auto-save would write it straight back and the child would
+   * see it reappear. The check is here as well as in the button, so no other
+   * caller can do it either.
+   *
+   * @param {string} id
+   * @param {{ openId?: string | null, now?: number }} [options]
+   * @returns {Promise<string | null>} the `binnedAt` stamp, or null when there
+   *   was nothing to bin (the comic is open now, or it is not in this browser)
+   */
+  async bin(id, { openId = null, now = Date.now() } = {}) {
+    if (openId && id === openId) return null;
+    return readModifyWrite(this.db, id, (row) => {
+      // Already binned: keeping the first stamp keeps its 30 days honest.
+      if (!row.binnedAt || !Number.isFinite(Date.parse(row.binnedAt))) {
+        row.binnedAt = new Date(now).toISOString();
+      }
+      return row.binnedAt;
+    });
+  }
+
+  /**
+   * Take a comic back out of the bin, exactly as it went in: the row (its id,
+   * title, pages, `updatedAt` and `savedAt`) is the one that was there all
+   * along, so it is simply listed again, and the Drive record keyed by its id
+   * still names the same file.
+   * @param {string} id
+   * @returns {Promise<{ id: string, title: string, updatedAt: string, savedAt: string } | null>}
+   *   the comic that came back, or null when it is no longer here
+   */
+  async restore(id) {
+    return readModifyWrite(this.db, id, (row) => {
+      if (!row.binnedAt) return null;
+      delete row.binnedAt;
+      return { id: row.id, title: row.title, updatedAt: row.updatedAt, savedAt: row.savedAt };
+    });
+  }
+
+  /**
+   * The comics in the bin, most recently binned first, with the whole days
+   * each one has left. Comics whose 30 days are up are left out: they are
+   * deleted by `purgeBin`, which My comics runs first.
+   * @param {{ now?: number }} [options]
+   * @returns {Promise<BinEntry[]>}
+   */
+  async binList({ now = Date.now() } = {}) {
+    const rows = await this.tx('readonly', (store) => store.getAll());
+    return rows
+      .filter((row) => row.binnedAt && binDaysLeft(row.binnedAt, now) > 0)
+      .map(({ id, title, updatedAt, savedAt, binnedAt }) => ({
+        id, title, updatedAt, savedAt, binnedAt, daysLeft: binDaysLeft(binnedAt, now),
+      }))
+      .sort((a, b) => (a.binnedAt < b.binnedAt ? 1 : -1));
+  }
+
+  /**
+   * Throw away the comics that have been in the bin for BIN_DAYS days. Called
+   * every time My comics opens, so a comic leaves for good even if the bin is
+   * never opened. A comic that is still within its 30 days is never touched.
+   * @param {number} [now]
+   * @returns {Promise<string[]>} the ids that were deleted
+   */
+  async purgeBin(now = Date.now()) {
+    const rows = await this.tx('readonly', (store) => store.getAll());
+    const gone = rows.filter((row) => row.binnedAt && binDaysLeft(row.binnedAt, now) === 0).map((row) => row.id);
+    for (const id of gone) await this.delete(id);
+    return gone;
+  }
+
+  /**
+   * Empty the bin: throw away every comic in it, whether or not its 30 days
+   * are up. The child is asked first (My comics asks with the number); this is
+   * the part that cannot be undone.
+   * @returns {Promise<string[]>} the ids that were deleted
+   */
+  async emptyBin() {
+    const rows = await this.tx('readonly', (store) => store.getAll());
+    const gone = rows.filter((row) => Boolean(row.binnedAt)).map((row) => row.id);
+    for (const id of gone) await this.delete(id);
+    return gone;
+  }
+
+  /**
+   * What the bin is holding, so the storage it takes can be counted: the
+   * number of comics and the compact bytes of their one saved copy each.
+   * Binning never copies a comic, so these bytes are the same bytes My comics
+   * was already counting.
+   * @returns {Promise<{ count: number, bytes: number }>}
+   */
+  async binUsage() {
+    const rows = await this.tx('readonly', (store) => store.getAll());
+    const binned = rows.filter((row) => Boolean(row.binnedAt));
+    return {
+      count: binned.length,
+      bytes: binned.reduce((total, row) => total + utf8Length(String(row.json)), 0),
+    };
   }
 
   /**
@@ -157,6 +262,77 @@ export function autoSave(editor, store, { delayMs = 1000, onSaved = () => {}, on
 
 /** The longest comic name, in characters (the same rule the name box applies). */
 export const MAX_TITLE_CHARS = 80;
+
+/* ------------------------------------------------------------------ *
+ * The bin (design review 8: a comic can be thrown away, but a ten-year-
+ * old must be able to get it back).
+ *
+ * A binned comic is NOT copied: its one saved row keeps all of its bytes
+ * and gains a single `binnedAt` stamp, so the bin can never double what a
+ * comic takes in storage. My comics lists only the rows without the stamp,
+ * and taking a comic back removes the stamp again — same id, same title,
+ * same pages, same `updatedAt`, so the Google Drive record (which is keyed
+ * by the comic id) still points at the same file.
+ * ------------------------------------------------------------------ */
+
+/** How long a comic stays in the bin: after this it is deleted for good. */
+export const BIN_DAYS = 30;
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+/** How long a comic stays in the bin, in milliseconds. */
+export const BIN_MS = BIN_DAYS * DAY_MS;
+
+/**
+ * When a binned comic is deleted for good, in milliseconds since 1970.
+ * A stamp this app wrote is always ISO, so anything else means the row was
+ * damaged: the comic is then treated as having just gone in the bin rather
+ * than being thrown away on a guess (deleting cannot be undone).
+ * @param {unknown} binnedAt
+ * @returns {number}
+ */
+export function binExpiresAt(binnedAt) {
+  const at = typeof binnedAt === 'string' ? Date.parse(binnedAt) : NaN;
+  return (Number.isFinite(at) ? at : Date.now()) + BIN_MS;
+}
+
+/**
+ * The whole days a binned comic still has in the bin: 30 for one that has
+ * just gone in, 1 for one with hours to go, and 0 once it may be thrown
+ * away. Never below 0 and never above BIN_DAYS.
+ * @param {unknown} binnedAt
+ * @param {number} [now]
+ * @returns {number}
+ */
+export function binDaysLeft(binnedAt, now = Date.now()) {
+  const left = binExpiresAt(binnedAt) - now;
+  if (left <= 0) return 0;
+  return Math.min(BIN_DAYS, Math.ceil(left / DAY_MS));
+}
+
+/**
+ * @typedef {{ id: string, title: string, updatedAt: string, savedAt: string,
+ *   binnedAt: string, daysLeft: number }} BinEntry
+ */
+
+/** One transaction whose work reads a row and, if there is one, writes it back. */
+async function readModifyWrite(db, id, change) {
+  const t = db.transaction(COMICS_STORE, 'readwrite');
+  const store = t.objectStore(COMICS_STORE);
+  const get = store.get(id);
+  let answer = null;
+  get.onsuccess = () => {
+    const row = get.result;
+    if (!row) return;
+    answer = change(row);
+    store.put(row);
+  };
+  await new Promise((resolve, reject) => {
+    t.oncomplete = () => resolve(undefined);
+    t.onerror = () => reject(t.error);
+    t.onabort = () => reject(t.error || new Error('Saving was interrupted.'));
+  });
+  return answer;
+}
 
 /**
  * The `updatedAt` stamp for a rename. As with `nextSavedAt`, two renames in the
