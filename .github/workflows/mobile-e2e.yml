@@ -10,10 +10,10 @@ name: Mobile E2E
 # The suite is one long run of 612 checks on six browser projects, and on a cold
 # runner installing the browsers alone can take as long as the checks. Groups of
 # projects run as separate jobs side by side, and each group is cut into shards
-# as well -- WebKit into four, the two phone engines into three, the laptop into
-# two -- so nine legs share the work: about ten minutes instead of twenty-five.
-# No leg can eat the time another leg needs, and a leg that hits a slow apt
-# mirror costs a quarter of one group, not the whole run.
+# as well -- WebKit into three, the two phone engines into two, the laptop into
+# two -- so seven legs share the work instead of one queue of 612 checks. No leg
+# can eat the time another leg needs, and a leg that hits a slow apt mirror
+# costs a third of one group, not the whole run.
 #
 # The downloaded browsers are kept between runs, keyed on the suite's own
 # lockfile, so a warm leg skips the download and only refreshes the system
@@ -26,13 +26,20 @@ on:
 permissions:
   contents: read
 
+# A second push to the same branch cancels the run already in flight: the answer
+# for the newest commit should not wait behind the answer for the one before it.
+concurrency:
+  group: mobile-e2e-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   mobile-e2e-tests:
     name: mobile-e2e (${{ matrix.group }} ${{ matrix.shard }}/${{ matrix.shards }})
     runs-on: ubuntu-latest
     # A stuck shard stops here rather than holding a runner for the hour
-    # GitHub's default allows.
-    timeout-minutes: 15
+    # GitHub's default allows. The cap is the leg's own: a laptop leg also
+    # builds main, so it needs longer than a leg that only builds the branch.
+    timeout-minutes: ${{ matrix.timeout }}
     strategy:
       # One broken shard must not cancel the others: the run should say which
       # phones passed and which failed, in one go.
@@ -40,64 +47,60 @@ jobs:
       matrix:
         include:
           # Safari's engine on the phone in both orientations and the tablet,
-          # in four shards: each leg is a quarter of those 262 checks.
+          # in three shards: each leg is a third of those 262 checks.
           - group: webkit
             shard: 1
-            shards: 4
+            shards: 3
             projects: webkit-iphone-390x844,webkit-iphone-844x390,webkit-ipad-1024x768
             browsers: webkit
             main-build: false
+            timeout: 15
           - group: webkit
             shard: 2
-            shards: 4
+            shards: 3
             projects: webkit-iphone-390x844,webkit-iphone-844x390,webkit-ipad-1024x768
             browsers: webkit
             main-build: false
+            timeout: 15
           - group: webkit
             shard: 3
-            shards: 4
+            shards: 3
             projects: webkit-iphone-390x844,webkit-iphone-844x390,webkit-ipad-1024x768
             browsers: webkit
             main-build: false
-          - group: webkit
-            shard: 4
-            shards: 4
-            projects: webkit-iphone-390x844,webkit-iphone-844x390,webkit-ipad-1024x768
-            browsers: webkit
-            main-build: false
-          # One Android phone in each of the other two engines, in three shards.
+            timeout: 15
+          # One Android phone in each of the other two engines, in two shards.
           - group: phones
             shard: 1
-            shards: 3
+            shards: 2
             projects: chromium-pixel-412x915,firefox-412x915
             browsers: chromium firefox
             main-build: false
+            timeout: 15
           - group: phones
             shard: 2
-            shards: 3
+            shards: 2
             projects: chromium-pixel-412x915,firefox-412x915
             browsers: chromium firefox
             main-build: false
-          - group: phones
-            shard: 3
-            shards: 3
-            projects: chromium-pixel-412x915,firefox-412x915
-            browsers: chromium firefox
-            main-build: false
+            timeout: 15
           # The laptop the app was made for, in two shards. Only these legs
-          # photograph main, so only these legs build it.
+          # photograph main, so only these legs build it -- and only these legs
+          # get the longer cap that build needs.
           - group: laptop
             shard: 1
             shards: 2
             projects: chromium-laptop-1366x768
             browsers: chromium
             main-build: true
+            timeout: 20
           - group: laptop
             shard: 2
             shards: 2
             projects: chromium-laptop-1366x768
             browsers: chromium
             main-build: true
+            timeout: 20
     env:
       BASE_PATH: /${{ github.event.repository.name }}/
       # The projects this leg runs, so the suite starts main's server only where
@@ -167,13 +170,13 @@ jobs:
           for project in $(echo "$PW_PROJECTS" | tr ',' ' '); do
             projects+=("--project=$project")
           done
-          # Two workers per leg: nine legs already share the fan-out, and two
+          # Two workers per leg: seven legs already share the fan-out, and two
           # Chromium/WebKit windows per runner stay inside the runner's memory.
           npx playwright test --reporter=line --workers=2 \
             --shard "${{ matrix.shard }}/${{ matrix.shards }}" "${projects[@]}"
         working-directory: e2e-mobile
       # What a failed shard saw, named for the group and the shard so the right
-      # leg's traces can be found in a run with nine of them.
+      # leg's traces can be found in a run with seven of them.
       - name: Keep the traces of a failed leg
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -185,7 +188,7 @@ jobs:
 
   # The check name branch protection requires, kept as it was: one job named
   # "mobile-e2e" that passes only when every shard of every group passed. The
-  # legs themselves are "mobile-e2e (webkit 1/4)" and so on, and are not
+  # legs themselves are "mobile-e2e (webkit 1/3)" and so on, and are not
   # required. A cancelled or skipped leg is not a pass.
   mobile-e2e:
     name: mobile-e2e
@@ -194,6 +197,8 @@ jobs:
     # with no result at all.
     if: always()
     runs-on: ubuntu-latest
+    # It only reads the legs' results, so it needs no token rights of its own.
+    permissions: {}
     timeout-minutes: 5
     steps:
       - name: Every shard of every group of phones, tablets and the laptop passed

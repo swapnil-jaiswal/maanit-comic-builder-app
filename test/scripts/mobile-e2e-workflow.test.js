@@ -72,10 +72,16 @@ const shardsOf = (legs) => legs.map((leg) => Number(leg.shard)).sort((a, b) => a
 const FLAGS = jobLines(WORKFLOW, 'mobile-e2e-tests').join('\n');
 
 describe('the phone suite workflow', () => {
-  it('runs nine legs: WebKit in four shards, the phones in three, the laptop in two', () => {
-    expect(LEGS).toHaveLength(9);
-    expect(shardsOf(group('webkit'))).toEqual([1, 2, 3, 4]);
-    expect(shardsOf(group('phones'))).toEqual([1, 2, 3]);
+  it('cancels the previous run of the same branch, so a fix is not queued behind it', () => {
+    // A push to a branch in a pull request starts a second run; without this
+    // the two wait for each other's runners and the newer answer comes last.
+    expect(WORKFLOW).toContain('concurrency:\n  group: mobile-e2e-${{ github.ref }}\n  cancel-in-progress: true');
+  });
+
+  it('runs seven legs: WebKit in three shards, the phones in two, the laptop in two', () => {
+    expect(LEGS).toHaveLength(7);
+    expect(shardsOf(group('webkit'))).toEqual([1, 2, 3]);
+    expect(shardsOf(group('phones'))).toEqual([1, 2]);
     expect(shardsOf(group('laptop'))).toEqual([1, 2]);
     // Every leg of a group agrees on how many shards there are, or Playwright
     // runs some checks twice and skips others.
@@ -99,10 +105,16 @@ describe('the phone suite workflow', () => {
     expect(group('laptop').every((leg) => leg.browsers === 'chromium')).toBe(true);
   });
 
-  it('stops each leg after fifteen minutes instead of holding a runner for an hour', () => {
+  it('stops a leg after fifteen minutes, twenty when it also builds main', () => {
     const lines = jobLines(WORKFLOW, 'mobile-e2e-tests').map((line) => line.trim());
-    expect(lines).toContain('timeout-minutes: 15');
+    // The cap is the leg's own, because a laptop leg builds main first and
+    // needs longer than a phone leg that only builds the branch.
+    expect(lines).toContain('timeout-minutes: ${{ matrix.timeout }}');
     expect(lines).toContain('fail-fast: false');
+    // Every leg says its cap, and the cap follows the work it does.
+    expect(LEGS.every((leg) => leg.timeout)).toBe(true);
+    expect(LEGS.filter((leg) => leg['main-build'] === 'true').every((leg) => leg.timeout === '20')).toBe(true);
+    expect(LEGS.filter((leg) => leg['main-build'] !== 'true').every((leg) => leg.timeout === '15')).toBe(true);
   });
 
   it('asks Playwright for this leg\'s shard, with two workers', () => {
@@ -146,7 +158,7 @@ describe('the phone suite workflow', () => {
     expect(FLAGS).toContain('if: failure()');
     expect(FLAGS).toContain('name: traces-${{ matrix.group }}-${{ matrix.shard }}-of-${{ matrix.shards }}');
     expect(FLAGS).toContain('path: e2e-mobile/test-results');
-    // Nine legs, nine names: every one is distinct.
+    // Seven legs, seven names: every one is distinct.
     const names = LEGS.map((leg) => `traces-${leg.group}-${leg.shard}-of-${leg.shards}`);
     expect(new Set(names).size).toBe(LEGS.length);
   });
@@ -166,6 +178,15 @@ describe('the phone suite workflow', () => {
   it('asks for nothing but a read of the repository', () => {
     expect(WORKFLOW).toMatch(/permissions:\n\s+contents: read\n/);
     expect(WORKFLOW).not.toMatch(/permissions: write-all/);
+  });
+
+  it('gives the gathering job no permission at all', () => {
+    const lines = jobLines(WORKFLOW, 'mobile-e2e').map((line) => line.trim());
+    // It only reads the legs' results, so it needs no token rights of its own.
+    // The legs keep the workflow's own read by not overriding it.
+    expect(lines).toContain('permissions: {}');
+    const legLines = jobLines(WORKFLOW, 'mobile-e2e-tests').map((line) => line.trim());
+    expect(legLines).not.toContain('permissions: {}');
   });
 
   it('caches both lockfiles, so each npm ci gets the store it needs', () => {

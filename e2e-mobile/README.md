@@ -38,8 +38,8 @@ another suite has them.
 
 ## Shards
 
-CI runs this suite as nine legs, side by side: the three WebKit projects cut
-into four shards, the two Android phone engines into three, the laptop into two,
+CI runs this suite as seven legs, side by side: the three WebKit projects cut
+into three shards, the two Android phone engines into two, the laptop into two,
 each leg with two workers. A leg is one `--shard i/n` of its group's projects,
 so running one shard by hand needs the same build and the same job the whole
 suite needs:
@@ -47,12 +47,14 @@ suite needs:
 ```sh
 BASE_PATH=/mj-comic-studio/ npm run build
 cd e2e-mobile && MOB_PORT=4661 MAIN_PORT=4662 BASE_PATH=/mj-comic-studio/ \
-  npx playwright test --project chromium-pixel-412x915 --shard 1/3 --workers=2
+  npx playwright test --project chromium-pixel-412x915 --shard 1/2 --workers=2
 ```
 
-`--shard 1/4` for the WebKit projects and `--shard 1/2` for the laptop. Only the
+`--shard 1/3` for the WebKit projects and `--shard 1/2` for the laptop. Only the
 laptop's legs build and serve main, so a phone shard never waits for it: name its
-port only to keep it off another suite's.
+port only to keep it off another suite's. A push to a branch that is already
+running cancels the older run rather than queueing behind it, and a laptop leg
+gets twenty minutes instead of fifteen because it builds main as well.
 
 ## Adding a spec
 
