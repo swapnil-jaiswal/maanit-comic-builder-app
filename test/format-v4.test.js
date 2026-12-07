@@ -36,12 +36,12 @@ const sfx = (props = {}) => createObject('sfx', { x: 10, y: 10, w: 200, h: 100, 
 const drawing = (strokes) => createObject('drawing', { x: 10, y: 10, w: 200, h: 100, strokes });
 
 describe('format 4: version and migration', () => {
-  it('is version 4', () => {
-    expect(FORMAT_VERSION).toBe(4);
-    expect(createComic('x').version).toBe(4);
+  it('keeps every format 4 rule at version 5', () => {
+    expect(FORMAT_VERSION).toBe(5);
+    expect(createComic('x').version).toBe(5);
   });
 
-  it('raises a version 1, 2 and 3 comic to 4 in place and changes nothing else', () => {
+  it('raises a version 1, 2 and 3 comic to the newest version in place and changes nothing else', () => {
     const v3 = readFixture('wide-3page.json');
     const v2 = readFixture('tall-legacy-v2.json');
     const v1 = JSON.parse(JSON.stringify(v3));
@@ -52,7 +52,7 @@ describe('format 4: version and migration', () => {
       const before = JSON.parse(JSON.stringify(doc));
       delete before.version;
       expect(migrateComic(doc)).toBe(doc);
-      expect(doc.version).toBe(4);
+      expect(doc.version).toBe(FORMAT_VERSION);
       const after = JSON.parse(JSON.stringify(doc));
       delete after.version;
       expect(after).toEqual(before);
@@ -63,7 +63,7 @@ describe('format 4: version and migration', () => {
   // The block-world style landed on main as format 3; format 4 must keep it
   // (its style name, its 14 parts and its feet-anchored box) while it raises
   // the version.
-  it('keeps a version 3 block-world comic on the way to 4', () => {
+  it('keeps a version 3 block-world comic on the way up', () => {
     const tavi = blockworldPresets()[0];
     const c = createComic('Block world');
     c.characters.push(tavi);
@@ -73,7 +73,7 @@ describe('format 4: version and migration', () => {
     const before = JSON.parse(JSON.stringify(c));
     delete before.version;
     expect(migrateComic(c)).toBe(c);
-    expect(c.version).toBe(4);
+    expect(c.version).toBe(FORMAT_VERSION);
     const after = JSON.parse(JSON.stringify(c));
     delete after.version;
     expect(after).toEqual(before);

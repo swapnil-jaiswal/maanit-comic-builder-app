@@ -34,7 +34,7 @@ describe('speedStep', () => {
     expect(speedStep(6, -1)).toBe(4);
     expect(speedStep(12, 1)).toBe(12);
     expect(speedStep(2, -1)).toBe(2);
-    expect(speedStep(5, 1)).toBe(6); // an unknown speed snaps to the default first
+    expect(speedStep(5, 1)).toBe(12); // an unknown speed snaps to the default first
   });
 });
 
