@@ -80,11 +80,19 @@ describe('the workflows', () => {
     }
   });
 
+  it('let the build job read the Pages site, which configure-pages needs', () => {
+    // configure-pages asks the Pages API for the site's base path: with only
+    // `contents: read` that call is a 403 and the build fails.
+    const jobs = jobsOf(workflow('deploy.yml'));
+    expect(permissionsIn(jobs.get('build'))).toEqual(['contents: read', 'pages: read']);
+  });
+
   it('leave the Pages and OIDC rights to the deploy job alone', () => {
     const text = workflow('deploy.yml');
     const jobs = jobsOf(text);
     expect([...jobs.keys()]).toEqual(['build', 'deploy']);
-    expect(permissionsIn(jobs.get('build'))).toEqual(['contents: read']);
+    // Read only: the job that runs `npm ci` must not be able to publish.
+    expect(permissionsIn(jobs.get('build'))).toEqual(['contents: read', 'pages: read']);
     expect(permissionsIn(jobs.get('deploy')).sort()).toEqual(['id-token: write', 'pages: write']);
     // Nothing above `jobs:` asks for them either.
     const head = text.split('\n').slice(0, text.split('\n').indexOf('jobs:')).join('\n');
