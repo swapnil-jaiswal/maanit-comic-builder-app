@@ -11,7 +11,7 @@
  * that it says "comic:sheet-open" and stands aside for another sheet, and that
  * a laptop-sized screen keeps exactly the placement it had.
  */
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
   phoneRoom, phoneTurn, setupDock, currentDock, PHONE_QUERY, PORTRAIT_QUERY,
   SHEET_SHARE, DRAWER_WIDTH, MIN_SHEET_H,
@@ -189,7 +189,14 @@ describe('the dock as a phone sheet', () => {
   /** @type {(() => void)[]} */
   const stops = [];
 
+  beforeEach(() => {
+    // Only the clock is faked: a press lasts a quarter of a second, and no test
+    // should have to sit through that.
+    vi.useFakeTimers({ toFake: ['Date'] });
+  });
+
   afterEach(() => {
+    vi.useRealTimers();
     while (stops.length) stops.pop()();
     document.body.innerHTML = '';
     document.body.classList.remove('drawing-on');
@@ -311,7 +318,9 @@ describe('the dock as a phone sheet', () => {
     expect(dock.element.hidden).toBe(true);
     expect(heard.some((line) => line.includes(':dock'))).toBe(true);
 
-    // A new selection brings it back.
+    // A new selection brings it back -- once the press that opened the sheet is
+    // over, which is a quarter of a second, not one pass.
+    vi.setSystemTime(Date.now() + 300);
     editor.selection = ['object-2'];
     dock.refresh();
     expect(dock.element.hidden).toBe(false);
@@ -368,17 +377,26 @@ describe('the dock as a phone sheet', () => {
     expect(dock.element.hidden).toBe(false);
 
     // Pages opens, and its own handler moves the selection in that same press,
-    // before the dock's next pass.
+    // after the dock has already laid itself out once. One pass was as long as
+    // the old guard lasted, so that pass spent it and this pick -- the sheet's
+    // own, not the child's -- took the screen straight back.
     document.dispatchEvent(new CustomEvent('comic:sheet-open', { detail: { id: 'pages' } }));
+    await dock.refresh();
     editor.selection = ['object-2'];
-    dock.refresh();
+    await dock.refresh();
+    expect(dock.element.hidden).toBe(true);
+    // Nor does a second slow pass inside the same press: the selection is still
+    // the sheet's doing until the press itself is over.
+    editor.selection = [];
+    await dock.refresh();
     expect(dock.element.hidden).toBe(true);
     expect(heard.filter((line) => line.startsWith('comic:sheet-open:dock'))).toHaveLength(1);
 
-    // A press of the child's own, once the sheet is on screen, still brings the
-    // dock back: the sheet has had its turn.
+    // A press of the child's own, after that quarter of a second, still brings
+    // the dock back: the sheet has had its turn.
+    vi.setSystemTime(Date.now() + 300);
     editor.selection = ['object-3'];
-    dock.refresh();
+    await dock.refresh();
     expect(dock.element.hidden).toBe(false);
   });
 });

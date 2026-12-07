@@ -65,6 +65,16 @@ export const MIN_SHEET_H = 64;
 export const MIN_PAGE_H = 120;
 /** How wide the landscape drawer is; it takes exactly this from the stage. */
 export const DRAWER_WIDTH = 280;
+/**
+ * How long the press that opened another sheet lasts, in milliseconds.
+ *
+ * A sheet opened by a press may move the selection itself a moment later; for
+ * this long after it announces itself, such a selection is the sheet's own
+ * doing rather than the child's next pick. Longer than one animation frame, so
+ * a slow machine's extra pass is still inside it, and short enough that a child
+ * picking something a quarter of a second later gets the dock back.
+ */
+const SHEET_PRESS_MS = 250;
 
 /** True when a media query matches; a browser without matchMedia says no. */
 function mediaMatches(query) {
@@ -427,17 +437,18 @@ export function setupDock(editor) {
    */
   let suppressedFor = '';
   /**
-   * True until the first pass that runs after that sheet took the screen.
+   * When that press stops being allowed to move the selection (Date.now() ms).
    *
    * A sheet can move the selection itself in the very press that opened it:
    * the tray clears what the page being left had selected, and a captions
    * sheet selects the caption it just added. That selection is the sheet's own
    * doing, not the child picking something, but it lands after `suppressedFor`
    * was recorded -- and reading it as news took the screen back from the sheet
-   * a frame after it opened. Until the dock has laid itself out once since the
-   * sheet announced itself, the selection is adopted instead of counted.
+   * a frame after it opened. A press is a moment, not one pass: until this
+   * deadline every pass adopts the selection instead of counting it, and only
+   * a pick after the deadline brings the dock back.
    */
-  let suppressedFresh = false;
+  let suppressedUntil = 0;
   /** True while this dock is on screen as a phone sheet. */
   let shownAsSheet = false;
   /** True once destroy() has run: a queued pass must do nothing more. */
@@ -643,9 +654,11 @@ export function setupDock(editor) {
     // screen back from the sheet the child just asked for.
     const turn = phoneTurn();
     const selectionKey = (editor.selection || []).join('+');
-    if (turn && suppressedBy && suppressedFresh) {
+    if (turn && suppressedBy && Date.now() < suppressedUntil) {
       // The sheet's own press moved the selection: adopt it, so the sheet keeps
-      // the screen instead of the dock leaping back over it.
+      // the screen instead of the dock leaping back over it. Every pass inside
+      // the press's short window does this, not just the first: a slow machine
+      // draws its next frame late, and one pass was not a press.
       suppressedFor = selectionKey;
       lastSelection = selectionKey;
     } else if (selectionKey !== lastSelection) {
@@ -653,9 +666,6 @@ export function setupDock(editor) {
       if (suppressedBy && selectionKey !== suppressedFor) suppressedBy = '';
       setTucked(false);
     }
-    // One pass after the sheet opened is as long as a press lasts: after it,
-    // every new selection is the child's.
-    suppressedFresh = false;
 
     const drawing = document.body.classList.contains('drawing-on');
     // A phone-sized screen gets a sheet under the stage (portrait) or a drawer
@@ -828,9 +838,10 @@ export function setupDock(editor) {
     // pass runs; only something picked after this moment brings the dock back.
     suppressedFor = (editor.selection || []).join('+');
     // ...except that this press may itself move the selection a moment later
-    // (a sheet's own handler picks the thing it just made): the next pass keeps
-    // the sheet's screen, whatever the selection has become by then.
-    suppressedFresh = true;
+    // (a sheet's own handler picks the thing it just made): the passes inside
+    // the press's short window keep the sheet's screen, whatever the selection
+    // has become by then.
+    suppressedUntil = Date.now() + SHEET_PRESS_MS;
     schedule();
   }
 
@@ -840,6 +851,7 @@ export function setupDock(editor) {
     if (!id || id !== suppressedBy) return;
     suppressedBy = '';
     suppressedFor = '';
+    suppressedUntil = 0;
     schedule();
   }
 
