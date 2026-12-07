@@ -119,7 +119,9 @@ Code: `src/core/registry.js`.
 - `src/core/textFit.js` has `fitText` and `canvasMeasure` for shrinking text to a box. The "✏️ Edit words" button is part of the core and works for any selected object with a `text` field.
 - Groups are `add`, `draw`, `arrange` and `page`. Shortcuts are single keys. Z, Y, C, V, Delete, Backspace and Escape are reserved for the app.
 - **Ctrl+V** pastes a clipboard picture into the target panel (or the page) when the clipboard holds one, as one undo step: `pastePlace` and the paste listener live in `src/packages/images/paste.js`. With no picture on the clipboard, Ctrl+V still pastes the app's own copied objects (Ctrl+C marks them `comic-studio:objects:<n>` in `text/plain`, and the picture paste leaves that marker alone). While a `<dialog>` is open, or while the child is typing, neither happens.
-- **✨ Make with ChatGPT** (`src/packages/aipicture/`) builds the words of a request and copies them; the child pastes them into ChatGPT himself and brings the picture back with Ctrl+V. The app makes no network call, and the last 20 requests of each comic are kept in this browser under `comic-studio:ai-requests` (never in the comic JSON, a `.comic` file or a published comic); deleting a comic forgets its list.
+- **✨ Make with ChatGPT** (`src/packages/aipicture/`) builds the words of a request and copies them; a grown-up pastes them into ChatGPT (users must be 13 or older, so a younger
+child does not use a grown-up's account), submits the request and brings the
+picture back with Ctrl+V. The app makes no network call, and the last 20 requests of each comic are kept in this browser under `comic-studio:ai-requests` (never in the comic JSON, a `.comic` file or a published comic); deleting a comic forgets its list.
 - Packages do not edit shared files.
 
 ## 4. Asset pack index v1

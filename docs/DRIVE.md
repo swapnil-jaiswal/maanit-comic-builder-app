@@ -76,8 +76,9 @@ hour, when the tab is reloaded, or when the grown-up disconnects.
 ## The grown-up PIN
 
 The PIN is a speed bump for a child, not real security. The old AI panel and its
-PIN are gone (#14), so this is the only PIN in the app: one dialog, one stored
-hash and one lockout.
+PIN are gone (#14), so this is the only PIN in the app: one dialog and one
+lockout, and one PIN hash — though an older browser may also carry the same hash
+under the retired `comic-studio:ai` key until the PIN is set again.
 
 - The first time anyone presses "☁️ Connect Google Drive" there is no PIN yet,
   so the dialog says "🔒 Set a grown-up PIN" and asks for 4 to 6 numbers twice.
@@ -109,34 +110,39 @@ hash and one lockout.
 - The dialog says, as it should: "The PIN only slows children down; it is not
   real security."
 
-A forgotten PIN: a grown-up opens the browser's developer tools on the Comic
-Studio page, in the Console, and runs
+A forgotten PIN: a grown-up closes other Comic Studio tabs, opens the browser's
+developer tools on the Comic Studio page, in the Console, and runs
 
 ```js
 localStorage.removeItem('comic-studio:grown-up-pin')
+localStorage.removeItem('comic-studio:ai')
+localStorage.removeItem('comic-studio:grown-up-pin-lock')
 ```
 
-The comics are not touched. The next "Connect Google Drive" asks to set a new
-PIN.
+All three keys go: the PIN hash, the retired `comic-studio:ai` key (it can still
+hold an older copy of the same hash, which would be copied back into use), and
+the lockout. Then reload the page. The comics are not touched. The next "Connect
+Google Drive" asks to set a new PIN.
 
 ## When the two copies disagree
 
-Nothing is replaced without a question, and every answer keeps both comics
-somewhere.
+Nothing is replaced without a question, and no answer throws a comic away — but
+a replaced version is not kept as a separate copy, so "Keep both" is the answer
+that preserves both.
 
 - **Saving while Drive has a newer copy.** If the Drive file was saved somewhere
   else since this laptop last saw it, "Save to Drive" asks: *"Drive has a newer
   copy of "<title>", saved from another laptop on <date>."* — or "another tab on
   this laptop", from the `deviceId` stamp. Three answers:
-  - **Keep the one here:** this laptop's comic is uploaded over the app's own
-    Drive file.
+  - **💻 Keep this one:** this laptop's comic is uploaded over the app's own
+    Drive file, and the Drive version is not kept as a separate copy.
   - **Use the Drive one:** work here that never reached Drive is first saved as
     "<title> (this laptop)", and then the Drive version opens here.
   - **Keep both:** the Drive version is saved here as "<title> (from Drive)" and
     uploaded as a second Drive file, and this laptop's comic goes back into the
     original file.
-  - Closing the question changes nothing: nothing is uploaded and nothing is
-    replaced.
+  - **✖️ Not now** — and closing the question — changes nothing: nothing is
+    uploaded and nothing is replaced.
 - **A Drive file that names a different comic.** Every upload stamps the file
   with its `comicId`. When a downloaded file's stamp is missing, or does not
   match the comic inside it, the comic opens as "<title> (copy)" under a new id:
@@ -150,8 +156,10 @@ somewhere.
   file in its place, but a comic saved here that is newer than the file is first
   kept as "<title> (before replace)". "✖️ Not now" — and Escape, and any answer
   the dialog did not give — changes nothing, and takes back the pictures that
-  reading the file had already written into this browser. A zip that lies about
-  its own sizes is refused as damaged or too big rather than unpacked.
+  reading the file had already written into this browser. A zip's declared entry
+  sizes are checked before each entry is unpacked, and the bytes that really come
+  out are then checked against those sizes and the limits; a mismatch is refused
+  as damaged or too big before the comic is parsed or its pictures are stored.
 
 ## Taking the app's access away
 
@@ -166,9 +174,10 @@ A grown-up can remove Comic Studio from the Google account at any time:
   the "Comic Studio" folder until someone deletes them there.
 - The next "☁️ Connect Google Drive" asks for the grown-up PIN and shows
   Google's consent screen again. Nothing needs setting up a second time.
-- "Disconnect Drive" inside the app is not the same thing: it forgets the token
-  and the stored folder and records on this laptop, but leaves the Google
-  grant in place, so a later connect does not ask for consent again.
+- "Disconnect Drive" inside the app is not the same thing: it forgets the token,
+  folder and sync records on this laptop, and calls Google to revoke access when
+  a live token is available, so a later connect may ask for consent again. To
+  remove the grant for certain, use the permissions page above.
 
 ## If the "Comic Studio" folder is trashed
 
@@ -200,8 +209,10 @@ Google headers:
 Both must be listed by Google in `Access-Control-Expose-Headers`. In the
 browser's developer tools, Network tab, a "Save to Drive" should show a
 `location` response header on the first upload request and a `range` header on
-the 308 answers. If either cannot be read, the fallback is a multipart upload,
-which only fits comics of 5 MB or less.
+the 308 answers. There is no multipart fallback today: the code has only the
+resumable path, so a missing `Location` header fails the upload, and "💾 Save
+file" is the way to move the comic instead. A multipart fallback for small comics
+would have to be written first.
 
 ## Open decisions
 
@@ -252,8 +263,10 @@ Both pages carry a policy. GitHub Pages cannot send headers, so each one is a
   whether it sits inside another page. If it does, it shows a plain message with
   a link to open the app in its own tab, and the editor does not start.
 - If the policy is edited, Drive needs `https://accounts.google.com/gsi/client`
-  in `script-src`, `https://accounts.google.com` in `frame-src` (the hidden
-  sign-in iframe), and that origin plus `https://www.googleapis.com` in
-  `connect-src`, or Connect stops working. Never set
+  in `script-src`, `https://accounts.google.com/gsi/style` in `style-src`,
+  `https://accounts.google.com` in `frame-src` (the hidden sign-in iframe), and
+  `https://accounts.google.com`, `https://oauth2.googleapis.com` and
+  `https://www.googleapis.com` in `connect-src`, or Connect and Disconnect stop
+  working. Never set
   `Cross-Origin-Opener-Policy: same-origin`: it breaks the Google pop-up. Use
   `same-origin-allow-popups`.

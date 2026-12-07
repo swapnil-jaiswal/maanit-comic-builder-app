@@ -10,8 +10,8 @@ Fabric, that also runs on the child's old laptop and its Chromium 112.
 
 ## Where things stand
 
-Everything is merged to `main` up to PR 22 (the security fixes). Nothing is open,
-nothing is waiting on a branch. Every merge to `main` is what the live site
+Everything is merged to `main` up to PR 22 (the security fixes). Nothing else is
+open, nothing is waiting on a branch. Every merge to `main` is what the live site
 serves.
 
 One line per merged pull request, newest first:
@@ -45,16 +45,17 @@ One line per merged pull request, newest first:
 - **#2** Wave 0: the comic format, undo, the tool registry and the Pages pipeline.
 - **#1** The final plan and the reviewed first draft.
 
-Before #1 there were a few direct commits that set up the plan, the format, the
-undo commands, the tool registry and the pack index, and that switched the
+Between #1 and #2 there were a few direct commits that set up the comic format,
+the undo commands, the tool registry and the pack index, and that switched the
 Pages deploy off until the repository was ready.
 
 ## What the app does today
 
 One line per feature, all visible in `src/packages/` and the docs:
 
-- **Page shapes:** a comic is Tall (A4, the default), Wide (16:9) or Square, and
-  a page can be changed between them; the reader fits the page to a phone too.
+- **Page shapes:** a comic uses Tall (A4, the default), Wide (16:9) or Square
+  pages, and changing its shape converts every page together; the reader fits
+  the page to a phone too.
 - **Characters:** a character builder with blocky and cartoon parts, a modern
   pack with 13 layered parts, and a block-world pack with 14 layered parts and
   six ready-made characters; parts, colours and faces are all chosen in the
@@ -71,9 +72,11 @@ One line per feature, all visible in `src/packages/` and the docs:
   and undo, with drawings that stretch with their box.
 - **Stickers:** block stickers with tint, from the sticker picker.
 - **Make with ChatGPT:** one button builds the words for a scene, a character or
-  an object, copies them and opens ChatGPT in a new tab; the child pastes them,
-  brings the picture back with Ctrl+V, and the last 20 requests stay in this
-  browser only.
+  an object, copies them and opens ChatGPT in a new tab. A grown-up pastes them
+  and submits the request, then checks the picture and brings it back with
+  Ctrl+V — ChatGPT's terms want users to be 13 or older, and a younger child
+  does not use a grown-up's account. The last 20 requests stay in this browser
+  only.
 - **My stuff:** three shelves — Characters, Objects, Backgrounds — for pictures
   kept inside the comic itself.
 - **Flipbook:** a cartoon drawn frame by frame, played on the page and saved as
@@ -87,9 +90,9 @@ One line per feature, all visible in `src/packages/` and the docs:
   Change-PIN actions.
 - **Publish and the reader:** a publish zip with a web reader, and a gallery
   that is built from `comics/`.
-- **Print, PDF, PNG and GIF export:** a Print button (every page on one sheet,
-  portrait or landscape by its shape), "Save PDF" (A4 or Letter), "Save PNG",
-  and a GIF from a flipbook.
+- **Print, PDF, PNG and GIF export:** a Print button (all pages in one print
+  job, portrait or landscape by the page shape), "Save PDF" (A4 or Letter),
+  "Save PNG", and a GIF from a flipbook.
 - **Offline use:** a service worker pre-caches the app, its packs and its own
   files, so it opens without the internet and says when an update is ready.
 
@@ -99,8 +102,9 @@ From the PR 22 diff (commit "Security fixes from the final audit"):
 
 - **Content Security Policy on the editor page** (`index.html`, a meta tag,
   because GitHub Pages cannot send headers): the app's own files, `blob:` and
-  `data:` pictures, Google's sign-in and nothing else — no inline script, no
-  `eval`, no objects, no form posts, no base change.
+  `data:` pictures, `blob:` workers, Google's sign-in and its style sheet, and
+  inline styles — but no inline script, no `eval`, no objects, no form posts and
+  no base change.
 - **The published reader's script is named by its hash.** The reader page allows
   one inline script only: the exact sha256 of the script the page was built
   with. Any other inline script does not run.
@@ -124,29 +128,39 @@ From the PR 22 diff (commit "Security fixes from the final audit"):
   message with a link to open the app in its own tab and does not start the
   editor.
 - **Workflows are pinned** to full action commit SHAs, and only the deploy job
-  may publish: the build job (which runs `npm ci`) has `contents: read` and
-  nothing more.
+  may publish: the checks job in `ci.yml` has `contents: read`; the `deploy.yml`
+  build job (which runs `npm ci`) adds `pages: read`, which
+  `actions/configure-pages` needs, and still cannot publish; only the deploy job
+  has `pages: write` and `id-token: write`.
 
 Advice for the parent, not code:
 
 - **The child's Chromium 112 does not get security fixes** (for example
-  CVE-2023-4863, a picture-decoding bug). Keep the app on that laptop and avoid
-  other browsing in it — in particular, do not open unknown pages there. The
-  app's own checks are what protect the app; the browser itself is old.
+  CVE-2023-4863, a picture-decoding bug). The app's checks reduce risk but
+  cannot fix browser vulnerabilities, so use trusted pictures and comic files
+  only, keep that laptop's browsing to the app, and prefer a supported browser
+  for Google sign-in and ChatGPT.
 - **A `github.io` address is shared** with any other Pages sites on the same
   GitHub account. Do not host untrusted pages there.
-- **Use separate OAuth credentials for localhost testing**, so a test build never
-  carries the family's client ID and allowed origins.
+- **Use a separate OAuth client for localhost testing** (build with
+  `VITE_DRIVE_CLIENT_ID`), so a test build never carries the family's client ID.
+  The family client also allows `http://localhost:4173` today; remove that origin
+  once the test client works.
 - **Keep real names out of characters and out of ChatGPT requests.** The
-  published gallery is public, and ChatGPT requests leave this laptop.
+  published gallery is public, and ChatGPT requests leave this laptop. If the
+  child is under 13, the grown-up makes the request in their own ChatGPT account
+  and the child does not sign in to it.
 
 ## How to run, test and publish
+
+Install Node.js 22.12.0 or newer, with npm, and run these commands from the
+repository root:
 
 ```sh
 npm ci
 npm run dev        # open the address it prints
 npm run build      # a production build in dist/
-npm run preview    # serve the build; Drive's allowed origin is this one
+npm run preview    # serves the build at http://localhost:4173
 ```
 
 Checks, the same as `.github/workflows/ci.yml`:
@@ -157,23 +171,31 @@ npm test           # unit tests (vitest)
 npm run build
 ```
 
-The browser suite runs the same tests on **Chromium 112**, the oldest browser the
-app supports:
+The browser suite is a separate set of Playwright specs (`e2e/*.spec.js`), run
+on **Chromium 112**, the oldest browser the app supports. They test `dist/`
+through `vite preview`, so build in the repository root first:
 
 ```sh
+npm run build      # in the repository root, first
 cd e2e
 npm ci
 npx playwright install chromium
 npx playwright test
 ```
 
+If Chromium 112 cannot be installed, point `PW_CHROMIUM` at an existing Chromium
+112 binary.
+
 The CI workflow runs lint, unit tests and the build in one job, and the Chromium
 112 browser suite in a second.
 
 Publishing the app is automatic: `.github/workflows/deploy.yml` builds and
 deploys to GitHub Pages on every push to `main`, but only when the repository
-variable `DEPLOY_PAGES` is `true`. Publishing a comic into the gallery is done by
-hand from the **Publish** zip — `comics/README.md` has the steps and the rules.
+variable `DEPLOY_PAGES` is `true` — and `DEPLOY_PAGES` is on today, so the site
+at the repository's Pages address is the build of `main`. CI (`ci.yml`) runs only
+on pull requests, so a direct push to `main` deploys with only the deploy job's
+own lint, tests and build. Publishing a comic into the gallery is done by hand
+from the **Publish** zip — `comics/README.md` has the steps and the rules.
 
 ## Where things live
 
@@ -183,7 +205,7 @@ Top-level folders and files:
 - `comics/` — one folder per published comic; `scripts/build-gallery.mjs` builds
   the gallery from it.
 - `docs/` — `FORMAT.md` (the comic format and the contracts), `DRIVE.md` (Google
-  Drive), `HANDOFF.md` (this page) and the plan documents.
+  Drive), `HANDOFF.md` (this page) and `PLAN-v1-reviewed.md` (the first draft).
 - `e2e/` — the Chromium 112 browser tests (Playwright).
 - `public/` — everything served as it is: `packs/` (all the art), `starter/`
   (the sample comic) and the favicon.
@@ -260,6 +282,16 @@ secret, so nothing secret is stored in this repository.
 
 ## Open items, not built
 
+- Rename the repository to a neutral name; the name and live address carry family
+  initials (PLAN.md B8). After a rename, update the OAuth client's allowed origins
+  and the deploy.yml comment.
+- Older versions of docs in git history hold private folder paths and names;
+  rewriting a page does not remove them. Only a history rewrite or a fresh
+  repository does (the parent's decision).
+- `defaultTint` in `pack.json`: not built, so the builder always picks the first
+  colour.
+- Storyboard drafts of comics deleted from My comics stay in the browser's
+  `localStorage`.
 - Switching the sample comic to block-world characters — waits for the parent.
 - Flipbook close/auto-save and sharing stages — not confirmed as wanted.
 - Purging pictures that nothing uses after "Empty the bin" — left out on purpose,
@@ -274,7 +306,8 @@ secret, so nothing secret is stored in this repository.
 1. **Tests first.** A fix or a feature starts as a failing test; a change to
    saved data starts in `docs/FORMAT.md`.
 2. **Small pieces.** One package per change, in its own folder, with its own
-   tests under `test/packages/`; no package edits shared files.
+   tests under `test/packages/`. A change to a shared file (`src/format`,
+   `src/core`, `main.js`) is its own small commit, named in the PR.
 3. **Three reviews** before a merge, each from a different model, then fix what
    they agree on and ask the parent when they conflict.
 4. **CI must be green** — lint, unit tests, the build and the Chromium 112
