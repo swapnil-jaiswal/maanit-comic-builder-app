@@ -131,8 +131,11 @@ export default defineConfig({
       // port may be serving this branch (a stale run, a copy left behind by
       // another piece), and the laptop would then be compared with itself and
       // pass while it changed. Starting our own is the only way to know the
-      // build on that port is main's -- and laptop-same.spec.js reads main's
-      // own Save words out of main's own src/save/ui.js to prove it.
+      // build on that port is main's, and laptop-same.spec.js proves it from
+      // that build: the index.html it hands out is byte-identical to the one
+      // main's build wrote, and that build's own HEAD is origin/main. The words
+      // on the Save button are no proof any more -- main says what this branch
+      // says -- and neither is a label read out of main's source.
       reuseExistingServer: false,
       // Installing main's dependencies is the slow part of a cold laptop run,
       // and happens once per main.
