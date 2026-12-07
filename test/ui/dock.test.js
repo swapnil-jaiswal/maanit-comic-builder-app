@@ -1,0 +1,313 @@
+// @vitest-environment jsdom
+/**
+ * The one contextual dock (src/ui/dock.js, round 2 / Fable #6).
+ *
+ * The object bar and the style popovers used to float over the page and cover
+ * the thing being styled. The dock puts them beside the page when the stage
+ * has room, and above or below the selected object when it does not, so the
+ * two things this file checks are:
+ *
+ * - choosePlacement(): the pure geometry. A Tall page at 1366x768 leaves about
+ *   400 px on the right, so the dock goes there; a Wide page leaves about 86,
+ *   so it floats above or below the selected object, inside the stage, and it
+ *   never covers that object.
+ * - setupDock(): a package's own panel element is moved into a section (its
+ *   class names and buttons untouched), object actions come first, the dock
+ *   hides when nothing is selected and while the child is drawing.
+ */
+import { describe, it, expect, afterEach } from 'vitest';
+import { choosePlacement, setupDock, currentDock, SIDE_MIN } from '../../src/ui/dock.js';
+
+/** A box in the shape getBoundingClientRect() returns the useful part of. */
+function box(left, top, right, bottom) {
+  return { left, top, right, bottom, width: right - left, height: bottom - top };
+}
+
+/** A stage and a page for a 1366x768 window with a Tall page on it. */
+const STAGE = box(170, 52, 1366, 652);
+const TALL_PAGE = box(568, 60, 977, 646);
+/** The same stage, with a Wide page on it: 86 px each side. */
+const WIDE_PAGE = box(255, 60, 1280, 646);
+
+/** True when two boxes overlap by more than a pixel in both directions. */
+function overlaps(a, b) {
+  return Math.min(a.right, b.right) - Math.max(a.left, b.left) > 1
+    && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 1;
+}
+
+/** The placement as a box, the way the dock sets it. */
+function placed(spot) {
+  return box(spot.left, spot.top, spot.left + spot.width, spot.top + spot.maxHeight);
+}
+
+describe('choosePlacement: room beside the page', () => {
+  it('puts the dock in the 394 px beside a Tall page at 1366x768', () => {
+    const spot = choosePlacement({ stage: STAGE, page: TALL_PAGE });
+    expect(spot.mode).toBe('side');
+    // Beside the page, never over it, and inside the stage.
+    expect(spot.left).toBeGreaterThanOrEqual(TALL_PAGE.right);
+    expect(spot.left + spot.width).toBeLessThanOrEqual(STAGE.right - 8);
+    expect(spot.top).toBe(STAGE.top + 8);
+    expect(spot.maxHeight).toBe(STAGE.bottom - STAGE.top - 16);
+    expect(spot.width).toBeGreaterThanOrEqual(300);
+  });
+
+  it('takes the roomier side when the page is not centred', () => {
+    const page = box(700, 60, 1300, 646);
+    const spot = choosePlacement({ stage: STAGE, page });
+    expect(spot.mode).toBe('side');
+    // The page sits near the right edge, so the dock takes the left gap.
+    expect(spot.left + spot.width).toBeLessThanOrEqual(page.left);
+  });
+
+  it('needs enough room: a page with 86 px each side does not dock', () => {
+    expect(STAGE.right - WIDE_PAGE.right).toBeLessThan(SIDE_MIN);
+    const spot = choosePlacement({ stage: STAGE, page: WIDE_PAGE });
+    expect(spot.mode).toBe('float');
+  });
+});
+
+describe('choosePlacement: no room beside the page', () => {
+  const bubble = box(620, 260, 830, 430);
+
+  it('floats below the selected object when there is room below', () => {
+    const spot = choosePlacement({ stage: STAGE, page: WIDE_PAGE, anchor: bubble });
+    expect(spot.mode).toBe('float');
+    expect(spot.top).toBeGreaterThanOrEqual(bubble.bottom);
+    expect(overlaps(placed(spot), bubble)).toBe(false);
+  });
+
+  it('floats above it when it sits near the bottom of the stage', () => {
+    const low = box(620, 520, 830, 650);
+    const spot = choosePlacement({ stage: STAGE, page: WIDE_PAGE, anchor: low });
+    expect(spot.mode).toBe('float');
+    expect(spot.top + spot.maxHeight).toBeLessThanOrEqual(low.top);
+    expect(overlaps(placed(spot), low)).toBe(false);
+  });
+
+  it('stays inside the stage, clear of the page strip and the top bar', () => {
+    for (const anchor of [bubble, box(620, 80, 830, 250), box(100, 100, 1250, 640)]) {
+      const spot = choosePlacement({ stage: STAGE, page: WIDE_PAGE, anchor });
+      expect(spot.left).toBeGreaterThanOrEqual(STAGE.left + 8);
+      expect(spot.left + spot.width).toBeLessThanOrEqual(STAGE.right - 8);
+      expect(spot.top).toBeGreaterThanOrEqual(STAGE.top + 8);
+      expect(spot.top + spot.maxHeight).toBeLessThanOrEqual(STAGE.bottom - 8);
+    }
+  });
+
+  it('goes beside a very tall object rather than over it', () => {
+    const tower = box(500, 40, 700, 660);
+    const spot = choosePlacement({ stage: STAGE, page: WIDE_PAGE, anchor: tower });
+    expect(overlaps(placed(spot), tower)).toBe(false);
+  });
+
+  it('works in a narrow window too', () => {
+    const narrow = box(170, 52, 900, 652);
+    const spot = choosePlacement({ stage: narrow, page: box(300, 60, 760, 646), anchor: box(400, 300, 600, 420) });
+    expect(spot.mode).toBe('float');
+    expect(spot.left).toBeGreaterThanOrEqual(narrow.left + 8);
+    expect(spot.left + spot.width).toBeLessThanOrEqual(narrow.right - 8);
+  });
+});
+
+/** A stage, a page element and an editor stub the dock can measure. */
+function harness({ page = TALL_PAGE, drawing = false } = {}) {
+  document.body.innerHTML = '';
+  document.body.classList.toggle('drawing-on', drawing);
+
+  const stage = document.createElement('div');
+  stage.id = 'stage';
+  stage.getBoundingClientRect = () => box(STAGE.left, STAGE.top, STAGE.right, STAGE.bottom);
+  const canvasEl = document.createElement('canvas');
+  canvasEl.getBoundingClientRect = () => page;
+  stage.append(canvasEl);
+  document.body.append(stage);
+
+  const listeners = new Map();
+  const objects = [{ id: 'object-1', type: 'bubble', x: 100, y: 100, w: 300, h: 200 }];
+  const editor = {
+    selection: [],
+    currentPage: { id: 'page-1', objects },
+    currentPageId: 'page-1',
+    comic: { page: { width: 1240, height: 1754 } },
+    view: {
+      canvas: { upperCanvasEl: canvasEl },
+      pageToScreen: ({ x, y }) => ({
+        x: page.left + (x / 1240) * page.width,
+        y: page.top + (y / 1754) * page.height,
+      }),
+    },
+    on(name, fn) {
+      if (!listeners.has(name)) listeners.set(name, new Set());
+      listeners.get(name).add(fn);
+      return () => listeners.get(name).delete(fn);
+    },
+    emit(name) {
+      for (const fn of listeners.get(name) || []) fn();
+    },
+  };
+  return { stage, canvasEl, editor, objects };
+}
+
+/** Let a laid-out dock settle (its MutationObserver is a microtask). */
+async function settle() {
+  await new Promise((done) => { setTimeout(done, 0); });
+}
+
+describe('the dock itself', () => {
+  /** @type {(() => void)[]} */
+  const stops = [];
+
+  afterEach(() => {
+    while (stops.length) stops.pop()();
+    document.body.innerHTML = '';
+    document.body.classList.remove('drawing-on');
+  });
+
+  it('adopts a package panel without touching its class names or buttons', async () => {
+    const { editor } = harness();
+    const dock = setupDock(editor);
+    stops.push(dock.destroy);
+
+    const panel = document.createElement('div');
+    panel.className = 'objects-bar';
+    panel.hidden = true;
+    panel.style.left = '400px';
+    panel.style.top = '300px';
+    const button = document.createElement('button');
+    button.className = 'objects-button';
+    button.textContent = '🔒 Lock';
+    panel.append(button);
+    document.body.append(panel);
+
+    dock.add({ id: 'objects', title: '🧰 This thing', order: 10, element: panel });
+    expect(currentDock()).toBe(dock);
+    // Moved in, still the same element with the same class and button.
+    expect(panel.parentElement.closest('.dock-section')).not.toBeNull();
+    expect(panel.className).toContain('objects-bar');
+    expect(panel.querySelector('.objects-button')).toBe(button);
+    // Its old floating position is cleared.
+    expect(panel.style.left).toBe('');
+    expect(panel.style.top).toBe('');
+
+    // Nothing is selected, so no section shows and the dock stays away.
+    expect(dock.element.hidden).toBe(true);
+
+    panel.hidden = false;
+    editor.selection = ['object-1'];
+    editor.emit('selection');
+    await settle();
+    dock.refresh();
+
+    expect(dock.element.hidden).toBe(false);
+    expect(dock.element.classList.contains('dock-side')).toBe(true);
+    const section = dock.element.querySelector('.dock-section[data-section="objects"]');
+    expect(section.hidden).toBe(false);
+    expect(section.querySelector('.dock-section-head').textContent).toContain('This thing');
+  });
+
+  it('puts the object actions above the style controls', async () => {
+    const { editor } = harness();
+    const dock = setupDock(editor);
+    stops.push(dock.destroy);
+    editor.selection = ['object-1'];
+
+    const style = document.createElement('div');
+    style.className = 'captions-style';
+    style.hidden = false;
+    document.body.append(style);
+    const actions = document.createElement('div');
+    actions.className = 'objects-bar';
+    actions.hidden = false;
+    document.body.append(actions);
+
+    // A package may add its panel before or after the other one.
+    dock.add({ id: 'caption', title: '📝 Caption style', order: 25, element: style });
+    dock.add({ id: 'objects', title: '🧰 This thing', order: 10, element: actions });
+    dock.refresh();
+
+    const order = [...dock.element.querySelectorAll('.dock-section')]
+      .filter((s) => !s.hidden)
+      .map((s) => s.dataset.section);
+    expect(order).toEqual(['objects', 'caption']);
+  });
+
+  it('folds a section away, and opens it again when its panel comes back', async () => {
+    const { editor } = harness();
+    const dock = setupDock(editor);
+    stops.push(dock.destroy);
+    editor.selection = ['object-1'];
+
+    const panel = document.createElement('div');
+    panel.className = 'bubbles-pop';
+    panel.hidden = false;
+    document.body.append(panel);
+    dock.add({ id: 'bubble', title: '💬 Bubble', order: 20, element: panel });
+    dock.refresh();
+
+    const head = dock.element.querySelector('.dock-section[data-section="bubble"] .dock-section-head');
+    expect(head.getAttribute('aria-expanded')).toBe('true');
+    head.click();
+    expect(head.getAttribute('aria-expanded')).toBe('false');
+    expect(panel.closest('.dock-section').classList.contains('is-closed')).toBe(true);
+
+    // The panel goes away and comes back: its section opens for it again.
+    panel.hidden = true;
+    await settle();
+    panel.hidden = false;
+    await settle();
+    expect(head.getAttribute('aria-expanded')).toBe('true');
+  });
+
+  it('hides while the child is drawing', async () => {
+    const { editor } = harness();
+    const dock = setupDock(editor);
+    stops.push(dock.destroy);
+    editor.selection = ['object-1'];
+    const panel = document.createElement('div');
+    panel.hidden = false;
+    document.body.append(panel);
+    dock.add({ id: 'objects', title: '🧰 This thing', order: 10, element: panel });
+    dock.refresh();
+    expect(dock.element.hidden).toBe(false);
+
+    document.body.classList.add('drawing-on');
+    dock.refresh();
+    expect(dock.element.hidden).toBe(true);
+
+    document.body.classList.remove('drawing-on');
+    dock.refresh();
+    expect(dock.element.hidden).toBe(false);
+  });
+
+  it('floats above or below the selected object when the page is Wide', async () => {
+    const { editor } = harness({ page: WIDE_PAGE });
+    editor.selection = ['object-1'];
+    const dock = setupDock(editor);
+    stops.push(dock.destroy);
+
+    const panel = document.createElement('div');
+    panel.hidden = false;
+    document.body.append(panel);
+    dock.add({ id: 'objects', title: '🧰 This thing', order: 10, element: panel });
+    dock.refresh();
+
+    expect(dock.element.classList.contains('dock-float')).toBe(true);
+    const sheet = box(WIDE_PAGE.left, WIDE_PAGE.top, WIDE_PAGE.right, WIDE_PAGE.bottom);
+    const selected = {
+      left: WIDE_PAGE.left + (100 / 1240) * sheet.width,
+      top: WIDE_PAGE.top + (100 / 1754) * sheet.height,
+    };
+    selected.right = selected.left + (300 / 1240) * sheet.width;
+    selected.bottom = selected.top + (200 / 1754) * sheet.height;
+
+    // jsdom has no layout, so read the box the dock set on the element.
+    const at = (prop) => Number.parseFloat(dock.element.style[prop]);
+    expect(at('left')).toBeGreaterThanOrEqual(STAGE.left + 8);
+    expect(at('left') + at('width')).toBeLessThanOrEqual(1366 - 8);
+    expect(at('top')).toBeGreaterThanOrEqual(STAGE.top + 8);
+    expect(at('top') + at('maxHeight')).toBeLessThanOrEqual(STAGE.bottom - 8);
+    const dockBox = box(at('left'), at('top'), at('left') + at('width'), at('top') + at('maxHeight'));
+    expect(overlaps(dockBox, selected)).toBe(false);
+  });
+});

@@ -20,6 +20,7 @@ import { createObject, newId } from '../../format/comic.js';
 import { canvasMeasure, fontSizeFor, needsLetterWrap } from '../../core/textFit.js';
 import { boxPath, lookPatch, textOptions } from '../../core/textLook.js';
 import { BUBBLE_PRESETS, applyPreset } from '../captions/presets.js';
+import { currentDock } from '../../ui/dock.js';
 import {
   bubblePath, bubbleStroke, bubbleTextRule, joinPath, normalizeTail, textBox,
 } from './shape.js';
@@ -765,6 +766,12 @@ export function setup(editor) {
   panel.append(lookPop);
   document.body.append(panel);
 
+  // The shared dock holds the bubble toolbar (round 2, Fable #6): its seven
+  // styles, Join and the Style popover sit beside the page, not over the bubble
+  // they are changing. Built without a dock (the unit tests) it still floats.
+  const dock = currentDock();
+  const docked = dock ? dock.add({ id: 'bubble', title: '💬 Bubble', order: 20, element: panel }) : null;
+
   const showLook = (show) => {
     lookPop.hidden = !show;
     lookButton.setAttribute('aria-expanded', String(show));
@@ -773,6 +780,7 @@ export function setup(editor) {
 
   /** @param {object} object the selected bubble the panel follows */
   const place = (object) => {
+    if (docked) return; // the dock owns where the panel sits
     const view = editor.view;
     if (!view || typeof view.pageToScreen !== 'function') return;
     const at = view.pageToScreen({ x: object.x + object.w / 2, y: object.y });
@@ -869,6 +877,7 @@ export function setup(editor) {
   return () => {
     if (pending) window.cancelAnimationFrame(pending);
     for (const off of offs) off();
+    if (docked) docked.remove();
     window.removeEventListener('resize', refresh);
     if (stage) {
       stage.removeEventListener('scroll', refresh);

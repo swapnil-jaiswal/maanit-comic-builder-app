@@ -1,0 +1,143 @@
+/* The one contextual dock (round 2, Fable #6).
+   src/ui/dock.js moves the object bar and the style popovers of the bubbles,
+   captions and sound words packages in here, so they sit beside the page when
+   there is room and above or below the selected object when there is not.
+
+   The panels keep every class name and button they had; the .dock-panel rule
+   only stops them floating (their own packages set position: fixed). */
+
+.dock {
+  position: fixed;
+  z-index: 40; /* above the page, below the story panel and the dialogs */
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  background: var(--surface, #ffffff);
+  border: 3px solid var(--border, #1d1d1d);
+  border-radius: 16px;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.25);
+  font: 16px/1.3 system-ui, sans-serif;
+  color: var(--ink, #1d1d1d);
+}
+.dock[hidden] { display: none; }
+
+/* The dock scrolls inside itself, so a tall set of controls can never grow
+   past the stage and cover the page strip. */
+.dock-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.dock-section {
+  border: 2px solid #e2dcc4;
+  border-radius: 12px;
+  background: #fffdf3;
+}
+.dock-section[hidden] { display: none; }
+
+.dock-section-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 44px;
+  padding: 2px 8px;
+  border: 0;
+  border-radius: 10px;
+  background: #f4f1ea;
+  font: 600 16px/1.15 system-ui, sans-serif;
+  text-align: left;
+  color: var(--ink, #1d1d1d);
+}
+.dock-section-head:hover { background: #e6f0ff; }
+.dock-section-label { flex: 1 1 auto; }
+.dock-chevron { flex: none; font-size: 1.1em; }
+.dock-section.is-closed .dock-chevron { transform: rotate(-90deg); }
+.dock-section.is-closed .dock-section-body { display: none; }
+
+.dock-section-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px;
+}
+
+/* A panel that used to float: the classes and buttons stay, the position goes.
+   The package's own place() is skipped while the dock has it (dock.js). */
+.dock-panel {
+  position: static !important;
+  left: auto !important;
+  top: auto !important;
+  right: auto !important;
+  bottom: auto !important;
+  transform: none !important;
+  margin: 0 !important;
+  width: auto !important;
+  max-width: none !important;
+  max-height: none !important;
+  padding: 0 !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  z-index: auto !important;
+  overflow: visible !important;
+  font: inherit;
+}
+
+/* The object actions read as a tidy two-column block in the narrow dock. */
+.dock-panel.objects-bar {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  justify-content: stretch;
+}
+.dock-panel.objects-bar .objects-button {
+  padding: 0 6px;
+  overflow-wrap: break-word;
+}
+
+/* The caption style grid is four columns wide on the page; two fits the dock
+   and keeps every button's words readable. */
+.dock-panel .captions-style-grid,
+.dock-panel .captions-style-presets {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.dock-panel .captions-style-grid { gap: 6px 10px; }
+
+/* The sound words picker wraps its words in the dock instead of running wide. */
+.dock-panel.captions-popover .captions-row { gap: 6px; }
+
+/* A dock section's own title is the heading; the packages keep their titles
+   inside their panels, so a repeated one is hidden rather than renamed. */
+.dock-panel > .captions-style-title,
+.dock-panel > .captions-hint { display: none; }
+
+/* The dock scrolls. On a laptop Chromium draws overlay scrollbars, which are
+   invisible until the child scrolls, so a fade marks the bottom while there is
+   more to reach (the same cue as the tool rail's). */
+.dock::after {
+  content: '';
+  position: absolute;
+  left: 9px;
+  right: 9px;
+  bottom: 9px;
+  height: 30px;
+  border-radius: 0 0 12px 12px;
+  background: linear-gradient(to bottom, rgba(255, 255, 255, 0), var(--surface, #ffffff) 78%);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 120ms;
+}
+.dock.is-scrollable::after { opacity: 1; }
+.dock-body::-webkit-scrollbar { width: 10px; }
+.dock-body::-webkit-scrollbar-thumb {
+  background: #c9c2ab;
+  border-radius: 999px;
+}
+.dock-body::-webkit-scrollbar-track { background: transparent; }

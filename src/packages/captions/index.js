@@ -27,6 +27,7 @@ import {
 import { CAPTION_PRESETS, applyPreset } from './presets.js';
 import { SOUND_WORDS, artPath, gradientFor } from './sfxArt.js';
 import { storyLines, storyTextBox, STORY_MIN_FONT, STORY_MAX_FONT } from './story.js';
+import { currentDock } from '../../ui/dock.js';
 
 /** The bundled body font, used for the narration and dialogue layer. */
 const STORY_FONT = 'core/comic-body';
@@ -692,6 +693,11 @@ function setupSfxPopover(editor) {
   popover.append(hint, wordRow, colourRow, soundNote);
   document.body.append(popover);
 
+  // The shared dock holds the sound words picker (round 2, Fable #6), so a
+  // tap on a word never lands on the word it is changing.
+  const dock = currentDock();
+  if (dock) dock.add({ id: 'sound-word', title: '💥 Sound words', order: 30, element: popover });
+
   const refresh = () => {
     const object = selectedSfx(editor);
     popover.hidden = !object;
@@ -908,6 +914,12 @@ function setupStylePopover(editor) {
   }
 
   document.body.append(popover);
+
+  // The shared dock holds this popover (round 2, Fable #6): it was 60% of the
+  // window, over the page and the page strip. In the dock it is one folded
+  // section beside the page, clear of the caption it changes.
+  const dock = currentDock();
+  if (dock) dock.add({ id: 'caption', title: '📝 Caption style', order: 25, element: popover });
 
   const refresh = () => {
     const object = selectedCaption(editor);

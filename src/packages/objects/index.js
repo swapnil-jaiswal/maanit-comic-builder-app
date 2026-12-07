@@ -21,6 +21,7 @@ import { APP_MARKER_PREFIX, clipboardPicture, hasAppMarker, noteObjectsFallbackP
 // child's selection: Select all leaves it alone so the bar's buttons never
 // offer to move, copy or delete it, and Backward never sends anything under it.
 import { isPanelColour } from '../panels/isColour.js';
+import { currentDock } from '../../ui/dock.js';
 
 /** Page units a copy is moved by when it is duplicated or pasted. */
 const OFFSET = 30;
@@ -361,6 +362,13 @@ export function setup(editor) {
 
   document.body.append(bar);
 
+  // The shared dock takes the bar when there is one (round 2, Fable #6): its
+  // buttons sit beside the page or beside the selected object, never over it.
+  // Built without a dock (the unit tests make the bar alone) it still finds its
+  // own place below.
+  const dock = currentDock();
+  const docked = dock ? dock.add({ id: 'objects', title: '🧰 This thing', order: 10, element: bar }) : null;
+
   /**
    * Put the bar at the top centre of the stage: under the top bar, clear of
    * the page strip at the bottom. When the bubble style popover is in the way
@@ -368,6 +376,7 @@ export function setup(editor) {
    * the bar drops just below it rather than covering it.
    */
   function place() {
+    if (docked) return; // the dock owns where the bar sits
     const stage = document.getElementById('stage');
     const area = stage
       ? stage.getBoundingClientRect()
@@ -555,6 +564,7 @@ export function setup(editor) {
       stageEl.removeEventListener('scroll', follow);
       stageEl.removeEventListener('zoom-changed', follow);
     }
+    if (docked) docked.remove();
     bar.remove();
   };
 }
