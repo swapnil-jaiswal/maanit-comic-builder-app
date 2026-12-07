@@ -9,7 +9,33 @@
  * really does: open the sheet/tray, then press the button inside it. On a
  * laptop they fall through to the same buttons in their old places.
  */
-import { expect } from '@playwright/test';
+import { expect, test } from '@playwright/test';
+
+/**
+ * Count the presses the page itself hears on the Pages button.
+ *
+ * A press that never arrived is invisible to the app -- no pointerdown, no
+ * click -- and no amount of waiting opens a tray whose press was never
+ * delivered. A press that *did* arrive and left the tray shut is a fault in
+ * the tray, and pressing again would only toggle it shut a moment later. The
+ * two are told apart by counting the events at capture, on the page, once.
+ * @param {import('@playwright/test').Page} page
+ */
+async function countPagePresses(page) {
+  await page.evaluate(() => {
+    const button = document.getElementById('mob-pages');
+    if (!button || button.dataset.pressCounted === '1') return;
+    button.dataset.pressCounted = '1';
+    const add = () => { window.mobPagePresses = (window.mobPagePresses || 0) + 1; };
+    button.addEventListener('pointerdown', add, true);
+    button.addEventListener('click', add, true);
+  });
+}
+
+/** How many presses the page has heard on its Pages button so far. */
+function pagePresses(page) {
+  return page.evaluate(() => window.mobPagePresses || 0);
+}
 
 /**
  * Add a page, the way the window in front of us allows.
@@ -17,37 +43,44 @@ import { expect } from '@playwright/test';
  * Pressing Pages is a toggle, and only one sheet may be open at a time: the
  * dock announces itself when a selection brings it back, and another piece's
  * sheet can take the screen in the same moment the tray opens. On a loaded
- * machine that turned a press into nothing at all, so the press is made again
- * (up to three times), exactly as a child would, instead of failing the run.
+ * machine that turned a press into nothing at all, so on WebKit the press is
+ * made again (up to three times), exactly as a child would. Every other engine
+ * presses once: the lost tap is WebKit's own, and a second press elsewhere
+ * would hide a real fault behind a retry.
+ *
+ * A press is only repeated while the tray is still shut *and the press never
+ * reached the page*. A press that arrived and left the tray closed is a fault,
+ * and a press that opened the tray a moment late is left alone: either way,
+ * pressing again would toggle the tray shut, which is worse than failing.
  * @param {import('@playwright/test').Page} page
  */
 export async function addPage(page) {
   await expect(page.locator('#stage canvas.lower-canvas')).toBeVisible({ timeout: 20000 });
   const pages = page.locator('#mob-pages');
   if (await pages.isVisible()) {
-    // Press Pages until the tray is really open. A press can be lost before the
-    // app hears any of it: under load this engine sometimes drops the synthetic
-    // tap outright (an instrumented press-and-log run caught presses where no
-    // pointerdown and no click ever reached the page, while the tray stayed
-    // closed), and waiting longer cannot open a tray whose press never arrived.
-    // A child would press again, so this does too.
-    //
-    // Pressing is a toggle, so the tray is only pressed again while it is still
-    // closed: a press that opened it a moment late is left alone instead of
-    // being toggled shut again.
+    const tray = page.locator('#pages');
+    const trayOpen = () => tray.evaluate((el) => el.dataset.open === 'true');
+    await countPagePresses(page);
+    const presses = test.info().project.name.startsWith('webkit') ? 3 : 1;
     let open = false;
-    for (let attempt = 0; attempt < 3 && !open; attempt += 1) {
+    for (let attempt = 0; attempt < presses && !open; attempt += 1) {
+      const heard = await pagePresses(page);
       await pages.click();
       try {
-        await expect(page.locator('#pages')).toHaveAttribute('data-open', 'true', { timeout: 3000 });
+        await expect(tray).toHaveAttribute('data-open', 'true', { timeout: 3000 });
         open = true;
       } catch {
-        // No press reached the app. Press again.
+        // Opened a moment late? Then it is open, and pressing it again would
+        // close it.
+        if (await trayOpen()) open = true;
+        else if ((await pagePresses(page)) > heard) {
+          throw new Error(`the Pages button received the press (it counted ${await pagePresses(page)} pointer events, up from ${heard}) and the tray stayed shut. Pressing again would only toggle it, so this is the tray failing to open, not a lost tap: ${await tray.getAttribute('data-open')}`);
+        }
       }
     }
-    await expect(page.locator('#pages')).toHaveAttribute('data-open', 'true');
-    await page.locator('#pages').getByRole('button', { name: /New page/ }).click();
-    await expect(page.locator('#pages')).toHaveAttribute('data-open', 'false');
+    await expect(tray).toHaveAttribute('data-open', 'true');
+    await tray.getByRole('button', { name: /New page/ }).click();
+    await expect(tray).toHaveAttribute('data-open', 'false');
     return;
   }
   await page.locator('.page-add').click();
