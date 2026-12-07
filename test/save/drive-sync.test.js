@@ -123,7 +123,16 @@ function memoryStore() {
     rows,
     async save(comic) { rows.set(comic.id, JSON.parse(JSON.stringify(comic))); return new Date().toISOString(); },
     async load(id) { return rows.has(id) ? JSON.parse(JSON.stringify(rows.get(id))) : null; },
-    async info(id) { const c = rows.get(id); return c ? { id: c.id, updatedAt: c.updatedAt } : null; },
+    async bin(id) {
+      const row = rows.get(id);
+      if (!row) return null;
+      if (!row.binnedAt) row.binnedAt = '2026-12-06T00:00:00.000Z';
+      return row.binnedAt;
+    },
+    async info(id) {
+      const c = rows.get(id);
+      return c ? { id: c.id, updatedAt: c.updatedAt, binnedAt: c.binnedAt || null } : null;
+    },
     async list() { return [...rows.values()].map((c) => ({ id: c.id, title: c.title, updatedAt: c.updatedAt, savedAt: '' })); },
   };
 }
@@ -556,6 +565,23 @@ describe('opening from Drive', () => {
     expect(list.map((e) => [e.title, e.comicId, e.onThisLaptop])).toEqual([
       ['Newer', 'cb', true],
       ['Older', 'ca', false],
+    ]);
+  });
+
+  it('says a binned comic is in the bin, not on this laptop', async () => {
+    const { sync, store } = setup();
+    await sync.saveComic(comicAt('Older', T1, 'ca'));
+    await sync.saveComic(comicAt('Newer', T2, 'cb'));
+    await store.save(comicAt('Older', T1, 'ca'));
+    await store.save(comicAt('Newer', T2, 'cb'));
+    // The child throws the older one away: it is still here, but it is not in
+    // My comics any more, so "on this laptop too" would be a lie.
+    await store.bin('ca');
+
+    const list = await sync.listRemote();
+    expect(list.map((e) => [e.comicId, e.onThisLaptop, e.binned])).toEqual([
+      ['cb', true, false],
+      ['ca', false, true],
     ]);
   });
 

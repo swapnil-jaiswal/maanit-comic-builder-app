@@ -481,8 +481,11 @@ export function createSync({
 
   /**
    * The comics in the app's Drive folder, newest first (the order Drive
-   * lists them in), with a mark for the ones this laptop already has.
-   * @returns {Promise<{ fileId: string, comicId: string, title: string, modifiedTime: string, size: number, onThisLaptop: boolean }[]>}
+   * lists them in), with a mark for the ones this laptop already has — and a
+   * separate mark for the ones in the bin, which are here but not in My
+   * comics, so the list does not call a binned comic "on this laptop too"
+   * (review fix 6).
+   * @returns {Promise<{ fileId: string, comicId: string, title: string, modifiedTime: string, size: number, onThisLaptop: boolean, binned: boolean }[]>}
    */
   async function listRemote() {
     const state = await readyState();
@@ -491,13 +494,16 @@ export function createSync({
     for (const file of files) {
       const comicId = (file.appProperties && file.appProperties.comicId) || '';
       if (!comicId) continue;
+      const here = await store.info(comicId);
+      const binned = Boolean(here && here.binnedAt);
       out.push({
         fileId: file.id,
         comicId,
         title: String(file.name || '').replace(/\.comic$/i, ''),
         modifiedTime: file.modifiedTime || '',
         size: typeof file.size === 'number' ? file.size : 0,
-        onThisLaptop: !!(await store.info(comicId)),
+        onThisLaptop: Boolean(here) && !binned,
+        binned,
       });
     }
     return out;
