@@ -1,11 +1,80 @@
 /**
  * The page thumbnails at the bottom of the screen (plan B4).
  * Only the current page is live; others are small cached JPEGs.
+ *
+ * On a phone the same strip is a tray (src/ui/mobile-pages.css): the Pages
+ * button in the shell sends `comic:open-pages` and the tray opens over the
+ * page, with words beside every button. The laptop strip is exactly as it was:
+ * the same buttons, the same labels, and nothing new on screen.
  */
 import { createPage } from '../format/comic.js';
 import { addPage, movePage, removePage } from '../core/edits.js';
 import { duplicatePage } from '../core/pageCopy.js';
 import { renderPageImage } from './view.js';
+// The phone tray's look. A laptop gets none of it: every rule in that file sits
+// inside the phone media query. src/main.js also loads every ui/mobile-*.css
+// with one glob (piece mob-shell), and loading the same file twice is free.
+import '../ui/mobile-pages.css';
+
+/** A phone as the stylesheets mean it: a narrow screen or a short one. */
+export const PHONE_QUERY = '(max-width: 700px), (max-height: 500px)';
+
+/**
+ * Is this window a phone? Never the user agent, and never a thrown error: a
+ * browser or a test without matchMedia simply answers "no".
+ * @returns {boolean}
+ */
+function looksLikePhone() {
+  return typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+    ? window.matchMedia(PHONE_QUERY).matches
+    : false;
+}
+
+/**
+ * Where the current page is in the comic (0 when it is not in it).
+ * @param {object} editor
+ * @returns {number}
+ */
+function pageIndex(editor) {
+  const at = editor.comic.pages.findIndex((p) => p.id === editor.currentPageId);
+  return at < 0 ? 0 : at;
+}
+
+/**
+ * "2/3" for the second of three pages: what the shell's ◂ Pages 2/3 ▸ shows.
+ * @param {object} editor
+ * @returns {string}
+ */
+export function pageLabel(editor) {
+  return `${pageIndex(editor) + 1}/${editor.comic.pages.length}`;
+}
+
+/**
+ * Go one page on. Stops at the last page (no wrap: a child pressing ▸ at the
+ * end should stay put, not jump back to page one).
+ * @param {object} editor
+ * @returns {boolean} true when the page changed
+ */
+export function nextPage(editor) {
+  const pages = editor.comic.pages;
+  const at = pageIndex(editor);
+  if (at >= pages.length - 1) return false;
+  editor.setCurrentPage(pages[at + 1].id);
+  return true;
+}
+
+/**
+ * Go one page back. Stops at the first page.
+ * @param {object} editor
+ * @returns {boolean} true when the page changed
+ */
+export function prevPage(editor) {
+  const pages = editor.comic.pages;
+  const at = pageIndex(editor);
+  if (at <= 0) return false;
+  editor.setCurrentPage(pages[at - 1].id);
+  return true;
+}
 
 export class PageStrip {
   /**
@@ -22,6 +91,18 @@ export class PageStrip {
     this.timer = 0;
     this.lastKey = '';
     this.queue = Promise.resolve();
+    /** True when this window is a phone, so the strip is a tray. */
+    this.mobile = looksLikePhone();
+    /** True while the tray is open (a phone only; always false on a laptop). */
+    this.open = false;
+    this.el.dataset.open = 'false';
+    // The phone shell reaches the strip through the editor (and through
+    // nextPage/prevPage/pageLabel above), so ◂ Pages 2/3 ▸ steps the page
+    // without opening the tray.
+    /** @type {object} */ (this.editor).pageStrip = this;
+    // The same handle on the element, so a test (or the shell) can reach the
+    // strip from the page without holding the editor.
+    /** @type {object} */ (this.el).pageStrip = this;
 
     view.stage.addEventListener('page-rendered', (e) => this.refreshCurrent(e.detail.pageId));
     view.stage.addEventListener('page-changed', (e) => { this.thumbs.delete(e.detail.pageId); this.render(); });
@@ -34,7 +115,106 @@ export class PageStrip {
       }
       this.render();
     });
+
+    // The phone shell's Pages button opens the tray ({ toggle: true } makes the
+    // same button close it again).
+    window.addEventListener('comic:open-pages', (e) => {
+      const detail = /** @type {CustomEvent} */ (e).detail;
+      if (detail && detail.toggle === true) this.toggleTray();
+      else this.openTray();
+    });
+    // Only one sheet at a time: the dock (or any other sheet) takes the tray
+    // away, and the tray says so when it opens, so they can do the same.
+    window.addEventListener('comic:sheet-open', (e) => {
+      const detail = /** @type {CustomEvent} */ (e).detail;
+      const name = detail && typeof detail === 'object' ? detail.name : '';
+      if (this.open && name !== 'pages') this.closeTray();
+    });
+    document.addEventListener('keydown', (e) => {
+      if (this.open && (e.key === 'Escape' || e.key === 'Esc')) this.closeTray();
+    });
+    // A tap on the page (anywhere but the tray) puts the tray away.
+    document.addEventListener('pointerdown', (e) => {
+      if (!this.open) return;
+      const target = /** @type {Node | null} */ (e.target);
+      if (target && this.el.contains(target)) return;
+      this.closeTray();
+    });
+    this.watchPhone();
     this.render();
+  }
+
+  /** Follow the media query the phone stylesheet uses, so a turned tablet is right. */
+  watchPhone() {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const list = window.matchMedia(PHONE_QUERY);
+    const onChange = (e) => this.setPhone(e.matches);
+    if (list.addEventListener) list.addEventListener('change', onChange);
+    else if (list.addListener) list.addListener(onChange);
+  }
+
+  /**
+   * Turn the tray on or off with the window (called by the media query, and by
+   * a test). Turning it off closes it and takes the phone's words away.
+   * @param {boolean} flag
+   */
+  setPhone(flag) {
+    const next = Boolean(flag);
+    if (next === this.mobile) return;
+    this.mobile = next;
+    this.open = false;
+    this.el.dataset.open = 'false';
+    this.lastKey = '';
+    this.render();
+  }
+
+  /** True while the tray is on screen. */
+  get trayOpen() {
+    return this.open;
+  }
+
+  /** Open the pages tray (phones only; a laptop has no tray). */
+  openTray() {
+    if (!this.mobile || this.open) return;
+    this.open = true;
+    this.el.dataset.open = 'true';
+    // Tell the dock (and any other sheet) that this one is open.
+    this.el.dispatchEvent(new CustomEvent('comic:sheet-open', {
+      bubbles: true,
+      detail: { name: 'pages', el: this.el },
+    }));
+  }
+
+  /** Put the tray away. */
+  closeTray() {
+    if (!this.open) return;
+    this.open = false;
+    this.el.dataset.open = 'false';
+    this.el.dispatchEvent(new CustomEvent('comic:sheet-closed', {
+      bubbles: true,
+      detail: { name: 'pages', el: this.el },
+    }));
+  }
+
+  /** The Pages button again: open if closed, closed if open. */
+  toggleTray() {
+    if (this.open) this.closeTray();
+    else this.openTray();
+  }
+
+  /** One page on, for the shell's ▸ (see nextPage above). */
+  nextPage() {
+    return nextPage(this.editor);
+  }
+
+  /** One page back, for the shell's ◂ (see prevPage above). */
+  prevPage() {
+    return prevPage(this.editor);
+  }
+
+  /** "2/3", for the shell's Pages button (see pageLabel above). */
+  pageLabel() {
+    return pageLabel(this.editor);
   }
 
   refreshCurrent(pageId, attempt = 0) {
@@ -79,12 +259,50 @@ export class PageStrip {
         this.makeThumb(page);
       }
     }
+    // Undo can happen anywhere (the top bar, a key on a keyboard), so the
+    // tray's own Undo follows the stack rather than only the page list.
+    const undo = this.el.querySelector('[data-page-action="undo"]');
+    if (undo) /** @type {HTMLButtonElement} */ (undo).disabled = !this.editor.stack.canUndo;
+  }
+
+  /** The row above the pages on a phone: what this is, which page, and Done. */
+  makeHead(at) {
+    const head = document.createElement('div');
+    head.className = 'pages-head';
+    const title = document.createElement('span');
+    title.className = 'pages-title';
+    title.textContent = 'Pages';
+    const count = document.createElement('span');
+    count.className = 'pages-count';
+    count.textContent = `Page ${at + 1} of ${this.editor.comic.pages.length}`;
+    const done = document.createElement('button');
+    done.type = 'button';
+    done.className = 'pages-done';
+    done.textContent = '✅ Done';
+    done.addEventListener('click', () => this.closeTray());
+    head.append(title, count, done);
+    return head;
   }
 
   /** Make the page buttons and the page actions. */
   build() {
     const { comic, currentPageId } = this.editor;
     this.el.textContent = '';
+    const at = comic.pages.findIndex((p) => p.id === currentPageId);
+    // On a phone the pages wrap into a grid and the buttons get words, so a
+    // child can read them; the laptop keeps one row and its short labels.
+    /** @type {HTMLElement} */
+    let pagesBox = this.el;
+    /** @type {HTMLElement} */
+    let actionsBox = this.el;
+    if (this.mobile) {
+      this.el.append(this.makeHead(at));
+      pagesBox = document.createElement('div');
+      pagesBox.className = 'pages-list';
+      actionsBox = document.createElement('div');
+      actionsBox.className = 'pages-actions';
+      this.el.append(pagesBox);
+    }
     comic.pages.forEach((page, i) => {
       const b = document.createElement('button');
       b.type = 'button';
@@ -95,17 +313,22 @@ export class PageStrip {
       const n = document.createElement('span');
       n.textContent = String(i + 1);
       b.append(n);
-      b.addEventListener('click', () => this.editor.setCurrentPage(page.id));
-      this.el.append(b);
+      b.addEventListener('click', () => {
+        this.editor.setCurrentPage(page.id);
+        // The child picked a page to look at, so the tray gets out of the way.
+        this.closeTray();
+      });
+      pagesBox.append(b);
     });
-    const at = comic.pages.findIndex((p) => p.id === currentPageId);
-    const action = (label, aria, onClick, disabled = false) => {
+    if (this.mobile) this.el.append(actionsBox);
+    const action = (label, aria, onClick, disabled = false, name = '') => {
       const b = document.createElement('button');
       b.type = 'button';
       b.className = 'page-action';
       b.textContent = label;
       if (aria) b.setAttribute('aria-label', aria);
       if (aria) b.title = aria;
+      if (name) b.dataset.pageAction = name;
       b.disabled = disabled;
       b.addEventListener('click', () => {
         try {
@@ -114,27 +337,36 @@ export class PageStrip {
           this.tellProblem(e);
         }
       });
-      this.el.append(b);
+      actionsBox.append(b);
       return b;
     };
-    const add = action('➕ Page', null, () => {
+    // On a phone the words on the button are the button's name (a screen
+    // reader reads "Move left"); the laptop keeps its short glyphs and the
+    // spoken names it always had.
+    const words = this.mobile;
+    action(words ? '➕ New page' : '➕ Page', null, () => {
       const page = createPage('story', '1');
       this.editor.stack.execute(addPage(comic, page, at + 1));
       this.editor.setCurrentPage(page.id);
-    });
-    add.classList.add('page-add');
-    action('📄 Copy page', 'Copy this page', () => {
+      // The child wants to see the new page, so the tray gets out of the way.
+      this.closeTray();
+    }, false, 'add').classList.add('page-add');
+    action('📄 Copy page', words ? null : 'Copy this page', () => {
       const page = duplicatePage(this.editor.currentPage);
       this.editor.stack.execute(addPage(comic, page, at + 1));
       this.editor.setCurrentPage(page.id);
-    });
-    action('⬅️', 'Move this page left', () => {
+      this.closeTray();
+    }, false, 'copy');
+    action(words ? '⬅️ Move left' : '⬅️', words ? null : 'Move this page left', () => {
       this.editor.stack.execute(movePage(comic, currentPageId, at - 1));
-    }, at <= 0);
-    action('➡️', 'Move this page right', () => {
+    }, at <= 0, 'left');
+    action(words ? '➡️ Move right' : '➡️', words ? null : 'Move this page right', () => {
       this.editor.stack.execute(movePage(comic, currentPageId, at + 1));
-    }, at >= comic.pages.length - 1);
-    action('🗑️', 'Delete this page', () => this.confirmDelete(at), comic.pages.length <= 1);
+    }, at >= comic.pages.length - 1, 'right');
+    action(words ? '🗑️ Delete page' : '🗑️', words ? null : 'Delete this page', () => this.confirmDelete(at), comic.pages.length <= 1, 'delete');
+    if (words) {
+      action('↩️ Undo', null, () => this.editor.stack.undo(), !this.editor.stack.canUndo, 'undo');
+    }
   }
 
   /** Deleting a page needs a "yes" first (plan B3). */
@@ -173,6 +405,7 @@ export class PageStrip {
     if (page.id === this.editor.currentPageId && next) this.editor.setCurrentPage(next.id);
     try {
       this.editor.stack.execute(removePage(comic, page.id));
+      this.closeTray();
     } catch (e) {
       this.tellProblem(e);
     }
