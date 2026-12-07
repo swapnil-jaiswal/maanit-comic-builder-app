@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { fitInside, placeOnPage, PAGE_SHARE } from '../../src/packages/images/resize.js';
 import { makePaperTransparent, paperLevel, paperToWhite } from '../../src/packages/images/cleanup.js';
 import { addAssetCommand, assetInUse } from '../../src/core/assetEdits.js';
-import { checkPictureFile, pictureMime, MAX_PICTURE_BYTES } from '../../src/packages/images/files.js';
+import { checkPictureFile, pictureMime, pictureSignature, pictureSize, sizeAllowed, MAX_PICTURE_BYTES } from '../../src/packages/images/files.js';
 import { LIMITS, PAGE_SIZE } from '../../src/format/comic.js';
 
 describe('fitInside', () => {
@@ -307,6 +307,7 @@ describe('pictureSize', () => {
     const { pictureSize, sizeAllowed } = await import('../../src/packages/images/files.js');
     const png = new Uint8Array(24);
     png.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    png.set([0x49, 0x48, 0x44, 0x52], 12); // IHDR
     png.set([0, 0, 0x4e, 0x20], 16); // 20000
     png.set([0, 0, 0x4e, 0x20], 20);
     expect(pictureSize(png)).toEqual({ width: 20000, height: 20000 });
@@ -319,6 +320,54 @@ describe('pictureSize', () => {
     expect(pictureSize(jpeg)).toEqual({ width: 2000, height: 1000 });
     expect(sizeAllowed(pictureSize(jpeg))).toBe(true);
     expect(pictureSize(new Uint8Array([1, 2, 3]))).toBe(null);
-    expect(sizeAllowed(null)).toBe(true);
+    // An unreadable size is refused, not waved through.
+    expect(sizeAllowed(null)).toBe(false);
+  });
+
+  it('reads only a real PNG or JPEG signature, not just the first byte', () => {
+    const text = new TextEncoder().encode('this is not a picture');
+    expect(pictureSignature(text)).toBe(null);
+    // A PNG missing the last two signature bytes is not a PNG.
+    expect(pictureSignature(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a]))).toBe(null);
+    expect(pictureSize(text)).toBe(null);
+    expect(sizeAllowed(pictureSize(text))).toBe(false);
+  });
+
+  it('finds a JPEG size after a 100 KB camera EXIF block', async () => {
+    const { pictureSize, sizeAllowed } = await import('../../src/packages/images/files.js');
+    // Two full-size APP1 segments (the most one segment can hold is 64 KB),
+    // then SOF0: the same shape as a camera photo with a big EXIF block.
+    const sofAt = 2 + 2 * (2 + 65533);
+    const bytes = new Uint8Array(sofAt + 13);
+    bytes.set([0xff, 0xd8]);
+    for (let n = 0; n < 2; n += 1) {
+      bytes.set([0xff, 0xe1, 0xff, 0xfd], 2 + n * (2 + 65533));
+    }
+    // SOF0 with height 900 and width 1200.
+    bytes.set([0xff, 0xc0, 0x00, 0x11, 0x08, 0x03, 0x84, 0x04, 0xb0, 0x03, 0, 0, 0], sofAt);
+    expect(sofAt).toBeGreaterThan(100 * 1024);
+    const size = pictureSize(bytes);
+    expect(size).toEqual({ width: 1200, height: 900 });
+    expect(sizeAllowed(size)).toBe(true);
+  });
+});
+
+describe('checkPictureBytes', () => {
+  it('refuses text that is called a PNG', async () => {
+    const { checkPictureBytes } = await import('../../src/packages/images/files.js');
+    const text = new Blob(['not a picture'], { type: 'image/png' });
+    expect(await checkPictureBytes(text)).toEqual({ ok: false, message: 'That picture is not a PNG or JPEG.' });
+  });
+
+  it('accepts a real PNG from its bytes and reports its size', async () => {
+    const { checkPictureBytes } = await import('../../src/packages/images/files.js');
+    const bytes = Uint8Array.from(
+      globalThis.atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='),
+      (c) => c.charCodeAt(0),
+    );
+    const checked = await checkPictureBytes(new Blob([bytes], { type: 'text/plain' }));
+    expect(checked.ok).toBe(true);
+    expect(checked.mime).toBe('image/png');
+    expect(checked.size).toEqual({ width: 1, height: 1 });
   });
 });

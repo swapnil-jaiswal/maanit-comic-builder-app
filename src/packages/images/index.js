@@ -16,7 +16,7 @@ import { renderers } from '../../core/renderers.js';
 import { createObject } from '../../format/comic.js';
 import { addAssetCommand } from '../../core/assetEdits.js';
 import { makePaperTransparent, paperToWhite } from './cleanup.js';
-import { checkPictureFile, pictureSize, sizeAllowed } from './files.js';
+import { checkPictureBytes, checkPictureFile } from './files.js';
 import { fitInside, placeOnPage } from './resize.js';
 import { clipboardPicture, hasAppMarker, objectsFallbackPasted, panelForPaste, pastePlace, rememberedPanel } from './paste.js';
 
@@ -549,9 +549,12 @@ function createUi(editor) {
    */
   async function openFile(file) {
     try {
-      const head = new Uint8Array(await file.slice(0, 65536).arrayBuffer());
-      if (!sizeAllowed(pictureSize(head))) {
-        warn('That picture has too many pixels for this laptop. Try a smaller photo.');
+      // Read the bytes, not the name: a text file called photo.png is refused
+      // here, before anything tries to decode it.
+      const checked = await checkPictureBytes(file);
+      if (!checked.ok) {
+        warn(checked.message);
+        tell(checked.message);
         pop.hidden = false;
         return;
       }
@@ -876,9 +879,10 @@ async function pasteFromClipboard(editor, file) {
       reason = checked.message;
       throw new Error(reason);
     }
-    const head = new Uint8Array(await file.slice(0, 65536).arrayBuffer());
-    if (!sizeAllowed(pictureSize(head))) {
-      reason = 'That picture has too many pixels for this laptop.';
+    // The clipboard says what it likes; only the real PNG/JPEG bytes count.
+    const bytes = await checkPictureBytes(file);
+    if (!bytes.ok) {
+      reason = bytes.message;
       throw new Error(reason);
     }
     // Where it goes is decided before the slow part, from what the child can
@@ -886,7 +890,7 @@ async function pasteFromClipboard(editor, file) {
     const selected = page ? page.objects.filter((object) => editor.selection.includes(object.id)) : [];
     const target = page ? panelForPaste(page, selected, rememberedPanel(editor.currentPageId)) : null;
     if (!stillWanted()) return;
-    const made = await shrinkPastedPicture(file, checked.mime);
+    const made = await shrinkPastedPicture(file, bytes.mime);
     if (!stillWanted()) return;
     await addPicture(editor, made.blob, made.width, made.height, stillWanted, {
       panelId: target ? target.id : null,

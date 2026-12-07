@@ -80,6 +80,9 @@ export const LIMITS = Object.freeze({
   maxFontSize: 400,
 });
 
+/** How many problems one validation reports before it stops collecting. */
+export const MAX_ERRORS = 20;
+
 const HASH_RE = /^[0-9a-f]{64}$/;
 const COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 /** An asset reference is "<pack-id>/<item-id>", so two packs can reuse an item id. */
@@ -193,7 +196,10 @@ export function createObject(type, props = {}) {
  */
 export function validateComic(doc) {
   const errors = [];
-  const err = (path, msg) => errors.push(`${path}: ${msg}`);
+  // Stop at the cap: a file with thousands of broken objects must not make
+  // thousands of messages (or walk the whole file) before it is refused.
+  const err = (path, msg) => { if (errors.length < MAX_ERRORS) errors.push(`${path}: ${msg}`); };
+  const full = () => errors.length >= MAX_ERRORS;
 
   if (!isObj(doc)) return { ok: false, errors: ['comic: not an object'] };
   if (doc.format !== FORMAT_NAME) err('format', `expected "${FORMAT_NAME}"`);
@@ -212,8 +218,8 @@ export function validateComic(doc) {
 
   const characterIds = new Set();
   if (!Array.isArray(doc.characters)) err('characters', 'must be an array');
+  else if (doc.characters.length > LIMITS.maxCharacters) err('characters', `more than ${LIMITS.maxCharacters}`);
   else {
-    if (doc.characters.length > LIMITS.maxCharacters) err('characters', `more than ${LIMITS.maxCharacters}`);
     doc.characters.forEach((c, i) => {
       const p = `characters[${i}]`;
       if (!isObj(c)) return err(p, 'not an object');
@@ -251,8 +257,8 @@ export function validateComic(doc) {
   }
 
   if (!isObj(doc.assets)) err('assets', 'must be an object keyed by hash');
+  else if (Object.keys(doc.assets).length > LIMITS.maxAssets) err('assets', `more than ${LIMITS.maxAssets}`);
   else {
-    if (Object.keys(doc.assets).length > LIMITS.maxAssets) err('assets', `more than ${LIMITS.maxAssets}`);
     for (const [hash, a] of Object.entries(doc.assets)) {
       const p = `assets.${hash.slice(0, 12)}`;
       if (!HASH_RE.test(hash)) err(p, 'key must be a lowercase SHA-256 hex hash');
@@ -277,15 +283,21 @@ export function validateComic(doc) {
 
   if (!Array.isArray(doc.pages) || doc.pages.length === 0) {
     err('pages', 'must be a non-empty array');
-  } else {
-    if (doc.pages.length > LIMITS.maxPages) err('pages', `more than ${LIMITS.maxPages} pages`);
-    const ids = new Set();
-    doc.pages.forEach((pg, i) => validatePage(pg, `pages[${i}]`, ids, characterIds, doc, err));
+    return { ok: false, errors };
+  }
+  if (doc.pages.length > LIMITS.maxPages) {
+    // A structural limit: report it and stop, without walking every page.
+    err('pages', `more than ${LIMITS.maxPages} pages`);
+    return { ok: false, errors };
+  }
+  const ids = new Set();
+  for (let i = 0; i < doc.pages.length && !full(); i += 1) {
+    validatePage(doc.pages[i], `pages[${i}]`, ids, characterIds, doc, err, full);
   }
 
   // The comic-wide flipbook ink budget (plan 6.3). Byte size is not checked
   // here: an older comic over the edit limit must still open, so it can shrink.
-  if (Array.isArray(doc.pages)) {
+  if (!full()) {
     const ink = comicInk(doc);
     if (ink.points > FLIP_LIMITS.maxPointsPerComic) {
       err('pages', `more than ${FLIP_LIMITS.maxPointsPerComic} flipbook points`);
@@ -298,7 +310,7 @@ export function validateComic(doc) {
   return { ok: errors.length === 0, errors };
 }
 
-function validatePage(pg, p, ids, characterIds, doc, err) {
+function validatePage(pg, p, ids, characterIds, doc, err, full) {
   if (!isObj(pg)) return err(p, 'not an object');
   checkStr(pg.id, `${p}.id`, err);
   if (ids.has(pg.id)) err(`${p}.id`, 'duplicate id');
@@ -315,7 +327,7 @@ function validatePage(pg, p, ids, characterIds, doc, err) {
   checkStr(pg.narration, `${p}.narration`, err, true);
   if (!Array.isArray(pg.dialogue)) err(`${p}.dialogue`, 'must be an array');
   else if (pg.dialogue.length > LIMITS.maxDialogueLines) err(`${p}.dialogue`, `more than ${LIMITS.maxDialogueLines} lines`);
-  else pg.dialogue.forEach((d, j) => {
+  else if (!full()) pg.dialogue.forEach((d, j) => {
     if (!isObj(d)) return err(`${p}.dialogue[${j}]`, 'not an object');
     checkStr(d.speaker, `${p}.dialogue[${j}].speaker`, err, true);
     checkStr(d.text, `${p}.dialogue[${j}].text`, err, true);
@@ -324,7 +336,7 @@ function validatePage(pg, p, ids, characterIds, doc, err) {
   const panelIds = new Set();
   if (!Array.isArray(pg.panels)) err(`${p}.panels`, 'must be an array');
   else if (pg.panels.length > LIMITS.maxPanelsPerPage) err(`${p}.panels`, `more than ${LIMITS.maxPanelsPerPage} panels`);
-  else pg.panels.forEach((pn, j) => {
+  else if (!full()) pg.panels.forEach((pn, j) => {
     const q = `${p}.panels[${j}]`;
     if (!isObj(pn)) return err(q, 'not an object');
     checkStr(pn.id, `${q}.id`, err);
@@ -334,19 +346,23 @@ function validatePage(pg, p, ids, characterIds, doc, err) {
   });
 
   if (!Array.isArray(pg.objects)) return err(`${p}.objects`, 'must be an array');
-  if (pg.objects.length > LIMITS.maxObjectsPerPage) err(`${p}.objects`, `more than ${LIMITS.maxObjectsPerPage} objects`);
+  if (pg.objects.length > LIMITS.maxObjectsPerPage) {
+    // A structural limit: one message, and no walk over every object.
+    return err(`${p}.objects`, `more than ${LIMITS.maxObjectsPerPage} objects`);
+  }
   const flipbooks = pg.objects.filter((o) => isObj(o) && o.type === 'flipbook').length;
   if (flipbooks > FLIP_LIMITS.maxFlipbooksPerPage) {
     err(`${p}.objects`, `more than ${FLIP_LIMITS.maxFlipbooksPerPage} flipbooks`);
   }
   const objIds = new Set();
-  pg.objects.forEach((o, j) => {
+  for (let j = 0; j < pg.objects.length && !full(); j += 1) {
+    const o = pg.objects[j];
     const q = `${p}.objects[${j}]`;
-    if (!isObj(o)) return err(q, 'not an object');
+    if (!isObj(o)) { err(q, 'not an object'); continue; }
     checkStr(o.id, `${q}.id`, err);
     if (objIds.has(o.id)) err(`${q}.id`, 'duplicate id');
     objIds.add(o.id);
-    if (!OBJECT_TYPES.includes(o.type)) return err(`${q}.type`, 'unknown type');
+    if (!OBJECT_TYPES.includes(o.type)) { err(`${q}.type`, 'unknown type'); continue; }
     checkBox(o, q, err);
     if (typeof o.rotation !== 'number' || !Number.isFinite(o.rotation)) err(`${q}.rotation`, 'must be a number');
     if (typeof o.flipX !== 'boolean') err(`${q}.flipX`, 'must be true or false');
@@ -382,11 +398,15 @@ function validatePage(pg, p, ids, characterIds, doc, err) {
         break;
       case 'drawing': {
         if (!Array.isArray(o.strokes)) { err(`${q}.strokes`, 'must be an array'); break; }
-        if (o.strokes.length > LIMITS.maxStrokesPerDrawing) err(`${q}.strokes`, `more than ${LIMITS.maxStrokesPerDrawing}`);
+        if (o.strokes.length > LIMITS.maxStrokesPerDrawing) {
+          err(`${q}.strokes`, `more than ${LIMITS.maxStrokesPerDrawing}`);
+          break;
+        }
         let points = 0;
-        o.strokes.forEach((s, k) => {
+        for (let k = 0; k < o.strokes.length && !full(); k += 1) {
+          const s = o.strokes[k];
           const r = `${q}.strokes[${k}]`;
-          if (!isObj(s)) return err(r, 'not an object');
+          if (!isObj(s)) { err(r, 'not an object'); continue; }
           if (Array.isArray(s.points)) points += s.points.length / 2;
           checkColor(s.color, `${r}.color`, err);
           if (!isPosNum(s.width)) err(`${r}.width`, 'must be positive');
@@ -395,7 +415,7 @@ function validatePage(pg, p, ids, characterIds, doc, err) {
           }
           // A version 4 fill, which only a closed stroke can hold.
           validateFill(s, r, err);
-        });
+        }
         if (points > LIMITS.maxPointsPerDrawing) err(`${q}.strokes`, `more than ${LIMITS.maxPointsPerDrawing} points`);
         break;
       }
@@ -403,9 +423,9 @@ function validatePage(pg, p, ids, characterIds, doc, err) {
         validateFlipbook(o, q, err);
         break;
     }
-  });
+  }
   // Version 4: joined bubbles are a rule of the page, not of one object.
-  validateJoins(pg, p, err);
+  if (!full()) validateJoins(pg, p, err);
 }
 
 /**

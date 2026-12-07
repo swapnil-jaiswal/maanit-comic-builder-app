@@ -58,30 +58,71 @@ export const MAX_PICTURE_SIDE = LIMITS.maxImageSide;
 export const MAX_PICTURE_PIXELS = 16 * 1000 * 1000;
 /** The longest side a picture may have before it is decoded. */
 export const MAX_DECODE_SIDE = 8000;
+/**
+ * How much of a file the size probe reads. A camera photo puts its EXIF block
+ * before the size, and a big EXIF can pass 64 KB, so read a megabyte; the
+ * parser below stops at the size and never walks further than the bytes given.
+ */
+export const MAX_SIZE_SCAN = 1024 * 1024;
+
+const PNG_SIGNATURE = Object.freeze([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const JPEG_SIGNATURE = Object.freeze([0xff, 0xd8, 0xff]);
 
 /**
- * Read a PNG's or JPEG's width and height from its first bytes, without
- * decoding it, so a huge picture can be refused before it fills the memory
- * of the old laptop.
- * @param {Uint8Array} bytes the start of the file (64 KB is plenty)
+ * The real picture type, from the bytes themselves. A file's name or declared
+ * type is never trusted: only a complete PNG signature or a JPEG start-of-image
+ * marker counts.
+ * @param {Uint8Array | null | undefined} bytes
+ * @returns {'image/png' | 'image/jpeg' | null}
+ */
+export function pictureSignature(bytes) {
+  if (!bytes || typeof bytes.length !== 'number') return null;
+  if (bytes.length >= 8 && PNG_SIGNATURE.every((value, i) => bytes[i] === value)) return 'image/png';
+  if (bytes.length >= 3 && JPEG_SIGNATURE.every((value, i) => bytes[i] === value)) return 'image/jpeg';
+  return null;
+}
+
+/**
+ * Read a PNG's or JPEG's width and height from its bytes, without decoding it,
+ * so a huge picture can be refused before it fills the memory of the old
+ * laptop. A picture whose type or size cannot be read gives null.
+ * @param {Uint8Array} bytes the start of the file (up to MAX_SIZE_SCAN is enough)
  * @returns {{ width: number, height: number } | null} null if unknown
  */
 export function pictureSize(bytes) {
   const b = bytes;
-  if (b.length >= 24 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47) {
+  if (!b || typeof b.length !== 'number') return null;
+  if (pictureSignature(b) === 'image/png') {
+    // The IHDR chunk must come first; its width and height are at bytes 16..23.
+    if (b.length < 24) return null;
+    if (b[12] !== 0x49 || b[13] !== 0x48 || b[14] !== 0x44 || b[15] !== 0x52) return null;
     const u32 = (i) => ((b[i] << 24) >>> 0) + (b[i + 1] << 16) + (b[i + 2] << 8) + b[i + 3];
-    return { width: u32(16), height: u32(20) };
+    const width = u32(16);
+    const height = u32(20);
+    return width > 0 && height > 0 ? { width, height } : null;
   }
-  if (b.length >= 4 && b[0] === 0xff && b[1] === 0xd8) {
+  if (pictureSignature(b) === 'image/jpeg') {
+    // Walk the segments until the start-of-frame that holds the size. The loop
+    // is bounded by the bytes the caller supplied, so a photo with a huge EXIF
+    // block still works and a broken file cannot keep us here forever.
     let i = 2;
     while (i + 9 < b.length) {
       if (b[i] !== 0xff) { i += 1; continue; }
       const marker = b[i + 1];
       if (marker === 0xff) { i += 1; continue; }
+      // Markers with no length: SOI, EOI, restart markers and TEM.
+      if (marker === 0xd8 || marker === 0xd9 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
+        i += 2;
+        continue;
+      }
+      if (marker === 0xda) return null; // the scan began before any frame header
       const length = (b[i + 2] << 8) + b[i + 3];
+      if (length < 2) return null;
       // Start-of-frame markers hold the size (not DHT c4, JPG c8 or DAC cc).
       if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
-        return { height: (b[i + 5] << 8) + b[i + 6], width: (b[i + 7] << 8) + b[i + 8] };
+        const height = (b[i + 5] << 8) + b[i + 6];
+        const width = (b[i + 7] << 8) + b[i + 8];
+        return width > 0 && height > 0 ? { width, height } : null;
       }
       i += 2 + length;
     }
@@ -94,7 +135,28 @@ export function pictureSize(bytes) {
  * @param {{ width: number, height: number } | null} size
  */
 export function sizeAllowed(size) {
-  if (!size) return true; // unknown: the decoder's own limits apply
+  // An unreadable size is a refusal: without it the limits cannot be checked.
+  if (!size) return false;
   return size.width > 0 && size.height > 0 && size.width * size.height <= MAX_PICTURE_PIXELS &&
     Math.max(size.width, size.height) <= MAX_DECODE_SIDE;
+}
+
+/**
+ * Read the start of a picked or pasted picture and check the bytes themselves.
+ * The head is read once so the caller can use the same bytes for a second check.
+ * @param {Blob | File} file
+ * @returns {Promise<{ ok: true, mime: 'image/png' | 'image/jpeg', size: { width: number, height: number }, head: Uint8Array } |
+ *                   { ok: false, message: string }>}
+ */
+export async function checkPictureBytes(file) {
+  if (!file || typeof file.slice !== 'function') return { ok: false, message: 'Please choose a picture.' };
+  const head = new Uint8Array(await file.slice(0, MAX_SIZE_SCAN).arrayBuffer());
+  const mime = pictureSignature(head);
+  if (!mime) return { ok: false, message: 'That picture is not a PNG or JPEG.' };
+  const size = pictureSize(head);
+  if (!size) return { ok: false, message: 'That picture could not be read. Please try another one.' };
+  if (!sizeAllowed(size)) {
+    return { ok: false, message: 'That picture has too many pixels for this laptop. Try a smaller photo.' };
+  }
+  return { ok: true, mime, size, head };
 }

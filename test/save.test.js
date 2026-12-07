@@ -1,9 +1,9 @@
 import 'fake-indexeddb/auto';
 import { describe, it, expect } from 'vitest';
-import { AssetStore } from '../src/core/assets.js';
+import { AssetStore, hashBlob } from '../src/core/assets.js';
 import { ComicStore, autoSave, prepareImport, renameComic } from '../src/save/projects.js';
 import { addToHistory, readHistory } from '../src/packages/aipicture/history.js';
-import { writeComicFile, readComicFile, comicFileName, MAX_JSON_BYTES } from '../src/save/comicFile.js';
+import { writeComicFile, readComicFile, readZipEnd, unpackedTooBig, comicFileName, MAX_JSON_BYTES, MAX_UNPACKED_BYTES } from '../src/save/comicFile.js';
 import { Editor } from '../src/core/editor.js';
 import { addPage, addObject } from '../src/core/edits.js';
 import { createComic, createPage, createObject } from '../src/format/comic.js';
@@ -11,9 +11,14 @@ import { ComicFullError, comicBytes, jsonBytes, recount } from '../src/core/size
 import { FLIP_LIMITS } from '../src/format/flipbook.js';
 import { zipSync, strToU8 } from 'fflate';
 
+const PNG_1x1 = new Uint8Array(Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+  'base64',
+));
+
 async function comicWithImage(assets) {
   const comic = createComic('JJ & Mikey!');
-  const entry = await assets.put(new Blob([new Uint8Array([1, 2, 3, 4])], { type: 'image/png' }), { width: 4, height: 4 });
+  const entry = await assets.put(new Blob([PNG_1x1], { type: 'image/png' }), { width: 1, height: 1 });
   comic.assets[entry.hash] = entry;
   comic.pages[0].objects.push(createObject('image', { assetHash: entry.hash }));
   return comic;
@@ -148,7 +153,7 @@ describe('.comic files', () => {
       'comic.json': strToU8(JSON.stringify(comic)),
       [`images/${hash}.png`]: new Uint8Array([9, 9, 9]),
     })]);
-    await expect(readComicFile(file, assets)).rejects.toThrow(/damaged/);
+    await expect(readComicFile(file, assets)).rejects.toThrow(/damaged|not a PNG or JPEG/);
   });
 
   it('refuses a small file that unpacks to something huge', async () => {
@@ -168,6 +173,103 @@ describe('.comic files', () => {
     })]);
     const back = await readComicFile(file, assets);
     expect(back.title).toBe('Extras');
+  });
+
+  it('rejects a picture whose bytes are not really a PNG or JPEG', async () => {
+    const assets = await AssetStore.open();
+    const bytes = new TextEncoder().encode('<html>not a picture</html>');
+    const hash = await hashBlob(new Blob([bytes]));
+    const comic = createComic('Mislabelled');
+    comic.assets[hash] = { hash, mime: 'image/png', width: 100, height: 100 };
+    const file = new Blob([zipSync({
+      'comic.json': strToU8(JSON.stringify(comic)),
+      [`images/${hash}.png`]: bytes,
+    })]);
+    await expect(readComicFile(file, assets)).rejects.toThrow('That picture is not a PNG or JPEG.');
+  });
+
+  it('refuses a .comic whose picture is not the size it declares', async () => {
+    const assets = await AssetStore.open();
+    // A real 1 x 1 PNG, declared as 100 x 100.
+    const hash = await hashBlob(new Blob([PNG_1x1]));
+    const comic = createComic('Lying size');
+    comic.assets[hash] = { hash, mime: 'image/png', width: 100, height: 100 };
+    const file = new Blob([zipSync({
+      'comic.json': strToU8(JSON.stringify(comic)),
+      [`images/${hash}.png`]: PNG_1x1,
+    })]);
+    await expect(readComicFile(file, assets)).rejects.toThrow(/wrong size/);
+  });
+
+  it('refuses a huge picture hiding behind a small declared size', async () => {
+    const assets = await AssetStore.open();
+    // A PNG header that says 30000 x 30000, declared as 100 x 100.
+    const huge = new Uint8Array(33);
+    huge.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    huge.set([0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52], 8);
+    huge.set([0, 0, 0x75, 0x30, 0, 0, 0x75, 0x30], 16); // 30000 x 30000
+    const hash = await hashBlob(new Blob([huge]));
+    const comic = createComic('Huge');
+    comic.assets[hash] = { hash, mime: 'image/png', width: 100, height: 100 };
+    const file = new Blob([zipSync({
+      'comic.json': strToU8(JSON.stringify(comic)),
+      [`images/${hash}.png`]: huge,
+    })]);
+    await expect(readComicFile(file, assets)).rejects.toThrow(/too many pixels/);
+  });
+
+  it('refuses a picture whose size cannot be read', async () => {
+    const assets = await AssetStore.open();
+    // The PNG signature and nothing else: no IHDR, so no real size.
+    const stub = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const hash = await hashBlob(new Blob([stub]));
+    const comic = createComic('Stub');
+    comic.assets[hash] = { hash, mime: 'image/png', width: 1, height: 1 };
+    const file = new Blob([zipSync({
+      'comic.json': strToU8(JSON.stringify(comic)),
+      [`images/${hash}.png`]: stub,
+    })]);
+    await expect(readComicFile(file, assets)).rejects.toThrow(/could not be read/);
+  });
+
+  it('refuses a zip with more entries than a comic could need', async () => {
+    const assets = await AssetStore.open();
+    const files = {};
+    for (let i = 0; i < 401; i += 1) files[`x${i}.txt`] = strToU8('x');
+    const file = new Blob([zipSync(files)]);
+    await expect(readComicFile(file, assets)).rejects.toThrow(/too big/);
+  });
+
+  it('refuses a tiny zip64 claim of billions of entries before unpacking', () => {
+    // 98 bytes: a zip64 locator and an end record that claim 0xffffffff entries.
+    const bytes = new Uint8Array(98);
+    bytes.set([0x50, 0x4b, 0x06, 0x07], 56); // zip64 locator
+    bytes.set([0x50, 0x4b, 0x05, 0x06], 76); // end of central directory
+    bytes.set([0xff, 0xff], 84); // entries on this disk
+    bytes.set([0xff, 0xff], 86); // total entries
+    bytes.set([0xff, 0xff, 0xff, 0xff], 88); // directory size
+    expect(() => readZipEnd(bytes)).toThrow();
+    return expect(readComicFile(new Blob([bytes]), {})).rejects.toThrow(/too big/);
+  });
+
+  it('counts the bytes that really came out of the zip', () => {
+    expect(unpackedTooBig({ 'comic.json': { length: 1024 } })).toBe(false);
+    expect(unpackedTooBig({ a: { length: MAX_UNPACKED_BYTES + 1 } })).toBe(true);
+    // Each entry under its own limit, but together over the output budget.
+    const many = {};
+    for (let i = 0; i < 20; i += 1) many[`f${i}`] = { length: 10 * 1024 * 1024 };
+    expect(unpackedTooBig(many)).toBe(true);
+  });
+
+  it('keeps unknown fields in a comic file (forward compatibility)', async () => {
+    const assets = await AssetStore.open();
+    const comic = createComic('Future');
+    comic.fromTheFuture = { lens: 'wide' };
+    comic.pages[0].objects.push({ ...createObject('bubble'), futureField: true });
+    const file = new Blob([zipSync({ 'comic.json': strToU8(JSON.stringify(comic)) })]);
+    const back = await readComicFile(file, assets);
+    expect(back.fromTheFuture).toEqual({ lens: 'wide' });
+    expect(back.pages[0].objects[0].futureField).toBe(true);
   });
 
   it('makes safe file names', () => {
