@@ -548,3 +548,113 @@ test('a comic thrown away in another window says so, instead of doing nothing', 
   await expect(row).toHaveCount(0);
   expect(errors).toEqual([]);
 });
+
+test('a comic opened from its own .comic file comes out of the bin, so the bin cannot take it away', async ({ page }) => {
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await page.goto('./');
+  await expect.poll(() => page.locator('.page-thumb').count()).toBeGreaterThan(1);
+  await startComic(page, 'Space Cats');
+
+  // Keep the comic as a file of its own to open again later, the way a child
+  // does after a laptop swap.
+  const [download] = await Promise.all([page.waitForEvent('download'), page.locator('#save-file').click()]);
+  const file = /** @type {string} */ (await download.path());
+
+  // Work on the sample for a moment, so Space Cats is saved but not open: only
+  // a comic that is not on screen can be put in the bin.
+  await page.getByRole('button', { name: /My comics/ }).click();
+  const dialog = page.locator('#comics-dialog');
+  await dialog.getByRole('button', { name: /JJ and Mikey/ }).click();
+  await expect.poll(() => page.locator('.page-thumb').count()).toBeGreaterThan(1);
+
+  // Space Cats is put in the bin, so it is out of My comics and queued for
+  // deletion.
+  await page.getByRole('button', { name: /My comics/ }).click();
+  const row = dialog.locator('[data-list] .comic-row', { hasText: 'Space Cats' });
+  await row.getByRole('button', { name: /Put in the bin/ }).click();
+  await expect(dialog.locator('.bin-toggle')).toHaveText(/Bin \(1 comic/);
+
+  // The child opens the same comic from its own file.
+  await dialog.getByRole('button', { name: 'Close' }).click();
+  const [chooser] = await Promise.all([page.waitForEvent('filechooser'), page.locator('#open-file').click()]);
+  await chooser.setFiles(file);
+  await expect(page.locator('.page-thumb')).toHaveCount(1);
+
+  // New work is added to it, and the auto-save settles.
+  await page.locator('.page-add').click();
+  await expect(page.locator('.page-thumb')).toHaveCount(2);
+  await page.waitForTimeout(1500);
+
+  // It is open, it is in My comics, and the bin is empty: nothing can throw it
+  // away while the child is working on it (finding 1).
+  await page.getByRole('button', { name: /My comics/ }).click();
+  await expect(dialog).toBeVisible();
+  const backRow = dialog.locator('[data-list] .comic-row', { hasText: 'Space Cats' });
+  await expect(backRow).toContainText('open now');
+  await expect(dialog.locator('.bin-toggle')).toBeHidden();
+  expect(errors).toEqual([]);
+});
+
+test('a comic the clock guard kept is still shown in the bin, waiting, and can be taken back', async ({ page }) => {
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await page.goto('./');
+  await expect.poll(() => page.locator('.page-thumb').count()).toBeGreaterThan(1);
+  await startComic(page, 'Space Cats');
+
+  await page.getByRole('button', { name: /My comics/ }).click();
+  const dialog = page.locator('#comics-dialog');
+  const row = dialog.locator('[data-list] .comic-row', { hasText: 'JJ and Mikey' });
+  await row.getByRole('button', { name: /Put in the bin/ }).click();
+  await expect(dialog.locator('.bin-toggle')).toHaveText(/Bin \(1 comic/);
+
+  // The laptop's clock jumped: the comic went in forty days ago, and the last
+  // time My comics was open was ten days ago, which the guard refuses to trust.
+  await page.evaluate(async () => {
+    const db = await new Promise((resolve, reject) => {
+      const open = indexedDB.open('comic-studio');
+      open.onsuccess = () => resolve(open.result);
+      open.onerror = () => reject(open.error);
+    });
+    const all = await new Promise((resolve, reject) => {
+      const get = db.transaction('comics', 'readonly').objectStore('comics').getAll();
+      get.onsuccess = () => resolve(get.result);
+      get.onerror = () => reject(get.error);
+    });
+    const sample = all.find((entry) => String(entry.title).includes('JJ and Mikey'));
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction('comics', 'readwrite');
+      tx.objectStore('comics').put({ ...sample, binnedAt: new Date(Date.now() - 40 * 86400000).toISOString() });
+      tx.oncomplete = resolve;
+      tx.onerror = () => reject(tx.error);
+    });
+    localStorage.setItem('comic-studio:bin-seen', String(Date.now() - 10 * 86400000));
+    db.close();
+  });
+
+  await page.reload();
+  const recover = page.locator('#recover-dialog');
+  await expect(recover).toBeVisible();
+  await recover.getByRole('button', { name: /Yes, open it/ }).click();
+  await expect(page.locator('.page-thumb')).toHaveCount(1);
+
+  // Nothing was deleted, and the bin says so in plain words.
+  await page.getByRole('button', { name: /My comics/ }).click();
+  await expect(page.locator('#status')).toContainText(/the time on this laptop looks wrong/i);
+
+  // The comic is still there to see: shown as waiting, not hidden (finding 2).
+  const binToggle = dialog.locator('.bin-toggle');
+  await expect(binToggle).toBeVisible();
+  await binToggle.click();
+  const binRow = dialog.locator('.bin-row', { hasText: 'JJ and Mikey' });
+  await expect(binRow).toBeVisible();
+  await expect(binRow.locator('.bin-days')).toContainText(/waiting/);
+
+  // And it can still be taken back, which is all a waiting comic needs.
+  await binRow.getByRole('button', { name: /Take it back/ }).click();
+  await expect(binRow).toHaveCount(0);
+  await expect(binToggle).toBeHidden();
+  await expect(dialog.locator('[data-list] .comic-row', { hasText: 'JJ and Mikey' })).toBeVisible();
+  expect(errors).toEqual([]);
+});

@@ -459,7 +459,10 @@ export function createSync({
         : (remote.appProperties && remote.appProperties.updatedAt) || '';
       if (snap.updatedAt !== baseAt) await store.save(copyOf(snap, ' (this laptop)'));
       const fromDrive = await readRemote(remote.id, onProgress);
-      await store.save(fromDrive);
+      // "Use the Drive one" opens it here, so it is an explicit open too: it
+      // comes out of the bin rather than being opened while queued for
+      // deletion (finding 1).
+      await store.save(fromDrive, { takeOutOfBin: true });
       writeRecord(fromDrive.id, recordFor(remote, fromDrive.updatedAt));
       rememberBase(fromDrive.id, remote.version, fromDrive.updatedAt);
       return { open: fromDrive };
@@ -532,7 +535,12 @@ export function createSync({
       if (local) await store.save(copyOf(local, ' (this laptop)'));
     }
     const imported = await prepareImport(downloaded, store);
-    await store.save(imported.comic);
+    // Opening from Drive is the child choosing this comic to work on, so it
+    // comes out of the bin on the way in (finding 1), before it becomes the
+    // open comic. An ordinary save would carry the stamp forward and leave a
+    // comic that is open while queued for deletion, whose edits then go with
+    // it when the bin is emptied or its 30 days run out.
+    await store.save(imported.comic, { takeOutOfBin: true });
     if (!imported.copied) {
       // Only the original id belongs to that Drive file; a copy is not synced
       // until it is saved to Drive itself.

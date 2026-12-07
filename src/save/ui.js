@@ -5,7 +5,7 @@ import { createComic } from '../format/comic.js';
 import { nextEpisodeComic } from '../packages/export/episode.js';
 import { createShapeChooser } from '../packages/shapes/chooser.js';
 import { writeComicFile, readComicFile, comicFileName } from './comicFile.js';
-import { autoSave, prepareImport, renameComic, BIN_DAYS, MAX_TITLE_CHARS } from './projects.js';
+import { autoSave, prepareImport, renameComic, binClockJumped, BIN_DAYS, MAX_TITLE_CHARS } from './projects.js';
 import { keepCopy } from './backup.js';
 import { setupDrive } from './drive/ui.js';
 import { readDriveState } from './drive/syncState.js';
@@ -44,8 +44,12 @@ openInput.addEventListener('change', async () => {
   try {
     await ready.saver.flush();
     const { comic, copied } = await prepareImport(await readComicFile(file, ready.editor.assets), ready.store);
+    // Opening a file is the child choosing this comic to work on, so it comes
+    // out of the bin on the way in, before it is the open comic (finding 1): a
+    // comic that is open while still queued for deletion loses its new edits
+    // when the bin is emptied, or when its 30 days run out.
+    await ready.store.save(comic, { takeOutOfBin: true });
     ready.editor.loadComic(comic);
-    await ready.store.save(comic);
     ready.say(copied ? 'This file is older than the comic saved here, so it was opened as a copy. Nothing was lost.' : '');
   } catch (e) {
     ready.say(e.message, { sticky: true });
@@ -338,13 +342,32 @@ function lastBinCheck() {
 }
 
 /**
- * Record that My comics is open now. A blocked or full storage only costs the
- * clock check its history: the bin then behaves as it always did.
- * @param {number} [now]
+ * The time to keep as the "last opened" baseline after My comics opens
+ * (finding 2). A clock that has jumped more than BIN_CLOCK_SLACK_MS past the
+ * last baseline is not written down: if it were, the comics the jump kept out
+ * of the bin would look 30 days old to the very next open, and the deletion the
+ * guard refused would happen a moment later with nothing protecting it.
+ * @param {number | null} lastOpenedAt the baseline before this open
+ * @param {number} now
+ * @returns {number | null} the baseline after this open
  */
-function markBinCheck(now = Date.now()) {
+export function nextBinCheck(lastOpenedAt, now) {
+  return binClockJumped(lastOpenedAt, now) ? lastOpenedAt : now;
+}
+
+/**
+ * Record that My comics is open now, unless the clock has jumped: then the old
+ * baseline is kept as it is (see `nextBinCheck`). A blocked or full storage only
+ * costs the clock check its history: the bin then behaves as it always did.
+ * @param {number} [now]
+ * @param {number | null} [lastOpenedAt] the baseline before this open
+ */
+function markBinCheck(now = Date.now(), lastOpenedAt = null) {
   try {
-    if (globalThis.localStorage) globalThis.localStorage.setItem(BIN_SEEN_KEY, String(now));
+    const kept = nextBinCheck(lastOpenedAt, now);
+    if (globalThis.localStorage && typeof kept === 'number') {
+      globalThis.localStorage.setItem(BIN_SEEN_KEY, String(kept));
+    }
   } catch {
     // No storage: no history to keep.
   }
@@ -493,7 +516,7 @@ function renderBinOpen(bin) {
  * Fill the bin section from the store. Nothing binned means no section at all,
  * so a child who never uses the bin never sees it.
  * @param {ReturnType<typeof makeBinSection>} bin
- * @param {{ id: string, title: string, daysLeft: number }[]} entries
+ * @param {{ id: string, title: string, daysLeft: number, waiting?: boolean }[]} entries
  * @param {{ count: number, bytes: number }} usage what the binned comics take
  * @param {(id: string) => void} onTakeBack
  * @param {() => void} onEmpty
@@ -531,7 +554,14 @@ function fillBin(bin, entries, usage, onTakeBack, onEmpty) {
 
     const days = document.createElement('span');
     days.className = 'bin-days';
-    days.textContent = daysLeftText(entry.daysLeft);
+    // A comic whose 30 days are up but which could not be deleted — the clock
+    // on this laptop looked wrong, so the bin kept everything (finding 2) — is
+    // still here, and is shown as waiting rather than hidden: it can still be
+    // taken back, and a comic that is stored but shown nowhere is worse than
+    // one the child can see.
+    days.textContent = entry.waiting
+      ? '⏳ waiting — the time on this laptop looks wrong, so it was kept'
+      : daysLeftText(entry.daysLeft);
 
     row.append(name, takeBack, days);
     if (driveState.records[entry.id]) {
@@ -692,8 +722,11 @@ function setupMyComics(editor, store, saver, say, openComics) {
       await saver.flush();
       // Keep the comic being left, even one never changed (like the sample).
       await store.save(editor.comic);
+      // The comic being opened is a comic the child chose to work on, so it
+      // comes out of the bin on the way in (finding 1), before it is the open
+      // comic: one left binned would lose its new edits to "Empty the bin".
+      await store.save(comic, { takeOutOfBin: true });
       editor.loadComic(comic);
-      await store.save(comic);
       dialog.close();
       say(message);
     } catch (e) {
@@ -824,8 +857,13 @@ function setupMyComics(editor, store, saver, say, openComics) {
       if (!(await askEmptyBin(entries.length))) return;
       // Only the comics the child was just asked about, with the stamps they
       // had then: one taken back in another window, or one binned after the
-      // question was asked, is not thrown away (review fixes 1 and 2).
-      const gone = await store.emptyBin(entries.map(({ id, binnedAt }) => ({ id, binnedAt })));
+      // question was asked, is not thrown away (review fixes 1 and 2). A comic
+      // that is open is never thrown away either (finding 1): not the one on
+      // screen here, and not one another window says it has open.
+      const gone = await store.emptyBin(
+        entries.map(({ id, binnedAt }) => ({ id, binnedAt })),
+        { openId: editor.comic.id, isOpenElsewhere: (id) => openComics.ask(id) },
+      );
       await refreshLists();
       if (gone.length === entries.length) {
         say(`The bin is empty. ${comicCount(gone.length)} thrown away for good.`);
@@ -903,6 +941,7 @@ function setupMyComics(editor, store, saver, say, openComics) {
   /**
    * Build the saved-comic list and the bin from the store. Called when My
    * comics opens and after every change to either, so the two always agree.
+   * @returns {Promise<import('./projects.js').BinEntry[]>} what the bin is holding, as shown
    */
   async function refreshLists() {
     list.querySelectorAll('.comic-row').forEach((row) => row.remove());
@@ -919,6 +958,7 @@ function setupMyComics(editor, store, saver, say, openComics) {
     for (const entry of saved) addSavedRow(entry);
     list.hidden = list.querySelectorAll('button').length === 0;
     fillBin(bin, binned, usage, (id) => takeBackSaved(id), () => emptyTheBin());
+    return binned;
   }
 
   button.addEventListener('click', async () => {
@@ -932,20 +972,35 @@ function setupMyComics(editor, store, saver, say, openComics) {
     // Comics whose 30 days are up leave for good the moment My comics opens,
     // whether or not the bin itself is opened. The time of this open is kept
     // either way, so a laptop clock that jumped cannot empty the bin in one go
-    // (review fix 5): a jump is refused now and sorted out on the next open.
+    // (review fix 5): a jump is refused now, and the baseline it was measured
+    // against is kept as it was (finding 2), so the next open is not fooled
+    // either.
+    //
+    // Nothing that is open is ever deleted (finding 1): not the comic on screen
+    // here, and not one another window says it has open.
+    const now = Date.now();
+    const lastOpenedAt = lastBinCheck();
     let expired = 0;
     try {
-      expired = (await store.purgeBin(Date.now(), { lastOpenedAt: lastBinCheck() })).length;
+      expired = (await store.purgeBin(now, {
+        lastOpenedAt,
+        openId: editor.comic.id,
+        isOpenElsewhere: (id) => openComics.ask(id),
+      })).length;
     } catch (e) {
       console.error(e);
     }
-    markBinCheck();
-    await refreshLists();
+    markBinCheck(now, lastOpenedAt);
+    const binned = await refreshLists();
     drive.refresh();
     dialog.showModal();
     nameInput.focus();
     if (expired) {
       say(`${comicCount(expired)} ${expired === 1 ? 'was' : 'were'} in the bin for ${BIN_DAYS} days, so ${expired === 1 ? 'it is' : 'they are'} gone now.`);
+    } else if (binned.some((entry) => entry.waiting)) {
+      // Said out loud, because nothing visible moved: the bin still holds the
+      // comics, and the child should know why nothing went.
+      say('The time on this laptop looks wrong, so nothing was deleted from the bin. It is all still there to take back.');
     }
   });
 

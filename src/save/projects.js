@@ -69,14 +69,25 @@ export class ComicStore {
   }
 
   /**
-   * Save the comic. A save never takes a comic out of the bin: only `restore`
-   * does that. Another tab's auto-save, or a drive open that writes the comic
-   * back, must not silently put a binned comic in My comics again (review fix
-   * 3), so the stamp is read and carried forward in the SAME transaction that
-   * writes the row — not from a read that a bin could have happened after.
+   * Save the comic. An ordinary save never takes a comic out of the bin: only
+   * `restore`, or an explicit open, does that. Another tab's auto-save, or a
+   * drive write-back, must not silently put a binned comic in My comics again
+   * (review fix 3), so the stamp is read and carried forward in the SAME
+   * transaction that writes the row — not from a read that a bin could have
+   * happened after.
+   *
+   * `takeOutOfBin` is for the one other case: the child has just opened this
+   * comic on purpose, from a `.comic` file or from Google Drive (finding 1).
+   * Leaving the stamp on then is how a comic came to be open AND in the bin, so
+   * its new edits were still queued for deletion and "Empty the bin" (or the 30
+   * days running out) took the comic out from under the child. An explicit open
+   * clears the stamp on the way in, exactly as taking it back does.
+   *
    * @param {object} comic
+   * @param {{ takeOutOfBin?: boolean }} [options] true only for an explicit
+   *   open: the comic is no longer in the bin once this save has committed
    */
-  async save(comic) {
+  async save(comic, { takeOutOfBin = false } = {}) {
     const row = {
       id: comic.id,
       title: comic.title,
@@ -88,7 +99,7 @@ export class ComicStore {
       const get = store.get(row.id);
       get.onsuccess = () => {
         const before = get.result;
-        if (before && before.binnedAt) row.binnedAt = before.binnedAt;
+        if (before && before.binnedAt && !takeOutOfBin) row.binnedAt = before.binnedAt;
         store.put(row);
         done(row.savedAt);
       };
@@ -178,18 +189,23 @@ export class ComicStore {
 
   /**
    * The comics in the bin, most recently binned first, with the whole days
-   * each one has left. Comics whose 30 days are up are left out: they are
-   * deleted by `purgeBin`, which My comics runs first.
+   * each one has left. A comic whose 30 days are up is still in the bin while
+   * `purgeBin` has not deleted it — which is what happens when the clock
+   * looked wrong and the guard kept everything (finding 2). It is listed
+   * (`waiting: true`) rather than hidden: a comic that is stored but shown
+   * nowhere can be neither seen nor taken back, and the child is told their
+   * work is gone while the bytes are still there.
    * @param {{ now?: number }} [options]
    * @returns {Promise<BinEntry[]>}
    */
   async binList({ now = Date.now() } = {}) {
     const rows = await this.tx('readonly', (store) => store.getAll());
     return rows
-      .filter((row) => row.binnedAt && binDaysLeft(row.binnedAt, now) > 0)
-      .map(({ id, title, updatedAt, savedAt, binnedAt }) => ({
-        id, title, updatedAt, savedAt, binnedAt, daysLeft: binDaysLeft(binnedAt, now),
-      }))
+      .filter((row) => Boolean(row.binnedAt))
+      .map(({ id, title, updatedAt, savedAt, binnedAt }) => {
+        const daysLeft = binDaysLeft(binnedAt, now);
+        return { id, title, updatedAt, savedAt, binnedAt, daysLeft, waiting: daysLeft === 0 };
+      })
       .sort((a, b) => (a.binnedAt < b.binnedAt ? 1 : -1));
   }
 
@@ -209,14 +225,26 @@ export class ComicStore {
    * comics was opened, nothing goes, and the next open — with a fresh stamp —
    * does the work.
    *
+   * Two comics are never thrown away at all (finding 1): the one this window
+   * has open (`openId`) — deleting it would take the comic out from under the
+   * child and take every edit with it — and any comic another window says it
+   * has open, asked over the app's own channel before anything is deleted
+   * (`isOpenElsewhere`). The asking is asynchronous, so it happens first; the
+   * one delete transaction then checks each row's stamp again, so a comic taken
+   * back in another window is still safe.
+   *
    * @param {number} [now]
-   * @param {{ lastOpenedAt?: number | null }} [options] when My comics was
-   *   last opened, in milliseconds since 1970 (`null` for no history: the
-   *   first time on this laptop, or a browser that keeps no storage)
+   * @param {{ lastOpenedAt?: number | null, openId?: string | null,
+   *   isOpenElsewhere?: ((id: string) => boolean | Promise<boolean>) | null }} [options]
+   *   `lastOpenedAt` is when My comics was last opened, in milliseconds since
+   *   1970 (`null` for no history: the first time on this laptop, or a browser
+   *   that keeps no storage); `openId` is the comic this window has open;
+   *   `isOpenElsewhere` asks the other windows about one comic
    * @returns {Promise<string[]>} the ids that were deleted
    */
-  async purgeBin(now = Date.now(), { lastOpenedAt = null } = {}) {
+  async purgeBin(now = Date.now(), { lastOpenedAt = null, openId = null, isOpenElsewhere = null } = {}) {
     if (binClockJumped(lastOpenedAt, now)) return [];
+    const keep = await comicsAnotherWindowHas(this, (row) => binExpired(row.binnedAt, now), { openId, isOpenElsewhere });
     const gone = await writeInOneTransaction(this.db, (store, done) => {
       const ids = [];
       const rows = store.openCursor();
@@ -224,7 +252,7 @@ export class ComicStore {
         const cursor = rows.result;
         if (!cursor) return done(ids);
         const row = cursor.value;
-        if (binExpired(row.binnedAt, now)) {
+        if (binExpired(row.binnedAt, now) && !keep.has(row.id)) {
           cursor.delete();
           ids.push(row.id);
         }
@@ -245,14 +273,21 @@ export class ComicStore {
    * transaction (review fixes 1 and 2). A comic taken back in another window
    * while the question was on screen is not in the bin any more, so it stays.
    *
+   * A comic that is open — here (`openId`) or in another window, asked first
+   * (`isOpenElsewhere`) — is kept, for the same reason `purgeBin` keeps it
+   * (finding 1): the child is working on it, and its edits would go with it.
+   *
    * @param {{ id: string, binnedAt: string }[] | null} [confirmed] the rows the
    *   child said yes to, as they were counted; `null` means every binned comic
+   * @param {{ openId?: string | null, isOpenElsewhere?: ((id: string) => boolean | Promise<boolean>) | null }} [options]
    * @returns {Promise<string[]>} the ids that were deleted
    */
-  async emptyBin(confirmed = null) {
+  async emptyBin(confirmed = null, { openId = null, isOpenElsewhere = null } = {}) {
     const wanted = confirmed
       ? new Map(confirmed.filter((entry) => entry && entry.id).map((entry) => [entry.id, entry.binnedAt]))
       : null;
+    const doomed = (row) => Boolean(row.binnedAt) && (wanted ? wanted.get(row.id) === row.binnedAt : true);
+    const keep = await comicsAnotherWindowHas(this, doomed, { openId, isOpenElsewhere });
     const gone = await writeInOneTransaction(this.db, (store, done) => {
       const ids = [];
       const rows = store.openCursor();
@@ -260,8 +295,7 @@ export class ComicStore {
         const cursor = rows.result;
         if (!cursor) return done(ids);
         const row = cursor.value;
-        const confirmedHere = wanted ? wanted.get(row.id) === row.binnedAt : Boolean(row.binnedAt);
-        if (row.binnedAt && confirmedHere) {
+        if (doomed(row) && !keep.has(row.id)) {
           cursor.delete();
           ids.push(row.id);
         }
@@ -432,8 +466,44 @@ export function binExpired(binnedAt, now = Date.now()) {
 
 /**
  * @typedef {{ id: string, title: string, updatedAt: string, savedAt: string,
- *   binnedAt: string, daysLeft: number }} BinEntry
+ *   binnedAt: string, daysLeft: number, waiting: boolean }} BinEntry
+ *   `waiting` is true for a comic whose 30 days are up but which is still
+ *   stored, because the bin could not delete it (a clock that looked wrong)
  */
+
+/**
+ * Which of the comics a delete would take away must be left alone because a
+ * window has them open: the one this window has open (`openId`), and every one
+ * another window answers yes about (finding 1). Deleting a comic that is open
+ * takes it, and every new edit, out from under the child.
+ *
+ * The asking is asynchronous (a BroadcastChannel answer, or a silent window
+ * that has to time out), so it happens before the one delete transaction. That
+ * transaction still checks each row again, so a comic taken back in the
+ * meantime is not deleted on the strength of this list alone.
+ *
+ * @param {ComicStore | { tx: ComicStore['tx'] }} store
+ * @param {(row: any) => boolean} doomed which rows this call would delete
+ * @param {{ openId?: string | null, isOpenElsewhere?: ((id: string) => boolean | Promise<boolean>) | null }} [options]
+ * @returns {Promise<Set<string>>}
+ */
+async function comicsAnotherWindowHas(store, doomed, { openId = null, isOpenElsewhere = null } = {}) {
+  const keep = new Set();
+  if (openId) keep.add(openId);
+  if (typeof isOpenElsewhere !== 'function') return keep;
+  const rows = await store.tx('readonly', (s) => s.getAll());
+  const asking = rows
+    .filter((row) => !keep.has(row.id) && doomed(row))
+    .map((row) => row.id);
+  const answers = await Promise.all(asking.map((id) => {
+    // A window that cannot answer is not a reason to keep a comic for ever.
+    return Promise.resolve()
+      .then(() => isOpenElsewhere(id))
+      .then((answer) => Boolean(answer), () => false);
+  }));
+  asking.forEach((id, i) => { if (answers[i]) keep.add(id); });
+  return keep;
+}
 
 /** One transaction whose work reads a row and, if there is one, writes it back. */
 async function readModifyWrite(db, id, change) {
