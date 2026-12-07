@@ -14,6 +14,25 @@ import { defineConfig, devices } from '@playwright/test';
 
 const base = process.env.BASE_PATH || '/';
 const port = 4273;
+
+/**
+ * A child who has used the app before: the two first-visit notes are already
+ * dismissed. Every phone spec is about the editor, and the install note sits
+ * over the page until "Got it" is pressed (src/ui/installNote.js), which is
+ * right for a first visit but would hide the page from every check here. The
+ * 1366x768 laptop keeps a true first visit, because its own spec looks at the
+ * sample note in the corner.
+ */
+const SEEN_NOTES = {
+  cookies: [],
+  origins: [{
+    origin: `http://127.0.0.1:${port}`,
+    localStorage: [
+      { name: 'comic-studio.install-note-seen', value: '1' },
+      { name: 'comic-studio.sample-note-seen', value: '1' },
+    ],
+  }],
+};
 /** The 1366x768 window is the laptop's own business: the phones skip its spec. */
 const LAPTOP_ONLY = 'laptop-same.spec.js';
 
@@ -45,16 +64,16 @@ export default defineConfig({
   },
   projects: [
     // A phone held upright and then turned sideways, in Safari's engine.
-    { name: 'webkit-iphone-390x844', use: devices['iPhone 13'], testIgnore: LAPTOP_ONLY },
-    { name: 'webkit-iphone-844x390', use: devices['iPhone 13 landscape'], testIgnore: LAPTOP_ONLY },
+    { name: 'webkit-iphone-390x844', use: { ...devices['iPhone 13'], storageState: SEEN_NOTES }, testIgnore: LAPTOP_ONLY },
+    { name: 'webkit-iphone-844x390', use: { ...devices['iPhone 13 landscape'], storageState: SEEN_NOTES }, testIgnore: LAPTOP_ONLY },
     // A tablet in landscape, in Safari's engine (1024x768, an iPad mini).
-    { name: 'webkit-ipad-1024x768', use: devices['iPad Mini landscape'], testIgnore: LAPTOP_ONLY },
+    { name: 'webkit-ipad-1024x768', use: { ...devices['iPad Mini landscape'], storageState: SEEN_NOTES }, testIgnore: LAPTOP_ONLY },
     // One Android phone in each engine: Chrome on Android is Chromium, and
     // Firefox on Android is the same engine as Firefox on a Windows desktop.
-    { name: 'chromium-pixel-412x915', use: devices['Pixel 7'], testIgnore: LAPTOP_ONLY },
+    { name: 'chromium-pixel-412x915', use: { ...devices['Pixel 7'], storageState: SEEN_NOTES }, testIgnore: LAPTOP_ONLY },
     {
       name: 'firefox-412x915',
-      use: { browserName: 'firefox', viewport: { width: 412, height: 915 }, hasTouch: true },
+      use: { browserName: 'firefox', viewport: { width: 412, height: 915 }, hasTouch: true, storageState: SEEN_NOTES },
       testIgnore: LAPTOP_ONLY,
     },
     // The laptop the app was made for: pixel-identical, or the build is wrong.

@@ -158,6 +158,16 @@
   html[data-phone='portrait'] #mob-redo,
   html[data-phone='portrait'] #mob-more { display: none; }
 
+  /* Drawing takes the bottom of the screen (the draw bar lives there), so the
+     shell's 56 px bar goes away while a finger draws and the page keeps that
+     room. Undo stays one tap away in the top bar, and ✅ Done in the draw bar
+     brings the shell's bar straight back. */
+  html[data-phone='portrait'] body.drawing-on #mobile-bar { display: none; }
+
+  html[data-phone='portrait'] body.drawing-on {
+    grid-template-rows: calc(var(--motop-height) + var(--safe-top)) minmax(0, 1fr) 0;
+  }
+
   /* The page count holds the middle of the bar, the arrows either side. */
   html[data-phone='portrait'] #mob-pages { flex: 1.4 1 0; }
   html[data-phone='portrait'] #mob-prev,

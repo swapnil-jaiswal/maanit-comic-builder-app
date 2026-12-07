@@ -17,6 +17,7 @@
  * desktop Chromium used locally has none.
  */
 import { test, expect } from '@playwright/test';
+import { openTool } from './joined.js';
 
 /** Give the page a phone's share sheet, so the offer can be exercised. */
 async function withShareSheet(page) {
@@ -51,7 +52,8 @@ async function withShareSheet(page) {
  * layout, which does not scroll sideways.
  */
 async function makeOnePagePicture(page) {
-  await page.locator('#tools button[data-tool="export-png"]').click();
+  // The rail's tile is in the Add grid on a phone (the shell's join-up).
+  await openTool(page, 'export-png');
   await page.locator('.export-popover .export-big').first().click({ force: true });
 }
 
@@ -99,7 +101,7 @@ test.describe('a phone, 390 x 844', () => {
   });
 
   test('This page only comes first, and Print is not on a phone', async ({ page }) => {
-    await page.locator('#tools button[data-tool="export-png"]').click();
+    await openTool(page, 'export-png');
     const bigs = page.locator('.export-popover .export-big');
     await expect(bigs.first()).toHaveText('🖼️ This page only');
     await page.keyboard.press('Escape');
@@ -108,7 +110,7 @@ test.describe('a phone, 390 x 844', () => {
     await expect(page.locator('#tools button[data-tool="print"]')).toHaveCount(0);
 
     // Reading a comic gives no printer either: a phone has no printer set up.
-    await page.locator('#tools button[data-tool="read"]').click({ force: true });
+    await openTool(page, 'read');
     await expect(page.locator('.export-reader')).toBeVisible();
     await expect(page.locator('.export-reader').getByRole('button', { name: /Print/ })).toHaveCount(0);
     await page.keyboard.press('Escape');
@@ -116,7 +118,7 @@ test.describe('a phone, 390 x 844', () => {
   });
 
   test('the picture picker has a Take a photo input with capture', async ({ page }) => {
-    await page.locator('#tools button[data-tool="image"]').click({ force: true });
+    await openTool(page, 'image');
     const take = page.getByRole('button', { name: /Take a photo/ });
     await expect(take).toBeVisible();
     const input = page.locator('input[data-capture-photo]');
@@ -142,17 +144,19 @@ for (const [name, size] of [['412 x 915', { width: 412, height: 915 }], ['844 x 
       await expect(page.locator('#stage canvas.lower-canvas')).toBeVisible();
       await expect(page.locator('#save-file')).toHaveText('💾 Save an editable copy');
       await expect(page.locator('#tools button[data-tool="print"]')).toHaveCount(0);
-      await page.locator('#tools button[data-tool="export-png"]').click({ force: true });
+      await openTool(page, 'export-png');
       await expect(page.locator('.export-popover .export-big').first()).toHaveText('🖼️ This page only');
       await page.keyboard.press('Escape');
-      await page.locator('#tools button[data-tool="image"]').click({ force: true });
+      await openTool(page, 'image');
       await expect(page.getByRole('button', { name: /Take a photo/ })).toBeVisible();
     });
   });
 }
 
 test.describe('the laptop, 1366 x 768, mouse', () => {
-  test.use({ viewport: { width: 1366, height: 768 } });
+  // A mouse, not a finger: `hasTouch: false` keeps (pointer: fine) even when
+  // this file also runs inside a phone project's context.
+  test.use({ viewport: { width: 1366, height: 768 }, hasTouch: false });
 
   test('keeps its own words, its printer and no camera input', async ({ page }) => {
     await page.goto('./');
@@ -173,12 +177,12 @@ test.describe('the laptop, 1366 x 768, mouse', () => {
     expect(bar.right).toBeLessThanOrEqual(bar.width);
     expect(bar.height).toBeLessThan(80);
 
-    await page.locator('#tools button[data-tool="export-png"]').click();
+    await openTool(page, 'export-png');
     await expect(page.locator('.export-popover .export-big').first()).toHaveText('🖼️ This page');
     await page.keyboard.press('Escape');
     await expect(page.locator('#tools button[data-tool="print"]')).toHaveCount(1);
 
-    await page.locator('#tools button[data-tool="image"]').click();
+    await openTool(page, 'image');
     await expect(page.getByRole('button', { name: '📁 From file' })).toBeVisible();
     await expect(page.getByRole('button', { name: /Take a photo/ })).toHaveCount(0);
   });

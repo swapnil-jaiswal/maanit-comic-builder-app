@@ -8,6 +8,7 @@
  * means the same thing in every project.
  */
 import { test, expect } from '@playwright/test';
+import { addPage, collectErrors, openTool } from './joined.js';
 
 const SIZES = [
   { name: 'phone portrait 390x844', width: 390, height: 844, portrait: true },
@@ -19,16 +20,10 @@ const SIZES = [
 async function newFlipbook(page) {
   await page.goto('./');
   await expect(page.locator('#stage canvas.lower-canvas')).toBeVisible({ timeout: 20000 });
-  // On a phone the tool tiles live in the Add grid, so press them where they
-  // are instead of hunting for a visible button.
-  await page.evaluate(() => {
-    const add = document.querySelector('.page-add');
-    if (add) add.click();
-  });
-  await page.evaluate(() => {
-    const tool = document.querySelector('#tools button[data-tool="flipbook"]');
-    if (tool) tool.click();
-  });
+  // On a phone the page is added from the Pages tray and the tile lives in the
+  // Add grid; on a laptop both are in their old places (see joined.js).
+  await addPage(page);
+  await openTool(page, 'flipbook');
   const studio = page.locator('dialog.flipbook-studio');
   await expect(studio).toBeVisible();
   return studio;
@@ -64,8 +59,7 @@ for (const size of SIZES) {
     test.use({ viewport: { width: size.width, height: size.height }, hasTouch: true, isMobile: false });
 
     test('the stage has room, and drawing, frames, play and Done work', async ({ page }) => {
-      const errors = [];
-      page.on('pageerror', (e) => errors.push(e.message));
+      const errors = collectErrors(page);
       const studio = await newFlipbook(page);
 
       // The stage is the point of the whole layout: big enough to draw on. The

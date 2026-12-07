@@ -136,8 +136,20 @@ function button(doc, id, label, { title = '', className = '' } = {}) {
 export function setupMobileShell(editor, options = {}) {
   const doc = options.doc || document;
   const win = doc.defaultView;
-  const viewport = options.viewport
-    || (() => ({ width: win.innerWidth, height: win.innerHeight }));
+  // The layout viewport, never `innerWidth`: a phone browser that decides the
+  // page is too wide for the screen widens `innerWidth` to the whole scrolled
+  // page (Chromium reports 775-804 on a 390 px screen) and then no `max-width`
+  // rule matches at all. `documentElement.clientWidth` is the width the phone
+  // actually lays out into - the screen's own width in CSS px - on every
+  // engine, and equals `innerWidth` on a laptop. See the join-up note's
+  // "REAL-PHONE VIEWPORT" point.
+  const viewport = options.viewport || (() => {
+    const rootEl = doc.documentElement;
+    const width = rootEl ? rootEl.clientWidth : 0;
+    const height = rootEl ? rootEl.clientHeight : 0;
+    if (width > 0 && height > 0) return { width, height };
+    return { width: win.innerWidth, height: win.innerHeight };
+  });
   const coarse = options.coarse
     || (() => typeof win.matchMedia === 'function' && win.matchMedia('(pointer: coarse)').matches);
 
@@ -248,8 +260,10 @@ export function setupMobileShell(editor, options = {}) {
     found.sheet.hidden = false;
     found.sheet.setAttribute('aria-hidden', 'false');
     for (const trigger of found.trigger) trigger.setAttribute('aria-expanded', 'true');
-    // Told to everyone else, so a dock or another piece's sheet stands down.
-    win.dispatchEvent(new win.CustomEvent('comic:sheet-open', { detail: { id } }));
+    // Told to everyone else, so the dock or another piece's sheet stands down.
+    // `id` and `name` both carry the sheet's name: the pieces were written to
+    // read one or the other, and the join-up makes them the same fact.
+    win.dispatchEvent(new win.CustomEvent('comic:sheet-open', { detail: { id, name: id } }));
     const first = found.sheet.querySelector('button:not([disabled])');
     if (first && typeof first.focus === 'function') first.focus({ preventScroll: true });
   }
@@ -264,7 +278,11 @@ export function setupMobileShell(editor, options = {}) {
       found.sheet.removeAttribute('aria-hidden');
       for (const trigger of found.trigger) trigger.setAttribute('aria-expanded', 'false');
     }
-    win.dispatchEvent(new win.CustomEvent('comic:sheet-closed', { detail: { id: was } }));
+    // Both spellings of "closed": the dock listens for `comic:sheet-close`
+    // and the pages tray for `comic:sheet-closed`.
+    const detail = { id: was, name: was };
+    win.dispatchEvent(new win.CustomEvent('comic:sheet-closed', { detail }));
+    win.dispatchEvent(new win.CustomEvent('comic:sheet-close', { detail }));
   }
 
   for (const trigger of [barAdd, barMore, topMore]) {
@@ -284,7 +302,7 @@ export function setupMobileShell(editor, options = {}) {
   // Another piece's sheet takes the screen: this one stands down.
   win.addEventListener('comic:sheet-open', (event) => {
     const detail = /** @type {CustomEvent} */ (event).detail;
-    const id = detail && detail.id;
+    const id = detail && (detail.id || detail.name);
     if (openId && id !== openId) closeSheet();
   });
 
@@ -327,6 +345,16 @@ export function setupMobileShell(editor, options = {}) {
 
   // ---- the small state the bar shows -------------------------------------
   /**
+   * The pages strip, when piece mob-pages has made it. It owns the page maths
+   * (nextPage/prevPage/pageLabel) and the tray, so the shell asks it instead
+   * of counting pages a second way.
+   * @returns {any}
+   */
+  function strip() {
+    return /** @type {any} */ (editor).pageStrip || null;
+  }
+
+  /**
    * Follow the laptop's buttons: a disabled Undo, a pressed Draw tile, an Edit
    * that is hidden because nothing is selected, and the page the child is on.
    */
@@ -341,9 +369,13 @@ export function setupMobileShell(editor, options = {}) {
     barDraw.setAttribute('aria-pressed', tile ? tile.getAttribute('aria-pressed') || 'false' : 'false');
     const words = doc.getElementById('edit-words');
     barEdit.hidden = !words || words.hidden;
+    // The label comes from the pages strip when it is there, so "n/m" is the
+    // same number beside the tray's own "Page n of m" after add, delete, undo.
+    const pages = strip();
     const nav = pageNav(editor.comic, editor.currentPageId);
-    pageCount.textContent = nav.label;
-    barPages.title = `Pages ${nav.label}`;
+    const label = pages && typeof pages.pageLabel === 'function' ? pages.pageLabel() : nav.label;
+    pageCount.textContent = label;
+    barPages.title = `Pages ${label}`;
     barPrev.disabled = !nav.prevId;
     barNext.disabled = !nav.nextId;
   }
@@ -354,6 +386,14 @@ export function setupMobileShell(editor, options = {}) {
     if (target && !target.disabled) target.click();
   }
 
+  /** ◂ and ▸ step the page the one way the strip knows how (or the shell's own). */
+  function step(by) {
+    const pages = strip();
+    const moved = pages && (by < 0 ? pages.prevPage() : pages.nextPage());
+    if (!pages) stepPage(editor, by);
+    if (moved || !pages) sync();
+  }
+
   barUndo.addEventListener('click', () => press('undo'));
   barRedo.addEventListener('click', () => press('redo'));
   barEdit.addEventListener('click', () => press('edit-words'));
@@ -361,13 +401,21 @@ export function setupMobileShell(editor, options = {}) {
     const tile = doc.querySelector('#tools button[data-tool="draw"]');
     if (tile) tile.click();
   });
-  barPrev.addEventListener('click', () => { stepPage(editor, -1); sync(); });
-  barNext.addEventListener('click', () => { stepPage(editor, 1); sync(); });
+  barPrev.addEventListener('click', () => step(-1));
+  barNext.addEventListener('click', () => step(1));
   barPages.addEventListener('click', () => {
     closeSheet();
-    // The pages tray belongs to piece "mob-pages": it listens for this. The
-    // event bubbles from the stage, so a listener on the window hears it once.
-    const detail = { from: 'mobile-bar' };
+    // The Pages button is one toggle, not two: the strip opens the tray if it
+    // is closed and puts it away if it is open, exactly once. Pressing it
+    // twice never leaves the tray open and closed at the same time.
+    const pages = strip();
+    if (pages && typeof pages.toggleTray === 'function') {
+      pages.toggleTray();
+      return;
+    }
+    // Before mob-pages is on the page (and for the tests), the same news goes
+    // out as an event; `toggle` keeps it to one open per press.
+    const detail = { toggle: true };
     const stage = doc.getElementById('stage');
     const target = stage || win;
     target.dispatchEvent(new win.CustomEvent('comic:open-pages', { detail, bubbles: true }));

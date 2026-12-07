@@ -35,7 +35,8 @@
 // laptop bundle draws nothing from it. main.js also loads every mobile-*.css
 // file eagerly (piece "mob-shell"); Vite keeps one copy of a file imported
 // twice, and importing it here means the sheet is styled before that lands.
-import './mobile-dock.css';
+// The phone sheet's look (src/ui/mobile-dock.css) arrives from src/main.js's
+// single eager glob of ui/mobile-*.css, so it is loaded once, in that order.
 
 /** The dock that setupDock() built, or null before it runs. */
 let liveDock = null;
@@ -777,13 +778,13 @@ export function setupDock(editor) {
     shownAsSheet = open;
     document.dispatchEvent(new CustomEvent(open ? 'comic:sheet-open' : 'comic:sheet-close', {
       bubbles: true,
-      detail: { id: 'dock', element },
+      detail: { id: 'dock', name: 'dock', element },
     }));
   }
 
   /** Another sheet took the screen: this one waits for the next selection. */
   function onOtherSheet(event) {
-    const id = event && event.detail && event.detail.id;
+    const id = event && event.detail && (event.detail.id || event.detail.name);
     if (!id || id === 'dock') return;
     suppressedBy = id;
     schedule();
@@ -791,7 +792,7 @@ export function setupDock(editor) {
 
   /** That sheet closed: this one comes back if it still has something to show. */
   function onOtherSheetClosed(event) {
-    const id = event && event.detail && event.detail.id;
+    const id = event && event.detail && (event.detail.id || event.detail.name);
     if (!id || id !== suppressedBy) return;
     suppressedBy = '';
     schedule();
@@ -900,7 +901,10 @@ export function setupDock(editor) {
   // sends the news, it arrives (twice at most, which costs one extra pass).
   for (const target of [document, window]) {
     target.addEventListener('comic:sheet-open', onOtherSheet);
+    // The shell and the pages tray say "closed" two ways (a join-up fix): the
+    // dock hears both, so it always comes back when the other sheet goes.
     target.addEventListener('comic:sheet-close', onOtherSheetClosed);
+    target.addEventListener('comic:sheet-closed', onOtherSheetClosed);
   }
   // Turning a phone, or dragging a window between sizes, changes which layout
   // the dock wants without a resize the browser reports here in time.

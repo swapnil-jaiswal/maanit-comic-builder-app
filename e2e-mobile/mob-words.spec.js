@@ -15,6 +15,7 @@
  */
 /* global window, document, getComputedStyle */
 import { test, expect } from '@playwright/test';
+import { openTool } from './joined.js';
 
 // Touch, so (pointer: coarse) is true in the emulated browser too.
 // hasTouch makes (pointer: coarse) true, which is what the phone stylesheet
@@ -66,7 +67,7 @@ async function shrinkableKeyboard(page) {
 
 /** Add a caption with the sample's "Meanwhile" style and open its words. */
 async function openWords(page) {
-  await page.locator('#tools button[data-tool="caption"]').click();
+  await openTool(page, 'caption');
   await page.getByRole('button', { name: 'Meanwhile' }).click();
   // The phone shell (another piece) is what re-lays out the top bar; until it
   // lands, a 390 px window puts those buttons over each other, so the words
@@ -144,7 +145,7 @@ test.describe('a mouse laptop', () => {
 
   test('keeps its words dialog exactly as it was', async ({ page }) => {
     await page.goto('./');
-    await page.locator('#tools button[data-tool="caption"]').click();
+    await openTool(page, 'caption');
     await page.getByRole('button', { name: 'Meanwhile' }).click();
     await page.locator('#edit-words').click();
     const dialog = page.locator('#words-dialog');

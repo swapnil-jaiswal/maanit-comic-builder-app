@@ -21,7 +21,8 @@
  * leaves no styles behind when the page is not phone-sized or touched, and
  * every rule in the stylesheet sits inside the phone/touch media query.
  */
-import './mobile-dialogs.css';
+// The phone dialog look (src/ui/mobile-dialogs.css) arrives from src/main.js's
+// single eager glob of ui/mobile-*.css, so it is loaded once, in that order.
 
 /** What the plan calls a phone: narrow, or short in landscape. */
 export const PHONE_QUERY = '(max-width: 700px), (max-height: 500px)';

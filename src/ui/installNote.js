@@ -19,7 +19,8 @@
  * as `initInstallNote`, the name the plan uses). It draws nothing on a big
  * screen with a mouse, so a 1366x768 laptop never sees it.
  */
-import './mobile-install-note.css';
+// The note's phone look (src/ui/mobile-install-note.css) arrives from
+// src/main.js's single eager glob of ui/mobile-*.css, in that order.
 
 /** Where the "I have read this" flag is kept, beside the app's other flags. */
 export const NOTE_KEY = 'comic-studio.install-note-seen';

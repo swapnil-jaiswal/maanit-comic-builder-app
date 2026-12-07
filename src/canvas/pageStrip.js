@@ -11,10 +11,9 @@ import { createPage } from '../format/comic.js';
 import { addPage, movePage, removePage } from '../core/edits.js';
 import { duplicatePage } from '../core/pageCopy.js';
 import { renderPageImage } from './view.js';
-// The phone tray's look. A laptop gets none of it: every rule in that file sits
-// inside the phone media query. src/main.js also loads every ui/mobile-*.css
-// with one glob (piece mob-shell), and loading the same file twice is free.
-import '../ui/mobile-pages.css';
+// The phone tray's look (src/ui/mobile-pages.css) arrives with every other
+// mobile stylesheet from src/main.js's one eager glob, in a known order; a
+// laptop gets none of it, because every rule sits inside the phone query.
 
 /** A phone as the stylesheets mean it: a narrow screen or a short one. */
 export const PHONE_QUERY = '(max-width: 700px), (max-height: 500px)';
@@ -125,9 +124,11 @@ export class PageStrip {
     });
     // Only one sheet at a time: the dock (or any other sheet) takes the tray
     // away, and the tray says so when it opens, so they can do the same.
+    // The name arrives as `id` from the shell and the dock, and as `name` from
+    // an older piece's spelling; the join-up accepts both.
     window.addEventListener('comic:sheet-open', (e) => {
       const detail = /** @type {CustomEvent} */ (e).detail;
-      const name = detail && typeof detail === 'object' ? detail.name : '';
+      const name = detail && typeof detail === 'object' ? (detail.id || detail.name) : '';
       if (this.open && name !== 'pages') this.closeTray();
     });
     document.addEventListener('keydown', (e) => {
@@ -178,10 +179,11 @@ export class PageStrip {
     if (!this.mobile || this.open) return;
     this.open = true;
     this.el.dataset.open = 'true';
-    // Tell the dock (and any other sheet) that this one is open.
+    // Tell the dock and the shell (and any other sheet) that this one is open,
+    // under both names the pieces were written to read.
     this.el.dispatchEvent(new CustomEvent('comic:sheet-open', {
       bubbles: true,
-      detail: { name: 'pages', el: this.el },
+      detail: { id: 'pages', name: 'pages', el: this.el },
     }));
   }
 
@@ -190,10 +192,10 @@ export class PageStrip {
     if (!this.open) return;
     this.open = false;
     this.el.dataset.open = 'false';
-    this.el.dispatchEvent(new CustomEvent('comic:sheet-closed', {
-      bubbles: true,
-      detail: { name: 'pages', el: this.el },
-    }));
+    // Both spellings of "closed", so every listener hears it once.
+    const detail = { id: 'pages', name: 'pages', el: this.el };
+    this.el.dispatchEvent(new CustomEvent('comic:sheet-closed', { bubbles: true, detail }));
+    this.el.dispatchEvent(new CustomEvent('comic:sheet-close', { bubbles: true, detail }));
   }
 
   /** The Pages button again: open if closed, closed if open. */

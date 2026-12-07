@@ -233,4 +233,15 @@
   .flipbook-studio.flipbook-studio .flipbook-top { padding: 2px 8px; }
   .flipbook-studio.flipbook-studio .flipbook-strip { padding: 2px 8px; }
   .flipbook-studio.flipbook-studio .flipbook-playbar { padding: 2px 8px; }
+
+  /* The one-line hint floats over the bottom of the picture instead of taking
+     a row of its own: at 390 px of height those 24 px are the difference
+     between a 208 px and a 240 px stage (the join-up measured it). */
+  .flipbook-studio.flipbook-studio .flipbook-centre { position: relative; }
+  .flipbook-studio.flipbook-studio .flipbook-status {
+    position: absolute; left: 6px; right: 6px; bottom: 2px;
+    min-height: 0; padding: 0 4px; font-size: 12px; line-height: 1.15;
+    background: rgba(255, 255, 255, 0.92); border-radius: 6px;
+    pointer-events: none;
+  }
 }

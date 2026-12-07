@@ -17,6 +17,7 @@
 import { readFileSync } from 'node:fs';
 import { unzipSync, strFromU8 } from 'fflate';
 import { test, expect } from '@playwright/test';
+import { addPage } from './joined.js';
 
 /** The comic the app writes, parsed. */
 async function savedComic(page) {
@@ -103,7 +104,9 @@ async function settled(thePage) {
 async function blankPage(page) {
   await page.goto('./');
   await expect(page.locator('#stage canvas.lower-canvas')).toBeVisible();
-  await page.locator('.page-add').click();
+  // The strip's ➕ is inside the Pages tray on a phone (the shell's join-up),
+  // and in its old place on a laptop.
+  await addPage(page);
   await expect(page.locator('.page-thumb')).toHaveCount(4);
 }
 
