@@ -332,6 +332,9 @@ function bookActor(actor, frames) {
     w: Math.max(1, numberOr(obj.w, 1)),
     h: Math.max(1, numberOr(obj.h, 1)),
     ease: EASE_STEPS.includes(actor.ease) ? actor.ease : 'even',
+    // The optional give in the middle of a move; only ever true, so an actor
+    // that does not ask for it costs nothing and a book keeps its bytes.
+    ...(actor.squash === true ? { squash: true } : {}),
     sound: type === 'sfx' && typeof obj.sound === 'string' ? obj.sound : null,
     keys,
   };
@@ -343,10 +346,11 @@ function bookActor(actor, frames) {
  * frame by index (`f`), so a painter never searches.
  *
  * Frames keep their `hold` and a copy of their strokes; actors become
- * `{ w, h, ease, sound, keys: [{ f, x, y, scale, rot, flipX, hide?, sprite }] }`.
+ * `{ w, h, ease, squash?, sound, keys: [{ f, x, y, scale, rot, flipX, hide?, sprite }] }`.
  * `x` and `y` are the CENTRE of the actor's w x h box in stage units, `scale`
  * multiplies w and h, `rot` turns it about that centre, and `sprite` is the
- * name of the picture to draw (see actorSprite). `hide` is true or absent.
+ * name of the picture to draw (see actorSprite). `hide` and `squash` are true
+ * or absent.
  *
  * @param {object} object a flipbook object
  * @returns {{ fps: number, loop: boolean, pingpong: boolean, frames: object[], actors: object[] }}
@@ -498,6 +502,8 @@ function checkActor(actor, p, order, seen, err, checkObj) {
     seen.add(actor.id);
   }
   if (!EASE_STEPS.includes(actor.ease)) err(`${p}.ease`, `must be ${EASE_STEPS.join(' or ')}`);
+  // Version 5, optional: the switch for squash and stretch, only ever true.
+  if (actor.squash !== undefined && actor.squash !== true) err(`${p}.squash`, 'must be true when it is there');
 
   const obj = actor.obj;
   if (!isObj(obj)) err(`${p}.obj`, 'must be an object');

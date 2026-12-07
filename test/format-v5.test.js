@@ -340,6 +340,47 @@ describe('format 5: actors', () => {
   });
 });
 
+describe('format 5: squash and stretch (one actor at a time, off by default)', () => {
+  it('takes squash: true, or nothing at all', () => {
+    expect(validateComic(comicWithActors(stickerActor({ squash: true }))).ok).toBe(true);
+    expect(validateComic(comicWithActors(stickerActor())).ok).toBe(true);
+  });
+
+  it('refuses anything but true, because only true is ever written', () => {
+    for (const value of [false, 'yes', 1, null]) {
+      expect(hasError(
+        errorsOf(comicWithActors(stickerActor({ squash: value }))),
+        'pages[0].objects[0].actors[0].squash',
+      ), `squash = ${String(value)}`).toBe(true);
+    }
+  });
+
+  it('gives the painter squash: true for the actor that asked, and no other', () => {
+    const object = comicWithActors(
+      stickerActor({ id: 'actor_squash', squash: true }),
+      stickerActor({ id: 'actor_plain' }),
+    ).pages[0].objects[0];
+    const book = toPlaybook(object);
+    expect(book.actors[0].squash).toBe(true);
+    expect(book.actors[1].squash).toBeUndefined();
+    expect(Object.keys(book.actors[1])).not.toContain('squash');
+    // The saved comic keeps the switch; the format version does not move.
+    expect(JSON.parse(JSON.stringify(object)).actors[0].squash).toBe(true);
+    expect(createComic('x').version).toBe(5);
+  });
+
+  it('leaves a book without squash byte-for-byte as it was', () => {
+    const book = toPlaybook(fourFrames({ actors: [stickerActor()] }));
+    expect(JSON.stringify(book)).toBe(
+      '{"fps":12,"loop":true,"pingpong":false,"frames":[{"hold":1,"strokes":[]},{"hold":1,"strokes":[]},'
+      + '{"hold":1,"strokes":[]},{"hold":1,"strokes":[]}],"actors":[{"w":160,"h":160,"ease":"gentle",'
+      + '"sound":null,"keys":[{"f":0,"x":100,"y":600,"scale":1,"rot":0,"flipX":false,"sprite":"actor_star:art"},'
+      + '{"f":3,"x":800,"y":600,"scale":1,"rot":0,"flipX":false,"sprite":"actor_star:art"}]}]}',
+    );
+    expect(JSON.stringify(book)).not.toContain('squash');
+  });
+});
+
 describe('toPlaybook', () => {
   it('gives every painter the one shape it draws from', () => {
     const book = toPlaybook(comicWithActors(stickerActor()).pages[0].objects[0]);

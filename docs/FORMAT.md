@@ -208,9 +208,10 @@ Code: `src/format/flipbook.js` (`toPlaybook`, `actorSprite`, `actorCharacterIds`
 raises `version` 1, 2, 3 or 4 to 5 in place and holds the one shared object check,
 `checkObjectBody`, that a page object and an actor's object are both checked by.
 
-Format 5 adds two optional fields to a flipbook; a flipbook that has neither is the cartoon it was
-and saves the same bytes. Neither field is ever written at its default (`createObject('flipbook')`
-writes neither).
+Format 5 adds two optional fields to a flipbook, and one optional switch to an actor; a flipbook
+with none of them is the cartoon it was and saves the same bytes. None is ever written at its
+default (`createObject('flipbook')` writes no `pingpong` and no `actors`, and an actor writes no
+`squash`).
 
 | Field | Rule |
 | --- | --- |
@@ -224,6 +225,7 @@ An **actor** is a puppet the child poses over their drawing: a **character**, a 
 | --- | --- |
 | `id` | 1 to 40 characters of `a-z`, `0-9`, `-` or `_`, unique within its flipbook (it becomes part of a file name in a published comic) |
 | `ease` | `even` (straight lines) or `gentle` (a smooth start and stop) |
+| `squash` | optional, and only ever `true`: the actor squashes a little as it lands and stretches a little while it moves fast (the painter rule is below). Absent means off, and a `squash: false` is refused, because a field at its default is never written |
 | `obj` | a real `character`, `sticker` or `sfx` object, made by `createObject` and checked by the same rules as a page object. Its `w` and `h` are the actor's size in stage units; its `x`, `y`, `rotation` and flips are ignored. A sound word's `sound` is the cue it plays. A `bubble`, `caption`, `image`, `drawing` or `flipbook` is refused. |
 | `keys` | 1 to 48 keys, in frame order, at most one a frame, each on a frame of this flipbook |
 
@@ -248,10 +250,18 @@ Rules of play, and the only place they are worked out (`toPlaybook`):
 - A sound word's cue fires when the word goes from hidden to shown, on the clock's boundary, never
   on a timer, and is skipped when it is more than 250 ms late.
 - The playbook is one shape for every painter and for `publication.json`:
-  `{ fps, loop, pingpong, frames: [{ hold, strokes }], actors: [{ w, h, ease, sound, keys: [{ f, x, y, scale, rot, flipX, hide?, sprite }] }] }`.
+  `{ fps, loop, pingpong, frames: [{ hold, strokes }], actors: [{ w, h, ease, squash?, sound, keys: [{ f, x, y, scale, rot, flipX, hide?, sprite }] }] }`.
   A key names its frame by index (`f`), and `sprite` is the name of the picture to draw
   (`actorSprite`: `"<actorId>:<expression>"`, `"<actorId>:art"` or `"<actorId>:word"`), shared by the
-  sprite cache, the published `flip/sNNN.png` file and the reader's lookup.
+  sprite cache, the published `flip/sNNN.png` file and the reader's lookup. `squash` is `true` or
+  absent, never `false`.
+
+**Squash and stretch** is a painter rule, not an art change, and it is off unless an actor asks for
+it with `squash: true`. Such an actor may give a little as it lands (about `scaleY` 0.85 and
+`scaleX` 1.15 at the moment of landing, easing back to its own scale over about 2 beats) and stretch
+by at most 1.1 while it is moving fast. Both pivot on the BOTTOM CENTRE of the actor's box, so its
+feet stay where they are. It changes no saved frame, sprite or published picture: an actor without
+the switch is drawn exactly as before.
 
 A character used only by an actor counts as in use: `actorCharacterIds(object)` lists the characters
 a flipbook's actors use, so removing a page object or undoing a new character never takes away a

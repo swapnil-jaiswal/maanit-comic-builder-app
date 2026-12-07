@@ -38,6 +38,7 @@ flipbook {
 actor {
   id,                                 // 1-40 of [a-z0-9_-], unique in its flipbook
   ease,                               // 'even' | 'gentle'
+  squash?,                            // true only; absent = off (subtle squash and stretch, section 16)
   obj,                                // a real character, sticker or sfx object
   keys                                // 1 to 48, in frame order, one key a frame
 }
@@ -72,6 +73,7 @@ playbook {
   actors: [ {
     w, h,                             // stage units
     ease,                             // 'even' | 'gentle'
+    squash?,                          // true only; absent = off
     sound,                            // a sound id, or null
     keys: [ { f, x, y, scale, rot, flipX, hide?, sprite } ]
   } ]
@@ -81,7 +83,7 @@ playbook {
 - `f` is the frame INDEX (0-based), never an id: a painter never looks anything up.
 - `sprite` is the name of the picture to draw, from `actorSprite` (section 2): one name for the
   sprite cache, the published PNG and the reader's lookup.
-- `hide` is `true` or absent (never `false`).
+- `hide` is `true` or absent (never `false`); `squash` is `true` or absent (never `false`).
 - `x, y` are the CENTRE of the actor's `w x h` box, in stage units.
 
 ### 1c. A pose
@@ -114,8 +116,8 @@ Constants: `STAGE {width:1000,height:750}`, `FPS_STEPS`, `DEFAULT_FPS = 12`, `MA
 `FLIP_LIMITS {…, maxActors: 6}`, `FLIP_SIZES {…, playMaxWidth: 1000, playMaxHeight: 750}`.
 
 A NEW flipbook starts at 12 fps. A saved flipbook keeps its own `fps`, so an old cartoon plays as
-it was drawn. `flipbookDefaults()` writes no `pingpong` and no `actors`: a field at its default is
-never written.
+it was drawn. `flipbookDefaults()` writes no `pingpong` and no `actors`, and no actor writes
+`squash`: a field at its default is never written.
 
 ## 3. src/format/comic.js (P1, landed)
 
@@ -472,6 +474,10 @@ undo step, and a refusal is said in plain words with the comic unchanged.
   see-through unless `paper` is given.
 - Strokes first, then actors in array order, all clipped to the stage box.
 - An actor is drawn as its sprite, centred on (x, y), scaled by `scale`, turned by `rot`, mirrored
-  by `flipX`. No squash, stretch, smear or trail: the art does not change.
+  by `flipX`. Squash and stretch only for an actor whose playbook entry has `squash: true`: at a
+  landing, `scaleY` 0.85 and `scaleX` 1.15, easing back to the actor's own scale over about 2 beats;
+  while moving fast, stretch by at most 1.1; pivot on the BOTTOM CENTRE of the actor's box. Never
+  smear and never leave a trail. An actor without the switch is drawn exactly as before, so the art
+  does not change.
 - The same playbook, at the same film time, gives the same canvas calls in the app, the GIF and the
   published reader (flipbook-paint-es5 proves it).
