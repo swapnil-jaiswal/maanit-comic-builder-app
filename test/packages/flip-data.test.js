@@ -118,6 +118,42 @@ describe('flipEntries', () => {
     entry.book.frames[0].strokes[0].points[0] = 999;
     expect(JSON.stringify(comic)).toBe(before);
   });
+
+  it('names each book’s pictures after the book, so two books cannot share one', () => {
+    // An actor id is unique only inside its own flipbook: two books may both hold
+    // an actor called "same", showing different art. The reader has ONE picture
+    // table, so a name must belong to one book.
+    const comic = createComic('Two books');
+    comic.pages[0] = createPage('story', '1');
+    const first = createObject('flipbook', { x: 0, y: 0, w: 300, h: 225 });
+    const second = createObject('flipbook', { x: 0, y: 300, w: 300, h: 225 });
+    first.frames = [{ id: 'a1', hold: 1, strokes: [] }];
+    second.frames = [{ id: 'b1', hold: 1, strokes: [] }];
+    first.actors = [{ id: 'same', ease: 'even', obj: createObject('sticker', { assetRef: 'blocky-basic/star', w: 80, h: 80 }), keys: [{ frame: 'a1', x: 100, y: 100 }] }];
+    second.actors = [{ id: 'same', ease: 'even', obj: createObject('sticker', { assetRef: 'blocky-basic/moon', w: 80, h: 80 }), keys: [{ frame: 'b1', x: 200, y: 200 }] }];
+    comic.pages[0].objects.push(first, second);
+
+    const entries = flipEntries(comic);
+    expect(entries).toHaveLength(2);
+    const keys = flipSpriteKeys(entries);
+    expect(keys).toEqual([`${first.id}~same:art`, `${second.id}~same:art`]);
+    // Each book's own keys name its own picture.
+    expect(entries[0].book.actors[0].keys[0].sprite).toBe(`${first.id}~same:art`);
+    expect(entries[1].book.actors[0].keys[0].sprite).toBe(`${second.id}~same:art`);
+    // Both survive the reader's own cleaner, so both reach the zip.
+    const files = flipSpriteFiles(entries);
+    expect(Object.values(files)).toEqual(['flip/s001.png', 'flip/s002.png']);
+    expect(cleanFlipSprites(files)).toEqual(files);
+  });
+
+  it('keeps a turned or mirrored book turned and mirrored', () => {
+    const comic = comicWithBook({}, { rotation: 30, flipX: true });
+    const [entry] = flipEntries(comic);
+    expect([entry.angle, entry.flipX === true, entry.flipY === true]).toEqual([30, true, false]);
+    // A book that is drawn straight carries nothing extra, so old files stay small.
+    const plain = flipEntries(comicWithBook())[0];
+    expect([plain.angle, plain.flipX === true, plain.flipY === true]).toEqual([0, false, false]);
+  });
 });
 
 describe('the books the reader is given', () => {
@@ -128,6 +164,16 @@ describe('the books the reader is given', () => {
     expect(flipBooks(flipEntries(comic))).toEqual([
       { page: 1, x: 5, y: 6, w: 100, h: 75, book: toPlaybook(comic.pages[1].objects[0]) },
     ]);
+  });
+
+  it('gives a turned or mirrored book its turn and its mirror to the reader', () => {
+    const comic = comicWithBook({}, { rotation: -20, flipY: true });
+    const [book] = flipBooks(flipEntries(comic));
+    expect([book.angle, book.flipX === true, book.flipY === true]).toEqual([-20, false, true]);
+    // Nothing is added for a book that is drawn straight: the file stays as it was.
+    const [plain] = flipBooks(flipEntries(comicWithBook()));
+    expect(plain).toEqual({ page: 0, x: 120, y: 240, w: 420, h: 315, book: toPlaybook(comicWithBook().pages[0].objects[0]) });
+    expect(Object.keys(plain)).toEqual(['page', 'x', 'y', 'w', 'h', 'book']);
   });
 
   it('lists every sprite key once, in page, actor and key order', () => {
@@ -334,6 +380,33 @@ describe('cleanFlipBooks', () => {
       sound: null,
       keys: [{ f: 0, x: 10, y: 20, scale: 1, rot: 0, flipX: false, sprite: 'a:art' }],
     });
+  });
+
+  it('keeps "Bouncy landing" (squash), so the published reader lands the actor too', () => {
+    const entry = goodEntry();
+    entry.book.actors[0].squash = true;
+    const [clean] = cleanFlipBooks([entry], 1);
+    expect(clean.book.actors[0].squash).toBe(true);
+    // Only ever true, so a book that does not ask for it keeps its bytes.
+    const plain = goodEntry();
+    plain.book.actors[0].squash = false;
+    const [kept] = cleanFlipBooks([plain], 1);
+    expect(kept.book.actors[0]).not.toHaveProperty('squash');
+  });
+
+  it('keeps a turned or mirrored book, and drops a turn that is not a number', () => {
+    const entry = goodEntry();
+    entry.angle = -20;
+    entry.flipY = true;
+    const [clean] = cleanFlipBooks([entry], 1);
+    expect([clean.angle, clean.flipX === true, clean.flipY === true]).toEqual([-20, false, true]);
+    // A straight book carries nothing extra.
+    const [plain] = cleanFlipBooks([goodEntry()], 1);
+    expect(plain).toEqual(goodEntry());
+    // A hand-edited angle that is not a number is a straight book, not a hole.
+    const odd = goodEntry();
+    odd.angle = 'sideways';
+    expect(cleanFlipBooks([odd], 1)).toEqual([goodEntry()]);
   });
 
   it('reads anything that is not a list of books as no flipbooks', () => {

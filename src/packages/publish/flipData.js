@@ -11,11 +11,13 @@
  *
  * A book is stored as the playbook from toPlaybook() (format v5, section 1b),
  * plus the box it sits in on its page (page units, top-left corner). A sprite
- * is named by actorSprite() and lives in the zip as `flip/sNNN.png`.
+ * is named by actorSprite(), with its book's own id in front (bookSpriteName),
+ * and lives in the zip as `flip/sNNN.png`.
  *
  * Pure: no DOM, no Fabric.js, no editor, no audio.
  */
 import {
+  actorSprite,
   EASE_STEPS,
   FLIP_LIMITS,
   FPS_STEPS,
@@ -43,8 +45,9 @@ const COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 /** Half of the stage again on every side: ink is on the stage, never far off it. */
 const MAX_POINT = 4000;
 
-/** A sprite key is what actorSprite() makes: `actorId:pose`, `:art` or `:word`. */
-const SPRITE_KEY_RE = /^[a-z0-9_-]{1,40}:([A-Za-z0-9_-]{1,40})$/;
+/** A sprite key is what actorSprite() makes: `actorId:pose`, `:art` or `:word`,
+ *  and inside a publication the book's own id comes first: `obj_id~actorId:pose`. */
+const SPRITE_KEY_RE = /^[a-z0-9_~-]{1,80}:([A-Za-z0-9_-]{1,40})$/;
 
 /** A published sprite file, exactly as names.spriteFileName() writes it. */
 const SPRITE_FILE_RE = /^flip\/s(\d{3})\.png$/;
@@ -75,6 +78,22 @@ export function isPngStart(bytes) {
 }
 
 /**
+ * The name one book's picture has in a publication: the flipbook object's own
+ * id, then the name actorSprite() gives the pose (`obj_1f~actor_2a:happy`).
+ *
+ * An actor id is unique only inside its own flipbook, but a publication has ONE
+ * picture table for every book on every page, so the book's id has to be part of
+ * the name: without it two books holding an actor called "same" would share one
+ * picture, and the one written last would show in both.
+ * @param {string} objectId the flipbook object's own id ('' for a hand-made book)
+ * @param {string} sprite the name actorSprite() makes
+ * @returns {string}
+ */
+export function bookSpriteName(objectId, sprite) {
+  return typeof objectId === 'string' && objectId ? `${objectId}~${sprite}` : sprite;
+}
+
+/**
  * One entry per flipbook on the comic's pages, in page order then drawing
  * order: where the book sits on its page, and the book itself as a playbook.
  *
@@ -83,7 +102,8 @@ export function isPngStart(bytes) {
  * still picture of frame 1, which is what it shows today.
  * @param {{ pages?: object[] }} comic
  * @returns {Array<{pageIndex: number, objectId: string, x: number, y: number,
- *   w: number, h: number, book: object}>}
+ *   w: number, h: number, angle: number, flipX: boolean, flipY: boolean,
+ *   book: object}>}
  */
 export function flipEntries(comic) {
   const pages = comic && Array.isArray(comic.pages) ? comic.pages : [];
@@ -99,13 +119,28 @@ export function flipEntries(comic) {
       if (x === null || y === null || w === null || h === null || w <= 0 || h <= 0) continue;
       const book = toPlaybook(object);
       if (!book.frames.length) continue;
+      const objectId = typeof object.id === 'string' ? object.id : '';
+      // Every picture this book draws belongs to this book alone.
+      for (const actor of book.actors) {
+        const keys = isObject(actor) && Array.isArray(actor.keys) ? actor.keys : [];
+        for (const pose of keys) {
+          if (isObject(pose) && typeof pose.sprite === 'string') {
+            pose.sprite = bookSpriteName(objectId, pose.sprite);
+          }
+        }
+      }
       out.push({
         pageIndex,
-        objectId: typeof object.id === 'string' ? object.id : '',
+        objectId,
         x,
         y,
         w,
         h,
+        // The page draws the book turned and mirrored about its own corner, so
+        // the canvas that plays it has to be drawn the same way.
+        angle: num(object.rotation) ?? 0,
+        flipX: object.flipX === true,
+        flipY: object.flipY === true,
         book,
       });
     }
@@ -117,6 +152,9 @@ export function flipEntries(comic) {
  * The reader's shape for those entries: `page` (0-based) instead of the page
  * index, and nothing else of the editor's bookkeeping. This is what
  * publication.json's `flipbooks` holds and what the reader's script is given.
+ *
+ * A book that is drawn straight and un-mirrored carries no turn at all, so a
+ * comic of plain books writes exactly the file it wrote before.
  * @param {Array<object>} entries from flipEntries(), or books already in this shape
  * @returns {Array<{page: number, x: number, y: number, w: number, h: number, book: object}>}
  */
@@ -127,12 +165,16 @@ export function flipBooks(entries) {
     if (!isObject(entry) || !isObject(entry.book)) continue;
     const page = Number.isInteger(entry.page) ? entry.page : entry.pageIndex;
     if (!Number.isInteger(page)) continue;
+    const angle = num(entry.angle) ?? 0;
     out.push({
       page,
       x: num(entry.x) ?? 0,
       y: num(entry.y) ?? 0,
       w: num(entry.w) ?? 0,
       h: num(entry.h) ?? 0,
+      ...(angle ? { angle } : {}),
+      ...(entry.flipX === true ? { flipX: true } : {}),
+      ...(entry.flipY === true ? { flipY: true } : {}),
       book: entry.book,
     });
   }
@@ -281,6 +323,10 @@ function cleanActor(actor, frameCount) {
     w,
     h,
     ease: EASE_STEPS.includes(actor.ease) ? actor.ease : 'even',
+    // "Bouncy landing" is part of the film: the app lands it in Play and in the
+    // GIF, so the published reader must land it too. Only ever true, so an actor
+    // that does not ask for it costs nothing.
+    ...(actor.squash === true ? { squash: true } : {}),
     sound: typeof actor.sound === 'string' && actor.sound ? actor.sound : null,
     keys,
   };
@@ -340,9 +386,61 @@ export function cleanFlipBooks(list, pageCount) {
     if (Math.abs(x) > MAX_BOX_SIDE || Math.abs(y) > MAX_BOX_SIDE) continue;
     const book = cleanBook(entry.book);
     if (!book) continue;
-    out.push({ page: entry.page, x, y, w, h, book });
+    // A turn that is not a number is a book drawn straight, never a hole; a
+    // book drawn straight carries no turn at all (the file stays as it was).
+    const angle = num(entry.angle) ?? 0;
+    out.push({
+      page: entry.page,
+      x,
+      y,
+      w,
+      h,
+      ...(angle ? { angle } : {}),
+      ...(entry.flipX === true ? { flipX: true } : {}),
+      ...(entry.flipY === true ? { flipY: true } : {}),
+      book,
+    });
   }
   return out;
+}
+
+/**
+ * The object to draw for each picture a comic's flipbooks need, as sprite name
+ * (see bookSpriteName) → that object at the pose to draw.
+ *
+ * The publisher draws exactly these, and the names are the very names the books
+ * carry, so what it writes and what the reader asks for cannot disagree. The
+ * expression a key sets holds until the next key that sets one, exactly as
+ * toPlaybook() reads it.
+ * @param {{ pages?: object[] }} comic
+ * @returns {Map<string, object>}
+ */
+export function flipPictures(comic) {
+  /** @type {Map<string, object>} */
+  const pictures = new Map();
+  const pages = comic && Array.isArray(comic.pages) ? comic.pages : [];
+  for (const page of pages) {
+    const objects = page && Array.isArray(page.objects) ? page.objects : [];
+    for (const object of objects) {
+      if (!isObject(object) || object.type !== 'flipbook') continue;
+      const objectId = typeof object.id === 'string' ? object.id : '';
+      const actors = Array.isArray(object.actors) ? object.actors : [];
+      for (const actor of actors) {
+        if (!isObject(actor) || !isObject(actor.obj)) continue;
+        let expression = typeof actor.obj.expression === 'string' && actor.obj.expression
+          ? actor.obj.expression
+          : 'happy';
+        const keys = Array.isArray(actor.keys) ? actor.keys : [];
+        for (const key of keys) {
+          if (isObject(key) && typeof key.expression === 'string' && key.expression) expression = key.expression;
+          const sprite = bookSpriteName(objectId, actorSprite(actor, expression));
+          if (pictures.has(sprite)) continue;
+          pictures.set(sprite, { ...actor.obj, expression });
+        }
+      }
+    }
+  }
+  return pictures;
 }
 
 /**

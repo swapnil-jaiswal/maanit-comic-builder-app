@@ -15,7 +15,6 @@ import * as fabric from 'fabric';
 import { registry } from '../../core/registry.js';
 import { ensureFonts } from '../../core/fonts.js';
 import { buildObject, renderContext } from '../../canvas/page.js';
-import { actorSprite } from '../../format/flipbook.js';
 import { cleanCredit, pageFileNames, publishTitle, slugify, zipEntryNames } from './names.js';
 import { publicationJson, publicationStops } from './publication.js';
 import { cleanSpots, soundSpots } from './soundSpots.js';
@@ -23,6 +22,7 @@ import {
   cleanFlipBooks,
   flipBooks,
   flipEntries,
+  flipPictures,
   flipSpriteFiles,
   isPngStart,
   MAX_SPRITE_BYTES,
@@ -174,41 +174,6 @@ function collectedSounds(comic, total) {
 }
 
 /**
- * Every actor picture the comic's flipbooks need, as sprite key → the object to
- * draw for it. The key is actorSprite()'s, the very name the reader looks up,
- * and the expression a key sets holds until the next key that sets one, exactly
- * as toPlaybook() reads it.
- * @param {{ pages?: object[] }} comic
- * @returns {Map<string, object>}
- */
-function actorPictures(comic) {
-  /** @type {Map<string, object>} */
-  const pictures = new Map();
-  const pages = comic && Array.isArray(comic.pages) ? comic.pages : [];
-  for (const page of pages) {
-    const objects = page && Array.isArray(page.objects) ? page.objects : [];
-    for (const object of objects) {
-      if (!object || object.type !== 'flipbook') continue;
-      const actors = Array.isArray(object.actors) ? object.actors : [];
-      for (const actor of actors) {
-        if (!actor || !actor.obj || typeof actor.obj !== 'object') continue;
-        let expression = typeof actor.obj.expression === 'string' && actor.obj.expression
-          ? actor.obj.expression
-          : 'happy';
-        const keys = Array.isArray(actor.keys) ? actor.keys : [];
-        for (const key of keys) {
-          if (key && typeof key.expression === 'string' && key.expression) expression = key.expression;
-          const sprite = actorSprite(actor, expression);
-          if (pictures.has(sprite)) continue;
-          pictures.set(sprite, { ...actor.obj, expression });
-        }
-      }
-    }
-  }
-  return pictures;
-}
-
-/**
  * Draw one actor picture on its own, off-screen, and return it as PNG bytes
  * with a see-through background. The page's own renderers draw it, so the
  * picture in the zip is the picture the app shows; it is at most 256 px on its
@@ -262,7 +227,7 @@ async function picturePng(editor, picture) {
  * @returns {Promise<Map<string, Uint8Array> | null>}
  */
 async function spritePngs(editor, keys) {
-  const pictures = actorPictures(editor.comic);
+  const pictures = flipPictures(editor.comic);
   const pngs = new Map();
   for (const key of keys) {
     const picture = pictures.get(key);
