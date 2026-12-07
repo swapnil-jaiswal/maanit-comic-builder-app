@@ -352,14 +352,21 @@ function bookActor(actor, frames) {
  * name of the picture to draw (see actorSprite). `hide` and `squash` are true
  * or absent.
  *
+ * `objectId` is the flipbook object's own id, written ONLY when the object has
+ * one. It is the one thing a book cannot work out from what it holds: two books
+ * on one comic can be identical apart from the art of an actor with the same id,
+ * so a sprite lookup needs to know which object it is playing (sprites.js).
+ *
  * @param {object} object a flipbook object
- * @returns {{ fps: number, loop: boolean, pingpong: boolean, frames: object[], actors: object[] }}
+ * @returns {{ fps: number, loop: boolean, pingpong: boolean, frames: object[], actors: object[], objectId?: string }}
  */
 export function toPlaybook(object) {
   const book = isObj(object) ? object : {};
   const frames = Array.isArray(book.frames) ? book.frames : [];
   const actors = Array.isArray(book.actors) ? book.actors : [];
   return {
+    // The object this book is, when it is one of the comic's own.
+    ...(typeof book.id === 'string' && book.id ? { objectId: book.id } : {}),
     fps: Number(book.fps) > 0 ? Number(book.fps) : DEFAULT_FPS,
     loop: book.loop !== false,
     pingpong: book.pingpong === true,

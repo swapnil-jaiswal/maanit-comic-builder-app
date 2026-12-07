@@ -171,8 +171,9 @@ describe('the books the reader is given', () => {
     const [book] = flipBooks(flipEntries(comic));
     expect([book.angle, book.flipX === true, book.flipY === true]).toEqual([-20, false, true]);
     // Nothing is added for a book that is drawn straight: the file stays as it was.
-    const [plain] = flipBooks(flipEntries(comicWithBook()));
-    expect(plain).toEqual({ page: 0, x: 120, y: 240, w: 420, h: 315, book: toPlaybook(comicWithBook().pages[0].objects[0]) });
+    const plainComic = comicWithBook();
+    const [plain] = flipBooks(flipEntries(plainComic));
+    expect(plain).toEqual({ page: 0, x: 120, y: 240, w: 420, h: 315, book: toPlaybook(plainComic.pages[0].objects[0]) });
     expect(Object.keys(plain)).toEqual(['page', 'x', 'y', 'w', 'h', 'book']);
   });
 

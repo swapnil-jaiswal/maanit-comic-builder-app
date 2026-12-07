@@ -211,10 +211,20 @@ export function createSprites({ editor, maxSide = SPRITE_MAX_SIDE, fabric = fabr
   /** The flipbook object a book came from, kept once per book (null if none). */
   const sourceOf = new WeakMap();
 
+  /** The id a playbook carries in `objectId`, or '' when it carries none. */
+  function bookScope(book) {
+    return book && typeof book.objectId === 'string' ? book.objectId : '';
+  }
+
   /**
    * The flipbook object a playbook was made from, or null when the comic no
-   * longer holds it. The studio, the viewer and the still picture all hand a
-   * playbook (there is no object id in it), so it is found by what it holds.
+   * longer holds it.
+   *
+   * A playbook from toPlaybook() names its flipbook object (`objectId`), and
+   * that is the only way to tell two books apart that are identical apart from
+   * the art of an actor with the same id, so the id decides when it is there.
+   * A hand-made book, or one from somewhere else, has no id: it is found by
+   * what it holds, as before.
    * @param {object} book a playbook
    * @returns {object | null}
    */
@@ -222,21 +232,33 @@ export function createSprites({ editor, maxSide = SPRITE_MAX_SIDE, fabric = fabr
     if (!book || typeof book !== 'object') return null;
     if (sourceOf.has(book)) return sourceOf.get(book);
     let found = null;
-    const want = signature(book);
-    for (const object of flipbookObjects()) {
-      let candidate = playbookOf.get(object);
-      if (!candidate) {
-        try {
-          candidate = toPlaybook(object);
-        } catch {
-          // A broken object draws nothing; the next book may still be the one.
-          candidate = null;
+    const wanted = bookScope(book);
+    if (wanted) {
+      // Only that object can be this book. Never fall back to the projection
+      // here: a twin with the same geometry would be the wrong book's art.
+      for (const object of flipbookObjects()) {
+        if (scopeOf(object) === wanted) {
+          found = object;
+          break;
         }
-        if (candidate) playbookOf.set(object, candidate);
       }
-      if (candidate && signature(candidate) === want) {
-        found = object;
-        break;
+    } else {
+      const want = signature(book);
+      for (const object of flipbookObjects()) {
+        let candidate = playbookOf.get(object);
+        if (!candidate) {
+          try {
+            candidate = toPlaybook(object);
+          } catch {
+            // A broken object draws nothing; the next book may still be the one.
+            candidate = null;
+          }
+          if (candidate) playbookOf.set(object, candidate);
+        }
+        if (candidate && signature(candidate) === want) {
+          found = object;
+          break;
+        }
       }
     }
     sourceOf.set(book, found);
@@ -269,7 +291,10 @@ export function createSprites({ editor, maxSide = SPRITE_MAX_SIDE, fabric = fabr
 
   /** The book's own part of a picture name, so two books never share one. */
   function scopeOfBook(book) {
-    return scopeOf(sourceBook(book));
+    // The name the book carries, which is the id the publisher writes in front
+    // of every picture (flipData.bookSpriteName). A book that names no object
+    // is scoped by the one it was found to be, and '' if it is not one.
+    return bookScope(book) || scopeOf(sourceBook(book));
   }
 
   /**

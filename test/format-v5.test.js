@@ -371,7 +371,11 @@ describe('format 5: squash and stretch (one actor at a time, off by default)', (
 
   it('leaves a book without squash byte-for-byte as it was', () => {
     const book = toPlaybook(fourFrames({ actors: [stickerActor()] }));
-    expect(JSON.stringify(book)).toBe(
+    // The one new field is the flipbook object's own id; every other byte is
+    // what it always was, and no actor writes `squash`.
+    const { objectId, ...rest } = book;
+    expect(typeof objectId).toBe('string');
+    expect(JSON.stringify(rest)).toBe(
       '{"fps":12,"loop":true,"pingpong":false,"frames":[{"hold":1,"strokes":[]},{"hold":1,"strokes":[]},'
       + '{"hold":1,"strokes":[]},{"hold":1,"strokes":[]}],"actors":[{"w":160,"h":160,"ease":"gentle",'
       + '"sound":null,"keys":[{"f":0,"x":100,"y":600,"scale":1,"rot":0,"flipX":false,"sprite":"actor_star:art"},'
