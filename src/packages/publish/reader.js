@@ -30,6 +30,8 @@
  */
 import { cleanSpots } from './soundSpots.js';
 import { SYNTH_SOURCE } from '../sounds/synth.js';
+import { PAINT_SOURCE } from '../flipbook/paintEs5.js';
+import { cleanFlipBooks, cleanFlipSprites, flipScriptData, missingSprites } from './flipData.js';
 
 /** Kept short: an old laptop draws this page.
  * @param {string} text
@@ -425,6 +427,7 @@ const SCRIPT = `
   // hidden and nothing is ever fetched.
   if (home && location.protocol.indexOf('http') === 0) home.hidden = false;
 /*__SOUND_CODE__*/
+/*__FLIP_CODE__*/
 })();
 `;
 
@@ -514,6 +517,324 @@ const SOUND_SCRIPT = `
 `;
 
 /**
+ * The flipbooks' own part of the stylesheet: one layer the size of the page
+ * picture, a canvas over each flipbook's box and one big ▶ Play button. Only a
+ * comic with a flipbook gets it, so the page of every other comic is unchanged,
+ * byte for byte.
+ */
+const FLIP_STYLE = `
+.reader-flips { position: absolute; left: 0; top: 0; pointer-events: none; }
+.reader-flip { position: absolute; display: block; }
+.reader-flip-play {
+  position: absolute; transform: translate(-50%, -50%);
+  min-width: 56px; min-height: 56px; padding: 0 16px;
+  display: flex; align-items: center; justify-content: center;
+  font: 700 18px/1 system-ui, -apple-system, "Segoe UI", sans-serif;
+  color: #2f2a3f; background: #ffe066;
+  border: 3px solid #17151f; border-radius: 999px;
+  cursor: pointer; pointer-events: auto;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
+}
+.reader-flip-play:hover, .reader-flip-play:focus { background: #ffd43b; }
+.reader-flip-play[hidden] { display: none; }
+`;
+
+/**
+ * The flipbooks' part of the reader's script, pasted at FLIP_PLACEHOLDER with
+ * the painter (PAINT_SOURCE) and the flip data in place.
+ *
+ * It lays one canvas over each flipbook's box in the page picture, exactly the
+ * way the 🔊 buttons follow the picture, and gives each one a ▶ Play button.
+ * Play draws the cartoon with the reader's own painter; a page turn or a
+ * hidden tab stops it and gives the still page picture back. One paper flick
+ * sounds at Play and never on a frame; sound words fire on the clock's cue.
+ * Everything is ES5: the published page has no build step.
+ * @type {string}
+ */
+const FLIP_SCRIPT = `
+  // Flipbooks (flipbook plan P10). A canvas over each flipbook's box, in the
+  // same place as the page picture, and one ▶ Play button on each.
+__FLIP_PAINT__
+  window.csFlip = csFlip;
+  var flipData = __FLIP_DATA__;
+  var flipLayer = document.getElementById('reader-flips');
+  var flipCanvases = document.querySelectorAll('.reader-flip');
+  var flipButtons = document.querySelectorAll('.reader-flip-play');
+  var flips = [];
+  var flipPageShown = -1;
+  var flipOwnAudio = null;
+  var flipNoise = null;
+  var flipImages = {};
+
+  function flipFrameStarts(frames) {
+    var list = frames instanceof Array && frames.length ? frames : [{ hold: 1 }];
+    var starts = [];
+    var walked = 0;
+    for (var i = 0; i < list.length; i += 1) {
+      starts.push(walked);
+      walked += Math.max(1, Number(list[i] && list[i].hold) || 1);
+    }
+    return starts;
+  }
+
+  // The sound words in one book: one cue each time a word goes from hidden to
+  // shown, at its key's moment in the film.
+  function flipCuesOf(book) {
+    var cues = [];
+    var starts = flipFrameStarts(book && book.frames);
+    var fps = book && Number(book.fps) > 0 ? Number(book.fps) : 12;
+    var actors = book && book.actors instanceof Array ? book.actors : [];
+    for (var a = 0; a < actors.length; a += 1) {
+      var actor = actors[a];
+      if (!actor || typeof actor.sound !== "string" || !actor.sound) continue;
+      var hidden = true;
+      var keys = actor.keys instanceof Array ? actor.keys : [];
+      for (var k = 0; k < keys.length; k += 1) {
+        var key = keys[k];
+        var start = starts[Math.max(0, Math.min(starts.length - 1, Math.floor(Number(key.f) || 0)))];
+        if (key.hide === true) { hidden = true; continue; }
+        if (hidden) cues.push({ ms: (start * 1000) / fps, sound: actor.sound });
+        hidden = false;
+      }
+    }
+    cues.sort(function (x, y) { return x.ms - y.ms; });
+    return cues;
+  }
+
+  // The sounds' mute switch, when this page has one. A flipbook's cues are
+  // sounds, so they share the switch with the 🔊 buttons.
+  function flipMuted() {
+    return typeof muted !== "undefined" && muted === true;
+  }
+
+  function flipContext() {
+    if (typeof audio !== "undefined" && audio) return audio;
+    if (flipOwnAudio) return flipOwnAudio;
+    var Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) return null;
+    try { flipOwnAudio = new Ctx(); } catch (e) { flipOwnAudio = null; return null; }
+    if (typeof audio !== "undefined" && !audio) audio = flipOwnAudio;
+    return flipOwnAudio;
+  }
+
+  function flipWake(ctx) {
+    if (ctx && ctx.state === "suspended" && ctx.resume) {
+      try { ctx.resume(); } catch (e) { /* the browser said no */ }
+    }
+  }
+
+  // One quiet paper flick when Play starts, made by the browser itself: the
+  // same short burst the app uses, and nothing on any frame after it.
+  function flipFlick() {
+    if (flipMuted()) return;
+    var ctx = flipContext();
+    if (!ctx) return;
+    flipWake(ctx);
+    try {
+      if (!flipNoise) {
+        var rate = Number(ctx.sampleRate) > 0 ? Number(ctx.sampleRate) : 44100;
+        var length = Math.max(1, Math.round(rate * 0.03));
+        var buffer = ctx.createBuffer(1, length, rate);
+        var data = buffer.getChannelData(0);
+        for (var i = 0; i < data.length; i += 1) data[i] = Math.random() * 2 - 1;
+        flipNoise = buffer;
+      }
+      var at = Number(ctx.currentTime) || 0;
+      var source = ctx.createBufferSource();
+      source.buffer = flipNoise;
+      var filter = ctx.createBiquadFilter();
+      filter.type = "bandpass";
+      filter.frequency.value = 2000;
+      filter.Q.value = 0.7;
+      var gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.15, at);
+      gain.gain.exponentialRampToValueAtTime(0.0001, at + 0.03);
+      source.connect(filter);
+      filter.connect(gain);
+      gain.connect(ctx.destination);
+      source.start();
+    } catch (e) { /* silence is fine */ }
+  }
+
+  function flipCue(sound) {
+    if (flipMuted()) return;
+    var ctx = flipContext();
+    if (!ctx) return;
+    flipWake(ctx);
+    if (typeof window.csPlaySound === "function") window.csPlaySound(ctx, sound, { volume: 0.6 });
+  }
+
+  // A picture from flip/sNNN.png beside this page: asked for once and kept.
+  function flipSprite(name) {
+    if (typeof name !== "string") return null;
+    var file = flipData.sprites ? flipData.sprites[name] : null;
+    if (!file) return null;
+    var image = flipImages[name];
+    if (!image) {
+      image = new Image();
+      image.src = file;
+      flipImages[name] = image;
+    }
+    return image.complete && image.naturalWidth > 0 ? image : null;
+  }
+
+  function flipSize(state) {
+    var layerW = parseFloat(flipLayer.style.width) || 0;
+    var layerH = parseFloat(flipLayer.style.height) || 0;
+    var dpr = Math.min(2, window.devicePixelRatio || 1);
+    var pixelW = Math.max(1, Math.round(layerW * state.book.w * dpr));
+    var pixelH = Math.max(1, Math.round(layerH * state.book.h * dpr));
+    if (state.canvas.width !== pixelW) state.canvas.width = pixelW;
+    if (state.canvas.height !== pixelH) state.canvas.height = pixelH;
+  }
+
+  function flipPaint(state, filmMs) {
+    state.filmMs = filmMs;
+    var canvas = state.canvas;
+    var ctx = state.context;
+    if (!ctx || !window.csFlip) return;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    var fit = csFlip.fitStage(canvas.width, canvas.height);
+    csFlip.paintAt(ctx, state.book.book, filmMs, fit, { sprites: flipSprite, paper: "#ffffff" });
+  }
+
+  function flipStop(state, clear) {
+    if (state.raf) { window.cancelAnimationFrame(state.raf); }
+    state.raf = 0;
+    state.playing = false;
+    state.startedAt = 0;
+    state.lastFilmMs = -1;
+    state.cueIndex = 0;
+    state.button.textContent = "▶ Play";
+    state.button.setAttribute("aria-label", "Play the cartoon");
+    if (clear && state.context) state.context.clearRect(0, 0, state.canvas.width, state.canvas.height);
+  }
+
+  function flipStepCues(state, filmMs) {
+    var cue;
+    if (filmMs < state.lastFilmMs) { state.cueIndex = 0; state.lastFilmMs = filmMs; return; }
+    while (state.cueIndex < state.cues.length) {
+      cue = state.cues[state.cueIndex];
+      if (cue.ms > filmMs) break;
+      if (cue.ms > state.lastFilmMs && filmMs - cue.ms <= 250) flipCue(cue.sound);
+      state.cueIndex += 1;
+    }
+    state.lastFilmMs = filmMs;
+  }
+
+  function flipTick(state) {
+    state.raf = 0;
+    if (!state.playing) return;
+    var book = state.book.book;
+    var now = window.performance && window.performance.now ? window.performance.now() : Date.now();
+    var holds = [];
+    for (var i = 0; i < book.frames.length; i += 1) holds.push(Math.max(1, Number(book.frames[i].hold) || 1));
+    var at = csFlip.atTime(holds, book.fps, now - state.startedAt, { loop: book.loop, pingpong: book.pingpong === true });
+    flipPaint(state, at.filmMs);
+    flipStepCues(state, at.filmMs);
+    if (at.done) { flipStop(state, false); return; }
+    state.raf = window.requestAnimationFrame(function () { flipTick(state); });
+  }
+
+  function flipPlay(state) {
+    if (state.playing) { flipStop(state, true); return; }
+    if (!state.context || !window.csFlip) return;
+    flipFlick();
+    state.playing = true;
+    state.startedAt = window.performance && window.performance.now ? window.performance.now() : Date.now();
+    state.lastFilmMs = -1;
+    state.cueIndex = 0;
+    state.button.textContent = "⏸ Stop";
+    state.button.setAttribute("aria-label", "Stop the cartoon");
+    flipPaint(state, 0);
+    flipTick(state);
+  }
+
+  function flipStopAll(clear) {
+    // Every flipbook, playing or finished: a finished cartoon keeps its last
+    // frame on the canvas, and a page turn must give the still page back.
+    for (var i = 0; i < flips.length; i += 1) flipStop(flips[i], clear);
+  }
+
+  // The layer takes the picture's size and place, exactly like the 🔊 buttons,
+  // so a fraction of the page is a fraction of the picture in every stop.
+  function placeFlips() {
+    if (!flipLayer) return;
+    var width = parseFloat(img.style.width);
+    if (width > 0) {
+      flipLayer.style.width = width + "px";
+      flipLayer.style.height = (width / pageAspect()) + "px";
+      flipLayer.style.left = img.style.left;
+      flipLayer.style.top = img.style.top;
+    }
+    if (flipPageShown !== at) {
+      flipStopAll(true);
+      flipPageShown = at;
+    }
+    for (var i = 0; i < flips.length; i += 1) {
+      var state = flips[i];
+      var here = state.book.page === at;
+      state.button.hidden = !here;
+      state.canvas.style.display = here ? "block" : "none";
+      if (here) flipSize(state);
+    }
+  }
+
+  // A flipbook's cues keep the shared mute switch's words right, also when the
+  // page has no 🔊 buttons of its own.
+  function flipMuteLabel() {
+    if (typeof muteButton === "undefined" || !muteButton || typeof muted === "undefined") return;
+    muteButton.textContent = muted ? "🔊 Sounds on" : "🔇 Sounds off";
+  }
+
+  for (var flipIndex = 0; flipIndex < flipData.books.length; flipIndex += 1) {
+    if (!flipCanvases[flipIndex] || !flipButtons[flipIndex]) continue;
+    flips.push({
+      book: flipData.books[flipIndex],
+      canvas: flipCanvases[flipIndex],
+      button: flipButtons[flipIndex],
+      context: flipCanvases[flipIndex].getContext ? flipCanvases[flipIndex].getContext("2d") : null,
+      cues: flipCuesOf(flipData.books[flipIndex].book),
+      playing: false,
+      raf: 0,
+      startedAt: 0,
+      lastFilmMs: -1,
+      cueIndex: 0,
+      filmMs: 0
+    });
+  }
+
+  (function () {
+    function wire(state) {
+      state.button.addEventListener("click", function () { flipPlay(state); });
+      // A tap on Play is the button's own, never half of a swipe on the page.
+      state.button.addEventListener("pointerdown", function (event) { event.stopPropagation(); });
+    }
+    for (var i = 0; i < flips.length; i += 1) wire(flips[i]);
+  })();
+
+  if (typeof muteButton !== "undefined" && muteButton) {
+    muteButton.addEventListener("click", flipMuteLabel);
+  }
+
+  // A hidden tab stops the cartoon, so a child who walks away hears nothing.
+  document.addEventListener("visibilitychange", function () {
+    if (document.hidden) flipStopAll(true);
+  });
+
+  // Every page turn ends in render(), and a resize moves the picture: both
+  // take the layer with them.
+  var drawFlipPage = render;
+  render = function () {
+    drawFlipPage();
+    placeFlips();
+  };
+  window.addEventListener("resize", placeFlips);
+  window.addEventListener("orientationchange", placeFlips);
+  placeFlips();
+`;
+
+/**
  * A page size the reader can measure with, or null when the publication does
  * not say (an old publication, before page shapes).
  * @param {{ width?: unknown, height?: unknown } | undefined} pageSize
@@ -588,6 +909,116 @@ function percent(fraction) {
   return `${Math.round(fraction * 10000) / 100}%`;
 }
 
+/** A fraction of the page as a number a reader's script can use: 0.0001. */
+function fraction(value) {
+  const rounded = Math.round(value * 10000) / 10000;
+  return Object.is(rounded, -0) ? 0 : rounded;
+}
+
+/** One box, clamped into the page, as fractions of the page (0..1). */
+function pageBox(entry, pageSize) {
+  const clamp = (value) => Math.min(Math.max(value, 0), 1);
+  const left = clamp(entry.x / pageSize.width);
+  const top = clamp(entry.y / pageSize.height);
+  const right = clamp((entry.x + entry.w) / pageSize.width);
+  const bottom = clamp((entry.y + entry.h) / pageSize.height);
+  const w = right - left;
+  const h = bottom - top;
+  if (!(w > 0) || !(h > 0)) return null;
+  return { x: fraction(left), y: fraction(top), w: fraction(w), h: fraction(h) };
+}
+
+/**
+ * The flipbooks a reader may play, as fractions of the page. A book is kept
+ * whole or left out whole: one whose sprite pictures are not all in the zip
+ * would draw a hole, so it leaves the page showing its still picture, which is
+ * what a comic without a flipbook shows.
+ *
+ * A publication with no page size cannot place a canvas on the picture, and a
+ * publication with no flipbook pays nothing here.
+ * @param {unknown} flipbooks the books from publication.json (page, box, book)
+ * @param {unknown} spriteFiles sprite key → `flip/sNNN.png`
+ * @param {{ width: number, height: number } | null} pageSize
+ * @param {number} pageCount
+ * @returns {{ books: object[], sprites: Record<string, string> }}
+ */
+function readerFlips(flipbooks, spriteFiles, pageSize, pageCount) {
+  const empty = { books: [], sprites: {} };
+  if (!pageSize || !Array.isArray(flipbooks) || !flipbooks.length) return empty;
+  const clean = cleanFlipBooks(flipbooks, pageCount);
+  if (!clean.length) return empty;
+  const sprites = cleanFlipSprites(spriteFiles);
+  const missing = new Set(missingSprites(clean, sprites));
+  const books = [];
+  for (const entry of clean) {
+    const box = pageBox(entry, pageSize);
+    if (!box) continue;
+    const actors = Array.isArray(entry.book.actors) ? entry.book.actors : [];
+    let broken = false;
+    for (const actor of actors) {
+      const keys = Array.isArray(actor.keys) ? actor.keys : [];
+      if (keys.some((key) => missing.has(key.sprite))) broken = true;
+    }
+    if (broken) continue;
+    books.push({ page: entry.page, x: box.x, y: box.y, w: box.w, h: box.h, book: entry.book });
+  }
+  return { books, sprites };
+}
+
+/**
+ * Does any book carry a sound-word cue? The page must then carry the sounds'
+ * code, even when no 🔊 button is on it, and the shared mute switch.
+ *
+ * The reader's own script works the cues out again (flipCuesOf in
+ * FLIP_SCRIPT), from the same rule: a word sounds when it goes from hidden to
+ * shown, and a first key that is not hidden counts.
+ * @param {object[]} books
+ * @returns {boolean}
+ */
+function flipHasCues(books) {
+  for (const entry of books) {
+    const actors = Array.isArray(entry.book.actors) ? entry.book.actors : [];
+    for (const actor of actors) {
+      if (typeof actor.sound !== 'string' || !actor.sound) continue;
+      let hidden = true;
+      const keys = Array.isArray(actor.keys) ? actor.keys : [];
+      for (const key of keys) {
+        if (key.hide === true) {
+          hidden = true;
+          continue;
+        }
+        if (hidden) return true;
+        hidden = false;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * One canvas over one flipbook's box: the layer it sits in is the size of the
+ * page picture, so these percentages land on the flipbook's place on the page.
+ * @param {{ x: number, y: number, w: number, h: number }} book
+ * @returns {string}
+ */
+function flipCanvas(book) {
+  const style = `left:${percent(book.x)};top:${percent(book.y)};` +
+    `width:${percent(book.w)};height:${percent(book.h)}`;
+  return `\n        <canvas class="reader-flip" style="${style}"></canvas>`;
+}
+
+/**
+ * The big ▶ Play button on one flipbook, centred on its box.
+ * @param {{ x: number, y: number, w: number, h: number }} book
+ * @returns {string}
+ */
+function flipPlayButton(book) {
+  const style = `left:${percent(book.x + book.w / 2)};top:${percent(book.y + book.h / 2)}`;
+  const label = 'Play the cartoon';
+  return `\n        <button type="button" class="reader-flip-play" style="${style}"` +
+    ` aria-label="${label}" title="${label}">▶ Play</button>`;
+}
+
 /**
  * One 🔊 button, centred on its spot and as big as it: the layer it sits in is
  * the size of the page picture, so these percentages land on the word.
@@ -626,6 +1057,60 @@ export function withSounds(script, spots) {
   const code = SOUND_SCRIPT.replace('__SOUNDS__', () => scriptJson(spots));
   // Function replacements, so a "$" in a word is never read as a pattern.
   return script.replace(SOUND_PLACEHOLDER, () => `${SYNTH_SOURCE}${code}`);
+}
+
+/**
+ * The marker the flipbooks' code is pasted at: beside SOUND_PLACEHOLDER, after
+ * the reader's own code and the sounds' code, inside the reader's function.
+ * The flipbooks use `at`, `img`, `render`, `pageAspect` and (when the page has
+ * sounds) the shared `muted`, `audio` and `muteButton`.
+ * @type {string}
+ */
+export const FLIP_PLACEHOLDER = '/*__FLIP_CODE__*/';
+
+/**
+ * The reader's script with the flipbooks' part added at the placeholder: the
+ * painter first, so running it defines the reader's `csFlip`, then the flip
+ * data (books and sprite files) and the code that plays them.
+ * @param {string} script
+ * @param {{ paint?: string, data?: string }} flips  `paint` is PAINT_SOURCE,
+ *   `data` the JSON flipScriptData() makes
+ * @returns {string}
+ * @throws {Error} when the script no longer carries the placeholder: a page
+ *   with a ▶ Play button over no code is worse than a failed publish.
+ */
+export function withFlipbooks(script, { paint, data } = {}) {
+  requireFlipPlaceholder(script);
+  const code = FLIP_SCRIPT
+    .replace('__FLIP_PAINT__', () => String(paint === undefined ? '' : paint))
+    .replace('__FLIP_DATA__', () => String(data === undefined ? '{"books":[],"sprites":{}}' : data));
+  return script.replace(FLIP_PLACEHOLDER, () => code);
+}
+
+/**
+ * The reader's script with the flipbooks' marker taken out, for a comic with no
+ * flipbook: removed with its line, so that page is the one it always was, byte
+ * for byte.
+ * @param {string} script
+ * @returns {string}
+ * @throws {Error} when the script no longer carries the placeholder
+ */
+function withoutFlipbooks(script) {
+  requireFlipPlaceholder(script);
+  return script.replace(`${FLIP_PLACEHOLDER}\n`, '');
+}
+
+/**
+ * Say so, loudly, when the flipbooks' marker is gone. A replacement that finds
+ * nothing pastes nothing and says nothing: the page would ship a ▶ Play button
+ * that does nothing at all.
+ * @param {string} script
+ * @returns {void}
+ */
+function requireFlipPlaceholder(script) {
+  if (script.indexOf(FLIP_PLACEHOLDER) < 0) {
+    throw new Error(`the reader script has no ${FLIP_PLACEHOLDER} to put the flipbooks at`);
+  }
 }
 
 /**
@@ -735,16 +1220,26 @@ export function scriptHash(text) {
  * The text of the publication's index.html.
  * @param {{ title?: string, credit?: string, pageFiles?: string[],
  *   pageSize?: { width: number, height: number },
- *   stops?: unknown[][], sounds?: unknown }} info
+ *   stops?: unknown[][], sounds?: unknown,
+ *   flipbooks?: unknown, spriteFiles?: unknown }} info
+ *   `flipbooks` are the books from publication.json (page, box in page units,
+ *   playbook) and `spriteFiles` maps each sprite key to `flip/sNNN.png`.
  * @returns {string}
  */
-export function readerHtml({ title, credit, pageFiles, pageSize, stops, sounds } = {}) {
+export function readerHtml({
+  title, credit, pageFiles, pageSize, stops, sounds, flipbooks, spriteFiles,
+} = {}) {
   const safeTitle = escapeHtml(title).trim() || 'My comic';
   const safeCredit = escapeHtml(credit).trim();
   const files = (Array.isArray(pageFiles) ? pageFiles : []).filter((file) => typeof file === 'string');
   const size = usablePageSize(pageSize);
   const lists = cleanStops(stops, files.length);
   const spots = usableSounds(sounds, files.length);
+  // The flipbooks (flipbook plan P10): whole books only, as fractions of the
+  // page, and the sprite pictures they need. Nothing of them reaches a comic
+  // with no flipbook.
+  const flip = readerFlips(flipbooks, spriteFiles, size, files.length);
+  const cues = flipHasCues(flip.books);
   const by = safeCredit ? `\n      <p class="reader-by">by ${safeCredit}</p>` : '';
   const first = files.length ? ` src="${escapeHtml(files[0])}"` : '';
   // Function replacements, so "$" in a name is never read as a pattern.
@@ -753,8 +1248,15 @@ export function readerHtml({ title, credit, pageFiles, pageSize, stops, sounds }
     .replace('__STOPS__', () => scriptJson(lists))
     .replace('__PAGE_SIZE__', () => scriptJson(size));
   // Either the sounds' code goes in at the marker or the marker comes out:
-  // never a marker left in the page, and never a silent no-op.
-  script = spots.length ? withSounds(script, spots) : withoutSounds(script);
+  // never a marker left in the page, and never a silent no-op. A flipbook with
+  // sound words needs the recipes even when no 🔊 button is on the page.
+  script = spots.length || cues ? withSounds(script, spots) : withoutSounds(script);
+  // The flipbooks' painter and playback go in the same way, at their own
+  // marker: a comic with no flipbook keeps the page it always had, byte for
+  // byte (the whole line, marker included, comes out).
+  script = flip.books.length
+    ? withFlipbooks(script, { paint: PAINT_SOURCE, data: flipScriptData(flip.books, flip.sprites) })
+    : withoutFlipbooks(script);
   // Nothing of the sounds is in the page when no word has one: no style, no
   // layer, no toggle, no code. Such a page is the one it always was.
   const soundStyle = spots.length ? SOUND_STYLE : '';
@@ -762,11 +1264,20 @@ export function readerHtml({ title, credit, pageFiles, pageSize, stops, sounds }
     ? `\n      <div id="reader-sounds" class="reader-sounds" role="group" aria-label="Sounds on this page">` +
       `${spots.map(soundButton).join('')}\n      </div>`
     : '';
-  const muteButton = spots.length
+  // The mute switch is shared: a flipbook's sound words use it too, so it is
+  // there whenever the page has anything to hear, 🔊 buttons or not.
+  const muteButton = spots.length || cues
     ? `\n      <button id="reader-mute" class="reader-link reader-mute" type="button">🔇 Sounds off</button>`
     : '';
+  // One canvas over each flipbook's box, then one ▶ Play button on each.
+  const flipStyle = flip.books.length ? FLIP_STYLE : '';
+  const flipLayer = flip.books.length
+    ? `\n      <div id="reader-flips" class="reader-flips" role="group" aria-label="Moving pictures">` +
+      `${flip.books.map(flipCanvas).join('')}${flip.books.map(flipPlayButton).join('')}\n      </div>`
+    : '';
   // The page's one script, named by its sha256 so the policy need not allow
-  // any inline script at all: the sounds code is part of the text hashed.
+  // any inline script at all: the sounds and flipbooks code is part of the
+  // text hashed.
   const hash = `sha256-${scriptHash(script)}`;
 
   return `<!DOCTYPE html>
@@ -776,7 +1287,7 @@ export function readerHtml({ title, credit, pageFiles, pageSize, stops, sounds }
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file:; style-src 'unsafe-inline'; script-src '${hash}'">
   <title>${safeTitle}</title>
-  <style>${STYLE}${soundStyle}</style>
+  <style>${STYLE}${soundStyle}${flipStyle}</style>
 </head>
 <body>
   <header class="reader-top">
@@ -784,7 +1295,7 @@ export function readerHtml({ title, credit, pageFiles, pageSize, stops, sounds }
       <h1 class="reader-title">${safeTitle}</h1>${by}
   </header>
   <main id="reader-stage" class="reader-stage">
-    <div id="reader-crop" class="reader-crop"><img id="reader-page" class="reader-page" alt="Page 1 of ${files.length}"${first}>${soundLayer}</div>
+    <div id="reader-crop" class="reader-crop"><img id="reader-page" class="reader-page" alt="Page 1 of ${files.length}"${first}>${flipLayer}${soundLayer}</div>
   </main>
   <nav class="reader-bar" aria-label="Turning the pages">
     <p id="reader-count" class="reader-count" aria-live="polite">Page 1 of ${files.length}</p>
