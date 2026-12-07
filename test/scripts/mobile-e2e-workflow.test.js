@@ -80,38 +80,73 @@ const FLAGS = jobLines(WORKFLOW, 'mobile-e2e-tests').join('\n');
  */
 const projectsOf = (leg) => (leg.projects || '').split(',').map((name) => name.trim()).filter(Boolean);
 
-/** The project names declared in e2e-mobile/playwright.config.js, in order. */
+/**
+ * The project names declared in e2e-mobile/playwright.config.js, in order.
+ *
+ * @param {string} text
+ * @returns {string[]}
+ */
 function configuredProjects(text) {
-  // Only the `projects:` array, so a `name:` inside a project's `use` (or the
-  // localStorage keys in storageState, which have a `name:` of their own) is
-  // not mistaken for a project.
-  const at = text.indexOf('  projects: [');
+  // Only the `projects:` array, from its opening bracket to its own closing
+  // `],` at the same indent, so a `name:` elsewhere in the config (a device,
+  // a storageState origin) is out of reach.
+  const open = '  projects: [';
+  const at = text.indexOf(open);
   expect(at, 'no projects array in the suite config').toBeGreaterThan(-1);
-  const list = text.slice(at);
-  return [...list.matchAll(/\bname:\s*'([^']+)'/g)].map((match) => match[1]);
+  const close = text.indexOf('\n  ],', at);
+  expect(close, 'the projects array never closes').toBeGreaterThan(at);
+  const list = text.slice(at + open.length, close);
+  // Each project is one top-level object of that array, and its name is the
+  // `name:` that starts that object: a nested `name:` (the localStorage keys
+  // in SEEN_NOTES, for one) is inside a deeper object and belongs to nobody.
+  const names = [];
+  let depth = 0;
+  let start = -1;
+  for (let i = 0; i < list.length; i += 1) {
+    if (list[i] === '{') {
+      depth += 1;
+      if (depth === 1) start = i;
+    } else if (list[i] === '}') {
+      if (depth === 1) {
+        const name = /\bname:\s*'([^']+)'/.exec(list.slice(start, i));
+        if (name) names.push(name[1]);
+        start = -1;
+      }
+      depth -= 1;
+    }
+  }
+  return names;
 }
 
+/**
+ * The engine a project name runs in: the first `-` part of the name
+ * (`webkit-iphone-390x844` runs WebKit, `firefox-412x915` runs Firefox).
+ *
+ * @param {string} project
+ * @returns {string}
+ */
+const engineOf = (project) => project.split('-')[0];
+
 describe('the phone suite workflow', () => {
-  it('cancels the previous run of the same branch, so a fix is not queued behind it', () => {
-    // A push to a branch in a pull request starts a second run; without this
-    // the two wait for each other's runners and the newer answer comes last.
+  it('cancels a pull request\'s older run, and never a manual run on main', () => {
+    // A push to a pull request starts a second run; without this the two wait
+    // for each other's runners and the newer answer comes last. A manual run on
+    // main is the "before" picture the laptop is compared against, so main is
+    // the one ref left alone.
     expect(WORKFLOW).toContain(
       "concurrency:\n  group: mobile-e2e-${{ github.ref }}\n  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}",
     );
-  });
-
-  it('never cancels a run on main, only on other refs', () => {
-    // Main's answer must not be thrown away by the Next commit, which would
-    // leave the laptop's "before" picture with no "after" to be compared to.
+    // A plain `true` cancels on main too; a plain `false` never cancels at all.
     const expression = /cancel-in-progress:\s*(\S.*)/.exec(WORKFLOW);
     expect(expression, 'no cancel-in-progress').not.toBeNull();
     const value = expression[1].trim();
-    // A plain `true` cancels on main too; a plain `false` never cancels at all.
     expect(value).not.toBe('true');
     expect(value).not.toBe('false');
     expect(value).toBe("${{ github.ref != 'refs/heads/main' }}");
-    // And the guard names main as the one ref it leaves alone.
-    expect(value).toContain("refs/heads/main");
+    // And the comment beside the guard says what the guard really does.
+    const comment = WORKFLOW.slice(0, WORKFLOW.indexOf('concurrency:'));
+    expect(comment).toContain('a manual run on main is never cancelled');
+    expect(comment).toContain('pull request runs cancel their older run');
   });
 
   it('runs seven legs: WebKit in three shards, the phones in two, the laptop in two', () => {
@@ -139,6 +174,16 @@ describe('the phone suite workflow', () => {
     expect(group('webkit').every((leg) => leg.browsers === 'webkit')).toBe(true);
     expect(group('phones').every((leg) => leg.browsers === 'chromium firefox')).toBe(true);
     expect(group('laptop').every((leg) => leg.browsers === 'chromium')).toBe(true);
+    // Per leg, every project it runs needs the engine of its own name
+    // (webkit-… needs WebKit) in that leg's `browsers` list: a leg that leaves
+    // one out, or installs the other group's, dies with "Executable doesn't
+    // exist" a few steps later.
+    for (const leg of LEGS) {
+      const installed = (leg.browsers || '').split(/\s+/).filter(Boolean);
+      for (const project of projectsOf(leg)) {
+        expect(installed, `${leg.group} ${leg.shard}/${leg.shards}: ${project}`).toContain(engineOf(project));
+      }
+    }
   });
 
   it('covers every project the suite config declares, each in exactly one group', () => {
@@ -166,6 +211,26 @@ describe('the phone suite workflow', () => {
     for (const [name, names] of groups) {
       expect(names, `${name} in more than one group`).toHaveLength(1);
     }
+  });
+
+  it('takes a project\'s name only from the start of its own object', () => {
+    // The suite config has `name:` in places that are not projects: a
+    // localStorage entry inside storageState is the one that bit, and the
+    // `name:` of a deeper object must not turn into a project name.
+    const sample = [
+      '  use: {',
+      "    storageState: { origins: [{ localStorage: [{ name: 'seen', value: '1' }] }] },",
+      '  },',
+      '  projects: [',
+      "    { name: 'first', use: { localStorage: [{ name: 'seen' }] } },",
+      '    {',
+      "      name: 'second',",
+      "      use: { storageState: { origins: [{ localStorage: [{ name: 'seen', value: '1' }] }] } },",
+      '    },',
+      '  ],',
+      '  webServer: [],',
+    ].join('\n');
+    expect(configuredProjects(sample)).toEqual(['first', 'second']);
   });
 
   it('stops a leg after fifteen minutes, twenty when it also builds main', () => {
@@ -214,14 +279,14 @@ describe('the phone suite workflow', () => {
     // group install the same engines; the runner image because a new image's
     // libraries do not match the browsers cached under the old one.
     expect(FLAGS).toContain(
-      "key: playwright-${{ runner.os }}-${{ env.ImageOS }}-${{ matrix.group }}-${{ hashFiles('e2e-mobile/package-lock.json') }}",
+      "key: playwright-${{ runner.os }}-${{ steps.image.outputs.os }}-${{ matrix.group }}-${{ hashFiles('e2e-mobile/package-lock.json') }}",
     );
     // Nothing may share a key across groups: no key without the group, and no
     // restore-keys, which would fall back to another leg's store.
     const key = /key:\s*(.+)/.exec(FLAGS);
     expect(key, 'no cache key').not.toBeNull();
     expect(key[1]).toContain('matrix.group');
-    expect(key[1]).toContain('env.ImageOS');
+    expect(key[1]).toContain('steps.image.outputs.os');
     expect(key[1]).toContain("hashFiles('e2e-mobile/package-lock.json')");
     expect(FLAGS).not.toContain('restore-keys');
     expect(FLAGS).toContain('id: engines');
@@ -231,6 +296,22 @@ describe('the phone suite workflow', () => {
     // against on a bare runner.
     expect(FLAGS).toContain("if: steps.engines.outputs.cache-hit == 'true'");
     expect(FLAGS).toContain('npx playwright install-deps ${{ matrix.browsers }}');
+  });
+
+  it('reads the runner image from a step, not from the env context', () => {
+    // `${{ env.ImageOS }}` in a step's `with:` is always empty: the runner's
+    // own ImageOS variable is not in the `env` context, so the key quietly
+    // dropped the image and a new runner image inherited the old one's
+    // browsers, built against libraries it no longer had.
+    expect(FLAGS).not.toContain('env.ImageOS');
+    expect(FLAGS).toContain('- name: Runner image');
+    expect(FLAGS).toContain('id: image');
+    expect(FLAGS).toContain('run: echo "os=$ImageOS" >> "$GITHUB_OUTPUT"');
+    // The step writes the output before the cache step reads it.
+    const writes = FLAGS.indexOf('- name: Runner image');
+    const reads = FLAGS.indexOf('- name: Keep the engines between runs');
+    expect(writes).toBeGreaterThan(-1);
+    expect(reads).toBeGreaterThan(writes);
   });
 
   it('keeps a failed leg\'s traces under a name with its group and shard', () => {

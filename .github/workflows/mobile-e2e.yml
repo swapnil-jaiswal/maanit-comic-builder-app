@@ -26,10 +26,11 @@ on:
 permissions:
   contents: read
 
-# A second push to the same branch cancels the run already in flight: the answer
-# for the newest commit should not wait behind the answer for the one before it.
-# Main is the one ref it leaves alone: a run on main is the "before" picture the
-# laptop is compared against, and cancelling it loses that picture entirely.
+# A second push to a pull request cancels the run already in flight, so the
+# answer for the newest commit does not wait behind the answer for the one
+# before it: pull request runs cancel their older run.
+# And a manual run on main is never cancelled -- main is the "before" picture
+# the laptop is compared against, and cancelling it loses that picture entirely.
 concurrency:
   group: mobile-e2e-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
@@ -140,12 +141,20 @@ jobs:
       # The suite's own Playwright, so its browser versions are its own.
       - run: npm ci
         working-directory: e2e-mobile
+      # The engine the runner image provides (ImageOS, e.g. ubuntu24). A step's
+      # `with:` cannot read it -- ImageOS is the runner's own variable and is
+      # not in the `env` context, so an expression asking that context for it is
+      # always empty and the key silently dropped the image. So it is read into
+      # a step output instead.
+      - name: Runner image
+        id: image
+        run: echo "os=$ImageOS" >> "$GITHUB_OUTPUT"
       # The engines a cold leg downloads once and every later leg of its own
       # group reuses. Keyed on the leg's group, because each leg installs only
       # the browsers its projects launch: one key for the whole run let a WebKit
       # leg save its store first, every Chromium-only leg restore it, skip the
       # install, and fail with "Executable doesn't exist". Keyed on the runner
-      # image too (ImageOS, e.g. ubuntu24), so a new image does not inherit
+      # image too (from the step above), so a new image does not inherit
       # browsers built for the old one's libraries. And on the suite's lockfile,
       # so a Playwright upgrade is a new key and a full install.
       - name: Keep the engines between runs
@@ -153,7 +162,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/.cache/ms-playwright
-          key: playwright-${{ runner.os }}-${{ env.ImageOS }}-${{ matrix.group }}-${{ hashFiles('e2e-mobile/package-lock.json') }}
+          key: playwright-${{ runner.os }}-${{ steps.image.outputs.os }}-${{ matrix.group }}-${{ hashFiles('e2e-mobile/package-lock.json') }}
       # WebKit and Firefox need libraries a bare runner does not have. Each leg
       # installs only the engines its own projects use, and only when the cache
       # missed: on a hit, the system libraries still need installing.
