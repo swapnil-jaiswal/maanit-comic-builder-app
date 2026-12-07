@@ -59,6 +59,19 @@ button:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
 .topbar-actions { display: flex; gap: 0.5rem; }
 .zoom { display: flex; gap: 0.2rem; }
 .zoom button { min-width: 44px; }
+/* A laptop's top bar is one row, and the page's height is built on it: the
+   grid gives the stage whatever the bar leaves. So a bar that runs out of room
+   must not wrap the brand (that grew the bar by 17 px and shrank the page by
+   12 px the moment the Save button's words became "Save an editable copy").
+   The window holds one row at 1366x768 only because the row of actions gives
+   back a little of its own air at this width -- its gaps and the buttons' side
+   padding. No phone comes close to this width; the widest tablet (1366x1024)
+   keeps the laptop's top bar and needs the same room. */
+@media (min-width: 1200px) {
+  .topbar-actions { gap: 0.15rem; }
+  .topbar-actions > button { padding-inline: 0.55rem; }
+  .zoom { gap: 0.1rem; }
+}
 .tools-wrap {
   grid-area: tools;
   position: relative;
