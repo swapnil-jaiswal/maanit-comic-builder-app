@@ -11,10 +11,22 @@
  * reads `editor.comic` and `editor.assets`, one page at a time.
  */
 import { zipSync, strToU8 } from 'fflate';
+import * as fabric from 'fabric';
 import { registry } from '../../core/registry.js';
+import { ensureFonts } from '../../core/fonts.js';
+import { buildObject, renderContext } from '../../canvas/page.js';
+import { actorSprite } from '../../format/flipbook.js';
 import { cleanCredit, pageFileNames, publishTitle, slugify, zipEntryNames } from './names.js';
 import { publicationJson, publicationStops } from './publication.js';
 import { cleanSpots, soundSpots } from './soundSpots.js';
+import {
+  cleanFlipBooks,
+  flipBooks,
+  flipEntries,
+  flipSpriteFiles,
+  isPngStart,
+  MAX_SPRITE_BYTES,
+} from './flipData.js';
 import { readerHtml } from './reader.js';
 import { breathe, DEFAULT_SCALE, renderPageJpeg } from './render.js';
 
@@ -24,6 +36,9 @@ const PAGE_QUALITY = 0.85;
 
 /** The cover is page 1 drawn again, small enough for a gallery tile. */
 const COVER_WIDTH = 400;
+
+/** An actor's picture is at most this many pixels on its longest side (plan P4). */
+const SPRITE_MAX_SIDE = 256;
 
 /** Where the nickname is remembered between visits. */
 const NICKNAME_KEY = 'comic-studio:nickname';
@@ -159,12 +174,153 @@ function collectedSounds(comic, total) {
 }
 
 /**
+ * Every actor picture the comic's flipbooks need, as sprite key → the object to
+ * draw for it. The key is actorSprite()'s, the very name the reader looks up,
+ * and the expression a key sets holds until the next key that sets one, exactly
+ * as toPlaybook() reads it.
+ * @param {{ pages?: object[] }} comic
+ * @returns {Map<string, object>}
+ */
+function actorPictures(comic) {
+  /** @type {Map<string, object>} */
+  const pictures = new Map();
+  const pages = comic && Array.isArray(comic.pages) ? comic.pages : [];
+  for (const page of pages) {
+    const objects = page && Array.isArray(page.objects) ? page.objects : [];
+    for (const object of objects) {
+      if (!object || object.type !== 'flipbook') continue;
+      const actors = Array.isArray(object.actors) ? object.actors : [];
+      for (const actor of actors) {
+        if (!actor || !actor.obj || typeof actor.obj !== 'object') continue;
+        let expression = typeof actor.obj.expression === 'string' && actor.obj.expression
+          ? actor.obj.expression
+          : 'happy';
+        const keys = Array.isArray(actor.keys) ? actor.keys : [];
+        for (const key of keys) {
+          if (key && typeof key.expression === 'string' && key.expression) expression = key.expression;
+          const sprite = actorSprite(actor, expression);
+          if (pictures.has(sprite)) continue;
+          pictures.set(sprite, { ...actor.obj, expression });
+        }
+      }
+    }
+  }
+  return pictures;
+}
+
+/**
+ * Draw one actor picture on its own, off-screen, and return it as PNG bytes
+ * with a see-through background. The page's own renderers draw it, so the
+ * picture in the zip is the picture the app shows; it is at most 256 px on its
+ * longest side, and the throwaway canvas is freed straight afterwards.
+ * @param {{ comic: object, assets: object }} editor
+ * @param {object} picture the actor's object, at the pose to draw
+ * @returns {Promise<Uint8Array | null>}
+ */
+async function picturePng(editor, picture) {
+  const w = Math.max(1, Number(picture.w) || 1);
+  const h = Math.max(1, Number(picture.h) || 1);
+  const scale = Math.min(1, SPRITE_MAX_SIDE / Math.max(w, h));
+  const el = document.createElement('canvas');
+  const canvas = new fabric.StaticCanvas(el, {
+    width: Math.max(1, Math.round(w * scale)),
+    height: Math.max(1, Math.round(h * scale)),
+    enableRetinaScaling: false,
+    renderOnAddRemove: false,
+  });
+  try {
+    canvas.setZoom(scale);
+    const ctx = renderContext(editor.comic, editor.assets);
+    if (picture.font) await ensureFonts([picture.font]);
+    // The reader turns and flips the picture itself, so it is drawn straight.
+    const built = await buildObject({ ...picture, x: 0, y: 0, rotation: 0, flipX: false, flipY: false }, ctx);
+    canvas.add(built);
+    canvas.renderAll();
+    const blob = await canvas.toBlob({ format: 'png', multiplier: 1 });
+    if (!blob) return null;
+    return new Uint8Array(await blob.arrayBuffer());
+  } catch (e) {
+    console.error('Could not draw a moving picture:', e);
+    return null;
+  } finally {
+    await canvas.dispose().catch(() => false);
+    el.width = 0;
+    el.height = 0;
+  }
+}
+
+/**
+ * One small PNG per sprite key, drawn once each through the page's own
+ * renderers (the same pictures the app draws actors from, so the reader and the
+ * app cannot disagree).
+ *
+ * A picture that cannot be drawn, or is not a real PNG of at most 256 KB, gives
+ * null — the caller then leaves the flipbooks out rather than publish one the
+ * gallery would refuse (its check would skip the whole comic).
+ * @param {{ comic: object, assets: object }} editor
+ * @param {string[]} keys the sprite keys to draw
+ * @returns {Promise<Map<string, Uint8Array> | null>}
+ */
+async function spritePngs(editor, keys) {
+  const pictures = actorPictures(editor.comic);
+  const pngs = new Map();
+  for (const key of keys) {
+    const picture = pictures.get(key);
+    if (!picture) return null;
+    const bytes = await picturePng(editor, picture);
+    if (!bytes || bytes.length > MAX_SPRITE_BYTES || !isPngStart(bytes)) return null;
+    pngs.set(key, bytes);
+  }
+  return pngs;
+}
+
+/**
+ * The flip data this comic publishes, or null when a publication must carry
+ * none: no flipbook at all (which is every comic before this piece), more
+ * sprites than three digits can name, or pictures that could not be drawn.
+ *
+ * A comic with no flipbook pays for nothing here and is written byte for byte
+ * as it was before. When a flipbook cannot be published, the page keeps the
+ * still picture of frame 1 as its fallback (flipbook plan, section 1).
+ * @param {{ comic: object, assets: object }} editor
+ * @param {object} comic
+ * @param {number} total
+ * @param {(text: string) => void} onProgress
+ * @returns {Promise<null | {books: object[], spriteFiles: Record<string, string>,
+ *   pngs: Map<string, Uint8Array>}>}
+ */
+async function flipDataFor(editor, comic, total, onProgress) {
+  const entries = flipEntries(comic);
+  if (!entries.length) return null;
+  const books = cleanFlipBooks(flipBooks(entries), total);
+  if (!books.length) return null;
+  const spriteFiles = flipSpriteFiles(books);
+  if (!spriteFiles) {
+    console.warn('This comic has more moving pictures than a comic can hold.');
+    return null;
+  }
+  onProgress('Making the moving pictures…');
+  await breathe();
+  const pngs = await spritePngs(editor, Object.keys(spriteFiles));
+  if (!pngs) {
+    console.warn('The moving pictures could not be drawn, so the pages are published as still pictures.');
+    return null;
+  }
+  return { books, spriteFiles, pngs };
+}
+
+/**
  * Draw every page, the cover and the two text files, and zip them.
+ *
  * Pages are drawn one at a time, and JPEGs are stored without deflating
  * (they are already compressed); the text files are deflated.
  *
  * Every entry sits inside one `<slug>/` folder, so unzipping gives a folder
  * that can be dragged straight onto `comics/` on GitHub.
+ *
+ * A page that carries a flipbook adds one small PNG per actor picture under
+ * `flip/`, the books in publication.json and in the reader's script. A comic
+ * with no flipbook adds nothing and its zip is the one it always was.
  * @param {import('../../core/editor.js').Editor} editor
  * @param {{ title: string, credit: string, onProgress: (text: string) => void }} options
  * @returns {Promise<{ blob: Blob, slug: string }>}
@@ -202,7 +358,6 @@ export async function buildPublication(editor, { title, credit, onProgress = () 
   });
   files[coverName] = [new Uint8Array(await cover.arrayBuffer()), { level: 0 }];
 
-  onProgress('Writing the reader…');
   // The phone reader needs the page size and one list of reading stops per
   // page; the reader page gets them too, so an upright phone can show one
   // picture at a time (page shapes piece 10, plan v2 section 7).
@@ -210,14 +365,42 @@ export async function buildPublication(editor, { title, credit, onProgress = () 
   // Sound spots (piece 24, plan 2.3): where each sound word's 🔊 goes, as
   // fractions of its page, worked out page by page from the comic alone.
   const sounds = collectedSounds(comic, total);
+  // Flipbooks (flipbook plan P9): null unless a page carries one, so a comic
+  // without one writes exactly the file it wrote before.
+  const flip = await flipDataFor(editor, comic, total, onProgress);
+  onProgress('Writing the reader…');
   files[htmlName] = [
-    strToU8(readerHtml({ title, credit, pageFiles: pageNames, pageSize, stops, sounds })),
+    strToU8(readerHtml({
+      title,
+      credit,
+      pageFiles: pageNames,
+      pageSize,
+      stops,
+      sounds,
+      ...(flip ? { flipbooks: flip.books, spriteFiles: flip.spriteFiles } : {}),
+    })),
     { level: 6 },
   ];
   files[jsonName] = [
-    strToU8(publicationJson({ title, credit, pages: total, date: new Date(), pageSize, stops, sounds })),
+    strToU8(publicationJson({
+      title,
+      credit,
+      pages: total,
+      date: new Date(),
+      pageSize,
+      stops,
+      sounds,
+      ...(flip ? { flipbooks: flip.books, flipSprites: flip.spriteFiles } : {}),
+    })),
     { level: 6 },
   ];
+  // The sprite pictures go last, under the very names publication.json gives
+  // them: a PNG is already compressed, so it is stored as it is.
+  if (flip) {
+    for (const [key, bytes] of flip.pngs) {
+      files[`${slug}/${flip.spriteFiles[key]}`] = [bytes, { level: 0 }];
+    }
+  }
 
   const zipped = zipSync(files);
   // The map holds a second copy of every page; let it go before the zip is

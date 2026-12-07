@@ -1,7 +1,8 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdtemp, mkdir, writeFile, readFile, rm, symlink, truncate, stat } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import {
   readPublication,
   checkFiles,
@@ -14,10 +15,12 @@ import {
   cleanStop,
   cleanStops,
   cleanSounds,
+  cleanFlipData,
   withReaderData,
 } from '../../scripts/build-gallery.mjs';
 import { PAGE_SIZES } from '../../src/format/shapes.js';
 import { pageFileNames } from '../../src/packages/publish/names.js';
+import { cleanFlipSprites } from '../../src/packages/publish/flipData.js';
 import { readerHtml, scriptJson } from '../../src/packages/publish/reader.js';
 
 /** @type {string} */
@@ -73,6 +76,7 @@ async function makeComic(slug, overrides = {}, options = {}) {
     await writeFile(join(dir, 'pages', name), JPEG_HEAD);
   }
   for (const [name, content] of Object.entries(options.extraFiles ?? {})) {
+    await mkdir(dirname(join(dir, name)), { recursive: true });
     await writeFile(join(dir, name), content);
   }
   return dir;
@@ -690,5 +694,183 @@ describe('sounds in the regenerated reader (next wave piece 25)', () => {
     for (let i = 0; i < 31; i += 1) many.push({ ...BOOM, x: i / 100 });
     expect(cleanSounds(many, 'many')).toHaveLength(30);
     expect(warnings()).toHaveLength(1);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Flipbooks in the gallery (flipbook plan piece P9)
+// ---------------------------------------------------------------------------
+
+/** A real PNG: the eight-byte signature and the shortest possible tail. */
+const PNG_HEAD = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x01, 0x02]);
+
+/** One book as publication.json carries it. */
+const FLIP_BOOK = {
+  page: 0,
+  x: 100,
+  y: 200,
+  w: 400,
+  h: 300,
+  book: {
+    fps: 12,
+    loop: true,
+    pingpong: false,
+    frames: [{ hold: 1, strokes: [{ color: '#000000', width: 4, points: [0, 0, 100, 100] }] }],
+    actors: [
+      {
+        w: 120,
+        h: 90,
+        ease: 'even',
+        sound: null,
+        keys: [{ f: 0, x: 100, y: 600, scale: 1, rot: 0, flipX: false, sprite: 'actor_1:art' }],
+      },
+    ],
+  },
+};
+const FLIP_SPRITES = { 'actor_1:art': 'flip/s001.png' };
+
+describe('flipbooks in a publication (flipbook plan P9)', () => {
+  it('reads the books and the sprite names back', async () => {
+    const dir = await makeComic('bouncy', { flipbooks: [FLIP_BOOK], flipSprites: FLIP_SPRITES });
+    const item = await readPublication(dir);
+    expect(item.flipbooks).toEqual([FLIP_BOOK]);
+    expect(item.flipSprites).toEqual(FLIP_SPRITES);
+  });
+
+  it('reads a publication without flip data as having none', async () => {
+    const item = await readPublication(await makeComic('still'));
+    expect(item.flipbooks).toBeUndefined();
+    expect(item.flipSprites).toBeUndefined();
+    expect(cleanFlipData(undefined, undefined, 3)).toEqual({});
+  });
+
+  it('drops a book the reader cannot play, and says so once', async () => {
+    const broken = { ...FLIP_BOOK, book: { ...FLIP_BOOK.book, fps: 7 } };
+    const dir = await makeComic('odd-speed', { flipbooks: [FLIP_BOOK, broken], flipSprites: FLIP_SPRITES });
+    const item = await readPublication(dir);
+    expect(item.flipbooks).toEqual([FLIP_BOOK]);
+    expect(console.warn.mock.calls.map((args) => args.join(' ')).filter((line) => line.includes('flipbook'))).toHaveLength(1);
+  });
+
+  it('drops a book whose sprite the file does not name', async () => {
+    const dir = await makeComic('no-picture', { flipbooks: [FLIP_BOOK], flipSprites: {} });
+    const item = await readPublication(dir);
+    expect(item.flipbooks).toBeUndefined();
+    expect(console.warn.mock.calls.map((args) => args.join(' ')).some((line) => line.includes('actor_1:art'))).toBe(true);
+  });
+
+  it('refuses a sprite name that could point outside the comic folder', async () => {
+    expect(cleanFlipSprites({ 'actor_1:art': 'flip/../../evil.png' })).toEqual({});
+    expect(cleanFlipSprites({ 'actor_1:art': '/etc/passwd' })).toEqual({});
+  });
+});
+
+describe('checkFiles: sprite pictures', () => {
+  /** A comic folder that says it has one sprite, and has one. */
+  async function comicWithSprite(slug, bytes = PNG_HEAD, overrides = {}) {
+    return makeComic(slug, { flipbooks: [FLIP_BOOK], flipSprites: FLIP_SPRITES, ...overrides }, {
+      extraFiles: { 'flip/s001.png': bytes },
+    });
+  }
+
+  it('accepts a real PNG sprite of at most 256 KB', async () => {
+    const dir = await comicWithSprite('bouncy');
+    const result = await checkFiles(dir, 3, ['flip/s001.png']);
+    expect(result.problems).toEqual([]);
+    expect(result.ok).toBe(true);
+  });
+
+  it('accepts exactly 256 KB, and no more', async () => {
+    const biggest = Buffer.alloc(256 * 1024);
+    PNG_HEAD.copy(biggest);
+    const dir = await comicWithSprite('biggest', biggest);
+    expect((await checkFiles(dir, 3, ['flip/s001.png'])).ok).toBe(true);
+
+    const tooBig = Buffer.alloc(256 * 1024 + 1);
+    PNG_HEAD.copy(tooBig);
+    const dir2 = await comicWithSprite('too-big', tooBig);
+    const result = await checkFiles(dir2, 3, ['flip/s001.png']);
+    expect(result.ok).toBe(false);
+    expect(result.problems).toContain('flip/s001.png is bigger than 256 KB');
+  });
+
+  it('refuses a file that is not really a PNG', async () => {
+    const dir = await comicWithSprite('not-png', JPEG_HEAD);
+    const result = await checkFiles(dir, 3, ['flip/s001.png']);
+    expect(result.ok).toBe(false);
+    expect(result.problems).toContain('flip/s001.png is not a PNG picture');
+  });
+
+  it('refuses a sprite the publication does not name', async () => {
+    const dir = await comicWithSprite('extra-sprite');
+    await writeFile(join(dir, 'flip', 's002.png'), PNG_HEAD);
+    const result = await checkFiles(dir, 3, ['flip/s001.png']);
+    expect(result.ok).toBe(false);
+    expect(result.problems).toContain('flip/s002.png is not one of this comic\'s flip pictures');
+  });
+
+  it('refuses a named sprite that is missing', async () => {
+    const dir = await makeComic('missing-sprite', { flipbooks: [FLIP_BOOK], flipSprites: FLIP_SPRITES });
+    const result = await checkFiles(dir, 3, ['flip/s001.png']);
+    expect(result.ok).toBe(false);
+    expect(result.problems).toContain('flip/s001.png is missing');
+  });
+
+  it('refuses any other file in the flip folder', async () => {
+    const dir = await comicWithSprite('odd-name');
+    await writeFile(join(dir, 'flip', 'boom.png'), PNG_HEAD);
+    const result = await checkFiles(dir, 3, ['flip/s001.png']);
+    expect(result.ok).toBe(false);
+    expect(result.problems).toContain('flip/boom.png is not part of a publication');
+  });
+
+  it('refuses a sprite that is a symlink', async () => {
+    const dir = await comicWithSprite('linked');
+    const outside = join(root, 'outside.png');
+    await writeFile(outside, PNG_HEAD);
+    await rm(join(dir, 'flip', 's001.png'));
+    await symlink(outside, join(dir, 'flip', 's001.png'));
+    const result = await checkFiles(dir, 3, ['flip/s001.png']);
+    expect(result.ok).toBe(false);
+    expect(result.problems).toContain('flip/s001.png is a symlink');
+  });
+});
+
+describe('main: a comic with a flipbook', () => {
+  it('copies its sprites and keeps the comic in the gallery', async () => {
+    await makeComic('bouncy', { flipbooks: [FLIP_BOOK], flipSprites: FLIP_SPRITES }, {
+      extraFiles: { 'flip/s001.png': PNG_HEAD },
+    });
+    const dist = join(root, 'dist');
+    const result = await main(join(root, 'comics'), dist);
+
+    expect(result.built).toEqual(['bouncy']);
+    expect(result.skipped).toEqual([]);
+    const sprite = await readFile(join(dist, 'comics', 'bouncy', 'flip', 's001.png'));
+    expect(sprite.equals(PNG_HEAD)).toBe(true);
+    // The checked publication.json is copied as it was written.
+    const copied = JSON.parse(await readFile(join(dist, 'comics', 'bouncy', 'publication.json'), 'utf8'));
+    expect(copied.flipSprites).toEqual(FLIP_SPRITES);
+    // And the reader page is still written from the checked values.
+    const html = await readFile(join(dist, 'comics', 'bouncy', 'index.html'), 'utf8');
+    expect(html).toContain('<title>The Moon Rocket</title>');
+  });
+
+  it('skips a comic whose sprite is not a PNG, and builds the rest', async () => {
+    await makeComic('broken', { flipbooks: [FLIP_BOOK], flipSprites: FLIP_SPRITES }, {
+      extraFiles: { 'flip/s001.png': JPEG_HEAD },
+    });
+    await makeComic('fine');
+    const result = await main(join(root, 'comics'), join(root, 'dist'));
+    expect(result.built).toEqual(['fine']);
+    expect(result.skipped).toEqual(['broken']);
+  });
+
+  it('builds a comic without flip data exactly as before', async () => {
+    await makeComic('still');
+    await main(join(root, 'comics'), join(root, 'dist'));
+    const html = await readFile(join(root, 'dist', 'comics', 'still', 'index.html'), 'utf8');
+    expect(html).toBe(readerHtml({ title: 'The Moon Rocket', credit: 'Nova', pageFiles: pageFileNames(3) }));
+    expect(existsSync(join(root, 'dist', 'comics', 'still', 'flip'))).toBe(false);
   });
 });
