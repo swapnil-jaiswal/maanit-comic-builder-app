@@ -235,9 +235,21 @@ function harness({ page = TALL_PAGE, drawing = false, canvasEvents = false } = {
   return { stage, canvasEl, editor, objects, handlers };
 }
 
-/** Let a laid-out dock settle (its MutationObserver is a microtask). */
+/**
+ * Let the dock do its own next placement pass.
+ *
+ * The dock never lays itself out straight from an event: it queues the pass on
+ * the next animation frame (nextFrame() in dock.js), and a frame is later than
+ * a zero-second timeout (jsdom ticks a frame at ~16 ms), so waiting on a
+ * timeout alone read the dock wherever the drag had left it. Waiting for the
+ * frame the dock put its pass in, then a task so its MutationObserver has run,
+ * is the dock's own order, and it does not assume how long either takes.
+ */
 async function settle() {
-  await new Promise((done) => { setTimeout(done, 0); });
+  await new Promise((done) => {
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => setTimeout(done, 0));
+    else setTimeout(done, 0);
+  });
 }
 
 describe('the dock itself', () => {
