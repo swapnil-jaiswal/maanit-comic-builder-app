@@ -528,6 +528,22 @@ describe('the three conflict answers never lose a comic', () => {
     expect(store.rows.size).toBe(1);
   });
 
+  it('☁️ Use the Drive one opens a file that claims another comic as a copy, with no record', async () => {
+    const { sync, drive, store, storage, comic } = await conflict();
+    // The blob now holds a comic that is not the one the file says it holds.
+    const file = [...drive.files.values()].find((f) => f.appProperties.comicId === 'c1');
+    file.blob = await writeComicFile(comicAt('Not mine', T3, 'intruder'), noAssets);
+
+    const result = await sync.resolve(comic, 'use-drive');
+    expect(result.open.id).not.toBe('c1');
+    expect(result.open.id).not.toBe('intruder');
+    expect(result.open.title).toBe('Not mine (from Drive)');
+    // Nothing is linked to that Drive file, and the comic here is as it was.
+    expect(readDriveState(storage).records[result.open.id]).toBeUndefined();
+    expect(readDriveState(storage).records.intruder).toBeUndefined();
+    expect(store.rows.get('c1').updatedAt).toBe(T2);
+  });
+
   it('📚 Keep both: the Drive one becomes a copy, both are on Drive and here', async () => {
     const { sync, drive, store, comic } = await conflict();
     const result = await sync.resolve(comic, 'keep-both');
@@ -696,6 +712,41 @@ describe('opening from Drive', () => {
     expect(comic.id).not.toBe('c1');
     expect(two.store.rows.get('c1').updatedAt).toBe(T2);
     expect(readDriveState(two.storage).records[comic.id]).toBeUndefined();
+  });
+
+  it('a planted record pointing at another comic\'s Drive file never overwrites it', async () => {
+    const { sync, drive, store, storage } = setup();
+    await sync.saveComic(comicAt('Space Cats', T1, 'c1'));
+    await sync.saveComic(comicAt('Moon Dogs', T1, 'c2'));
+    const theirs = [...drive.files.values()].find((f) => f.appProperties.comicId === 'c2');
+    const theirBytes = await theirs.blob.text();
+    // Someone plants a record in this laptop's storage: "c1 lives in c2's file".
+    writeDriveState(
+      withRecord(readDriveState(storage), 'c1', { fileId: theirs.id, version: theirs.version, updatedAt: T1, syncedAt: T1 }),
+      storage,
+    );
+
+    const mine = comicAt('Space Cats', T2, 'c1');
+    await store.save(mine);
+    const result = await sync.saveComic(mine);
+    expect(result.status).toBe('saved');
+    // A new file of its own, never c2's: that comic's Drive copy is untouched.
+    expect(result.meta.id).not.toBe(theirs.id);
+    expect(theirs.appProperties.comicId).toBe('c2');
+    expect(await theirs.blob.text()).toBe(theirBytes);
+    expect(readDriveState(storage).records.c1.fileId).toBe(result.meta.id);
+  });
+
+  it('a planted record for a file that has gone still saves to a new file', async () => {
+    const { sync, drive, storage } = setup();
+    await sync.saveComic(comicAt('Space Cats', T1, 'c1'));
+    const [file] = [...drive.files.values()].filter((f) => !f.folder);
+    drive.trash(file.id);
+    const mine = comicAt('Space Cats', T2, 'c1');
+    const result = await sync.saveComic(mine);
+    expect(result.status).toBe('saved');
+    expect(result.meta.id).not.toBe(file.id);
+    expect(readDriveState(storage).records.c1.fileId).toBe(result.meta.id);
   });
 
   it('checkOnOpen says "newer" only when another laptop saved a later edit', async () => {

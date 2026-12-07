@@ -291,17 +291,34 @@ export function createSync({
   }
 
   /**
+   * Does this Drive file say it holds that comic? Every upload here writes
+   * `appProperties.comicId`, so a file that names another comic (or none) is
+   * not ours to overwrite, whatever a stored record claims.
+   * @param {RemoteMeta | null | undefined} meta
+   * @param {string} comicId
+   * @returns {boolean}
+   */
+  function claimsComic(meta, comicId) {
+    return Boolean(meta) && String((meta.appProperties && meta.appProperties.comicId) || '') === String(comicId);
+  }
+
+  /**
    * The Drive file for a comic: the one this device recorded, else one with
    * the same comic id in the folder (another laptop made it).
+   *
+   * A record in storage is only a hint (finding 1): someone who plants one can
+   * point it at another comic's Drive file, and saving would overwrite that
+   * comic's copy. So the recorded file is used only when it says it holds this
+   * comic; otherwise the folder is searched for the file that does.
    * @param {DriveState} state
    * @param {string} comicId
    * @returns {Promise<RemoteMeta | null>}
    */
   async function findRemote(state, comicId) {
     const record = state.records[comicId];
-    if (record) {
+    if (record && record.fileId) {
       const meta = await drive.getMeta(record.fileId);
-      if (meta) return meta;
+      if (claimsComic(meta, comicId)) return meta;
     }
     if (!state.folderId) return null;
     return (await drive.findByComicId(state.folderId, comicId)) || null;
@@ -458,6 +475,15 @@ export function createSync({
         : (remote.appProperties && remote.appProperties.updatedAt) || '';
       if (snap.updatedAt !== baseAt) await store.save(copyOf(snap, ' (this laptop)'));
       const fromDrive = await readRemote(remote.id, onProgress);
+      // The downloaded comic only keeps its own id when the Drive file says it
+      // holds that comic (finding 2): a file someone else put in the folder
+      // must never be linked to the comic saved here, so it opens as a copy
+      // and no sync record is written for it.
+      if (!claimsComic(remote, fromDrive.id)) {
+        const copy = copyOf(fromDrive, ' (from Drive)');
+        await store.save(copy, { takeOutOfBin: true });
+        return { open: copy };
+      }
       // "Use the Drive one" opens it here, so it is an explicit open too: it
       // comes out of the bin rather than being opened while queued for
       // deletion (finding 1).
