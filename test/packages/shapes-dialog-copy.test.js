@@ -205,6 +205,9 @@ describe('Change shape: Copy this page as a new comic', () => {
     await settle();
     for (const shape of ['tall', 'wide', 'square']) {
       expect(card(shape).getAttribute('aria-disabled'), `${shape} mid-copy`).toBe('true');
+      // The card is a button: it is really disabled while the copy is made,
+      // not only painted as if it were.
+      expect(card(shape).disabled, `${shape} mid-copy`).toBe(true);
     }
     card('square').click();
     expect(copyButton().textContent, 'a click mid-copy does not change the shape').toContain('as a Wide comic');
@@ -213,6 +216,7 @@ describe('Change shape: Copy this page as a new comic', () => {
     expect(saveNewComic).toHaveBeenCalledTimes(1);
     for (const shape of ['tall', 'wide', 'square']) {
       expect(card(shape).getAttribute('aria-disabled'), `${shape} after the copy`).toBe('false');
+      expect(card(shape).disabled, `${shape} after the copy`).toBe(false);
     }
     card('square').click();
     expect(copyButton().textContent).toContain('as a Square comic');
@@ -225,6 +229,33 @@ describe('Change shape: Copy this page as a new comic', () => {
     await settle();
     expect(message()).toContain('in My comics');
     expect(openButton().hidden).toBe(true);
+  });
+
+  it('keeps the copy row, the message and Cancel/Change in one footer', () => {
+    // The footer is what keeps them reachable on a 1366x768 laptop: the rows
+    // above it scroll, the footer stays at the bottom of the dialog.
+    start({});
+    const footer = dialog().querySelector('.shapes-footer');
+    expect(footer).toBeTruthy();
+    for (const selector of ['.shapes-copy-row', '.shapes-message', '.shapes-buttons']) {
+      expect(footer.contains(dialog().querySelector(selector)), selector).toBe(true);
+    }
+    expect(dialog().lastElementChild).toBe(footer);
+  });
+
+  it('forgets the last copy when another shape is picked', async () => {
+    // "Open it" belongs to the copy that was just made for the picked shape;
+    // picking another shape takes the offer away instead of leaving a button
+    // that opens a copy the child has moved on from.
+    const openComic = vi.fn();
+    start({ saveNewComic: vi.fn(async (comic) => comic.id), openComic });
+    copyButton().click();
+    await settle();
+    expect(openButton().hidden).toBe(false);
+    card('wide').click();
+    expect(openButton().hidden).toBe(true);
+    expect(message()).toBe('');
+    expect(openComic).not.toHaveBeenCalled();
   });
 
   it('forgets the last copy when the dialog is opened again', async () => {

@@ -32,13 +32,14 @@ async function pageAspect(page) {
 }
 
 /**
- * Every button the child needs to leave or finish the dialog. A 1366x768 laptop
- * must not hide Cancel/Change under the preview and the new copy row: either
- * they are on screen as the dialog opens, or the dialog scrolls so that
- * scrollIntoViewIfNeeded reaches them.
+ * Every button the child needs to leave or finish the dialog: Cancel, Change
+ * and the copy button. A 1366x768 laptop must not hide any of them under the
+ * fold, with the preview showing and with the copy's message and "Open it" on
+ * screen; nor may a phone have to scroll to reach them. The footer of the
+ * dialog is sticky, so they are expected to be on screen already.
  * @param {import('@playwright/test').Page} page
  * @param {import('@playwright/test').Locator} dialog
- * @returns {Promise<string[]>} which buttons needed scrolling
+ * @returns {Promise<string[]>} which buttons needed scrolling (expected: none)
  */
 async function buttonsInView(page, dialog) {
   const viewport = page.viewportSize();
@@ -46,6 +47,7 @@ async function buttonsInView(page, dialog) {
   for (const [name, locator] of [
     ['Cancel', dialog.locator('.shapes-cancel')],
     ['Change', dialog.locator('.shapes-change')],
+    ['Copy', dialog.locator('.shapes-copy-page')],
   ]) {
     await expect(locator, `${name} is in the dialog`).toBeVisible();
     const seen = await locator.evaluate((element) => {
@@ -78,12 +80,9 @@ test('Copy this page as a Wide comic, then open it', async ({ page }) => {
   await dialog.locator(`.shape-card[data-shape="${target}"]`).click();
   const copy = dialog.locator('.shapes-copy-page');
   await expect(copy).toHaveText(new RegExp(`Copy this page as a ${label} comic`));
-  await copy.scrollIntoViewIfNeeded();
-  const copyBox = await copy.boundingBox();
-  expect(copyBox.height).toBeGreaterThanOrEqual(44);
-  const viewport = page.viewportSize();
-  expect(copyBox.x).toBeGreaterThanOrEqual(0);
-  expect(copyBox.x + copyBox.width).toBeLessThanOrEqual(viewport.width + 1);
+  // With the preview showing, the copy button and Cancel/Change are on screen
+  // without the dialog being scrolled: the footer is sticky.
+  expect(await buttonsInView(page, dialog), 'no scrolling before the copy').toEqual([]);
   await copy.click();
   await expect(dialog.locator('.shapes-message')).toHaveText(new RegExp(`page \\d+ \\(${label}\\)” in My comics`));
   // The message gets room for all of its words: its box is at least as tall as
@@ -99,10 +98,12 @@ test('Copy this page as a Wide comic, then open it', async ({ page }) => {
   });
   expect(room.short).toBeLessThanOrEqual(1);
   expect(room.gap).toBeGreaterThanOrEqual(0);
-  // Cancel and Change stay reachable with the preview and the copy row on
-  // screen: on the 1366x768 laptop, and after the Open row appears.
+  // Cancel, Change and the copy button stay in view with the preview and the
+  // copy row on screen, and after the Open row appears: on the 1366x768
+  // laptop and on every phone, with no scrolling at all (review fix 1).
   const scrolled = await buttonsInView(page, dialog);
-  console.log(`[${test.info().project.name}] Cancel/Change: ${scrolled.length ? `needed scrolling: ${scrolled.join(', ')}` : 'in view without scrolling'}`);
+  console.log(`[${test.info().project.name}] Cancel/Change/Copy: ${scrolled.length ? `needed scrolling: ${scrolled.join(', ')}` : 'in view without scrolling'}`);
+  expect(scrolled, 'the child reaches every button without scrolling').toEqual([]);
   // The open comic was not changed and nothing was put on the undo stack.
   expect(Math.abs((await pageAspect(page)) - before)).toBeLessThan(0.02);
   const open = dialog.locator('.shapes-open-copy');

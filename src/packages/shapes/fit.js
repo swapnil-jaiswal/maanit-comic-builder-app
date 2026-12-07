@@ -25,7 +25,7 @@
  * Pure, page units, no DOM.
  */
 
-import { rotatedBounds } from './bounds.js';
+import { rotatedBounds, roundBox } from './bounds.js';
 
 /** A font this big or bigger before the change is never left below this (piece brief). */
 export const READABLE_FONT_SIZE = 18;
@@ -39,6 +39,15 @@ const EPS = 1e-6;
  * plus the turned tenth (capMargin below).
  */
 const ROUND_SLACK = 0.1;
+
+/**
+ * How many times the cap is re-measured after rounding has regrown the box.
+ * A box is stored to one decimal; a very thin object (a 3 x 1000 drawing) has
+ * its height re-derived from its rounded width (roundBox keeps the
+ * proportions), so one round can turn a box that fits into one that does not.
+ * Three rounds is enough to settle every case the sweep covers.
+ */
+const ROUND_TRIES = 3;
 
 /** @typedef {{ x: number, y: number, w: number, h: number }} Box */
 
@@ -88,6 +97,29 @@ function capMargin(object) {
 }
 
 /**
+ * The outline an object really covers once its scaled box is stored to one
+ * decimal, the way convert.js will store it: roundBox first (it can re-derive
+ * the height from the rounded width), then the turned box with the rounded tail.
+ * Measured at the origin: only the size matters here, not where it lands.
+ * @param {Box & { rotation?: number, tail?: { x: number, y: number } }} object
+ * @param {number} s
+ * @returns {Box}
+ */
+function roundedOutline(object, s) {
+  const box = roundBox({
+    x: 0,
+    y: 0,
+    w: Math.abs(num(object && object.w)) * s,
+    h: Math.abs(num(object && object.h)) * s,
+  });
+  const rawTail = object && object.tail;
+  const tail = rawTail && typeof rawTail === 'object'
+    ? { x: round1(num(rawTail.x) * s), y: round1(num(rawTail.y) * s) }
+    : null;
+  return rotatedBounds({ ...box, rotation: num(object && object.rotation), tail });
+}
+
+/**
  * Where an object of a re-flowed panel goes. `{ s, ox, oy }` maps its stored
  * box the way convert.js already maps every object: x' = ox + x * s.
  * @param {Box & { rotation?: number, tail?: { x: number, y: number } }} object  the object as it was
@@ -102,12 +134,28 @@ export function reflowFit(object, panel, cell) {
   // overflow it once its own size and tail are rounded to one decimal.
   const bounds = rotatedBounds(object);
   const margin = capMargin(object);
-  const s = Math.min(
+  const cellW = length(cell.w);
+  const cellH = length(cell.h);
+  let s = Math.min(
     areaScale(panel, cell),
-    (length(cell.w) - margin) / length(bounds.w),
-    (length(cell.h) - margin) / length(bounds.h),
+    (cellW - margin) / length(bounds.w),
+    (cellH - margin) / length(bounds.h),
   );
-  const scale = Number.isFinite(s) && s > 0 ? s : 1;
+  if (!(Number.isFinite(s) && s > 0)) s = 1;
+  // Rounding can regrow the box: a very thin object (3 x 1000 at -40 degrees)
+  // has its height re-derived from its rounded width, so the box that fitted
+  // before rounding no longer does. Measure the outline as it will be stored
+  // and repeat the cap until it fits (roundBox can only grow a box by a tenth
+  // per round, so this settles at once in practice).
+  for (let i = 0; i < ROUND_TRIES; i += 1) {
+    const rounded = roundedOutline(object, s);
+    const k = Math.min(1,
+      Math.max(1e-3, (cellW - margin)) / length(rounded.w),
+      Math.max(1e-3, (cellH - margin)) / length(rounded.h));
+    if (!(k < 1 - 1e-9)) break;
+    s *= k;
+  }
+  const scale = s;
 
   const w = Math.abs(num(object && object.w));
   const h = Math.abs(num(object && object.h));
@@ -128,4 +176,12 @@ export function reflowFit(object, panel, cell) {
     ox: toX - (w * scale) / 2 - num(object && object.x) * scale,
     oy: toY - (h * scale) / 2 - num(object && object.y) * scale,
   };
+}
+
+/**
+ * @param {number} v
+ * @returns {number} v rounded to one decimal
+ */
+function round1(v) {
+  return Math.round(v * 10) / 10;
 }

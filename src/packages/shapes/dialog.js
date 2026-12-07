@@ -254,7 +254,14 @@ export function createShapeDialog(editor) {
   });
   buttons.append(cancel, change);
 
-  dialog.append(title, tip, cards, keepLabel, preview, warningArea, copyRow, message, buttons);
+  // Everything the child must reach stays on screen as the dialog scrolls: the
+  // copy row, the message and Cancel/Change sit in a footer that sticks to the
+  // bottom of the dialog, so a 1366x768 laptop with every row filled in never
+  // hides them under the fold (review fix 1).
+  const footer = el('div', 'shapes-footer');
+  footer.append(copyRow, message, buttons);
+
+  dialog.append(title, tip, cards, keepLabel, preview, warningArea, footer);
 
   /**
    * Draw the dialog's own state: which card is the page's shape ("now"), which
@@ -271,6 +278,9 @@ export function createShapeDialog(editor) {
       // read, so the cards must not look (or be) pressable: `pick` also
       // ignores the press, but the card has to say so to the child's eyes.
       card.setAttribute('aria-disabled', busy ? 'true' : 'false');
+      // The card is a button, so it is really disabled too, not only painted
+      // as one: a keyboard or a finger cannot press it mid-copy.
+      card.disabled = busy;
       const now = card.querySelector('.shape-now');
       if (now) now.hidden = !isNow;
     }
@@ -378,6 +388,11 @@ export function createShapeDialog(editor) {
     if (busy || !SHAPES.includes(shape)) return;
     selected = shape;
     message.textContent = '';
+    // The last copy was of the shape that was picked then: picking another one
+    // takes the offer away, so "Open it" can never open a copy the child has
+    // just moved on from (review fix 3).
+    lastCopyId = null;
+    openCopy.hidden = true;
     refreshPlan();
     paint();
     void showPreview();

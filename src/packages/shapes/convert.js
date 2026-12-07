@@ -57,6 +57,8 @@ const MIN_FONT_SIZE = 8;
 const MAX_FONT_SIZE = 400;
 /** How far, in page units, saved panels may sit from a template and still be that template. */
 const TEMPLATE_SLACK = 1;
+/** The spared room a last-resort shrink keeps, in page units, so rounding cannot undo it. */
+const ROUND_SLACK = 0.1;
 
 /** @typedef {{ x: number, y: number, w: number, h: number }} Box */
 /** @typedef {{ id: string | null, x: number, y: number, w: number, h: number }} Frame */
@@ -311,14 +313,27 @@ function convertObject(object, transform, pageSize, options = {}) {
 
 /**
  * Keep a rounded box's turned outline (tail included) inside `cell`, rounding
- * away from the edge it crossed so the one-decimal box never spills. An
- * outline too big for the cell (rounding can add a tenth) is centred instead.
+ * away from the edge it crossed so the one-decimal box never spills.
+ *
+ * When the outline is still bigger than the cell -- fit.js caps the scale but
+ * rounding can regrow a very thin box, and a box the page rule already scaled
+ * can arrive already too big -- the box and its tail are shrunk about the box
+ * centre until they fit, and only then centred. Shrinking is the last resort
+ * (a broken file must still not paint outside its panel); an outline that even
+ * that cannot fit is centred and left as it is.
  * @param {Box} box  moved in place
- * @param {{ rotation: number, tail: { x: number, y: number } | null }} shape
+ * @param {{ rotation: number, tail: { x: number, y: number } | null }} shape  its tail is scaled in place too
  * @param {Box} cell
  */
 function nudgeInside(box, shape, cell) {
-  const bounds = rotatedBounds({ ...box, rotation: shape.rotation, tail: shape.tail });
+  let bounds = rotatedBounds({ ...box, rotation: shape.rotation, tail: shape.tail });
+  const over = (span, room) => span > room + 1e-6;
+  if (over(bounds.w, Number(cell.w)) || over(bounds.h, Number(cell.h))) {
+    const kx = (Number(cell.w) - ROUND_SLACK) / Math.max(bounds.w, 1e-6);
+    const ky = (Number(cell.h) - ROUND_SLACK) / Math.max(bounds.h, 1e-6);
+    shrinkAboutCentre(box, shape, Math.max(1e-3, Math.min(1, kx, ky)));
+    bounds = rotatedBounds({ ...box, rotation: shape.rotation, tail: shape.tail });
+  }
   for (const axis of ['x', 'y']) {
     const size = axis === 'x' ? 'w' : 'h';
     const start = bounds[axis];
@@ -337,6 +352,27 @@ function nudgeInside(box, shape, cell) {
     } else if (start + span > limit + room + 1e-6) {
       box[axis] = inward(box[axis] - (start + span - limit - room), -1);
     }
+  }
+}
+
+/**
+ * Shrink a rounded box and its tail by `k` about the box centre, keeping one
+ * decimal and rounding the size down so the shrink is never undone. The tail
+ * is in the box's own unrotated units, so it shrinks with the box.
+ * @param {Box} box  changed in place
+ * @param {{ tail: { x: number, y: number } | null }} shape  its tail changed in place
+ * @param {number} k
+ */
+function shrinkAboutCentre(box, shape, k) {
+  const cx = box.x + box.w / 2;
+  const cy = box.y + box.h / 2;
+  box.w = Math.max(0.1, floor1(box.w * k));
+  box.h = Math.max(0.1, floor1(box.h * k));
+  box.x = round1(cx - box.w / 2);
+  box.y = round1(cy - box.h / 2);
+  if (shape.tail) {
+    shape.tail.x = toward0(shape.tail.x * k);
+    shape.tail.y = toward0(shape.tail.y * k);
   }
 }
 
@@ -368,4 +404,20 @@ function inward(value, direction) {
  */
 function round1(v) {
   return Math.round(v * 10) / 10;
+}
+
+/**
+ * @param {number} v
+ * @returns {number} v rounded down to one decimal
+ */
+function floor1(v) {
+  return Math.floor(v * 10 + 1e-9) / 10;
+}
+
+/**
+ * @param {number} v
+ * @returns {number} v rounded to one decimal, towards zero
+ */
+function toward0(v) {
+  return (v < 0 ? Math.ceil(v * 10 - 1e-9) : Math.floor(v * 10 + 1e-9)) / 10;
 }

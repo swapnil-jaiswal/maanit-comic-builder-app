@@ -481,6 +481,51 @@ describe('an object too big for its cell', () => {
     expectTurnedInside({ ...bubble, ...patch }, cell, 'the turned bubble');
   });
 
+  it('keeps a very thin object inside its cell (rounding cannot regrow it)', () => {
+    // Two repros from the review. roundBox re-derives a very thin box's height
+    // from its rounded width (it keeps the proportions), so a 3 x 1000 drawing
+    // came back 0.1 wide and thousands tall, spilling out of its cell.
+    const repros = [
+      { type: 'drawing', panel: { w: 1100, h: 1200 }, object: { w: 3, h: 1000, rotation: -40 } },
+      { type: 'sticker', panel: { w: 600, h: 837 }, object: { w: 1, h: 817, rotation: 0 } },
+    ];
+    for (const repro of repros) {
+      const comic = createComic('Thin', 'tall');
+      const page = createPage('story', '1');
+      page.panels = [{ id: 'p_one', x: 40, y: 40, ...repro.panel }];
+      const object = createObject(repro.type, {
+        id: 'obj_thin', panelId: 'p_one', x: 300, y: 60, ...repro.object,
+      });
+      page.objects = [object];
+      comic.pages = [page];
+      const plan = planConversion(comic, 'wide');
+      const patch = patchOf(plan, 'obj_thin');
+      expectTurnedInside({ ...object, ...patch }, cellOf(plan, 'p_one'),
+        `the ${repro.type} ${repro.object.w} x ${repro.object.h} at ${repro.object.rotation} deg`);
+    }
+  });
+
+  it('keeps a sweep of thin widths inside the cell at every rotation', () => {
+    // Widths below one page unit are where one decimal of rounding is the
+    // whole box: 0.5 rounds to 0.5, but 0.04 rounds to 0.1 and doubles.
+    for (const rotation of [-40, 5, 25, 45, 275]) {
+      for (let width = 0.5; width <= 5.0001; width += 0.5) {
+        const comic = createComic('Sweep', 'tall');
+        const page = createPage('story', '1');
+        page.panels = [{ id: 'p_one', x: 40, y: 40, w: 600, h: 1100 }];
+        const object = createObject('drawing', {
+          id: 'obj_w', panelId: 'p_one', x: 200, y: 40, w: width, h: 1000, rotation,
+        });
+        page.objects = [object];
+        comic.pages = [page];
+        const plan = planConversion(comic, 'wide');
+        const patch = patchOf(plan, 'obj_w');
+        expectTurnedInside({ ...object, ...patch }, cellOf(plan, 'p_one'),
+          `${width} x 1000 at ${rotation} deg`);
+      }
+    }
+  });
+
   it('holds for every rotation, panel count, shape pair and title bar', () => {
     for (const from of SHAPES) {
       for (const to of SHAPES) {

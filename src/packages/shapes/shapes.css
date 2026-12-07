@@ -87,20 +87,26 @@
   cursor: default;
 }
 
-/* A card mid-copy or mid-change: the picked shape is already read. */
+/* A card mid-copy or mid-change: the picked shape is already read. The card is
+   a real button and really disabled (dialog.js), so the disabled state is
+   styled beside the aria one. */
+.shape-card:disabled,
 .shape-card[aria-disabled="true"] {
   cursor: default;
   opacity: 0.55;
 }
 
+.shape-card:disabled:hover,
 .shape-card[aria-disabled="true"]:hover {
   border-color: #cfd2dc;
 }
 
+.shape-card:disabled.is-picked:hover,
 .shape-card[aria-disabled="true"].is-picked:hover {
   border-color: #2f6fed;
 }
 
+.shape-card:disabled.is-now:hover,
 .shape-card[aria-disabled="true"].is-now:hover {
   border-color: #2e9e5b;
 }
@@ -201,6 +207,22 @@
   margin: 0;
   font-size: 18px;
   color: #2e7d4f;
+}
+
+/* The copy row, the message and Cancel/Change, pinned to the bottom of the
+   dialog. A 1366x768 laptop cannot show the cards, the preview and all three
+   rows at once, so the dialog scrolls; the footer stays where the child can
+   reach it (review fix 1). Opaque background so the scrolling rows pass under
+   it, and the dialog's own bottom padding is paid by the padding below. The
+   preview keeps its 220 px: it is above the footer and scrolls. */
+.shapes-footer {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  background: #ffffff;
+  padding-top: 6px;
 }
 
 .shapes-message {
