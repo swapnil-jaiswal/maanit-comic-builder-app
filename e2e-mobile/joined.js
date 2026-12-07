@@ -16,6 +16,7 @@ import { expect } from '@playwright/test';
  * @param {import('@playwright/test').Page} page
  */
 export async function addPage(page) {
+  await expect(page.locator('#stage canvas.lower-canvas')).toBeVisible({ timeout: 20000 });
   const pages = page.locator('#mob-pages');
   if (await pages.isVisible()) {
     await pages.click();
@@ -33,6 +34,10 @@ export async function addPage(page) {
  * @param {string} tool
  */
 export async function openTool(page, tool) {
+  // The shell builds its Add button after the page is drawn: wait for the
+  // editor, so a spec that pressed a tool the moment it navigated does not
+  // press nothing.
+  await expect(page.locator('#stage canvas.lower-canvas')).toBeVisible({ timeout: 20000 });
   const add = page.locator('#mob-add');
   if (await add.isVisible()) {
     await add.click();

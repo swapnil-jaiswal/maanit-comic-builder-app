@@ -18,7 +18,7 @@ import { test, expect } from '@playwright/test';
 /** The plan's own phone test: up to 700 px wide or up to 500 px tall. */
 const isPhoneSize = (size) => Boolean(size) && (size.width <= 700 || size.height <= 500);
 
-test('the layout viewport is the screen, with nothing sticking out sideways', async ({ page }) => {
+test('the layout viewport is the screen, with nothing sticking out sideways', async ({ page, browserName }) => {
   // Playwright's device descriptors carry isMobile for the real phones; the
   // layout viewport must still be the size the window asked for.
   const size = page.viewportSize();
@@ -62,7 +62,9 @@ test('the layout viewport is the screen, with nothing sticking out sideways', as
   // 390 on an iPhone 13, 412 on a Pixel 7. (A landscape project asks for 750
   // or 844 px of width on a 390 px screen, which is Playwright's own shortcut
   // rather than a real phone, so only the upright case is compared.)
-  if (facts.clientWidth < facts.clientHeight) {
+  // Firefox's desktop emulation keeps the real monitor's `screen`, so the
+  // comparison is Chromium's and WebKit's (the engines a phone actually runs).
+  if (browserName !== 'firefox' && facts.clientWidth < facts.clientHeight) {
     expect(facts.clientWidth).toBe(facts.screenWidth);
   }
 

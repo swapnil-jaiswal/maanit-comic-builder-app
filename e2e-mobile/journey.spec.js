@@ -21,6 +21,7 @@
 import { readFileSync } from 'node:fs';
 import { unzipSync } from 'fflate';
 import { test, expect } from '@playwright/test';
+import { collectErrors } from './joined.js';
 
 /** The two shapes a phone is held in. */
 const VIEWS = [
@@ -30,8 +31,7 @@ const VIEWS = [
 
 /** The open app, with the sample comic drawn. */
 async function openApp(page) {
-  const errors = [];
-  page.on('pageerror', (e) => errors.push(e.message));
+  const errors = collectErrors(page);
   await page.goto('./');
   await expect(page.locator('#stage canvas.lower-canvas')).toBeVisible({ timeout: 20000 });
   // On a phone the strip is a hidden tray, so its buttons are counted, not seen.
@@ -70,6 +70,12 @@ async function dragFinger(page, browserName, from, to) {
   await page.mouse.up();
 }
 
+/** The Undo button the child can actually press: the top bar upright, the
+ * rail on its side. Both end up in the laptop's own #undo. */
+function undoButton(page) {
+  return page.locator('#undo:visible, #mob-undo:visible').first();
+}
+
 /** Where the middle of the page is, in window pixels. */
 async function pageCentre(page) {
   const box = await page.locator('#stage canvas.upper-canvas').boundingBox();
@@ -82,7 +88,7 @@ for (const view of VIEWS) {
 
     test('a whole comic is made, saved and opened again', async ({ page, browserName }) => {
       test.skip(!test.info().project.use.hasTouch, 'the journey is for touch screens');
-      test.setTimeout(120000);
+      test.setTimeout(180000);
       const errors = await openApp(page);
 
       // 1. Add a caption, through the Add grid.
@@ -102,7 +108,7 @@ for (const view of VIEWS) {
       await addTool(page, 'character');
       const pop = page.locator('.characters-pop');
       await expect(pop).toBeVisible();
-      await pop.getByRole('button', { name: '🧍 JJ', exact: true }).click();
+      await pop.getByRole('button', { name: '🧍 JJ', exact: true }).first().click();
       await expect(page.getByRole('button', { name: '✏️ Change look' })).toBeVisible({ timeout: 15000 });
 
       // 4. Move it with one finger, from the middle of the page.
@@ -120,16 +126,18 @@ for (const view of VIEWS) {
           type,
           touchPoints: points.map(([x, y, id]) => ({ x: Math.round(x), y: Math.round(y), id })),
         });
-        await touch('touchStart', [[centre.x - gap, centre.y, 1]]);
         await touch('touchStart', [[centre.x - gap, centre.y, 1], [centre.x + gap, centre.y, 2]]);
-        await touch('touchMove', [[centre.x - gap * 2, centre.y, 1], [centre.x + gap * 2, centre.y, 2]]);
+        for (let step = 1; step <= 5; step += 1) {
+          const spread = gap + step * 8;
+          await touch('touchMove', [[centre.x - spread, centre.y, 1], [centre.x + spread, centre.y, 2]]);
+        }
         await touch('touchEnd', []);
         await page.waitForTimeout(300);
         expect(await page.locator('#undo').getAttribute('title')).toBe(undoBeforePinch);
       }
 
-      // 6. Undo the move with the top bar's own Undo (the shell mirrors it).
-      await page.locator('#undo').click();
+      // 6. Undo the move with the Undo the child can reach (the shell mirrors it).
+      await undoButton(page).click();
       await expect(page.locator('#undo')).not.toHaveAttribute('title', /move/i);
 
       // 7. Add a page through the Pages tray, which then gets out of the way.

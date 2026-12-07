@@ -804,7 +804,12 @@ export function createStage({ toolsHost, canvasHost, api }) {
     const capHeight = play ? FLIP_SIZES.playMaxHeight : FLIP_SIZES.stageCanvasMaxHeight;
     const rect = canvasHost.getBoundingClientRect();
     const availW = Math.max(160, rect.width - 10);
-    const availH = Math.max(140, rect.height - 40);
+    // A phone on its side has 390 px of height to spend: there the hint line
+    // floats over the picture (ui/mobile-flipbook.css) instead of taking a row
+    // of its own, so only the picture's own border and padding are reserved.
+    const slack = typeof matchMedia === 'function'
+      && matchMedia('(max-height: 500px) and (orientation: landscape)').matches ? 16 : 40;
+    const availH = Math.max(140, rect.height - slack);
     let width = Math.round(Math.min(availW, (availH * 4) / 3));
     width = Math.max(160, Math.min(capWidth, width));
     const height = Math.max(120, Math.min(capHeight, Math.round((width * 3) / 4)));

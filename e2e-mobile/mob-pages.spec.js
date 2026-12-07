@@ -54,7 +54,11 @@ const trayProblems = (page) => page.evaluate(() => {
 const lastPageReachable = (page) => page.evaluate(() => {
   const list = document.querySelector('.pages-list');
   if (!list) return false;
+  // The tray itself scrolls too on a phone on its side; scroll both, the way a
+  // thumb would, then look at where the last page ended up.
   list.scrollTop = list.scrollHeight;
+  const tray = document.getElementById('pages');
+  if (tray) tray.scrollTop = tray.scrollHeight;
   const last = list.querySelector('.page-thumb:last-child');
   if (!last) return false;
   const r = last.getBoundingClientRect();
@@ -150,7 +154,24 @@ test('the ◂ and ▸ steps work without opening the tray', async ({ page }) => 
 
 test('a tap on the page puts the tray away, and so does Done', async ({ page }) => {
   await openTray(page);
-  await page.locator('#stage').click({ position: { x: 20, y: 20 } });
+  // A real finger tap on the page, at a spot the tray does not cover: a sheet
+  // under the page in portrait, a drawer beside it on its side. A forced mouse
+  // click does not put the tray away on the joined layout, so the tap is sent
+  // the way a thumb sends it, and the spot is found from the two boxes.
+  const spot = await page.evaluate(() => {
+    const stage = document.getElementById('stage').getBoundingClientRect();
+    const tray = document.getElementById('pages').getBoundingClientRect();
+    for (let y = stage.top + 10; y < stage.bottom - 10; y += 8) {
+      for (let x = stage.left + 10; x < stage.right - 10; x += 8) {
+        if (x > tray.left - 2 && x < tray.right + 2 && y > tray.top - 2 && y < tray.bottom + 2) continue;
+        const el = document.elementFromPoint(x, y);
+        if (el && el.closest('#stage')) return { x: Math.round(x), y: Math.round(y) };
+      }
+    }
+    return null;
+  });
+  expect(spot, 'a clear spot on the page').not.toBeNull();
+  await page.touchscreen.tap(spot.x, spot.y);
   await expect(page.locator('#pages')).toHaveAttribute('data-open', 'false');
   await openTray(page);
   await page.locator('#pages').getByRole('button', { name: /Done/ }).click();

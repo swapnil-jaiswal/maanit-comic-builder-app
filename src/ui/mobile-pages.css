@@ -45,6 +45,16 @@
     visibility: visible;
   }
 
+  /* On its side the tray lives beside the rail, and the phone is only 390 px
+     tall: it gets all of that height less a breath, so the pages list still
+     has room to scroll and the last page can be reached (the join-up found a
+     list with no room left at 844x390). */
+  html[data-phone='landscape'] #pages.pages {
+    left: calc(var(--mobar-height, 56px) + var(--safe-left, 0px));
+    max-height: calc(100vh - 8px);
+    max-height: calc(100dvh - 8px);
+  }
+
   /* What this is, which page the child is on, and a way out. */
   .pages-head {
     display: flex;
@@ -110,7 +120,10 @@
     border-radius: 0;
     transform: translateX(110%);
   }
-  .pages-list .page-thumb { width: calc(50% - 0.3rem); }
+  /* Short screen: a big picture waits until the tray is opened, and the little
+     ones must fit the drawer's list (a 124 px wide thumb was 172 tall, taller
+     than the list, so the last page could never be fully seen). */
+  .pages-list .page-thumb { width: 72px; min-width: 72px; height: 72px; }
   /* Two buttons to a row, so all six still fit above the bottom of the
      screen on a short screen while the pages scroll between them. */
   .pages-head { gap: 0.35rem; }

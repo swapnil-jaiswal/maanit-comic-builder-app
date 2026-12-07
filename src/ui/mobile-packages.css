@@ -124,12 +124,36 @@
     margin: 0;
   }
 
+  /* A panel the dock owns gets whatever width its sheet has - a 280 px drawer
+     on its side - so a button with long words wraps inside its column instead
+     of widening the row past the sheet (the join-up found a 267 px caption
+     grid in a 245 px drawer at 844x390). */
+  html[data-phone] .dock-panel .captions-style-grid,
+  html[data-phone] .dock-panel .captions-style-presets,
+  html[data-phone] .dock-panel .captions-style-group,
+  html[data-phone] .dock-panel .captions-style-row {
+    min-width: 0;
+  }
+
+  html[data-phone] .dock-panel .captions-style-btn {
+    max-width: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    padding-left: 6px;
+    padding-right: 6px;
+  }
+
   /* The sound bar is a label, a picker and a Try button on one line: on a
      narrow sheet it wraps rather than running off the edge. */
   html[data-phone] .sounds-bar {
     flex-wrap: wrap;
     gap: 8px;
   }
+
+  /* The same for the sound bar: its label is a whole word that must wrap
+     rather than push the row 13 px past a 245 px drawer. */
+  html[data-phone] .dock-panel .sounds-bar > * { min-width: 0; }
+  html[data-phone] .dock-panel .sounds-label { white-space: normal; overflow-wrap: anywhere; }
 
   html[data-phone] .sounds-pick {
     max-width: 100%;

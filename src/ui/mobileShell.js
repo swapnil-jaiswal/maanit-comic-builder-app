@@ -405,17 +405,11 @@ export function setupMobileShell(editor, options = {}) {
   barNext.addEventListener('click', () => step(1));
   barPages.addEventListener('click', () => {
     closeSheet();
-    // The Pages button is one toggle, not two: the strip opens the tray if it
-    // is closed and puts it away if it is open, exactly once. Pressing it
-    // twice never leaves the tray open and closed at the same time.
-    const pages = strip();
-    if (pages && typeof pages.toggleTray === 'function') {
-      pages.toggleTray();
-      return;
-    }
-    // Before mob-pages is on the page (and for the tests), the same news goes
-    // out as an event; `toggle` keeps it to one open per press.
-    const detail = { toggle: true };
+    // One press, one toggle: the pages tray (piece mob-pages) listens for this
+    // and opens if it is closed, closes if it is open. `toggle` says so, so a
+    // second press never opens it twice; the event is the contract the pieces
+    // were written against, so it stays the way the shell asks.
+    const detail = { toggle: true, from: 'mobile-bar' };
     const stage = doc.getElementById('stage');
     const target = stage || win;
     target.dispatchEvent(new win.CustomEvent('comic:open-pages', { detail, bubbles: true }));
@@ -431,6 +425,12 @@ export function setupMobileShell(editor, options = {}) {
       watching.observe(toolsNav, {
         attributes: true, attributeFilter: ['aria-pressed', 'hidden'], childList: true, subtree: true,
       });
+    }
+    // ✏️ Edit words lives in the More menu now (MORE_ITEMS moves it there), so
+    // its own `hidden` changes are outside the top bar: watch the menu's body
+    // too, or the bar's Edit button never comes back when a caption is picked.
+    if (more.body) {
+      watching.observe(more.body, { attributes: true, attributeFilter: ['hidden'], subtree: true, childList: true });
     }
   }
 
