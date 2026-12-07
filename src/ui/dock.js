@@ -417,6 +417,15 @@ export function setupDock(editor) {
   let lastSelection = '';
   /** The id of another sheet that is open in place of this one, or ''. */
   let suppressedBy = '';
+  /**
+   * The selection that was already on screen when that sheet took the screen.
+   *
+   * A pass that had not run yet still sees it as "a new selection" and would
+   * bring the dock back over the sheet a frame after it opened -- a press of
+   * Pages that appears to do nothing. Only a selection made *after* the sheet
+   * opened counts as the next thing the child picked.
+   */
+  let suppressedFor = '';
   /** True while this dock is on screen as a phone sheet. */
   let shownAsSheet = false;
   /** True once destroy() has run: a queued pass must do nothing more. */
@@ -616,11 +625,14 @@ export function setupDock(editor) {
     for (const section of sections.values()) section.node.hidden = section.element.hidden;
 
     // A fresh selection is a fresh set of controls: a sheet tucked away opens
-    // again, and one that stood aside for another sheet comes back.
+    // again, and one that stood aside for another sheet comes back -- but only
+    // for a selection made after that sheet opened. One that was already on
+    // screen (a pass had not caught up yet) is not news, and must not take the
+    // screen back from the sheet the child just asked for.
     const selectionKey = (editor.selection || []).join('+');
     if (selectionKey !== lastSelection) {
       lastSelection = selectionKey;
-      suppressedBy = '';
+      if (suppressedBy && selectionKey !== suppressedFor) suppressedBy = '';
       setTucked(false);
     }
 
@@ -792,6 +804,9 @@ export function setupDock(editor) {
     const id = event && event.detail && (event.detail.id || event.detail.name);
     if (!id || id === 'dock') return;
     suppressedBy = id;
+    // The selection on screen now is the one that is *not* news when the next
+    // pass runs; only something picked after this moment brings the dock back.
+    suppressedFor = (editor.selection || []).join('+');
     schedule();
   }
 
@@ -800,6 +815,7 @@ export function setupDock(editor) {
     const id = event && event.detail && (event.detail.id || event.detail.name);
     if (!id || id !== suppressedBy) return;
     suppressedBy = '';
+    suppressedFor = '';
     schedule();
   }
 

@@ -316,6 +316,29 @@ describe('the dock as a phone sheet', () => {
     dock.refresh();
     expect(dock.element.hidden).toBe(false);
   });
+
+  it('does not leap back over a sheet for a selection made before it opened', async () => {
+    // The child picks a thing in the same moment she presses Pages. If the
+    // dock's pass has not caught up yet, that older selection must not count as
+    // "a new selection": reading it as one took the screen back from the tray a
+    // frame after it opened, which is a press that appears to do nothing.
+    lookLikePhone();
+    const { editor } = harness();
+    const dock = setupDock(editor);
+    stops.push(dock.destroy);
+    const heard = [];
+    const listen = (event) => heard.push(`${event.type}:${event.detail && event.detail.id}`);
+    window.addEventListener('comic:sheet-open', listen);
+    stops.push(() => window.removeEventListener('comic:sheet-open', listen));
+
+    dock.add({ id: 'objects', title: '🧰 This thing', order: 10, element: panelFor() });
+    editor.selection = ['object-1'];
+    // Pages opens before the dock has laid that selection out once.
+    document.dispatchEvent(new CustomEvent('comic:sheet-open', { detail: { id: 'pages' } }));
+    dock.refresh();
+    expect(dock.element.hidden).toBe(true);
+    expect(heard.filter((line) => line.endsWith(':dock'))).toHaveLength(0);
+  });
 });
 
 describe('the dock on a laptop screen', () => {
