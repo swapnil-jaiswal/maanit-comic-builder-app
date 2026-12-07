@@ -49,9 +49,9 @@ describe('stage input', () => {
     expect(toStagePoint(0, 1000, rect)).toEqual({ x: 0, y: 750 });
   });
 
-  it('has the six tools with stage-unit widths', () => {
-    expect(STAGE_TOOLS.map((t) => t.id)).toEqual(['pencil', 'brush', 'line', 'rect', 'ellipse', 'eraser']);
-    expect(STAGE_TOOLS.map((t) => t.label)).toEqual(['Pencil', 'Brush', 'Line', 'Box', 'Circle', 'Eraser']);
+  it('has the six drawing tools with stage-unit widths, and the move tool after them', () => {
+    expect(STAGE_TOOLS.map((t) => t.id)).toEqual(['pencil', 'brush', 'line', 'rect', 'ellipse', 'eraser', 'move']);
+    expect(STAGE_TOOLS.map((t) => t.label)).toEqual(['Pencil', 'Brush', 'Line', 'Box', 'Circle', 'Eraser', 'Move']);
     expect(STAGE_TOOLS.find((t) => t.id === 'brush').width).toBe(18);
   });
 
