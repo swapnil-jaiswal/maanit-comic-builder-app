@@ -49,6 +49,37 @@ const CSS = `
 .share-offer-keep { flex: 1 1 200px; background: #fff3b0; }
 .share-offer-close { flex: 0 0 auto; min-width: 48px; background: #fffdf4; }
 .share-offer-go:disabled, .share-offer-keep:disabled { opacity: 0.5; cursor: progress; }
+
+/* On a phone the app has bars along the bottom of the screen: the shell's own
+   56 px bar, and - while a finger draws - the drawing bar. The offer sits
+   above them rather than over them, so no button is ever hidden under it.
+   The two numbers come from the shell and the drawing bar; the fallbacks are
+   their own heights, so the offer is clear even before the shell has run. */
+@media (max-width: 700px), (max-height: 500px), (pointer: coarse) {
+  .share-offer {
+    bottom: calc(8px + var(--mobar-height, 56px) + env(safe-area-inset-bottom, 0px));
+  }
+  /* Sideways the shell is a left rail, so only the drawing bar is under it. */
+  html[data-phone='landscape'] .share-offer {
+    bottom: calc(8px + env(safe-area-inset-bottom, 0px));
+  }
+  body.drawing-on .share-offer {
+    bottom: calc(8px + var(--draw-bar-height, 118px) + env(safe-area-inset-bottom, 0px));
+  }
+  html[data-phone='landscape'] body.drawing-on .share-offer {
+    bottom: calc(8px + 106px + env(safe-area-inset-bottom, 0px));
+  }
+
+  /* Inside an open dialog (PDF, Publish) the offer is part of the dialog, not
+     a thing floating behind its top layer: it is a footer of the dialog that
+     stays in reach while the dialog scrolls, and one tap still works. */
+  body .share-offer.share-offer-in-dialog {
+    position: sticky;
+    left: auto; right: auto; bottom: 0;
+    width: auto; margin: 12px 0 0;
+    box-shadow: none;
+  }
+}
 `;
 
 /** @param {string} query @param {Window | object} [win] @returns {boolean} */
@@ -126,6 +157,11 @@ export function downloadBlob(blob, name, doc = globalThis.document) {
 /**
  * Share the file if the browser can; otherwise (or if the share sheet refuses)
  * download it. One of the two always keeps the child's work.
+ *
+ * The one case where nothing is kept is the child closing the share sheet: they
+ * chose not to send it, and a download they never asked for (which on a phone
+ * lands in a folder they cannot find) would be a surprise, not a rescue.
+ *
  * @param {Blob} blob
  * @param {string} name
  * @param {{
@@ -134,7 +170,7 @@ export function downloadBlob(blob, name, doc = globalThis.document) {
  *   text?: string,
  *   save?: (blob: Blob, name: string) => void,
  * }} [options]
- * @returns {Promise<'shared' | 'downloaded'>}
+ * @returns {Promise<'shared' | 'downloaded' | 'cancelled'>}
  */
 export async function shareOrDownload(blob, name, {
   nav = globalThis.navigator,
@@ -152,8 +188,10 @@ export async function shareOrDownload(blob, name, {
       await nav.share.call(nav, data);
       return 'shared';
     } catch (e) {
-      // The child closed the sheet, or the browser said no: the file is still
-      // theirs, so it is kept the old way instead of being quietly dropped.
+      // The child closed the sheet: nothing is sent, and nothing is saved
+      // behind their back. Every other refusal (the browser said no, the file
+      // could not be passed on) still keeps the file the old way.
+      if (isCancelled(e)) return 'cancelled';
       console.warn('The share sheet did not take the file, so it was saved instead:', e);
     }
   }
@@ -163,6 +201,31 @@ export async function shareOrDownload(blob, name, {
 
 /** @type {{ close: () => void } | null} */
 let openOffer = null;
+
+/**
+ * Did the child close the share sheet themselves? Every engine says so with
+ * `AbortError`; `NotAllowedError` (or anything else) is the browser refusing.
+ * @param {unknown} error
+ * @returns {boolean}
+ */
+export function isCancelled(error) {
+  const name = error && typeof error === 'object' ? /** @type {any} */ (error).name : '';
+  return name === 'AbortError';
+}
+
+/**
+ * The dialog an offer must live in, if any: a modal <dialog> paints in the
+ * browser's top layer, over everything the page puts on top of it, so an offer
+ * appended to <body> would be there but untappable. The last open one is the
+ * one on top.
+ * @param {Document | null | undefined} doc
+ * @returns {HTMLElement | null}
+ */
+function topOpenDialog(doc) {
+  const open = doc ? doc.querySelectorAll('dialog[open]') : [];
+  const last = open.length ? open[open.length - 1] : null;
+  return last && typeof last.append === 'function' ? /** @type {HTMLElement} */ (last) : null;
+}
 
 /** Put the offer's stylesheet in the page once. @returns {HTMLElement | null} */
 function ensureStyle(doc) {
@@ -178,8 +241,9 @@ function ensureStyle(doc) {
 
 /**
  * After a file is made: a fresh "Share or save" button where the browser can
- * share files, and the plain download everywhere else (so the laptop is
- * unchanged, exactly as before).
+ * share files **and the child is on a phone or using a finger**, and the plain
+ * download everywhere else (so the laptop is unchanged, exactly as before -
+ * a mouse laptop whose browser can share files still downloads at once).
  *
  * A fresh tap is the point: the share sheet opens inside the child's own
  * click, which iOS requires, and the child sees the file before it leaves.
@@ -189,6 +253,7 @@ function ensureStyle(doc) {
  * @param {{
  *   nav?: object | null,
  *   doc?: Document,
+ *   win?: object,
  *   title?: string,
  *   text?: string,
  *   say?: (message: string) => void,
@@ -199,13 +264,17 @@ function ensureStyle(doc) {
 export function offerFile(blob, name, {
   nav = globalThis.navigator,
   doc = globalThis.document,
+  win = doc && doc.defaultView ? doc.defaultView : globalThis,
   title = '',
   text = '',
   say = () => {},
   save = downloadBlob,
 } = {}) {
   const file = fileFor(blob, name);
-  if (!file || !doc || !doc.body || !canShareFile(file, nav)) {
+  // Only a phone or a finger gets the offer. A mouse laptop keeps the plain
+  // download it has always had, even where the browser could share.
+  const smartphone = isPhoneView(win) || isTouchView(win);
+  if (!file || !smartphone || !doc || !doc.body || !canShareFile(file, nav)) {
     save(blob, name);
     return null;
   }
@@ -235,7 +304,15 @@ export function offerFile(blob, name, {
   closeButton.setAttribute('aria-label', 'Close');
 
   bar.append(go, keep, closeButton);
-  doc.body.append(bar);
+  // An open dialog is drawn in the browser's top layer, over anything the page
+  // adds afterwards: the offer goes inside it, as the dialog's own footer.
+  const dialog = topOpenDialog(doc);
+  if (dialog) {
+    bar.classList.add('share-offer-in-dialog');
+    dialog.append(bar);
+  } else {
+    doc.body.append(bar);
+  }
 
   function close() {
     if (openOffer === offer) openOffer = null;
@@ -248,7 +325,9 @@ export function offerFile(blob, name, {
     go.disabled = true;
     keep.disabled = true;
     const where = await shareOrDownload(blob, name, { nav, title, text, save });
-    say(where === 'shared' ? 'Shared ✓' : 'Saved ✓ Your file is in your downloads.');
+    if (where === 'shared') say('Shared ✓');
+    else if (where === 'cancelled') say('Okay, nothing was sent.');
+    else say('Saved ✓ Your file is in your downloads.');
     close();
   });
 
