@@ -348,7 +348,7 @@ function openReader(editor) {
         'box-shadow:0 4px 12px rgba(0,0,0,0.35)',
       ].join(';');
       b.addEventListener('click', () => {
-        openViewer(object, { title: editor.comic.title });
+        openViewer(object, { title: editor.comic.title, editor });
       });
       playLayer.append(b);
       playButtons.push({ button: b, object });

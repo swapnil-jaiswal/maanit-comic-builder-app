@@ -268,3 +268,161 @@ test('an unlocked copy of the same comic offers Edit frames', async ({ page }) =
   await page.mouse.click(box.x + box.width / 2, box.y + box.height * (600 / 1754));
   await expect(page.getByRole('button', { name: '✏️ Edit frames' })).toBeVisible();
 });
+
+/** Draw three frames and leave the second one open. */
+async function threeFramesOnTwo(page) {
+  const studio = page.locator('dialog.flipbook-studio');
+  const count = studio.locator('.flipbook-count');
+  await scribble(page, 0.2, 0.3);
+  await studio.getByRole('button', { name: '➕ Next frame' }).click();
+  await scribble(page, 0.3, 0.4);
+  await studio.getByRole('button', { name: '➕ Next frame' }).click();
+  await scribble(page, 0.4, 0.5);
+  await studio.locator('.flipbook-thumb').nth(1).click();
+  await expect(count).toHaveText('Frame 2 of 3');
+  return { studio, count };
+}
+
+test('Cinema Play: the bars go away, the counter stays live, and Esc comes back', async ({ page }) => {
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await newFlipbook(page);
+  const { studio, count } = await threeFramesOnTwo(page);
+
+  const stage = studio.locator('canvas.flipbook-stage');
+  const editing = await stage.boundingBox();
+  await studio.getByRole('button', { name: '▶ Play' }).click();
+  const cinema = studio.locator('.flipbook-cinema');
+  await expect(cinema).toBeVisible();
+
+  // Everything that is not the picture is out of the way...
+  for (const part of [
+    '.flipbook-top', '.flipbook-left', '.flipbook-actorhost', '.flipbook-right',
+    '.flipbook-playhost', '.flipbook-striphost',
+  ]) {
+    await expect(studio.locator(part)).toBeHidden();
+  }
+  // ...except Stop, Sound and the counter, which a child needs while it plays.
+  await expect(cinema.getByRole('button', { name: '⏹ Stop' })).toBeVisible();
+  await expect(cinema.getByRole('button', { name: '🔊 Sound' })).toBeVisible();
+  const label = cinema.locator('.flipbook-cinema-count');
+  await expect(label).toHaveText(/^Frame \d of 3$/);
+
+  // The picture takes the room the bars used to take (Cinema Play is bigger).
+  const playing = await stage.boundingBox();
+  expect(playing.width).toBeGreaterThan(editing.width + 40);
+
+  // The counter follows the cartoon: this used to freeze on one number.
+  const seen = new Set();
+  for (let i = 0; i < 8; i += 1) {
+    seen.add(await label.textContent());
+    await page.waitForTimeout(120);
+  }
+  expect(seen.size).toBeGreaterThan(1);
+
+  // How long one painted tick took here, and therefore which layout it chose.
+  const measured = await studio.evaluate((node) => ({
+    ms: node.dataset.playPaintMs,
+    layout: node.dataset.playLayout,
+  }));
+  console.log(`Cinema Play: one tick painted in ${measured.ms} ms, layout "${measured.layout}"`);
+  expect(['play', 'draw']).toContain(measured.layout);
+
+  // Esc stops the cartoon. It does not close the studio out from under it.
+  await page.keyboard.press('Escape');
+  await expect(cinema).toBeHidden();
+  await expect(studio).toBeVisible();
+  await expect(studio.locator('.flipbook-left')).toBeVisible();
+  // Back on the exact frame that was being edited, with the strip saying so.
+  await expect(count).toHaveText('Frame 2 of 3');
+  await expect(studio.locator('.flipbook-thumb').nth(1)).toHaveClass(/flipbook-open/);
+  // And the keyboard is back inside the studio.
+  const inside = await page.evaluate(() => Boolean(
+    globalThis.document.activeElement && globalThis.document.activeElement.closest('dialog.flipbook-studio'),
+  ));
+  expect(inside).toBe(true);
+  expect(errors).toEqual([]);
+});
+
+test('a click on the picture and the Space bar both stop Cinema Play', async ({ page }) => {
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await newFlipbook(page);
+  const { studio, count } = await threeFramesOnTwo(page);
+  const cinema = studio.locator('.flipbook-cinema');
+
+  // A click on the picture stops it, and draws nothing on the frame.
+  const stage = studio.locator('canvas.flipbook-stage');
+  const editing = await stage.screenshot();
+  await studio.getByRole('button', { name: '▶ Play' }).click();
+  await expect(cinema).toBeVisible();
+  const box = await stage.boundingBox();
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+  await expect(cinema).toBeHidden();
+  await expect(count).toHaveText('Frame 2 of 3');
+  // The very same picture is back: stopping painted nothing new.
+  expect(Buffer.compare(await stage.screenshot(), editing)).toBe(0);
+
+  // Space stops it too.
+  await studio.getByRole('button', { name: '▶ Play' }).click();
+  await expect(cinema).toBeVisible();
+  await page.keyboard.press(' ');
+  await expect(cinema).toBeHidden();
+  await expect(studio.getByRole('button', { name: '▶ Play' })).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
+test('the actor bar adds a sound word, and its Bouncy landing switch saves', async ({ page }) => {
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  const studio = await newFlipbook(page);
+  await scribble(page);
+  const bar = studio.locator('.flipbook-actorbar');
+  await expect(bar).toBeVisible();
+
+  await bar.locator('.flipbook-word-text').fill('BOOM');
+  await bar.locator('.flipbook-word-sound').selectOption('boom');
+  await bar.getByRole('button', { name: 'Add the sound word' }).click();
+  await expect(bar.locator('.flipbook-actors-list button')).toHaveCount(1);
+
+  // The soft landing is off until it is asked for, and it saves now.
+  const bouncy = bar.getByRole('button', { name: /Bouncy landing/ });
+  await expect(bouncy).toHaveAttribute('aria-pressed', 'false');
+  await bouncy.click();
+  await expect(bouncy).toHaveAttribute('aria-pressed', 'true');
+  await expect(studio.locator('.flipbook-status')).not.toContainText('not ready yet');
+  // Off again removes the field rather than writing false.
+  await bouncy.click();
+  await expect(bouncy).toHaveAttribute('aria-pressed', 'false');
+
+  // One Undo takes the last switch back, and the word stays in the flipbook.
+  await studio.getByRole('button', { name: '↩ Undo' }).click();
+  await expect(bar.getByRole('button', { name: /Bouncy landing/ })).toHaveAttribute('aria-pressed', 'true');
+  await expect(bar.locator('.flipbook-actors-list button')).toHaveCount(1);
+
+  await studio.getByRole('button', { name: '✅ Done' }).click();
+  await expect(studio).toBeHidden();
+  expect(errors).toEqual([]);
+});
+
+test('the wave lesson goes straight into an empty book and asks first in a full one', async ({ page }) => {
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  const studio = await newFlipbook(page);
+  const count = studio.locator('.flipbook-count');
+  const wave = studio.getByRole('button', { name: '👋 Try the wave lesson' });
+  await expect(wave).toBeVisible();
+
+  // Empty: one press is enough.
+  await wave.click();
+  await expect(count).toHaveText('Frame 1 of 3');
+  // With pictures already there it asks first, and says why.
+  await studio.getByRole('button', { name: '👋 Try the wave lesson' }).click();
+  await expect(studio.getByRole('button', { name: '✅ Yes, show me' })).toBeVisible();
+  await expect(studio.locator('.flipbook-status')).toContainText('replace your pictures');
+  await studio.getByRole('button', { name: '✅ Yes, show me' }).click();
+  await expect(count).toHaveText('Frame 1 of 3');
+  await studio.getByRole('button', { name: '✅ Done' }).click();
+  await expect(studio).toBeHidden();
+  expect(errors).toEqual([]);
+});

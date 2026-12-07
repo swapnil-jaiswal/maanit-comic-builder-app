@@ -26,6 +26,8 @@ const CSS = `
 .flipbook-playbar button:disabled { opacity: 0.45; cursor: default; }
 .flipbook-playbar button[aria-pressed="true"] { background: #b2f2bb; }
 .flipbook-playbar .flipbook-step { min-width: 52px; padding: 0 10px; }
+.flipbook-playmodes { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.flipbook-playmodes button { padding: 0 10px; }
 .flipbook-speed { font: 18px/1.2 system-ui, -apple-system, "Segoe UI", sans-serif; min-width: 96px; }
 `;
 
@@ -51,6 +53,41 @@ function button(label, className) {
   return b;
 }
 
+/**
+ * The three ways a cartoon can play (plan decision 9): once through, round and
+ * round, or there and back. There and back is `loop: true` with `pingpong`.
+ * @type {ReadonlyArray<{ id: 'once' | 'loop' | 'pingpong', label: string, icon: string, title: string }>}
+ */
+export const PLAY_MODES = Object.freeze([
+  Object.freeze({ id: 'once', label: 'Play once', icon: '➡️', title: 'Play it once and stop' }),
+  Object.freeze({ id: 'loop', label: 'Loop', icon: '🔁', title: 'Round and round for ever' }),
+  Object.freeze({ id: 'pingpong', label: 'There and back', icon: '↔️', title: 'Forwards, then backwards' }),
+]);
+
+/**
+ * Which of the three ways a flipbook plays, from its saved settings.
+ * A book saved before there-and-back existed has no `pingpong` and loops,
+ * exactly as it always did.
+ * @param {{ loop?: boolean, pingpong?: boolean } | null} object
+ * @returns {'once' | 'loop' | 'pingpong'}
+ */
+export function playMode(object) {
+  if (object && object.loop === false) return 'once';
+  return object && object.pingpong === true ? 'pingpong' : 'loop';
+}
+
+/**
+ * The saved settings for one of the three ways. The other mode's field is sent
+ * as false, which deletes it: a field at its default is never written.
+ * @param {'once' | 'loop' | 'pingpong'} mode
+ * @returns {{ loop: boolean, pingpong: boolean }}
+ */
+export function modePatch(mode) {
+  if (mode === 'once') return { loop: false, pingpong: false };
+  if (mode === 'pingpong') return { loop: true, pingpong: true };
+  return { loop: true, pingpong: false };
+}
+
 /** A key event's job in the studio, or null when the studio ignores it. */
 const KEY_ACTIONS = {
   ArrowLeft: 'prev',
@@ -62,15 +99,22 @@ const KEY_ACTIONS = {
 /**
  * What a key press means inside the studio. Never a bare letter that the
  * editor could also use: N adds a frame, Z only undoes with Ctrl or Meta.
+ *
+ * While a cartoon is PLAYING there is only one job for a key: stop. Space and
+ * Esc stop and put the studio back on the frame it was editing (so Esc never
+ * closes the studio out from under a cartoon), and the drawing keys do nothing
+ * until it stops.
  * @param {{ key: string, ctrlKey?: boolean, metaKey?: boolean, shiftKey?: boolean, altKey?: boolean }} e
- * @returns {'prev' | 'next' | 'play' | 'add' | 'undo' | 'redo' | 'done' | null}
+ * @param {{ playing?: boolean }} [options]
+ * @returns {'prev' | 'next' | 'play' | 'add' | 'undo' | 'redo' | 'done' | 'stop' | null}
  */
-export function keyAction(e) {
+export function keyAction(e, { playing = false } = {}) {
   if (!e || typeof e.key !== 'string') return null;
   const mod = e.ctrlKey === true || e.metaKey === true;
   const key = e.key;
   const lower = key.length === 1 ? key.toLowerCase() : key;
 
+  if (playing) return key === ' ' || key === 'Escape' ? 'stop' : null;
   if (mod) {
     if (lower === 'z') return e.shiftKey === true ? 'redo' : 'undo';
     if (lower === 'y') return 'redo';
@@ -120,7 +164,24 @@ export function createControls({ host, api }) {
   lastBtn.setAttribute('aria-label', '⏭ Last frame');
   lastBtn.title = 'Last frame';
 
-  const loopBtn = button('🔁 Loop', 'flipbook-loop');
+  const loopGroup = document.createElement('div');
+  loopGroup.className = 'flipbook-playmodes';
+  loopGroup.setAttribute('role', 'group');
+  loopGroup.setAttribute('aria-label', 'How it plays');
+  /** @type {Map<string, HTMLButtonElement>} */
+  const modeButtons = new Map();
+  for (const mode of PLAY_MODES) {
+    const b = button(`${mode.icon} ${mode.label}`, `flipbook-mode flipbook-mode-${mode.id}`);
+    b.title = mode.title;
+    b.setAttribute('aria-label', mode.label);
+    b.addEventListener('click', () => {
+      if (playMode(api.getObject()) === mode.id) return;
+      changePlayback(modePatch(mode.id));
+    });
+    modeButtons.set(mode.id, b);
+    loopGroup.append(b);
+  }
+
   const soundBtn = button('🔊 Sound', 'flipbook-sound');
   const slowerBtn = button('🐢', 'flipbook-step flipbook-slower');
   const fasterBtn = button('🐇', 'flipbook-step flipbook-faster');
@@ -132,10 +193,10 @@ export function createControls({ host, api }) {
   const speedLabel = document.createElement('span');
   speedLabel.className = 'flipbook-speed';
 
-  bar.append(firstBtn, playBtn, lastBtn, loopBtn, soundBtn, slowerBtn, speedLabel, fasterBtn);
+  bar.append(firstBtn, playBtn, lastBtn, loopGroup, soundBtn, slowerBtn, speedLabel, fasterBtn);
   host.append(bar);
 
-  /** Speed and Loop are saved settings: one undo step each. */
+  /** Speed and the play mode are saved settings: one undo step each. */
   function changePlayback(settings) {
     let command;
     try {
@@ -153,10 +214,6 @@ export function createControls({ host, api }) {
     if (api.isPlaying()) api.stop();
     else api.play();
   });
-  loopBtn.addEventListener('click', () => {
-    const object = api.getObject();
-    changePlayback({ loop: !(object && object.loop === true) });
-  });
   soundBtn.addEventListener('click', () => api.toggleSound());
   slowerBtn.addEventListener('click', () => {
     const object = api.getObject();
@@ -171,10 +228,10 @@ export function createControls({ host, api }) {
   function refresh() {
     const object = api.getObject();
     const fps = object && Number(object.fps) > 0 ? object.fps : DEFAULT_FPS;
-    const loop = !(object && object.loop === false);
+    const mode = playMode(object);
     const count = api.getFrames().length;
     playBtn.textContent = api.isPlaying() ? '⏹ Stop' : '▶ Play';
-    loopBtn.setAttribute('aria-pressed', String(loop));
+    for (const [id, b] of modeButtons) b.setAttribute('aria-pressed', String(id === mode));
     soundBtn.setAttribute('aria-pressed', String(api.isSoundOn()));
     speedLabel.textContent = `${fps} a second`;
     firstBtn.disabled = api.getIndex() <= 0;

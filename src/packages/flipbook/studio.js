@@ -1,36 +1,83 @@
 /**
  * The Flipbook studio: one full-screen modal dialog where a child draws the
- * frames of one flipbook (plan section 4).
+ * frames of one flipbook (plan section 4) and plays them back (plan P7).
  *
  * Top bar: the title, "Frame N of M", how much ink is left, Undo, Redo and
- * Done. Left: the six tools and eight pens. Middle: the stage. Right: Ghost,
- * Clear frame, Save as GIF and the bouncing-ball starter. Bottom: the play bar
- * and the frame strip.
+ * Done. Left: the seven tools and eight pens, and beside them the actor bar
+ * (the comic's cast, this page's stickers and sound words). Middle: the stage.
+ * Right: Ghost, Clear frame, Save as GIF and the two starters. Bottom: the play
+ * bar (speed, once / loop / there and back) and the frame strip.
+ *
+ * Playing is Cinema Play: the tools, the actor bar, the strip and the side bars
+ * go away, the stage grows to the play layout (1000 x 750 at most) on a dark
+ * surround, and a strip of controls stays: Stop, Sound and a live
+ * "Frame N of M" counter. A click, Space or Esc stops and puts the studio back
+ * exactly where it was: the same frame open, focus back on the same button.
+ * The clock paints on every animation frame (`stage.showPlayhead`), so actors
+ * glide between frames instead of jumping, and sound words fire on the beat.
+ *
+ * One paper flick at Play start only: at twelve frames a second a flick per
+ * frame buzzes and drowns the sound words (plan decision 13).
  *
  * Every change goes through editor.stack with a command from
  * src/packages/flipbook/edits.js, so undo works for the whole gesture. Playing
  * and changing frame are not edits and never touch the stack. Focus is trapped
- * inside the dialog and goes back to the page on close; every canvas is freed
- * and every listener removed when it closes (plan section 7).
+ * inside the dialog and goes back to the page on close; every canvas, sprite
+ * sheet, audio context and listener is freed when it closes (plan section 7).
  */
 
-import { DEFAULT_FPS } from '../../format/flipbook.js';
+import { DEFAULT_FPS, toPlaybook } from '../../format/flipbook.js';
 import { recount } from '../../core/sizeBudget.js';
 import { findFrameIndex, inkLeft } from './model.js';
 import { addFrame, clearFrame, replaceFrames } from './edits.js';
 import { drawFrame } from './draw.js';
-import { createPlayer } from './player.js';
+import { createPlayer, cues } from './player.js';
 import { getFlick } from './sound.js';
-import { saveGif } from './gif.js';
-import { bouncingBall } from './starter.js';
+import { saveGif, GIF_LABEL } from './gif.js';
+import { bouncingBall, waveLesson, waveOffer } from './starter.js';
 import { keyAction, createControls } from './controls.js';
 import { createStage } from './stage.js';
 import { createStrip, thumbsToRedraw } from './strip.js';
+import { createActorBar } from './actorBar.js';
+import { createSprites } from './sprites.js';
 
 const STYLE_ID = 'flipbook-studio-style';
 
 /** Said when an undo or redo inside the studio fails (it changes nothing). */
 const UNDO_FAILED = 'That could not be undone. Please try again.';
+
+/**
+ * How long one painted frame of Cinema Play may take before the studio gives
+ * up the big stage, in milliseconds. A cartoon runs at 12 frames a second, so
+ * 16 ms is nearly a whole frame's budget for the painting alone (plan P7).
+ */
+export const PLAY_FRAME_BUDGET_MS = 16;
+/** How many play ticks are measured before that decision is made. */
+const PLAY_SAMPLES = 24;
+
+/**
+ * Which of the stage's two layouts Cinema Play uses, from a measured paint
+ * time per tick: the big play layout (1000 x 750 at most) when a frame fits in
+ * the budget, and the editing 800 x 600 when it does not.
+ * @param {number} paintMs the measured time one painted tick takes
+ * @returns {'play' | 'draw'}
+ */
+export function playLayoutFor(paintMs) {
+  return Number(paintMs) > PLAY_FRAME_BUDGET_MS ? 'draw' : 'play';
+}
+
+/**
+ * The words both counters say, from a frame index and how many frames there are.
+ * @param {number} index
+ * @param {number} total
+ * @returns {string}
+ */
+export function frameLabel(index, total) {
+  const count = Math.max(0, Math.round(Number(total) || 0));
+  if (!count) return 'No frames yet';
+  const at = Math.max(0, Math.min(count - 1, Math.round(Number(index) || 0)));
+  return `Frame ${at + 1} of ${count}`;
+}
 
 /**
  * The open studio's close(), kept at module level so a second studio never
@@ -75,12 +122,41 @@ const CSS = `
 .flipbook-done:hover { background: #c3efb9; }
 .flipbook-middle { display: flex; gap: 12px; padding: 8px 12px; min-height: 0; }
 .flipbook-left { width: 136px; flex: 0 0 auto; overflow-y: auto; }
+.flipbook-actorhost { width: 210px; flex: 0 0 auto; overflow-y: auto; }
 .flipbook-centre { flex: 1 1 auto; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 .flipbook-right { width: 172px; flex: 0 0 auto; display: flex; flex-direction: column; gap: 8px; }
 .flipbook-status {
   min-height: 26px; padding: 0 8px; text-align: center;
   font: 18px/1.3 system-ui, -apple-system, "Segoe UI", sans-serif; color: #b3261e;
 }
+/* ---- Cinema Play: the picture, its dark surround, and the few controls ---- */
+.flipbook-cinema {
+  position: fixed; left: 50%; bottom: 0.5rem; transform: translateX(-50%); z-index: 70;
+  display: flex; align-items: center; gap: 12px;
+  padding: 6px 14px; border: 2px solid #ffd600; border-radius: 16px;
+  background: rgba(20, 16, 28, 0.9); color: #fff7dc;
+  font: 18px/1.2 system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+.flipbook-cinema[hidden] { display: none; }
+.flipbook-cinema-count { font-size: 20px; font-weight: 700; min-width: 9rem; text-align: center; }
+.flipbook-cinema button {
+  min-height: 44px; padding: 0 16px;
+  font: 18px/1.2 system-ui, -apple-system, "Segoe UI", sans-serif;
+  color: #2f2a3f; background: #ffe066;
+  border: 3px solid #ffd600; border-radius: 12px; cursor: pointer;
+}
+.flipbook-cinema button:hover { background: #ffd43b; }
+.flipbook-cinema button[aria-pressed="true"] { background: #b2f2bb; }
+.flipbook-studio.flipbook-playing { background: #14101c; grid-template-rows: minmax(0, 1fr); }
+.flipbook-studio.flipbook-playing .flipbook-top,
+.flipbook-studio.flipbook-playing .flipbook-left,
+.flipbook-studio.flipbook-playing .flipbook-actorhost,
+.flipbook-studio.flipbook-playing .flipbook-right,
+.flipbook-studio.flipbook-playing .flipbook-playhost,
+.flipbook-studio.flipbook-playing .flipbook-striphost,
+.flipbook-studio.flipbook-playing .flipbook-status { display: none; }
+.flipbook-studio.flipbook-playing .flipbook-middle { padding: 0 0 64px; gap: 0; }
+.flipbook-studio.flipbook-playing canvas.flipbook-stage { border-color: #ffd600; border-radius: 8px; }
 `;
 
 /** Inject this module's <style> once. */
@@ -154,8 +230,23 @@ export function openStudio(editor, pageId, objectId) {
     index: 0,
     frameId: frames.length ? frames[0].id : null,
     ghost: true,
+    /** The green ghost of the frame after, from the strip. */
+    nextGhost: true,
     playing: false,
+    /** Where the clock says the film is, while it plays. */
+    playIndex: 0,
+    filmMs: 0,
     closed: false,
+    /** The playbook and its sprite lookup for the open flipbook. */
+    book: null,
+    spriteFor: null,
+    cueList: [],
+    /** The measured cost of painting one play tick, and the layout it chose. */
+    paintMs: 0,
+    measured: 0,
+    layout: null,
+    /** Whether the wave lesson is waiting for the child's yes. */
+    waveArmed: false,
   };
 
   /**
@@ -170,6 +261,8 @@ export function openStudio(editor, pageId, objectId) {
 
   /** @type {HTMLElement | null} */
   const before = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  /** Whatever had the focus when Play was pressed: it gets it back on Stop. */
+  let focusBefore = null;
 
   // ---- the dialog and its pieces ----
 
@@ -200,9 +293,10 @@ export function openStudio(editor, pageId, objectId) {
 
   const middle = el('div', 'flipbook-middle');
   const left = el('div', 'flipbook-left');
+  const actorHost = el('div', 'flipbook-actorhost');
   const centre = el('div', 'flipbook-centre');
   const right = el('div', 'flipbook-right');
-  middle.append(left, centre, right);
+  middle.append(left, actorHost, centre, right);
 
   const status = el('div', 'flipbook-status');
   status.setAttribute('role', 'status');
@@ -212,15 +306,33 @@ export function openStudio(editor, pageId, objectId) {
   ghostBtn.setAttribute('aria-pressed', 'true');
   const clearBtn = button('🧹 Clear frame', 'flipbook-clear');
   const gifBtn = button('💾 Save as GIF', 'flipbook-gif');
+  // The file says what it is: the same words the making-your-GIF dialog uses,
+  // so a child knows the GIF has no sound in it (plan P8's GIF_LABEL).
+  gifBtn.title = GIF_LABEL;
+  gifBtn.setAttribute('aria-label', `💾 Save as GIF · ${GIF_LABEL}`);
   const starterBtn = button('🏀 Try the bouncing ball', 'flipbook-starter');
-  right.append(ghostBtn, clearBtn, gifBtn, starterBtn);
+  const waveBtn = button('👋 Try the wave lesson', 'flipbook-wave');
+  waveBtn.title = 'A three-picture lesson: wave without moving your feet';
+  right.append(ghostBtn, clearBtn, gifBtn, starterBtn, waveBtn);
 
   const playHost = el('div', 'flipbook-playhost');
   const stripHost = el('div', 'flipbook-striphost');
 
-  dialog.append(top, middle, playHost, stripHost);
+  // The few controls Cinema Play keeps: a live counter, Stop and Sound.
+  const cinema = el('div', 'flipbook-cinema');
+  cinema.hidden = true;
+  cinema.setAttribute('role', 'group');
+  cinema.setAttribute('aria-label', 'Playing');
+  const cinemaCount = el('span', 'flipbook-cinema-count', '');
+  cinemaCount.setAttribute('aria-live', 'polite');
+  const cinemaStop = button('⏹ Stop', 'flipbook-cinema-stop');
+  const cinemaSound = button('🔊 Sound', 'flipbook-cinema-sound');
+  cinemaSound.setAttribute('aria-pressed', 'true');
+  cinema.append(cinemaCount, cinemaStop, cinemaSound);
 
-  // ---- the studio's little interface, shared with the three sub-modules ----
+  dialog.append(top, middle, playHost, stripHost, cinema);
+
+  // ---- the studio's little interface, shared with the sub-modules ----
 
   /** @type {any} */
   const api = {
@@ -277,13 +389,38 @@ export function openStudio(editor, pageId, objectId) {
     toggleSound() {
       toggleSound();
     },
+    /** The one shape every painter draws from, kept in step by sync(). */
+    getBook() {
+      return state.book;
+    },
+    /** The flipbook's own actor list, for the actor bar and the move tool. */
+    getActors() {
+      const object = api.getObject();
+      return object && Array.isArray(object.actors) ? object.actors : [];
+    },
+    /** What draw.js's paintAt wants for `sprites`: a name to a picture. */
+    getSprites() {
+      return state.spriteFor;
+    },
+    /** What the clock last showed: where the playhead is and which frame it is on. */
+    getPlayhead() {
+      return { playing: state.playing, index: state.playIndex, filmMs: state.filmMs };
+    },
+    /** Show or put away the green ghost of the frame after (used by the strip). */
+    showNextGhost(on) {
+      state.nextGhost = on !== false;
+      stage.showGhosts(api.getFrame() || null, state.nextGhost ? nextFrame() : null);
+    },
   };
 
   const flick = getFlick();
+  /** The actors' pictures: rasterised once, warmed before Play, freed on close. */
+  const sprites = createSprites({ editor });
 
   const stage = createStage({ toolsHost: left, canvasHost: centre, api });
   centre.append(status);
   const strip = createStrip({ host: stripHost, api });
+  const actorBar = createActorBar({ host: actorHost, api });
   const controls = createControls({ host: playHost, api });
 
   const player = createPlayer({
@@ -296,11 +433,35 @@ export function openStudio(editor, pageId, objectId) {
       const object = api.getObject();
       return !(object && object.loop === false);
     },
-    onFrame: (at) => {
-      stage.showFrame(api.getFrames()[at] || null);
-      flick.flick();
+    getPingpong: () => {
+      const object = api.getObject();
+      return Boolean(object && object.pingpong === true);
     },
-    onEnd: () => stopPlaying(),
+    getCues: () => state.cueList,
+    onFrame: (at) => {
+      state.playIndex = at;
+      showCounter(at);
+    },
+    // Every animation frame: the actors glide and the sound words land on their
+    // beat. One blit of the frame's ink plus the actors, never a re-stroke.
+    onTick: (at) => {
+      state.filmMs = at.filmMs;
+      const started = nowMs();
+      stage.showPlayhead(at.filmMs);
+      measureTick(nowMs() - started);
+    },
+    onCue: (cue) => flick.cue(cue.sound),
+    // A cartoon that plays once finishes ON its last frame: that is the frame
+    // the child is left looking at, and what the counter says. Stop, a click,
+    // Space and Esc are the ways back to the frame that was being edited.
+    onEnd: () => {
+      const list = api.getFrames();
+      if (list.length) {
+        state.index = list.length - 1;
+        state.frameId = list[list.length - 1].id;
+      }
+      stopPlaying();
+    },
     onStop: () => stopPlaying(),
     doc: document,
   });
@@ -321,7 +482,7 @@ export function openStudio(editor, pageId, objectId) {
     return editor.stack.done.length > floorNow();
   }
 
-  /** Is there an edit this studio undid that can be redone? */
+  /** Is there an edit this studio undid that can still be redone? */
   function canRedoHere() {
     const undone = editor.stack.undone;
     const top = undone[undone.length - 1];
@@ -352,35 +513,100 @@ export function openStudio(editor, pageId, objectId) {
     }
   }
 
-  // ---- playing ----
+  // ---- playing (Cinema Play) ----
 
-  function play() {
-    if (state.playing || !api.getFrames().length) return;
-    flick.unlock(); // inside the click, as browsers require
-    state.playing = true;
-    stage.setPlaying(true);
-    player.play(state.index);
-    controls.refresh();
+  /** A clock in milliseconds, for measuring one painted tick. */
+  function nowMs() {
+    return typeof performance !== 'undefined' && typeof performance.now === 'function'
+      ? performance.now()
+      : Date.now();
   }
 
   /**
-   * Put the studio back to "not playing": the button says Play again, the
-   * ghost comes back and the open frame is drawn. Called by the Stop button,
-   * the Space bar, the end of a non-looping cartoon and a hidden tab (through
-   * the player's onStop), so all of them leave the same state behind.
+   * Measure one painted tick. The first PLAY_SAMPLES ticks decide the layout:
+   * a frame that does not fit in PLAY_FRAME_BUDGET_MS means the big play stage
+   * is too slow on this machine, so Cinema Play falls back to 800 x 600.
+   * @param {number} ms
+   */
+  function measureTick(ms) {
+    if (state.layout) return;
+    const taken = Number.isFinite(ms) && ms >= 0 ? ms : 0;
+    state.measured += 1;
+    state.paintMs = state.measured === 1 ? taken : (state.paintMs * (state.measured - 1) + taken) / state.measured;
+    if (state.measured < PLAY_SAMPLES) return;
+    state.layout = playLayoutFor(state.paintMs);
+    dialog.dataset.playPaintMs = state.paintMs.toFixed(2);
+    dialog.dataset.playLayout = state.layout;
+    if (state.layout === 'draw') stage.layout('draw');
+  }
+
+  /**
+   * Show the frame number in both counters: the small one in the top bar and
+   * the big one Cinema Play keeps on screen. This is the counter that used to
+   * freeze during Play.
+   * @param {number} index
+   */
+  function showCounter(index) {
+    const text = frameLabel(index, api.getFrames().length);
+    count.textContent = text;
+    cinemaCount.textContent = text;
+  }
+
+  function play() {
+    if (state.playing || !api.getFrames().length) return;
+    focusBefore = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    // Warm the actors' pictures before the first frame: sync() has usually done
+    // this already, and warm() only draws what is missing.
+    if (state.book) sprites.warm(state.book).catch((e) => console.error(e));
+    dialog.classList.add('flipbook-playing'); // the picture gets the room first
+    state.playing = true;
+    state.playIndex = state.index;
+    stage.setPlaying(true);
+    // A machine that cannot paint the big stage in time uses the drawing stage.
+    if (state.layout === 'draw') stage.layout('draw');
+    cinema.hidden = false;
+    cinemaSound.setAttribute('aria-pressed', String(flick.enabled));
+    showCounter(state.index);
+    controls.refresh();
+    flick.unlock(); // inside the click, as browsers require
+    flick.flick(); // one paper flick at Play start, and none per frame
+    player.play(state.index);
+    cinemaStop.focus(); // keys and the next click belong to the cartoon
+  }
+
+  /**
+   * Put the studio back to "not playing": the bars and the strip come back,
+   * the open frame is drawn again exactly as it was, and focus returns to
+   * whatever had it when Play was pressed. Called by Stop, by a click on the
+   * picture, by Space or Esc, by the end of a once-through cartoon and by a
+   * hidden tab (through the player's onStop), so all of them leave the same
+   * state behind.
    */
   function stopPlaying() {
     player.stop();
     if (!state.playing) return;
     state.playing = false;
+    dialog.classList.remove('flipbook-playing');
+    cinema.hidden = true;
+    // The stage goes back to the drawing layout and redraws the open frame;
+    // the strip's highlight follows the frame the child was editing.
     stage.setPlaying(false);
+    showCounter(state.index);
     controls.refresh();
+    strip.sync(null);
+    const back = focusBefore && focusBefore.isConnected && focusBefore.getClientRects().length > 0
+      ? focusBefore
+      : null;
+    focusBefore = null;
+    if (back) back.focus();
+    else if (dialog.open) dialog.focus();
   }
 
   function toggleSound() {
     const on = !flick.enabled;
     flick.setEnabled(on);
     if (on) flick.unlock();
+    cinemaSound.setAttribute('aria-pressed', String(on));
     controls.refresh();
   }
 
@@ -397,9 +623,21 @@ export function openStudio(editor, pageId, objectId) {
     sync();
   }
 
-  /** Read the flipbook again after a change and put every part in step. */
+  /** The frame after the open one, or null. */
+  function nextFrame() {
+    const list = api.getFrames();
+    return state.index + 1 < list.length ? list[state.index + 1] || null : null;
+  }
+
+  /**
+   * Read the flipbook again after a change and put every part in step: the
+   * playbook every painter uses, the actors' pictures, and the four pieces of
+   * the studio.
+   * @param {{ type?: string, command?: object } | null} [change]
+   */
   function sync(change) {
     if (state.closed) return;
+    if (state.playing) stopPlaying();
     const object = api.getObject();
     if (!object || !Array.isArray(object.frames) || !object.frames.length) {
       close();
@@ -414,7 +652,15 @@ export function openStudio(editor, pageId, objectId) {
     // A button that just became disabled drops focus to the page; hold it here.
     const active = document.activeElement;
 
-    count.textContent = `Frame ${at + 1} of ${list.length}`;
+    // The one shape the stage, the strip, the GIF and the viewer all draw from.
+    state.book = toPlaybook(object);
+    state.spriteFor = sprites.lookup(state.book);
+    state.cueList = cues(state.book);
+    if (state.book.actors.length) sprites.warm(state.book).catch((e) => console.error(e));
+    // A new or changed actor can move the layout of the film's frame times.
+    if (!state.playing && state.playIndex !== state.index) state.playIndex = state.index;
+
+    showCounter(at);
     const ink = inkLeft(object);
     inkFill.style.width = `${Math.round(ink.fraction * 100)}%`;
     inkBar.setAttribute('aria-valuenow', String(Math.round(ink.fraction * 100)));
@@ -424,9 +670,11 @@ export function openStudio(editor, pageId, objectId) {
 
     const oneEmptyFrame = list.length === 1 && Array.isArray(list[0].strokes) && list[0].strokes.length === 0;
     starterBtn.hidden = !oneEmptyFrame;
+    showWave(object);
 
     stage.refresh();
     strip.sync(change ? thumbsToRedraw(change, objectId, list) : 'all');
+    actorBar.refresh();
     controls.refresh();
 
     if (dialog.open && active && active !== document.body && dialog.contains(active)
@@ -436,6 +684,16 @@ export function openStudio(editor, pageId, objectId) {
     }
   }
 
+  /**
+   * Offer the wave lesson (plan P6): straight into an empty flipbook, and only
+   * after the child says yes when there are pictures already.
+   * @param {object} object the flipbook
+   */
+  function showWave(object) {
+    const offer = waveOffer(object, state.waveArmed);
+    waveBtn.hidden = !offer.show;
+    waveBtn.textContent = state.waveArmed ? '✅ Yes, show me' : '👋 Try the wave lesson';
+  }
 
   // ---- buttons ----
 
@@ -459,18 +717,43 @@ export function openStudio(editor, pageId, objectId) {
     const object = api.getObject();
     if (!object) return;
     api.say('');
-    saveGif(object, {
-      title: editor.comic.title,
-      paint: (ctx, frame, fit) => drawFrame(ctx, frame, fit, { paper: '#ffffff' }),
-    }).catch((error) => {
-      console.error(error);
-      api.say('The GIF could not be made. Please try again.');
-    });
+    const book = toPlaybook(object);
+    const spritesForGif = sprites.lookup(book);
+    // Every pose the film wears, before the first frame is encoded.
+    sprites.warm(book)
+      .catch((e) => console.error(e))
+      .then(() => saveGif(object, {
+        title: editor.comic.title,
+        paint: (ctx, frame, fit) => drawFrame(ctx, frame, fit, { paper: '#ffffff' }),
+        sprites: spritesForGif,
+      }))
+      .catch((error) => {
+        console.error(error);
+        api.say('The GIF could not be made. Please try again.');
+      });
   });
 
   starterBtn.addEventListener('click', () => {
     api.run(replaceFrames(editor.comic, pageId, objectId, bouncingBall()));
   });
+
+  waveBtn.addEventListener('click', () => {
+    const object = api.getObject();
+    const offer = waveOffer(object, state.waveArmed);
+    if (offer.ask) {
+      // A flipbook with pictures already: ask once, replacing them on the yes.
+      state.waveArmed = true;
+      showWave(object);
+      api.say('This will replace your pictures with the lesson. Press it again to go ahead.');
+      return;
+    }
+    state.waveArmed = false;
+    api.say('');
+    api.run(replaceFrames(editor.comic, pageId, objectId, waveLesson()));
+  });
+
+  cinemaStop.addEventListener('click', () => stopPlaying());
+  cinemaSound.addEventListener('click', () => toggleSound());
 
   // ---- keyboard ----
 
@@ -491,7 +774,7 @@ export function openStudio(editor, pageId, objectId) {
       list[next].focus();
       return;
     }
-    const action = keyAction(e);
+    const action = keyAction(e, { playing: state.playing });
     if (!action) {
       // Keys never reach the editor while the studio is open.
       e.stopPropagation();
@@ -499,7 +782,8 @@ export function openStudio(editor, pageId, objectId) {
     }
     e.preventDefault();
     e.stopPropagation();
-    if (action === 'prev') openFrameAt(state.index - 1);
+    if (action === 'stop') stopPlaying();
+    else if (action === 'prev') openFrameAt(state.index - 1);
     else if (action === 'next') openFrameAt(state.index + 1);
     else if (action === 'play') { if (state.playing) stopPlaying(); else play(); }
     else if (action === 'undo') undoHere();
@@ -541,19 +825,23 @@ export function openStudio(editor, pageId, objectId) {
     }
   }
 
-  /** Stop everything, free every canvas, and give the page back. */
+  /** Stop everything, free every canvas and sound, and give the page back. */
   function close() {
     if (state.closed) return;
     state.closed = true;
     if (closeOpenStudio === close) closeOpenStudio = null;
     player.destroy();
     state.playing = false;
+    sprites.dispose(); // the sprite sheet and its throwaway canvas go too
     flick.close(); // the shared AudioContext is freed with the studio
     if (typeof offChange === 'function') offChange();
     if (typeof offComic === 'function') offComic();
+    if (watcher) watcher.disconnect();
     controls.retire();
+    actorBar.retire();
     strip.retire();
     stage.retire();
+    cinema.remove();
     if (dialog.open) dialog.close();
     dialog.remove();
     recount(editor.comic);
@@ -563,11 +851,51 @@ export function openStudio(editor, pageId, objectId) {
   }
 
   dialog.addEventListener('cancel', (e) => {
-    // Escape is Done: the dialog closes with the studio, not behind it.
+    // Escape is Done: the dialog closes with the studio, not behind it. (While
+    // a cartoon plays, Escape stops it instead: see onKeyDown.)
     e.preventDefault();
     close();
   });
   dialog.addEventListener('keydown', onKeyDown);
+
+  /**
+   * A click on the picture (or anywhere in the cartoon) stops Cinema Play and
+   * does nothing else: the press must not also draw a dot on the frame the
+   * studio is about to go back to. Presses on the few controls that stay (Stop,
+   * Sound) are left alone.
+   */
+  dialog.addEventListener('pointerdown', (event) => {
+    if (!state.playing) return;
+    const target = /** @type {Element | null} */ (event.target);
+    if (target && typeof target.closest === 'function' && target.closest('.flipbook-cinema')) return;
+    event.preventDefault();
+    event.stopPropagation();
+    stopPlaying();
+  }, true);
+
+  /**
+   * Lay the stage out for the room it really has. The centre column changes
+   * size when the strip fills up, when the actor bar grows, and when Cinema
+   * Play takes the bars away, so the canvas follows its box instead of keeping
+   * the size it had on the day the studio opened.
+   */
+  let laidOutFor = '';
+  function layoutStage() {
+    const rect = centre.getBoundingClientRect();
+    laidOutFor = `${Math.round(rect.width)}x${Math.round(rect.height)}`;
+    stage.layout();
+  }
+
+  /** Watch the picture's box; a changed box is a new layout, nothing else is. */
+  const watcher = typeof ResizeObserver === 'function'
+    ? new ResizeObserver(() => {
+      if (state.closed) return;
+      const rect = centre.getBoundingClientRect();
+      const now = `${Math.round(rect.width)}x${Math.round(rect.height)}`;
+      if (now === laidOutFor) return;
+      layoutStage();
+    })
+    : null;
 
   document.body.append(dialog);
   dialog.showModal();
@@ -575,9 +903,10 @@ export function openStudio(editor, pageId, objectId) {
   sync();
   if (!dialog.open) return null;
   closeOpenStudio = close;
+  if (watcher) watcher.observe(centre);
   // One more layout once the browser has given the dialog its real size.
   requestAnimationFrame(() => {
-    if (!state.closed) stage.layout();
+    if (!state.closed) layoutStage();
   });
   return close;
 }

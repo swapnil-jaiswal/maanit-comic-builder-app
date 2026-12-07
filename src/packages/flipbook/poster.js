@@ -19,15 +19,8 @@
  */
 import * as fabricModule from 'fabric';
 import { FLIP_SIZES, toPlaybook } from '../../format/flipbook.js';
-import * as draw from './draw.js';
+import { drawFrame, fitStage, paintAt, posterSize } from './draw.js';
 import { createSprites } from './sprites.js';
-
-/**
- * draw.js's one painter (added by P2 of the flipbook plan). Named here rather
- * than imported directly so this file also builds and runs while P2 is still
- * landing, when a still picture is drawn from the frame alone.
- */
-const PAINT = 'paintAt';
 
 /** @type {import('../../core/renderers.js').ObjectRenderer} */
 export const flipbookRenderer = {
@@ -42,14 +35,11 @@ export const flipbookRenderer = {
     const fabric = (ctx && ctx.fabric) || fabricModule;
     const w = Math.max(1, Math.round(object.w));
     const h = Math.max(1, Math.round(object.h));
-    const size = draw.posterSize(w, h, FLIP_SIZES.posterMaxSide);
+    const size = posterSize(w, h, FLIP_SIZES.posterMaxSide);
     const frames = object && Array.isArray(object.frames) ? object.frames : [];
     const frame = frames[0] || null;
     const book = toPlaybook(object);
-    // P2 adds paintAt to draw.js; until it lands the still picture is frame 1
-    // alone, which is exactly what this renderer drew before actors existed.
-    // (Looked up by name so a build made before P2 lands does not warn.)
-    const paint = typeof draw[PAINT] === 'function' ? draw[PAINT] : null;
+    const paint = paintAt;
 
     let element = null;
     let sprites = null;
@@ -59,7 +49,7 @@ export const flipbookRenderer = {
       canvas.height = size.height;
       const c2d = canvas.getContext('2d');
       if (c2d) {
-        const fit = draw.fitStage(size.width, size.height);
+        const fit = fitStage(size.width, size.height);
         if (paint && book.actors.length > 0) {
           sprites = createSprites({
             editor: { comic: ctx && ctx.comic, assets: ctx && ctx.assets },
@@ -70,7 +60,7 @@ export const flipbookRenderer = {
         } else if (paint) {
           paint(c2d, book, 0, fit);
         } else {
-          draw.drawFrame(c2d, frame, fit);
+          drawFrame(c2d, frame, fit);
         }
         element = canvas;
       }

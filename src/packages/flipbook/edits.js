@@ -1135,23 +1135,47 @@ export function addActor(comic, pageId, objectId, actor) {
 }
 
 /**
- * Change one actor: its easing, its object, or its whole key list. A `keys`
- * patch replaces every key (the bar hands over the list it worked out); the
- * result is checked by the format before anything moves.
+ * One actor with a patch applied, the way the format wants it written: `squash`
+ * is only ever true, so switching the soft landing off DELETES the field rather
+ * than writing `false` (a field at its default is never stored).
+ * @param {object} actor
+ * @param {object} changes
+ * @returns {object}
+ */
+function withActorChanges(actor, changes) {
+  const next = { ...actor };
+  for (const key of Object.keys(changes)) {
+    if (key === 'squash') {
+      if (changes.squash === true) next.squash = true;
+      else delete next.squash;
+    } else {
+      next[key] = changes[key];
+    }
+  }
+  return next;
+}
+
+/**
+ * Change one actor: its easing, its object, its whole key list, or its soft
+ * landing. A `keys` patch replaces every key (the bar hands over the list it
+ * worked out); the result is checked by the format before anything moves.
  * @param {object} comic
  * @param {string} pageId
  * @param {string} objectId
  * @param {string} actorId
- * @param {{ ease?: string, obj?: object, keys?: object[] }} patch
+ * @param {{ ease?: string, obj?: object, keys?: object[], squash?: boolean }} patch
  * @returns {object} a Command
  */
 export function setActor(comic, pageId, objectId, actorId, patch) {
-  const allowed = ['ease', 'obj', 'keys'];
+  const allowed = ['ease', 'obj', 'keys', 'squash'];
   /** @type {object} */
   const changes = {};
   for (const key of Object.keys(isPlainObject(patch) ? patch : {})) {
     if (!allowed.includes(key)) {
       throw new Error('An actor can change how it moves, what it is, or where it goes.');
+    }
+    if (key === 'squash' && patch.squash !== undefined && typeof patch.squash !== 'boolean') {
+      throw new Error('A bouncy landing is either on or off.');
     }
     if (patch[key] !== undefined) changes[key] = copy(patch[key]);
   }
@@ -1168,7 +1192,7 @@ export function setActor(comic, pageId, objectId, actorId, patch) {
   const noRedraw = current && at >= 0
     ? firstPictureOf(current) === firstPictureOf({
       ...current,
-      actors: before.map((actor, i) => (i === at ? { ...actor, ...changes } : actor)),
+      actors: before.map((actor, i) => (i === at ? withActorChanges(actor, changes) : actor)),
     })
     : true;
   /** @type {object | null} */
@@ -1185,12 +1209,13 @@ export function setActor(comic, pageId, objectId, actorId, patch) {
       const index = findActorIndex(object, actorId);
       if (index < 0) throw new Error('That actor is not here any more.');
       const actor = object.actors[index];
-      const next = { ...actor, ...changes };
+      const next = withActorChanges(actor, changes);
       const list = object.actors.slice();
       list[index] = next;
       const problem = flipbookCandidateProblem(comic, { ...object, actors: list });
       if (problem) throw new Error(`That actor cannot go in this flipbook (${problem}).`);
-      const delta = patchDelta(actor, changes);
+      // `squash: false` deletes the field, so the byte count must see a removal.
+      const delta = patchDelta(actor, changes.squash === false ? { ...changes, squash: undefined } : changes);
       guardGrowth(comic, delta);
       saved = actor;
       savedAt = index;

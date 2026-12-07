@@ -1,14 +1,18 @@
 /**
- * The flipbook's paper-flick sound (plan section 9): a very short burst of
- * filtered noise made by the browser itself, so there is no sound file and no
- * licence to track.
+ * The flipbook's sounds (plan section 9): one paper flick when Play starts, and
+ * the sound words a flipbook's cues ask for, made by the browser itself, so
+ * there is no sound file and no licence to track.
  *
  * Rules that matter to children and to browsers:
  * - Nothing is opened and nothing is heard until the first click on Play
  *   (browser autoplay rules, and opening the studio stays silent).
- * - One audio context and one noise buffer are made, then reused.
+ * - One audio context and one noise buffer are made, then reused; the sound
+ *   words come from the sounds package's own synth recipes.
  * - If the browser refuses audio the cartoon still plays, silently.
+ * - A frame makes no sound of its own: at 12 frames a second a flick per frame
+ *   buzzes and drowns out the sound words (plan decision 13).
  */
+import { play as playSound } from '../sounds/synth.js';
 
 /** Where the Sound switch is remembered on the device. */
 export const SOUND_KEY = 'comic-studio.flipbook.sound';
@@ -26,7 +30,7 @@ const FLICK_GAIN = 0.15;
  * @param {{ makeContext?: () => any, storage?: object }} [options]
  *   `makeContext` and `storage` are replaced in tests.
  * @returns {{ enabled: boolean, setEnabled: (on: boolean) => void, unlock: () => void,
- *   flick: () => boolean, close: () => void }}
+ *   flick: () => boolean, cue: (sound: string) => boolean, close: () => void }}
  */
 export function createFlick({ makeContext, storage } = {}) {
   const make = typeof makeContext === 'function'
@@ -118,6 +122,26 @@ export function createFlick({ makeContext, storage } = {}) {
     }
   }
 
+  /**
+   * Play one sound word (a flipbook cue) through the sounds package's synth.
+   *
+   * The cue comes from the clock, not a timer, and a cue the clock skipped as
+   * too late never gets here, so a word is never replayed late. Muted means
+   * silent, exactly like the flick.
+   * @param {string} sound one of the SOUND_IDs
+   * @returns {boolean} true if a sound started
+   */
+  function cue(sound) {
+    if (!enabled || !context || !noise) return false;
+    if (typeof sound !== 'string' || !sound) return false;
+    if (context.state !== 'running') return false;
+    try {
+      return playSound(context, sound) > 0;
+    } catch {
+      return false;
+    }
+  }
+
   /** Close the audio context once and forget it. */
   function close() {
     const old = context;
@@ -139,6 +163,7 @@ export function createFlick({ makeContext, storage } = {}) {
     setEnabled,
     unlock,
     flick,
+    cue,
     close,
   };
 }

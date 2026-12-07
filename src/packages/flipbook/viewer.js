@@ -1,20 +1,28 @@
 /**
  * The "Play cartoon" viewer (plan section 5.1): a centred pop-up that plays a
- * flipbook large, with Play, Stop, Loop and Sound.
+ * flipbook large, with Play, Loop and Sound.
  *
  * It is a real modal <dialog> with ordinary HTML buttons (plan B4). Opening it
  * shows frame 1 and makes no sound; the first click on ▶ Play unlocks audio and
  * starts the clock. Playing, Loop and Sound are NOT edits: they never touch the
  * undo stack and never mark the comic as changed.
  *
+ * One cartoon, one painter, one sound: the viewer draws with the same
+ * `paintAt` the studio uses, every animation frame, at the film time the clock
+ * gives it (so actors glide between frames and sound words land on their beat),
+ * and it asks the same flick player for its sounds. Play start is the only
+ * paper flick; a frame makes none.
+ *
  * Everything is let go on close (plan section 7): the clock is stopped, the
- * animation frame is cancelled, the canvas is freed and focus goes back where
- * it was.
+ * sprites are disposed, the audio context is closed, the canvas is freed and
+ * focus goes back where it was.
  */
+import { DEFAULT_FPS, toPlaybook } from '../../format/flipbook.js';
 import { FLIP_SIZES } from '../../format/flipbook.js';
-import { drawFrame, fitStage } from './draw.js';
-import { createPlayer } from './player.js';
+import { fitStage, paintAt } from './draw.js';
+import { createPlayer, cues } from './player.js';
 import { getFlick } from './sound.js';
+import { createSprites } from './sprites.js';
 
 const STYLE_ID = 'flipbook-viewer-style';
 
@@ -104,24 +112,62 @@ function canvasSize() {
 }
 
 /**
+ * The speed a flipbook plays at: its own saved speed, or the speed a new
+ * flipbook runs at. A saved 6-a-second book keeps playing at 6, so an old
+ * cartoon still moves exactly as it was drawn (plan decision 4).
+ * @param {{ fps?: number } | null} flipbook
+ * @returns {number}
+ */
+export function viewerFps(flipbook) {
+  return Number(flipbook && flipbook.fps) > 0 ? Number(flipbook.fps) : DEFAULT_FPS;
+}
+
+/**
+ * A stand-in comic for a viewer opened without one (the published-style
+ * callers only hand over the flipbook). It holds the flipbook, so its actors
+ * can be rasterised, and an empty cast: a sticker or sound-word actor still
+ * draws, a character actor needs the real comic's cast to draw its face.
+ * @param {object} flipbook
+ * @returns {object}
+ */
+function standInComic(flipbook) {
+  return { comic: { characters: [], pages: [{ objects: [flipbook] }] }, assets: null };
+}
+
+/**
  * Open the viewer for one flipbook.
  *
  * @param {object} flipbook a flipbook object from the comic (read, never changed)
- * @param {{ title?: string }} [options] the comic's title, shown at the top
+ * @param {{ title?: string, editor?: object }} [options] the comic's title, shown at the top,
+ *   and the editor the flipbook lives in (its cast and stickers make the actors' pictures)
  * @returns {() => void} call to close the viewer
  */
-export function openViewer(flipbook, { title = '' } = {}) {
+export function openViewer(flipbook, { title = '', editor = null } = {}) {
   ensureStyle();
 
-  const frames = flipbook && Array.isArray(flipbook.frames) ? flipbook.frames : [];
-  const total = frames.length;
-  const holds = frames.map((frame) => (frame && frame.hold ? frame.hold : 1));
-  const fps = Number(flipbook && flipbook.fps) > 0 ? flipbook.fps : 6;
-  let loop = !(flipbook && flipbook.loop === false);
+  const book = toPlaybook(flipbook);
+  const total = book.frames.length;
+  const cueList = cues(book);
+  /** What each sound word asks for, worked out once: the clock only needs the list. */
+  let loop = book.loop;
   let index = 0;
   let closed = false;
+  /** The film time on screen: 0 until Play, then the last tick's time. */
+  let lastFilmMs = 0;
 
   const flick = getFlick();
+  /** The actors' pictures, made once for this cartoon and freed on close. */
+  const sprites = createSprites({ editor: editor || standInComic(flipbook) });
+  const spriteLookup = sprites.lookup(book);
+  // Draw every pose before the child presses Play, so nothing pops in mid-film.
+  // The pictures are made asynchronously; when they are ready the still frame
+  // is drawn again, so opening the viewer never shows an empty paper.
+  sprites.warm(book)
+    .then(() => {
+      if (!closed && !player.playing) paintFilm(lastFilmMs);
+    })
+    .catch((e) => console.error(e));
+
   /** @type {HTMLElement | null} */
   const before = document.activeElement instanceof HTMLElement ? document.activeElement : null;
 
@@ -153,28 +199,42 @@ export function openViewer(flipbook, { title = '' } = {}) {
   dialog.append(top, canvas, bar);
 
   /** Say which frame is showing. */
-  function showCount() {
+  function showCount(at) {
+    index = Math.max(0, Math.min(total - 1, Math.round(Number(at) || 0)));
     count.textContent = total ? `Frame ${index + 1} of ${total}` : 'No frames yet';
   }
 
-  /** Draw one frame large, on white paper. */
-  function showFrame(at) {
-    index = Math.max(0, Math.min(total - 1, at));
-    showCount();
+  /**
+   * Paint the film at one moment, on white paper: the frame showing, then its
+   * actors, through the same painter the studio and the GIF use.
+   * @param {number} filmMs
+   */
+  function paintFilm(filmMs) {
     if (!c2d) return;
     const fit = fitStage(canvas.width, canvas.height);
+    c2d.setTransform(1, 0, 0, 1, 0, 0);
+    c2d.globalAlpha = 1;
     c2d.clearRect(0, 0, canvas.width, canvas.height);
-    drawFrame(c2d, frames[index] || null, fit, { paper: '#ffffff' });
+    paintAt(c2d, book, Math.max(0, Number(filmMs) || 0), fit, {
+      sprites: spriteLookup,
+      paper: '#ffffff',
+    });
   }
 
   const player = createPlayer({
-    getHolds: () => holds,
-    getFps: () => fps,
+    getHolds: () => book.frames.map((frame) => (frame && frame.hold ? frame.hold : 1)),
+    getFps: () => book.fps,
     getLoop: () => loop,
-    onFrame: (at) => {
-      showFrame(at);
-      flick.flick();
+    getPingpong: () => book.pingpong === true,
+    getCues: () => cueList,
+    // The clock's own frame index, so the counter follows the cartoon.
+    onFrame: (at) => showCount(at),
+    // Every animation frame: actors glide, and a sound word lands on its beat.
+    onTick: (at) => {
+      lastFilmMs = at.filmMs;
+      paintFilm(at.filmMs);
     },
+    onCue: (cue) => flick.cue(cue.sound),
     onEnd: () => setPlaying(false),
     onStop: () => setPlaying(false), // Stop, the end, or a hidden tab
     doc: document,
@@ -192,6 +252,7 @@ export function openViewer(flipbook, { title = '' } = {}) {
       return;
     }
     flick.unlock(); // inside the click, as browsers require
+    flick.flick(); // one paper flick at Play start, and none per frame
     player.play(0);
     setPlaying(player.playing);
   });
@@ -214,6 +275,7 @@ export function openViewer(flipbook, { title = '' } = {}) {
     closed = true;
     player.destroy();
     setPlaying(false);
+    sprites.dispose();
     flick.close(); // the shared AudioContext is freed with the viewer
     if (dialog.open) dialog.close();
     dialog.remove();
@@ -234,7 +296,8 @@ export function openViewer(flipbook, { title = '' } = {}) {
   });
 
   document.body.append(dialog);
-  showFrame(0); // opening shows frame 1 and makes no sound
+  showCount(0);
+  paintFilm(0); // opening shows frame 1 and makes no sound
   dialog.showModal();
   playBtn.focus();
 

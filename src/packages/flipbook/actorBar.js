@@ -447,9 +447,9 @@ export function createActorBar({ host, api }) {
     try {
       command = setActor(api.editor.comic, api.pageId, api.objectId, actorId, squashPatch(on));
     } catch (e) {
-      // edits.js does not take squash yet: say so, leaving the actor as it was.
+      // A refusal leaves the actor exactly as it was, and says why.
       console.warn(e);
-      api.say('Bouncy landing is not ready yet.');
+      api.say(e && e.message ? e.message : 'That bouncy landing could not be saved.');
       return;
     }
     if (run(command)) markSquash(actorId, on);
