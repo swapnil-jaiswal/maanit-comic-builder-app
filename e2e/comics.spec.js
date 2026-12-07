@@ -1,5 +1,19 @@
 import { test, expect } from '@playwright/test';
 
+/**
+ * A picture for a person to look at, written only when BIN_SHOT_DIR names a
+ * folder: CI has no fixed place to write to, and an assertion must never depend
+ * on writing one. The test itself always runs.
+ * @param {import('@playwright/test').Page} page
+ * @param {string} name
+ */
+const saveShot = async (page, name) => {
+  const dir = process.env.BIN_SHOT_DIR;
+  if (!dir) return;
+  await page.screenshot({ path: `${dir.replace(/\/+$/, '')}/${name}` });
+};
+
+
 test('My comics starts a new comic and opens the old one again', async ({ page }) => {
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
@@ -342,10 +356,11 @@ test('a saved comic can be put in the bin and taken back out', async ({ page }) 
   await expect(dialog.locator('[data-list] .comic-row', { hasText: title })).toHaveCount(0);
   await expect(page.locator('#status')).toContainText(/is in the bin/);
 
-  // The bin is folded away with a count of what is in it.
+  // The bin is folded away, saying how many comics are in it and how much room
+  // they take (review fix 7).
   const binToggle = dialog.locator('.bin-toggle');
   await expect(binToggle).toBeVisible();
-  await expect(binToggle).toHaveText(/Bin \(1\)/);
+  await expect(binToggle).toHaveText(/Bin \(1 comic · (less than 1 KB|about [\d.]+ [KM]B)\)/);
   await expect(binToggle).toHaveAttribute('aria-expanded', 'false');
   expect((await binToggle.boundingBox()).height).toBeGreaterThanOrEqual(44);
 
@@ -354,6 +369,8 @@ test('a saved comic can be put in the bin and taken back out', async ({ page }) 
   const binRow = dialog.locator('.bin-row', { hasText: title });
   await expect(binRow).toBeVisible();
   await expect(binRow.locator('.bin-days')).toHaveText('30 days left');
+  await binRow.scrollIntoViewIfNeeded();
+  await saveShot(page, 'bin-open.png');
   const takeBack = binRow.getByRole('button', { name: /Take it back/ });
   expect((await takeBack.boundingBox()).height).toBeGreaterThanOrEqual(44);
 
@@ -391,7 +408,7 @@ test('emptying the bin asks first, then the comics are gone for good', async ({ 
   await expect(savedRows).toHaveCount(0);
 
   const binToggle = dialog.locator('.bin-toggle');
-  await expect(binToggle).toHaveText(/Bin \(2\)/);
+  await expect(binToggle).toHaveText(/Bin \(2 comics · (less than 1 KB|about [\d.]+ [KM]B)\)/);
   await binToggle.click();
 
   const ask = page.locator('#empty-bin-dialog');
@@ -453,5 +470,81 @@ test('a binned comic that was saved to Google Drive says where it still is', asy
   const binRow = dialog.locator('.bin-row', { hasText: title });
   await expect(binRow).toBeVisible();
   await expect(binRow.locator('.bin-drive')).toHaveText('Still saved on Google Drive');
+  expect(errors).toEqual([]);
+});
+
+test('a comic open in another window is not put in the bin, in plain words', async ({ context }) => {
+  const errors = [];
+  // One window works on Space Cats...
+  const one = await context.newPage();
+  one.on('pageerror', (e) => errors.push(e.message));
+  await one.goto('./');
+  await expect.poll(() => one.locator('.page-thumb').count()).toBeGreaterThan(1);
+  await startComic(one, 'Space Cats');
+
+  // ...and a second window on a comic of its own.
+  const two = await context.newPage();
+  two.on('pageerror', (e) => errors.push(e.message));
+  await two.goto('./');
+  await two.locator('#recover-dialog').getByRole('button', { name: /Start a new comic/ }).click();
+  await startComic(two, 'Moon Bugs');
+
+  await two.getByRole('button', { name: /My comics/ }).click();
+  const dialog = two.locator('#comics-dialog');
+  const row = dialog.locator('[data-list] .comic-row', { hasText: 'Space Cats' });
+  await expect(row).toBeVisible();
+  await row.getByRole('button', { name: /Put in the bin/ }).click();
+
+  // The other window is still working on it, and its auto-save would put the
+  // comic straight back, so it is refused — and the child is told why.
+  await expect(two.locator('#status')).toContainText('That comic is open in another window.');
+  await expect(row).toBeVisible();
+  await expect(dialog.locator('.bin-toggle')).toBeHidden();
+
+  // Once that window is gone, the same comic can go in the bin.
+  await one.close();
+  await row.getByRole('button', { name: /Put in the bin/ }).click();
+  await expect(two.locator('#status')).toContainText(/is in the bin/);
+  await expect(row).toHaveCount(0);
+  await expect(dialog.locator('.bin-toggle')).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
+test('a comic thrown away in another window says so, instead of doing nothing', async ({ context }) => {
+  const errors = [];
+  // Window one has its own comic; the sample is saved and not open anywhere.
+  const one = await context.newPage();
+  one.on('pageerror', (e) => errors.push(e.message));
+  await one.goto('./');
+  await expect.poll(() => one.locator('.page-thumb').count()).toBeGreaterThan(1);
+  await startComic(one, 'Space Cats');
+
+  // Window two lists both comics, so its list holds a row for the sample.
+  const two = await context.newPage();
+  two.on('pageerror', (e) => errors.push(e.message));
+  await two.goto('./');
+  await two.locator('#recover-dialog').getByRole('button', { name: /Start a new comic/ }).click();
+  await startComic(two, 'Moon Bugs');
+  await two.getByRole('button', { name: /My comics/ }).click();
+  const dialog = two.locator('#comics-dialog');
+  const row = dialog.locator('[data-list] .comic-row', { hasText: 'JJ and Mikey' });
+  await expect(row).toBeVisible();
+
+  // In the first window the sample is put in the bin and the bin is emptied,
+  // so the comic is gone for good while the second window still shows its row.
+  await one.getByRole('button', { name: /My comics/ }).click();
+  const oneDialog = one.locator('#comics-dialog');
+  await oneDialog.locator('[data-list] .comic-row', { hasText: 'JJ and Mikey' })
+    .getByRole('button', { name: /Put in the bin/ }).click();
+  await oneDialog.locator('.bin-toggle').click();
+  await oneDialog.getByRole('button', { name: /Empty the bin/ }).click();
+  await one.locator('#empty-bin-dialog').getByRole('button', { name: /Yes, throw them away/ }).click();
+  await expect(one.locator('#status')).toContainText(/bin is empty/);
+
+  // The second window's row is out of date. Tapping it says why, in plain
+  // words, and the list is brought up to date — it does not do nothing.
+  await row.getByRole('button', { name: /Put in the bin/ }).click();
+  await expect(two.locator('#status')).toContainText('That comic is not here any more.');
+  await expect(row).toHaveCount(0);
   expect(errors).toEqual([]);
 });
