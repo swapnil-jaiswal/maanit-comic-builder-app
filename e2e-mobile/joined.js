@@ -14,21 +14,30 @@ import { expect, test } from '@playwright/test';
 /**
  * Count the presses the page itself hears on the Pages button.
  *
- * A press that never arrived is invisible to the app -- no pointerdown, no
- * click -- and no amount of waiting opens a tray whose press was never
- * delivered. A press that *did* arrive and left the tray shut is a fault in
- * the tray, and pressing again would only toggle it shut a moment later. The
- * two are told apart by counting the events at capture, on the page, once.
+ * A press that never arrived is invisible to the app -- no click at all -- and
+ * no amount of waiting opens a tray whose press was never delivered. A press
+ * that *did* arrive and left the tray shut is a fault in the tray, and pressing
+ * again would only toggle it shut a moment later. The two are told apart by
+ * counting the clicks at capture, on the document, once.
+ *
+ * Only `click` counts. The tray opens on click, so a pointerdown that never
+ * became a click is exactly the lost tap this retry exists for: counting the
+ * pointerdown too would report that lost tap as "the press arrived" and fail a
+ * run the child would have got through by pressing again. And the listener is
+ * on the document, filtered to the button, so a shell that rebuilds the bottom
+ * bar (and with it the button) cannot take the counter away with the old node.
  * @param {import('@playwright/test').Page} page
  */
 async function countPagePresses(page) {
   await page.evaluate(() => {
-    const button = document.getElementById('mob-pages');
-    if (!button || button.dataset.pressCounted === '1') return;
-    button.dataset.pressCounted = '1';
-    const add = () => { window.mobPagePresses = (window.mobPagePresses || 0) + 1; };
-    button.addEventListener('pointerdown', add, true);
-    button.addEventListener('click', add, true);
+    if (window.mobPagePressesWatched) return;
+    window.mobPagePressesWatched = true;
+    window.mobPagePresses = 0;
+    document.addEventListener('click', (event) => {
+      const target = event.target;
+      const pressed = target && typeof target.closest === 'function' ? target.closest('#mob-pages') : null;
+      if (pressed) window.mobPagePresses = (window.mobPagePresses || 0) + 1;
+    }, true);
   });
 }
 
@@ -74,7 +83,7 @@ export async function addPage(page) {
         // close it.
         if (await trayOpen()) open = true;
         else if ((await pagePresses(page)) > heard) {
-          throw new Error(`the Pages button received the press (it counted ${await pagePresses(page)} pointer events, up from ${heard}) and the tray stayed shut. Pressing again would only toggle it, so this is the tray failing to open, not a lost tap: ${await tray.getAttribute('data-open')}`);
+          throw new Error(`the Pages button received the press (it counted ${await pagePresses(page)} clicks, up from ${heard}) and the tray stayed shut. Pressing again would only toggle it, so this is the tray failing to open, not a lost tap: ${await tray.getAttribute('data-open')}`);
         }
       }
     }
