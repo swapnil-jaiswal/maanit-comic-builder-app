@@ -128,6 +128,22 @@ function breathe() {
   return new Promise((resolve) => setTimeout(resolve, 0));
 }
 
+/**
+ * What the ✖ button says and does while a file is being made.
+ *
+ * A phone can stop a long job, and the button is the only thing on screen that
+ * can: it stays live and reads "Stop". On the laptop nothing changed - the
+ * close button is simply disabled until the file is made, as it always was.
+ *
+ * @param {boolean} phone
+ * @param {boolean} busy
+ * @returns {{ label: string, disabled: boolean, stops: boolean }}
+ */
+export function closeButtonPlan(phone, busy) {
+  if (!phone) return { label: '✖ Close the box', disabled: busy, stops: false };
+  return { label: busy ? '✖ Stop' : '✖ Close the box', disabled: false, stops: busy };
+}
+
 // ---------------------------------------------------------------------------
 // "Picture" tool: a small panel with one page, or every page.
 // ---------------------------------------------------------------------------
@@ -162,6 +178,8 @@ function openPicturePanel(editor) {
   /** Set while a file is being made: the job stops after the page it is on. */
   let busy = false;
   let cancelled = false;
+  /** A phone can stop a long job; the laptop's box only waits, as before. */
+  const onPhone = isPhoneView();
   /** Thrown from the progress callback to stop a run of pages (pages.js). */
   const STOPPED = { stopped: true };
 
@@ -170,9 +188,9 @@ function openPicturePanel(editor) {
     cancelled = false;
     oneBtn.disabled = value;
     allBtn.disabled = value;
-    // Close stays usable while a file is being made: on a phone a whole
-    // comic's pictures can take longer than the child will wait.
-    closeBtn.textContent = value ? '✖ Stop' : '✖ Close the box';
+    const plan = closeButtonPlan(onPhone, value);
+    closeBtn.disabled = plan.disabled;
+    closeBtn.textContent = plan.label;
   };
   /** @param {string} text @param {string} [kind] */
   const say = (text, kind = '') => {
@@ -204,13 +222,15 @@ function openPicturePanel(editor) {
   document.addEventListener('pointerdown', onOutside, true);
   document.addEventListener('keydown', onKey, true);
 
-  // A tap while a file is being made stops it, and nothing half-made is
-  // handed over; a tap when nothing is running closes the box as before.
+  // On a phone a tap while a file is being made stops it, and nothing
+  // half-made is handed over; a tap when nothing is running closes the box.
+  // (On the laptop the button is disabled while it works, so it only closes.)
   closeBtn.addEventListener('click', () => {
     if (!busy) {
       close();
       return;
     }
+    if (!onPhone) return;
     cancelled = true;
     say('Stopping…');
   });
