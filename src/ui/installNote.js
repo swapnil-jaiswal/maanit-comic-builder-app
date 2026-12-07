@@ -175,11 +175,51 @@ export function setupInstallNote({
 
   refresh();
 
+  /**
+   * Follow the phone rule while the note is open.
+   *
+   * The sentence quotes the Save button, and the button is renamed by the same
+   * phone rule on the same `change` event (src/save/ui.js's `watchSaveLabel`).
+   * A tablet turned over, or a phone put into a split view, crosses that rule
+   * with the note still on screen; without this, the note would go on naming
+   * the words from the shape the screen had a moment ago. The listener is the
+   * one the button uses, and it asks the note the same question the note asks
+   * itself when it opens: are those words still the button's?
+   *
+   * The visibility follows the rule too -- that is what `refresh` does -- so a
+   * window that grows out of the note's sizes puts it away, as it would have
+   * if the note had not been up yet.
+   */
+  function watchScreen() {
+    const match = typeof globalThis.matchMedia === 'function' ? globalThis.matchMedia : null;
+    if (!match) return;
+    /** @type {MediaQueryList | null} */
+    let list;
+    try {
+      list = match(SMALL_SCREEN);
+    } catch {
+      return;
+    }
+    if (!list) return;
+    const onChange = () => refresh();
+    if (list.addEventListener) list.addEventListener('change', onChange);
+    else if (list.addListener) list.addListener(onChange);
+  }
+
+  /** Re-quote the button now, without touching whether the note is up. */
+  function requote() {
+    if (moveParagraph) moveParagraph.textContent = moveLine(saveLabelNow());
+  }
+
+  watchScreen();
+
   return {
     element,
     dismiss,
     isVisible: () => Boolean(element && element.isConnected && !element.hidden),
     refresh,
+    /** Put the button's current words in the sentence, for a listener outside. */
+    requote,
   };
 }
 

@@ -80,21 +80,30 @@ describe('the laptop screenshots', () => {
 
   it('name the laptop save label in the state they record', () => {
     // The short words are the laptop's own; the long sentence belongs to a
-    // phone, where the copy is how a comic reaches the home-screen app. What
-    // says so is the assertion, not a mention anywhere in the file: a comment
-    // that quoted the words would pass while the spec expected nothing.
-    expect(LAPTOP_SPEC).toMatch(/const BRANCH_SAVE_LABEL = '💾 Save a copy';/);
+    // phone, where the copy is how a comic reaches the home-screen app. The
+    // words are written once (src/save/labels.js) and imported, so a changed
+    // word cannot drift between the button, this spec and the note's spec.
+    expect(LAPTOP_SPEC).toMatch(/import \{ SAVE_SHORT_LABEL \} from '\.\.\/src\/save\/labels\.js';/);
+    expect(LAPTOP_SPEC).toMatch(/const BRANCH_SAVE_LABEL = SAVE_SHORT_LABEL;/);
     expect(LAPTOP_SPEC).toMatch(/toHaveText\(BRANCH_SAVE_LABEL\)/);
     expect(LAPTOP_SPEC).not.toContain('💾 Save an editable copy');
+    expect(read('e2e-mobile/install-note-words.spec.js')).toMatch(/from '\.\.\/src\/save\/labels\.js';/);
   });
 
-  it("read main's own Save words from main's own save code, and never from a page", () => {
-    // main renames the button as the page loads (src/save/ui.js), so its
-    // index.html holds words no browser ever shows: reading the page would
-    // name the wrong label and the guard would prove nothing.
-    expect(LAPTOP_SPEC).not.toMatch(/origin\/main:index\.html/);
-    expect(LAPTOP_SPEC).toContain("'src', 'save', 'ui.js'");
-    // And a file it cannot read is an error, never a guessed label.
-    expect(LAPTOP_SPEC).toMatch(/neither MAIN_BUILD_DIR nor origin\/main:src\/save\/ui\.js/);
+  it("prove the second server is main's build, from the build itself", () => {
+    // The bytes: the index.html MAIN_URL hands out, against the file main's own
+    // build wrote. A second copy of this branch cannot produce main's bytes.
+    expect(LAPTOP_SPEC).toMatch(/join\(MAIN_DIR, 'dist', 'index\.html'\)/);
+    expect(LAPTOP_SPEC).toMatch(/request\.get\(`\$\{MAIN_URL\}index\.html`\)/);
+    expect(LAPTOP_SPEC).toMatch(/served\.equals\(wrote\)/);
+    // The commit: the build's HEAD against origin/main, with the ref looked for
+    // where the build was made and then in this checkout.
+    expect(LAPTOP_SPEC).toMatch(/'rev-parse', 'HEAD'/);
+    expect(LAPTOP_SPEC).toMatch(/'rev-parse', 'origin\/main'/);
+    // And never a label out of main's source: main says what this branch says
+    // the moment this PR merges, so its words would prove nothing and would
+    // turn the check red for every later PR.
+    expect(LAPTOP_SPEC).not.toContain("'src', 'save', 'ui.js'");
+    expect(LAPTOP_SPEC).not.toMatch(/not\.toBe\(BRANCH_SAVE_LABEL\)/);
   });
 });

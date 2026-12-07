@@ -3,6 +3,7 @@
  */
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
+import { SAVE_SHORT_LABEL } from '../../src/save/labels.js';
 import {
   whenText,
   agoText,
@@ -77,7 +78,9 @@ describe('messages', () => {
     expect(driveMessage(err, '💾 Save a copy')).toBe('This comic is too big for Drive. Use "💾 Save a copy" instead.');
     expect(driveMessage(err, '💾 Save an editable copy')).toBe('This comic is too big for Drive. Use "💾 Save an editable copy" instead.');
     // No caller, no words to quote: the laptop's short label, not "Save file".
-    expect(driveMessage(err)).toContain('"💾 Save a copy"');
+    // The words themselves are written once (src/save/labels.js): a copy here
+    // would drift the first time they are changed.
+    expect(driveMessage(err)).toContain(`"${SAVE_SHORT_LABEL}"`);
     const SOURCE = readFileSync(new URL('../../src/save/drive/words.js', import.meta.url), 'utf8');
     expect(SOURCE).not.toContain('Save file');
   });

@@ -7,6 +7,7 @@
  * secret in it.
  */
 import { CHUNK_BYTES } from './api.js';
+import { SAVE_SHORT_LABEL } from '../labels.js';
 
 /** Shown instead of the last-synced line when there is no internet. */
 export const OFFLINE_TEXT = 'Needs the internet';
@@ -118,13 +119,13 @@ export function progressText(verb, done, total) {
  * sentence on a phone, the short one on a laptop. So `saveLabel` is the words
  * the button says right now, passed in by the caller that can see the page
  * (`setupDrive`'s `saveWords`); a caller with no page to look at gets the
- * laptop's short words, never the words the button carried years ago, which
- * no button says any more.
+ * laptop's short words (src/save/labels.js), never the words the button
+ * carried years ago, which no button says any more.
  * @param {{ code?: string } | null | undefined} error
  * @param {string} [saveLabel] the words on the Save button now
  * @returns {string}
  */
-export function driveMessage(error, saveLabel = '💾 Save a copy') {
+export function driveMessage(error, saveLabel = SAVE_SHORT_LABEL) {
   const code = error && error.code;
   if (code === 'auth') return 'Ask a grown-up to connect Drive again.';
   if (code === 'offline') return 'No internet. Your comic is still safe on this laptop.';

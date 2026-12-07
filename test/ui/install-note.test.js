@@ -12,6 +12,7 @@ import {
   NOTE_KEY,
   NOTE_LINES,
   NOTE_BUTTON,
+  SMALL_SCREEN,
 } from '../../src/ui/installNote.js';
 
 /** A storage that keeps values, like the browser's, without the browser. */
@@ -46,6 +47,45 @@ function matchMediaAnswering(matchesFor) {
 
 function noteFrom(document) {
   return document.querySelector('[data-install-note]');
+}
+
+/**
+ * A `matchMedia` whose phone rule the test can turn over.
+ *
+ * The note listens to the same rule the Save button's label does
+ * (src/ui/installNote.js and src/save/ui.js), so a test has to be able to hand
+ * its listeners the `change` event a browser sends when a tablet is turned or a
+ * window is resized. Only the note's own query is answered.
+ */
+function phoneRule() {
+  /** @type {((event: { matches: boolean }) => void)[]} */
+  const handlers = [];
+  const list = {
+    media: SMALL_SCREEN,
+    matches: false,
+    addEventListener(type, handler) {
+      if (type === 'change') handlers.push(handler);
+    },
+    removeEventListener() {},
+    addListener: vi.fn(),
+    removeListener: vi.fn(),
+  };
+  return {
+    matchMedia: vi.fn((query) => (query === SMALL_SCREEN ? list : {
+      matches: false,
+      addEventListener() {},
+      removeEventListener() {},
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+    })),
+    set(matches) {
+      list.matches = matches;
+      for (const handler of handlers) handler({ matches });
+    },
+    get listeners() {
+      return handlers.length;
+    },
+  };
 }
 
 beforeEach(() => {
@@ -114,6 +154,27 @@ describe('the first-run note', () => {
     const text = noteFrom(document).textContent;
     expect(text).toContain('tap 💾 Save a copy,');
     expect(text).not.toContain('Save an editable copy');
+  });
+
+  it('quotes the button again when the phone rule flips while the note is open', () => {
+    // A tablet whose note is up: it is there because of the finger, and it
+    // opened while the button said the short words (a wide tablet is no phone).
+    document.body.innerHTML = '<button type="button" id="save-file">💾 Save a copy</button>';
+    const rule = phoneRule();
+    vi.stubGlobal('matchMedia', rule.matchMedia);
+    setupInstallNote({ storage: memoryStorage(), isSmallScreen: phone });
+    expect(noteFrom(document).textContent).toContain('tap 💾 Save a copy,');
+
+    // The screen is turned over and crosses the phone rule. The button's own
+    // listener renames it (src/save/ui.js), and the note -- listening to the
+    // same rule -- must stop naming words that are no longer on the screen.
+    document.getElementById('save-file').textContent = '💾 Save an editable copy';
+    expect(rule.listeners, 'the note follows the phone rule, as the button does').toBeGreaterThan(0);
+    rule.set(true);
+
+    const after = noteFrom(document).textContent;
+    expect(after).toContain('tap 💾 Save an editable copy,');
+    expect(after).not.toContain('Save a copy,');
   });
 
   it('remembers being read, and does not come back', () => {
