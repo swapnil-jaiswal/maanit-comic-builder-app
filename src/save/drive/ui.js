@@ -7,7 +7,9 @@
  * - the token is never written anywhere; only auth.js holds it, in memory;
  * - user text (comic titles) only ever reaches `textContent`;
  * - one Drive transfer at a time (`busy` disables every button);
- * - the GIS popup is opened straight from the click, with no await first.
+ * - the GIS popup is opened straight from the click, with no await first;
+ * - Google's sign-in script is fetched when a grown-up presses Connect (and
+ *   nowhere else), so showing My comics never contacts Google.
  */
 import './drive.css';
 import { createAuth } from './auth.js';
@@ -29,9 +31,6 @@ import {
 
 /** Said when the token has gone (about an hour after a grown-up connected). */
 const ASK_AGAIN = 'Ask a grown-up to connect Drive again.';
-
-/** Said when Google's script does not arrive. */
-const SIGNIN_FAILED = 'Google sign-in could not load. Check the internet.';
 
 /** How long a "done" line stays before the last-synced line returns. */
 const NOTICE_MS = 1500;
@@ -87,8 +86,6 @@ export function setupDrive({ editor, store, saver, say, dialog, switchTo, pin: p
   let noticeTimer = 0;
   /** Drive says there is a later copy of the open comic. */
   let newer = false;
-  /** Google's script is on its way. */
-  let loadingScript = false;
   /** What the "where are my comics" line is about: '' (nothing), 'saved' or 'list'. */
   let whereKind = '';
   /** The folder id the line was built from: the folder that action left stored. */
@@ -127,7 +124,9 @@ export function setupDrive({ editor, store, saver, say, dialog, switchTo, pin: p
   /** The line when there is no notice and no transfer. @returns {string} */
   function normalStatus() {
     if (!navigator.onLine) return OFFLINE_TEXT;
-    if (!auth.connected()) return auth.ready() ? '' : 'Loading Google sign-in…';
+    // Not connected: nothing to say. The sign-in script is only fetched when a
+    // grown-up presses Connect, so there is nothing "loading" to report.
+    if (!auth.connected()) return '';
     const comic = editor.comic;
     return lastSyncedText(readDriveState().records[comic.id], comic, Date.now());
   }
@@ -166,7 +165,6 @@ export function setupDrive({ editor, store, saver, say, dialog, switchTo, pin: p
 
   function render() {
     const online = navigator.onLine;
-    const ready = auth.ready();
     const isConnected = auth.connected();
     const stopped = busy || !online;
 
@@ -181,7 +179,7 @@ export function setupDrive({ editor, store, saver, say, dialog, switchTo, pin: p
     hintEl.hidden = isConnected || CONSENT_MODE !== 'testing';
     hintEl.textContent = UNVERIFIED_HINT;
 
-    connectBtn.disabled = stopped || !ready;
+    connectBtn.disabled = stopped;
     saveBtn.disabled = stopped;
     openBtn.disabled = stopped;
     newerBtn.disabled = stopped;
@@ -195,22 +193,6 @@ export function setupDrive({ editor, store, saver, say, dialog, switchTo, pin: p
     renderWhere();
 
     statusEl.textContent = notice || normalStatus();
-  }
-
-  /** Load Google's script once, when My comics opens on a connected network. */
-  function loadSignIn() {
-    if (loadingScript) return;
-    loadingScript = true;
-    auth.loadGis().then(
-      () => {
-        loadingScript = false;
-        render();
-      },
-      () => {
-        loadingScript = false;
-        setNotice(SIGNIN_FAILED);
-      },
-    );
   }
 
   /**
@@ -235,9 +217,8 @@ export function setupDrive({ editor, store, saver, say, dialog, switchTo, pin: p
     );
   }
 
-  /** Called every time "📚 My comics" opens. */
+  /** Called every time "📚 My comics" opens: it asks Google nothing. */
   function refresh() {
-    if (navigator.onLine && !auth.ready()) loadSignIn();
     render();
     checkNewer();
   }
@@ -499,7 +480,6 @@ export function setupDrive({ editor, store, saver, say, dialog, switchTo, pin: p
   const onConnectivity = () => {
     clearNotice();
     render();
-    if (navigator.onLine && !auth.ready()) loadSignIn();
   };
   window.addEventListener('online', onConnectivity);
   window.addEventListener('offline', onConnectivity);
