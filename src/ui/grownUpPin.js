@@ -18,7 +18,10 @@
 export const PIN_KEY = 'comic-studio:grown-up-pin';
 /** Where the old AI panel kept its PIN, before this dialog replaced it. */
 export const LEGACY_PIN_KEY = 'comic-studio:ai';
-/** Where the lockout end time lives, so a reload in the same tab keeps it. */
+/**
+ * Where the lockout count and end time live. It is in localStorage, not
+ * sessionStorage, so a new tab does not hand a child a fresh set of tries.
+ */
 export const LOCK_KEY = 'comic-studio:grown-up-pin-lock';
 
 /** A PIN is 4 to 6 digits. */
@@ -75,15 +78,6 @@ function browserStore() {
     return globalThis.localStorage || null;
   } catch {
     // Access to localStorage itself throws when cookies or storage are blocked.
-    return null;
-  }
-}
-
-/** @returns {Storage | null} */
-function browserSession() {
-  try {
-    return globalThis.sessionStorage || null;
-  } catch {
     return null;
   }
 }
@@ -240,66 +234,80 @@ export function lockMillis(failures) {
 }
 
 /**
- * Create a lockout that the caller drives with a clock. The lock's end time is
- * kept in sessionStorage (the same tab only), so reloading the page does not
- * give a child a fresh set of free tries.
+ * Create a lockout that the caller drives with a clock. The count and the end
+ * time are kept in localStorage, so a reload, a new tab or a second window all
+ * see the same lock. The store is read again before every question and before
+ * every attempt: two tabs cannot hand out two sets of free tries.
  * @param {() => number} [now] milliseconds since the epoch
- * @param {Storage | null} [session] sessionStorage in the app; null in tests
+ * @param {Storage | null} [store] localStorage in the app; null in tests
  * @param {string} [key]
  * @returns {{ attempts: () => number, blocked: () => boolean, remaining: () => number, fail: () => number, reset: () => void }}
  */
-export function createLockout(now, session = null, key = LOCK_KEY) {
+export function createLockout(now, store = null, key = LOCK_KEY) {
   const clock = typeof now === 'function' ? now : () => Date.now();
   let failures = 0;
   let until = 0;
 
-  /** Read the lock a reload left behind. */
-  function loadLock() {
+  /**
+   * Read the lock another tab, or a reload, left behind. The highest count and
+   * the latest end time win, so a tab that has just started cannot shorten a
+   * lock its neighbour made.
+   */
+  function mergeLock() {
     try {
-      const raw = session ? session.getItem(key) : null;
+      const raw = store ? store.getItem(key) : null;
       if (!raw) return;
       const saved = JSON.parse(raw);
       if (saved && typeof saved === 'object') {
-        if (typeof saved.failures === 'number' && Number.isFinite(saved.failures)) failures = saved.failures;
-        if (typeof saved.until === 'number' && Number.isFinite(saved.until)) until = saved.until;
+        if (typeof saved.failures === 'number' && Number.isFinite(saved.failures) && saved.failures > failures) {
+          failures = saved.failures;
+        }
+        if (typeof saved.until === 'number' && Number.isFinite(saved.until) && saved.until > until) {
+          until = saved.until;
+        }
       }
     } catch {
       // A broken or blocked store just means no remembered lock.
     }
   }
 
-  /** Keep the lock for this tab's reload. */
+  /** Keep the lock where every tab and the next visit will read it. */
   function saveLock() {
     try {
-      if (!session) return;
-      if (!until && !failures) session.removeItem(key);
-      else session.setItem(key, JSON.stringify({ until, failures }));
+      if (!store) return;
+      if (!until && !failures) store.removeItem(key);
+      else store.setItem(key, JSON.stringify({ until, failures }));
     } catch {
       // The in-memory lock still holds for this page.
     }
   }
 
-  loadLock();
+  mergeLock();
 
   return {
     /** How many wrong tries so far. */
     attempts() {
+      mergeLock();
       return failures;
     },
     /** Is the PIN still locked? */
     blocked() {
+      mergeLock();
       return clock() < until;
     },
     /** Milliseconds left on the lock, 0 when free to try. */
     remaining() {
+      mergeLock();
       const left = until - clock();
       return left > 0 ? left : 0;
     },
     /**
-     * Record a wrong try. Returns the length of the lock it starts, 0 if none.
+     * Record a wrong try: the tries counted in any other tab come first.
+     * Returns the length of the lock it starts, 0 if none.
      * @returns {number}
      */
     fail() {
+      mergeLock();
       failures += 1;
       const wait = lockMillis(failures);
       if (wait > 0) until = clock() + wait;
@@ -364,13 +372,15 @@ function pinField(doc, labelText, dataName) {
  * @param {object} options
  * @param {Document} [options.doc]
  * @param {Storage | null} [options.storage]
- * @param {Storage | null} [options.session] sessionStorage, for the lockout
+ * @param {Storage | null} [options.lockStore] localStorage, for the lockout
  * @param {() => number} [options.now]
  * @returns {{ askPin: (title: string) => Promise<boolean>, changePin: () => Promise<boolean>, hasPin: () => boolean }}
  */
-export function createGrownUpPin({ doc = document, storage, session, now = () => Date.now() } = {}) {
+export function createGrownUpPin({ doc = document, storage, lockStore, now = () => Date.now() } = {}) {
   const store = storeOf(storage);
-  const lockout = createLockout(now, session === undefined ? browserSession() : session);
+  // The lockout belongs to the browser, not the tab: a new tab is not a fresh
+  // set of tries.
+  const lockout = createLockout(now, lockStore === undefined ? browserStore() : lockStore);
 
   /** @type {((value: boolean) => void) | null} */
   let waiter = null;

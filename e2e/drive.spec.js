@@ -447,3 +447,36 @@ test('Google\'s sign-in script is fetched only when Connect is pressed', async (
   expect(page.gsi).toBe(1);
   expect(page.errors).toEqual([]);
 });
+
+// The lockout lives in localStorage, so a new tab cannot hand out fresh tries.
+test('three wrong PINs in one tab lock the PIN in another tab', async ({ page, context }) => {
+  const drive = stubDrive();
+  page = await laptop(context, drive);
+  // A second tab was open before anything went wrong here.
+  const other = await laptop(context, drive, { page: await context.newPage() });
+  await newComic(page, 'Space Cats');
+  await connect(page);
+
+  const pin = page.locator('dialog.grown-up-pin');
+  const disconnect = driveBlock(page).getByRole('button', { name: /Disconnect Drive/ });
+  for (let i = 1; i <= 3; i += 1) {
+    await disconnect.click();
+    await expect(pin.locator('[data-stage="check"]')).toBeVisible();
+    await pin.locator('[data-pin]').fill('0000');
+    await pin.locator('[data-ok]').click();
+    if (i < 3) await expect(pin.locator('[data-msg]')).toHaveText('That PIN is not right.');
+    else await expect(pin.locator('[data-msg]')).toContainText('Too many tried PINs');
+    await pin.locator('[data-cancel]').click();
+    await expect(pin).toBeHidden();
+  }
+
+  // The other tab asks for Connect and finds the PIN locked.
+  await openMyComics(other);
+  await driveBlock(other).getByRole('button', { name: /Connect Google Drive/ }).click();
+  const otherPin = other.locator('dialog.grown-up-pin');
+  await expect(otherPin.locator('[data-stage="check"]')).toBeVisible();
+  await expect(otherPin.locator('[data-ok]')).toBeDisabled();
+  await expect(otherPin.locator('[data-msg]')).toContainText('Too many tried PINs');
+  expect(page.errors).toEqual([]);
+  expect(other.errors).toEqual([]);
+});
