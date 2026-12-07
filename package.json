@@ -15,7 +15,9 @@
   },
   "browserslist": [
     "Firefox >= 115",
-    "Chrome >= 112"
+    "Chrome >= 112",
+    "Safari >= 16.4",
+    "iOS >= 16.4"
   ],
   "engines": {
     "node": ">=22.12.0"

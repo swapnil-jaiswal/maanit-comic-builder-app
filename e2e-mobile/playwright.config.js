@@ -1,0 +1,66 @@
+/**
+ * Phones, tablets and the laptop: the cross-engine gate.
+ *
+ * A separate suite from `e2e/`, which pins Chromium 112 (the oldest browser the
+ * laptop may run). This one runs the current Playwright on the engines the
+ * children really use: WebKit on an iPhone in both orientations and on an iPad
+ * in landscape, Firefox and Chromium at Pixel size, and a plain 1366x768
+ * Chromium window where the laptop must not change at all (laptop-same.spec.js).
+ *
+ * The site is built first (npm run build, with BASE_PATH), then served by
+ * `vite preview`, exactly as CI serves it.
+ */
+import { defineConfig, devices } from '@playwright/test';
+
+const base = process.env.BASE_PATH || '/';
+const port = 4273;
+/** The 1366x768 window is the laptop's own business: the phones skip its spec. */
+const LAPTOP_ONLY = 'laptop-same.spec.js';
+
+export default defineConfig({
+  testDir: '.',
+  testMatch: '*.spec.js',
+  timeout: 45000,
+  expect: {
+    timeout: 10000,
+    // Screenshots of the same 1366x768 window must match the committed
+    // baselines. A few pixels of font anti-aliasing may differ between one
+    // Linux machine and another, so a tiny difference is allowed and a moved
+    // button is not.
+    toHaveScreenshot: { animations: 'disabled', caret: 'hide', maxDiffPixels: 60, threshold: 0.25 },
+  },
+  forbidOnly: Boolean(process.env.CI),
+  reporter: process.env.CI ? [['line']] : [['list']],
+  workers: process.env.CI ? 2 : undefined,
+  use: {
+    baseURL: `http://127.0.0.1:${port}${base}`,
+    trace: 'retain-on-failure',
+  },
+  webServer: {
+    command: `npx vite preview --port ${port} --strictPort --host 127.0.0.1`,
+    cwd: '..',
+    url: `http://127.0.0.1:${port}${base}`,
+    reuseExistingServer: !process.env.CI,
+    timeout: 60000,
+  },
+  projects: [
+    // A phone held upright and then turned sideways, in Safari's engine.
+    { name: 'webkit-iphone-390x844', use: devices['iPhone 13'], testIgnore: LAPTOP_ONLY },
+    { name: 'webkit-iphone-844x390', use: devices['iPhone 13 landscape'], testIgnore: LAPTOP_ONLY },
+    // A tablet in landscape, in Safari's engine (1024x768, an iPad mini).
+    { name: 'webkit-ipad-1024x768', use: devices['iPad Mini landscape'], testIgnore: LAPTOP_ONLY },
+    // One Android phone in each engine: Chrome on Android is Chromium, and
+    // Firefox on Android is the same engine as Firefox on a Windows desktop.
+    { name: 'chromium-pixel-412x915', use: devices['Pixel 7'], testIgnore: LAPTOP_ONLY },
+    {
+      name: 'firefox-412x915',
+      use: { browserName: 'firefox', viewport: { width: 412, height: 915 }, hasTouch: true },
+      testIgnore: LAPTOP_ONLY,
+    },
+    // The laptop the app was made for: pixel-identical, or the build is wrong.
+    {
+      name: 'chromium-laptop-1366x768',
+      use: { browserName: 'chromium', viewport: { width: 1366, height: 768 } },
+    },
+  ],
+});

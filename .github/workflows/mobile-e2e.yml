@@ -1,0 +1,37 @@
+name: Mobile E2E
+
+# Phones and tablets, checked on the engines children really use: WebKit on an
+# iPhone and an iPad, Firefox and Chromium at phone size, and the 1366x768
+# laptop kept pixel-identical (e2e-mobile/laptop-same.spec.js).
+#
+# A job of its own, next to CI, because it runs the current Playwright rather
+# than the Chromium 112 that CI pins for the old laptop.
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  mobile-e2e:
+    runs-on: ubuntu-latest
+    env:
+      BASE_PATH: /${{ github.event.repository.name }}/
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      # The suite's own Playwright, so its browser versions are its own.
+      - run: npm ci
+        working-directory: e2e-mobile
+      # WebKit and Firefox need libraries a bare runner does not have.
+      - run: npx playwright install --with-deps chromium webkit firefox
+        working-directory: e2e-mobile
+      - run: npx playwright test --reporter=line
+        working-directory: e2e-mobile
