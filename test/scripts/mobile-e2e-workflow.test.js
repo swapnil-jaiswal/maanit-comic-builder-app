@@ -430,6 +430,20 @@ describe('the phone suite workflow', () => {
     expect(after).toContain('e2e-mobile/package-lock.json');
   });
 
+  it("fetches main by name before main's build is made", () => {
+    // The worktree is made from FETCH_HEAD, so what it holds is whatever the
+    // fetch last asked for. A fetch of everything, or of the branch's own ref,
+    // would make a worktree of something that is not main and the laptop would
+    // be compared with a build nobody meant. Read as text: the workflow itself
+    // is not this piece's to change.
+    const fetches = WORKFLOW.split('\n').map((line) => line.trim()).filter((line) => /^git fetch\b/.test(line));
+    expect(fetches.length, 'the job fetches main before it makes the worktree').toBeGreaterThan(0);
+    for (const line of fetches) expect(line).toMatch(/^git fetch\b.*\borigin main$/);
+    const at = WORKFLOW.indexOf('git worktree add');
+    expect(at, 'the worktree is made from what was fetched, not from a local branch').toBeGreaterThan(-1);
+    expect(WORKFLOW.slice(at, at + 120)).toContain('FETCH_HEAD');
+  });
+
   it('still pins every action to a full commit SHA', () => {
     const uses = WORKFLOW.split('\n').filter((line) => /^\s*-?\s*uses:/.test(line));
     expect(uses.length).toBeGreaterThan(0);
@@ -476,5 +490,25 @@ describe('the laptop screenshots', () => {
     // turn the check red for every later PR.
     expect(LAPTOP_SPEC).not.toContain("'src', 'save', 'ui.js'");
     expect(LAPTOP_SPEC).not.toMatch(/not\.toBe\(BRANCH_SAVE_LABEL\)/);
+  });
+
+  it('fail a CI run that cannot say which commit main is, but only log it on a laptop', () => {
+    // A run handed main's build (CI does, and MAIN_BUILD_DIR means the same
+    // thing by hand) is held to the commit as well as the bytes: a build of
+    // another commit would otherwise pass on bytes that happen to match. A
+    // laptop run without MAIN_BUILD_DIR -- an archived copy, a clone without
+    // refs -- is not asked a question it cannot answer, and says so in the log.
+    const at = LAPTOP_SPEC.indexOf('if (!head || !want) {');
+    expect(at, 'the ref check is still in the spec').toBeGreaterThan(-1);
+    const end = LAPTOP_SPEC.indexOf('\n  }', at);
+    expect(end, 'the ref check is a block').toBeGreaterThan(at);
+    const block = LAPTOP_SPEC.slice(at, end);
+    expect(block).toMatch(/process\.env\.CI\s*\|\|\s*process\.env\.MAIN_BUILD_DIR|process\.env\.MAIN_BUILD_DIR\s*\|\|\s*process\.env\.CI/);
+    expect(block).toContain('throw new Error');
+    expect(block).toContain('console.log');
+    // The throw comes first: the log-and-return is the laptop's path, and a
+    // branch that logged before it threw would pass the laptop run by means of
+    // the very line the job must not take.
+    expect(block.indexOf('throw new Error')).toBeLessThan(block.indexOf('console.log'));
   });
 });
