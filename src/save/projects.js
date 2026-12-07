@@ -22,6 +22,21 @@ function defaultRequestStorage() {
 }
 
 /**
+ * Forget a deleted comic's AI request history. The comic is already gone by the
+ * time this runs, so a blocked or full storage must not make the delete look
+ * failed: the history part is best effort.
+ * @param {import('../packages/aipicture/history.js').HistoryStorage | null} requests
+ * @param {string} id
+ */
+function forgetRequests(requests, id) {
+  try {
+    clearHistory(requests, id);
+  } catch {
+    // Nothing to forget.
+  }
+}
+
+/**
  * The last `savedAt` this tab wrote, in milliseconds since 1970. Two saves can
  * land in the same millisecond (a fast disk, a coarse clock), and "newest
  * first" is what the recovery dialog and My comics are built on: the comic the
@@ -53,7 +68,14 @@ export class ComicStore {
     this.requests = requests;
   }
 
-  /** @param {object} comic */
+  /**
+   * Save the comic. A save never takes a comic out of the bin: only `restore`
+   * does that. Another tab's auto-save, or a drive open that writes the comic
+   * back, must not silently put a binned comic in My comics again (review fix
+   * 3), so the stamp is read and carried forward in the SAME transaction that
+   * writes the row — not from a read that a bin could have happened after.
+   * @param {object} comic
+   */
   async save(comic) {
     const row = {
       id: comic.id,
@@ -62,7 +84,15 @@ export class ComicStore {
       savedAt: nextSavedAt(),
       json: JSON.stringify(comic),
     };
-    await this.tx('readwrite', (store) => store.put(row));
+    await writeInOneTransaction(this.db, (store, done) => {
+      const get = store.get(row.id);
+      get.onsuccess = () => {
+        const before = get.result;
+        if (before && before.binnedAt) row.binnedAt = before.binnedAt;
+        store.put(row);
+        done(row.savedAt);
+      };
+    });
     return row.savedAt;
   }
 
@@ -83,10 +113,15 @@ export class ComicStore {
       .sort((a, b) => (a.savedAt < b.savedAt ? 1 : -1));
   }
 
-  /** @param {string} id @returns {Promise<{ id: string, updatedAt: string } | null>} */
+  /**
+   * @param {string} id
+   * @returns {Promise<{ id: string, updatedAt: string, binnedAt: string | null } | null>}
+   *   `binnedAt` is set for a comic that is in the bin, so a caller can say
+   *   where the comic is instead of calling it "here"
+   */
   async info(id) {
     const row = await this.tx('readonly', (store) => store.get(id));
-    return row ? { id: row.id, updatedAt: row.updatedAt } : null;
+    return row ? { id: row.id, updatedAt: row.updatedAt, binnedAt: row.binnedAt || null } : null;
   }
 
   /**
@@ -96,13 +131,7 @@ export class ComicStore {
    */
   async delete(id) {
     await this.tx('readwrite', (store) => store.delete(id));
-    // The comic is already gone. A blocked or full storage must not make the
-    // delete look failed, so the history part is best effort.
-    try {
-      clearHistory(this.requests, id);
-    } catch {
-      // Nothing to forget.
-    }
+    forgetRequests(this.requests, id);
   }
 
   /**
@@ -168,26 +197,78 @@ export class ComicStore {
    * Throw away the comics that have been in the bin for BIN_DAYS days. Called
    * every time My comics opens, so a comic leaves for good even if the bin is
    * never opened. A comic that is still within its 30 days is never touched.
+   *
+   * Every row is read and deleted inside ONE readwrite transaction that checks
+   * its stamp again before deleting it (review fix 1). Reading the ids first
+   * and deleting them one call at a time lost that race: a comic taken back in
+   * another window between the read and the delete was deleted anyway, so the
+   * restore had said it worked and the comic was gone.
+   *
+   * A comic is only thrown away when the clock can be trusted (review fix 5):
+   * if the clock has jumped more than BIN_CLOCK_SLACK_MS past the last time My
+   * comics was opened, nothing goes, and the next open — with a fresh stamp —
+   * does the work.
+   *
    * @param {number} [now]
+   * @param {{ lastOpenedAt?: number | null }} [options] when My comics was
+   *   last opened, in milliseconds since 1970 (`null` for no history: the
+   *   first time on this laptop, or a browser that keeps no storage)
    * @returns {Promise<string[]>} the ids that were deleted
    */
-  async purgeBin(now = Date.now()) {
-    const rows = await this.tx('readonly', (store) => store.getAll());
-    const gone = rows.filter((row) => row.binnedAt && binDaysLeft(row.binnedAt, now) === 0).map((row) => row.id);
-    for (const id of gone) await this.delete(id);
+  async purgeBin(now = Date.now(), { lastOpenedAt = null } = {}) {
+    if (binClockJumped(lastOpenedAt, now)) return [];
+    const gone = await writeInOneTransaction(this.db, (store, done) => {
+      const ids = [];
+      const rows = store.openCursor();
+      rows.onsuccess = () => {
+        const cursor = rows.result;
+        if (!cursor) return done(ids);
+        const row = cursor.value;
+        if (binExpired(row.binnedAt, now)) {
+          cursor.delete();
+          ids.push(row.id);
+        }
+        cursor.continue();
+      };
+    });
+    for (const id of gone) forgetRequests(this.requests, id);
     return gone;
   }
 
   /**
    * Empty the bin: throw away every comic in it, whether or not its 30 days
-   * are up. The child is asked first (My comics asks with the number); this is
-   * the part that cannot be undone.
+   * are up. The child is asked first (My comics asks with the number, then
+   * passes the rows it counted); this is the part that cannot be undone.
+   *
+   * Only a row that still matches what the child agreed to goes: the same id
+   * with the same `binnedAt` stamp, checked and deleted in ONE readwrite
+   * transaction (review fixes 1 and 2). A comic taken back in another window
+   * while the question was on screen is not in the bin any more, so it stays.
+   *
+   * @param {{ id: string, binnedAt: string }[] | null} [confirmed] the rows the
+   *   child said yes to, as they were counted; `null` means every binned comic
    * @returns {Promise<string[]>} the ids that were deleted
    */
-  async emptyBin() {
-    const rows = await this.tx('readonly', (store) => store.getAll());
-    const gone = rows.filter((row) => Boolean(row.binnedAt)).map((row) => row.id);
-    for (const id of gone) await this.delete(id);
+  async emptyBin(confirmed = null) {
+    const wanted = confirmed
+      ? new Map(confirmed.filter((entry) => entry && entry.id).map((entry) => [entry.id, entry.binnedAt]))
+      : null;
+    const gone = await writeInOneTransaction(this.db, (store, done) => {
+      const ids = [];
+      const rows = store.openCursor();
+      rows.onsuccess = () => {
+        const cursor = rows.result;
+        if (!cursor) return done(ids);
+        const row = cursor.value;
+        const confirmedHere = wanted ? wanted.get(row.id) === row.binnedAt : Boolean(row.binnedAt);
+        if (row.binnedAt && confirmedHere) {
+          cursor.delete();
+          ids.push(row.id);
+        }
+        cursor.continue();
+      };
+    });
+    for (const id of gone) forgetRequests(this.requests, id);
     return gone;
   }
 
@@ -283,6 +364,31 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 export const BIN_MS = BIN_DAYS * DAY_MS;
 
 /**
+ * How far past the last time My comics was opened the clock may move before
+ * the bin stops deleting anything (review fix 5). A laptop clock that jumps
+ * forward — a flat battery, a wrong time zone, a Tuesday spent on 2031 — makes
+ * every comic in the bin look 30 days old, and emptying the bin cannot be
+ * undone. Two days is more than a weekend without opening the app, so a child
+ * who comes back on Monday is still trusted; anything further is taken as a
+ * broken clock, the comics are kept, and the next open (which records its own
+ * time) sorts it out.
+ */
+export const BIN_CLOCK_SLACK_MS = 2 * DAY_MS;
+
+/**
+ * Has the clock moved further than a laptop plausibly can since My comics was
+ * last opened? With no history (the first open, or storage blocked) nothing is
+ * assumed, so the bin behaves as it always did.
+ * @param {number | null | undefined} lastOpenedAt milliseconds since 1970
+ * @param {number} now milliseconds since 1970
+ * @returns {boolean}
+ */
+export function binClockJumped(lastOpenedAt, now) {
+  if (typeof lastOpenedAt !== 'number' || !Number.isFinite(lastOpenedAt)) return false;
+  return now - lastOpenedAt > BIN_CLOCK_SLACK_MS;
+}
+
+/**
  * When a binned comic is deleted for good, in milliseconds since 1970.
  * A stamp this app wrote is always ISO, so anything else means the row was
  * damaged: the comic is then treated as having just gone in the bin rather
@@ -310,6 +416,21 @@ export function binDaysLeft(binnedAt, now = Date.now()) {
 }
 
 /**
+ * May this binned comic be deleted for good? Only when its stamp is a real
+ * moment that is already behind us and its 30 days are up. A stamp in the
+ * future is a clock fault, and a damaged stamp is not a reason to throw a
+ * comic away on a guess — deleting cannot be undone (review fix 5).
+ * @param {unknown} binnedAt
+ * @param {number} [now]
+ * @returns {boolean}
+ */
+export function binExpired(binnedAt, now = Date.now()) {
+  const at = typeof binnedAt === 'string' ? Date.parse(binnedAt) : NaN;
+  if (!Number.isFinite(at) || at > now) return false;
+  return binDaysLeft(binnedAt, now) === 0;
+}
+
+/**
  * @typedef {{ id: string, title: string, updatedAt: string, savedAt: string,
  *   binnedAt: string, daysLeft: number }} BinEntry
  */
@@ -332,6 +453,34 @@ async function readModifyWrite(db, id, change) {
     t.onabort = () => reject(t.error || new Error('Saving was interrupted.'));
   });
   return answer;
+}
+
+/**
+ * Do all of one job's reading and writing in ONE readwrite transaction.
+ *
+ * IndexedDB runs transactions of this store one at a time, so nothing another
+ * window does can land between the read and the write: the decision is made on
+ * the rows as they are when the transaction commits (review fix 1). A read in
+ * one transaction and a delete in the next lets a comic taken back in another
+ * window be deleted after the restore already said it had worked.
+ *
+ * @param {IDBDatabase} db
+ * @param {(store: IDBObjectStore, done: (value: any) => void) => void} work
+ *   must call `done` with the answer; the promise resolves when the
+ *   transaction has committed, so a caller only hears about a delete that is
+ *   really saved
+ * @returns {Promise<any>}
+ */
+function writeInOneTransaction(db, work) {
+  return new Promise((resolve, reject) => {
+    const t = db.transaction(COMICS_STORE, 'readwrite');
+    const store = t.objectStore(COMICS_STORE);
+    let answer = null;
+    t.oncomplete = () => resolve(answer);
+    t.onerror = () => reject(t.error);
+    t.onabort = () => reject(t.error || new Error('Saving was interrupted.'));
+    work(store, (value) => { answer = value; });
+  });
 }
 
 /**

@@ -223,6 +223,154 @@ describe('comics leave the bin for good', () => {
   });
 });
 
+describe('emptying the bin and another window', () => {
+  /** A second store on the same database: another window of the same app. */
+  function secondWindow(store) {
+    return new ComicStore(/** @type {IDBDatabase} */ (store.db), { requests: null });
+  }
+
+  it('never deletes a comic another window has just taken back', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-01T00:00:00.000Z'));
+    const store = await openStore('race-purge');
+    const other = secondWindow(store);
+    const comic = realComic('Race');
+    await store.save(comic);
+    await store.bin(comic.id);
+
+    // Its 30 days are up, so this window's My comics purges...
+    vi.setSystemTime(new Date('2026-12-31T00:00:00.000Z'));
+    const purging = store.purgeBin();
+    // ...while the child takes the comic back in the other window.
+    const back = await other.restore(comic.id).catch(() => null);
+    const gone = await purging;
+
+    // Exactly one of the two happened. The bug was both: the restore said the
+    // comic was back, and the delete took it away anyway.
+    if (back) {
+      expect(await store.load(comic.id)).not.toBeNull();
+    } else {
+      expect(gone).toContain(comic.id);
+      expect(await store.load(comic.id)).toBeNull();
+    }
+  });
+
+  it('empties only the rows the child agreed to, as they were then', async () => {
+    const store = await openStore('race-empty');
+    const other = secondWindow(store);
+    const comics = [createComic('One'), createComic('Two')];
+    for (const comic of comics) await store.save(comic);
+    for (const comic of comics) await store.bin(comic.id);
+
+    // The child is asked about the two comics in the bin. While the question
+    // is on screen, another window takes one of them back and puts a third
+    // comic in the bin.
+    const counted = await store.binList();
+    expect(counted).toHaveLength(2);
+    const takenBack = counted[0];
+    await other.restore(takenBack.id);
+    const late = createComic('Three');
+    await other.save(late);
+    await other.bin(late.id);
+
+    const gone = await store.emptyBin(counted.map(({ id, binnedAt }) => ({ id, binnedAt })));
+
+    // Only the comic that was still in the bin went: the one that came back
+    // stays in My comics, and the one binned after the question was asked was
+    // never counted, so it is not thrown away.
+    expect(gone).toEqual([counted[1].id]);
+    expect((await store.list()).map((row) => row.id)).toEqual([takenBack.id]);
+    expect(await store.load(takenBack.id)).not.toBeNull();
+    expect(await store.load(counted[1].id)).toBeNull();
+    expect((await store.binList()).map((entry) => entry.id)).toEqual([late.id]);
+  });
+
+  it('reads and deletes in one transaction, so nothing can slip in between', async () => {
+    const store = await openStore('one-transaction');
+    const comic = createComic('One transaction');
+    await store.save(comic);
+    await store.bin(comic.id);
+    const spy = vi.spyOn(/** @type {any} */ (store.db), 'transaction');
+
+    await store.emptyBin();
+    // One readwrite transaction: no gap for a restore to land in.
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(spy.mock.calls[0][0]).toBe('comics');
+    expect(spy.mock.calls[0][1]).toBe('readwrite');
+
+    spy.mockClear();
+    await store.purgeBin();
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(spy.mock.calls[0][1]).toBe('readwrite');
+    spy.mockRestore();
+  });
+});
+
+describe('a save from another window', () => {
+  it('does not take a binned comic back into My comics', async () => {
+    const store = await openStore('save-keeps-bin');
+    const comic = realComic('Saved again');
+    await store.save(comic);
+    const binnedAt = await store.bin(comic.id);
+
+    // Another tab's auto-save, or a Drive open that writes the comic back,
+    // saves the same comic while it is in the bin.
+    comic.title = 'Saved again!';
+    await store.save(comic);
+
+    // It is still binned, with the stamp it went in with: only taking it back
+    // takes it out of the bin.
+    expect(await store.list()).toEqual([]);
+    const [entry] = await store.binList();
+    expect(entry).toMatchObject({ id: comic.id, title: 'Saved again!', binnedAt, daysLeft: BIN_DAYS });
+    // And the save itself landed: the bin holds the new work.
+    expect((await store.load(comic.id)).title).toBe('Saved again!');
+  });
+});
+
+describe('a clock that jumps', () => {
+  it('keeps the bin when the clock jumps forward, and empties it on the next open', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-01T00:00:00.000Z'));
+    const store = await openStore('clock-jump');
+    const comic = realComic('A year older');
+    await store.save(comic);
+    await store.bin(comic.id);
+
+    // My comics was opened the next day. Then the laptop's clock jumps a year.
+    vi.setSystemTime(new Date('2027-12-01T00:00:00.000Z'));
+    expect(await store.purgeBin(Date.now(), { lastOpenedAt: Date.parse('2026-12-02T00:00:00.000Z') })).toEqual([]);
+    expect(await store.load(comic.id)).not.toBeNull();
+
+    // The next open records its own time, so the comics really are old: the
+    // 30 days passed before the last open, and nothing was lost to a bad clock.
+    vi.setSystemTime(new Date('2027-12-02T00:00:00.000Z'));
+    expect(await store.purgeBin(Date.now(), { lastOpenedAt: Date.parse('2027-12-01T00:00:00.000Z') })).toEqual([comic.id]);
+  });
+
+  it('still deletes on a normal day, so an untouched bin never keeps a comic for ever', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-01T00:00:00.000Z'));
+    const store = await openStore('clock-normal');
+    const comic = createComic('Old but trusted');
+    await store.save(comic);
+    await store.bin(comic.id);
+
+    vi.setSystemTime(new Date('2026-12-31T00:00:00.000Z'));
+    expect(await store.purgeBin(Date.now(), { lastOpenedAt: Date.parse('2026-12-30T00:00:00.000Z') })).toEqual([comic.id]);
+  });
+
+  it('never throws away a comic whose stamp is in the future', async () => {
+    const store = await openStore('clock-future');
+    const comic = createComic('From the future');
+    await store.save(comic);
+    await store.bin(comic.id, { now: Date.parse('2027-06-01T00:00:00.000Z') });
+
+    expect(await store.purgeBin(Date.parse('2026-12-31T00:00:00.000Z'))).toEqual([]);
+    expect(await store.load(comic.id)).not.toBeNull();
+  });
+});
+
 describe('the bin and the storage byte budget', () => {
   it('keeps one copy of a comic, so binning never doubles its bytes', async () => {
     const store = await openStore('budget');
