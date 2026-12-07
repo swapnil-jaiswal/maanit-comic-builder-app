@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { addReadyMade } from './helpers.js';
 
 // Acceptance test for the modern style. It needs all four pieces merged
 // (format + art, renderer, builder, expressions); on the builder branch alone
@@ -136,9 +137,8 @@ test('a new modern kid stands as tall as a blocky kid', async ({ page }) => {
   await page.locator('.page-add').click(); // an empty page of its own
   await page.waitForTimeout(300);
 
-  // A blocky kid, placed the ordinary way.
-  await page.locator('#tools button[data-tool="character"]').click();
-  await page.getByRole('button', { name: '🧍 JJ' }).click();
+  // A blocky kid: the ready-made blocky JJ, not the sample's block-world one.
+  await addReadyMade(page, 'JJ');
   await page.waitForTimeout(500);
   await page.keyboard.press('Escape');
   await page.waitForTimeout(200);
@@ -181,8 +181,7 @@ test('a new modern kid stands as tall as a blocky kid', async ({ page }) => {
   await expect(page.locator('#undo')).toHaveAttribute('title', 'Undo move');
   await page.waitForTimeout(300);
 
-  await page.locator('#tools button[data-tool="character"]').click();
-  await page.getByRole('button', { name: '🧍 JJ' }).click();
+  await addReadyMade(page, 'JJ');
   await page.waitForTimeout(400);
   await page.keyboard.press('Escape');
   await page.waitForTimeout(300);
@@ -197,8 +196,8 @@ test('old blocky and cartoon characters still draw', async ({ page }) => {
   page.on('pageerror', (e) => errors.push(e.message));
   page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
   await page.goto('./');
-  await page.locator('#tools button[data-tool="character"]').click();
-  await page.getByRole('button', { name: '🧍 JJ' }).click();
+  // The ready-made blocky JJ: the sample draws its own JJ in block-world style.
+  await addReadyMade(page, 'JJ');
   await expect(page.getByRole('button', { name: '😢 Sad' })).toBeVisible();
   expect(errors).toEqual([]);
 });

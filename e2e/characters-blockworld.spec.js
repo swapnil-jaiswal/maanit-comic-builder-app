@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { addReadyMade } from './helpers.js';
 
 // Joint acceptance test for the block-world pack: the builder of piece 3 needs
 // the art and the renderer of pieces 1, 2 and 4 as well, so it cannot pass on
@@ -118,8 +119,8 @@ test('a block-world kid can be built with every option group and changes express
   await page.keyboard.press('Escape');
 
   // The old styles still draw: a blocky starter and a modern kid.
-  await page.locator('#tools button[data-tool="character"]').click();
-  await page.getByRole('button', { name: '🧍 JJ' }).click();
+  // Ready-made, not the sample's block-world JJ.
+  await addReadyMade(page, 'JJ');
   await expect(page.getByRole('button', { name: '😢 Sad' })).toBeVisible();
   await page.keyboard.press('Escape');
   await page.locator('#tools button[data-tool="character"]').click();

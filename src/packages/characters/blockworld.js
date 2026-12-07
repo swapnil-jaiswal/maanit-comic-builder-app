@@ -339,6 +339,8 @@ export function blockworldPresets() {
 export const BLOCKWORLD_INK_HEIGHT = 542;
 /** Where the feet stand in the 900-high frame (the face starts at 211). */
 export const BLOCKWORLD_INK_BOTTOM = 753;
+/** The art frame every layer is drawn in (the box scales this frame to fit). */
+export const BLOCKWORLD_FRAME = Object.freeze({ w: 300, h: 900 });
 export const BLOCKWORLD_PLACE = Object.freeze({ w: 326, h: 978 });
 /** How far a figure's feet stand above the floor of its box, as a fraction
  * of the box height (the blocky art leaves the same 2 %). */
@@ -353,9 +355,9 @@ const FLOOR_GAP = 0.02;
  * @returns {{ x: number, y: number, w: number, h: number }}
  */
 export function blockworldBox(w, h) {
-  const s = Math.min(w / 300, h / 900);
-  const bw = 300 * s;
-  const bh = 900 * s;
+  const s = Math.min(w / BLOCKWORLD_FRAME.w, h / BLOCKWORLD_FRAME.h);
+  const bw = BLOCKWORLD_FRAME.w * s;
+  const bh = BLOCKWORLD_FRAME.h * s;
   return { x: (w - bw) / 2, y: h * (1 - FLOOR_GAP) - BLOCKWORLD_INK_BOTTOM * s, w: bw, h: bh };
 }
 

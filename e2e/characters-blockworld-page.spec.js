@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { addBlockyKid, openLibrary } from './helpers.js';
 
 // Review fixes for the block-world pack, browser side: the six ready-made
 // characters on one page, their size next to a blocky kid, the style memory
@@ -207,13 +208,6 @@ const dragOnCanvas = async (page, from, to) => {
   await page.mouse.up();
 };
 
-const openLibrary = async (page) => {
-  await page.locator('#tools button[data-tool="character"]').click();
-  const dialog = page.getByRole('dialog', { name: 'Add a character' });
-  await expect(dialog).toBeVisible();
-  return dialog;
-};
-
 /** Add one character from the library: the undo label says when it is on the page. */
 const addCharacter = async (page, name) => {
   const dialog = await openLibrary(page);
@@ -224,25 +218,6 @@ const addCharacter = async (page, name) => {
 };
 
 const addPreset = (page, name) => addCharacter(page, name);
-
-/**
- * A new blocky kid, made in the builder. The library's ready-made kids (JJ and
- * Mikey) are drawn in the block-world style by the sample, so a spec that
- * needs a blocky figure makes one: the builder starts in Blocky.
- * @param {import('@playwright/test').Page} page
- * @param {string} name
- */
-const addBlockyKid = async (page, name) => {
-  const dialog = await openLibrary(page);
-  await dialog.getByRole('button', { name: '✨ Make a new one' }).click();
-  const builder = page.getByRole('dialog', { name: '✨ Make a character' });
-  await expect(builder).toBeVisible();
-  await builder.getByPlaceholder('Hero name').fill(name);
-  await builder.getByRole('button', { name: '✅ Add to page' }).click();
-  await expect(builder).toBeHidden();
-  await expect(page.getByRole('button', { name: '✏️ Change look' })).toBeVisible();
-  await expect(page.locator('#undo')).toHaveAttribute('title', `Undo add ${name}`);
-};
 
 /**
  * Make sure the expression bar and Change look are up: click the drawn figure

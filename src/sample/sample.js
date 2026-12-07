@@ -9,64 +9,69 @@
  */
 import { createComic, createPage, createObject, newId } from '../format/comic.js';
 import { panelsForLayout, reservesStoryText } from '../packages/panels/layouts.js';
+import { figureFloorGap } from '../packages/characters/parts.js';
 import {
-  BLOCKWORLD_INK_HEIGHT, BLOCKWORLD_STYLE, blockworldDefaultParts,
+  BLOCKWORLD_FRAME, BLOCKWORLD_INK_HEIGHT, BLOCKWORLD_PLACE, BLOCKWORLD_STYLE, blockworldDefaultParts,
 } from '../packages/characters/blockworld.js';
 
 /**
- * A block-world figure is drawn in the pack's 300 x 900 frame scaled to fit
- * its box, and only 542 of those 900 rows are ink (head to feet) — the numbers
- * blockworld.js draws with. So the box is 900 / 542 times as tall as the
- * figure seen in it, and the feet stand 2 % above the box's floor
- * (blockworldBox's FLOOR_GAP).
+ * A block-world figure is drawn in the pack's own art frame scaled to fit its
+ * box, and only BLOCKWORLD_INK_HEIGHT of those rows are ink (head to feet) —
+ * the numbers blockworld.js draws with. So the box is as many times taller
+ * than the figure seen in it as the frame is taller than its ink, and the feet
+ * stand one figureFloorGap above the box's floor (blockworldBox's FLOOR_GAP),
+ * not on it.
  */
-const FRAME = 900;
-const INK_SHARE = BLOCKWORLD_INK_HEIGHT / FRAME;
-const BOX_FLOOR = 0.98;
-/** A block-world box is 3 tall to 1 wide (BLOCKWORLD_PLACE, 326 x 978). */
-const BOX_W_PER_H = 1 / 3;
+const INK_SHARE = BLOCKWORLD_INK_HEIGHT / BLOCKWORLD_FRAME.h;
+const BOX_FLOOR = 1 - figureFloorGap(BLOCKWORLD_STYLE);
+/** A block-world box is the pack's own 3 tall to 1 wide (BLOCKWORLD_PLACE). */
+const BOX_W_PER_H = BLOCKWORLD_PLACE.w / BLOCKWORLD_PLACE.h;
 
 /**
  * The box for a block-world figure `inkH` tall (the height a child sees, not
- * the box's, which is half again as tall), centred on `cx`, feet on `feetY`.
+ * the box's, which is half again as tall), centred on `cx`, feet on `feetY`,
+ * belonging to the panel `panelId`.
  * @param {number} cx centre, in page units
  * @param {number} feetY where the figure stands
  * @param {number} inkH how tall the drawn figure is
- * @returns {{ x: number, y: number, w: number, h: number }}
+ * @param {string} panelId the panel the figure stands in
+ * @returns {{ x: number, y: number, w: number, h: number, panelId: string }}
  */
-function figureIn(cx, feetY, inkH) {
+function figureIn(cx, feetY, inkH, panelId) {
   const h = Math.round(inkH / INK_SHARE);
   const w = Math.round(h * BOX_W_PER_H);
   // The pack's frame has empty rows above the head and below the feet, so the
-  // feet stand at 98 % of the box, not on its floor.
-  return { x: Math.round(cx - w / 2), y: Math.round(feetY - BOX_FLOOR * h), w, h };
+  // feet stand just above the box's floor, not on it.
+  return { x: Math.round(cx - w / 2), y: Math.round(feetY - BOX_FLOOR * h), w, h, panelId };
 }
 
 /**
  * The sample's two friends in the block-world style: the same names and the
  * same two looks (JJ in blue, Mikey in green), built from the pack's own
- * explorer parts — no art of its own, and no hat (the pack draws hats only for
- * its trader). Mikey's hair is black where JJ's is brown.
+ * explorer parts — no art of its own, and no hat: their parts set is hat-none,
+ * and the pack's explorer hat is Tavi's own look.
+ * Mikey's hair is black where JJ's is brown. Their ids keep the sample apart
+ * from the blocky starters, so both stay on offer in Ready-made.
  * @returns {object[]} two format v1 characters
  */
 export function sampleCharacters() {
   return [
     {
-      id: 'char_jj',
+      id: 'char_bw_jj',
       name: 'JJ',
       style: BLOCKWORLD_STYLE,
       parts: blockworldDefaultParts(),
       colors: {
-        skin: '#f2c9a0', hair: '#58362e', shirt: '#2f6fdf', pants: '#3b4a8f', shoes: '#413c4d', hat: '#e53935',
+        skin: '#f2c9a0', hair: '#58362e', shirt: '#2f6fdf', pants: '#37474f', shoes: '#413c4d',
       },
     },
     {
-      id: 'char_mikey',
+      id: 'char_bw_mikey',
       name: 'Mikey',
       style: BLOCKWORLD_STYLE,
       parts: blockworldDefaultParts(),
       colors: {
-        skin: '#c68a5a', hair: '#211c1f', shirt: '#43a047', pants: '#5d4037', shoes: '#413c4d', hat: '#ff9800',
+        skin: '#c68a5a', hair: '#211c1f', shirt: '#43a047', pants: '#455a64', shoes: '#413c4d',
       },
     },
   ];
@@ -96,8 +101,8 @@ export function sampleComic() {
   const cp = cover.panels[0];
   cover.objects.push(
     createObject('caption', { text: 'The Amazing Story of JJ and Mikey', ...inPanel(cp, 0.06, 0.04, 1000, 260), panelId: cp.id, fill: '#ffcc00', fontSize: null, align: 'center' }),
-    createObject('character', { characterId: jj.id, expression: 'happy', ...figureIn(349, 1430, 870) }),
-    createObject('character', { characterId: mikey.id, expression: 'surprised', ...figureIn(860, 1430, 870) }),
+    createObject('character', { characterId: jj.id, expression: 'happy', ...figureIn(349, 1430, 870, cp.id) }),
+    createObject('character', { characterId: mikey.id, expression: 'surprised', ...figureIn(860, 1430, 870, cp.id) }),
     createObject('sfx', { text: 'WOW!', ...inPanel(cp, 0.33, 0.2, 380, 180), rotation: -8 }),
     createObject('caption', { text: 'Two best friends. One giant treasure hunt.', ...inPanel(cp, 0.08, 0.84, 940, 180), fill: '#ffffff' }),
   );
@@ -114,9 +119,9 @@ export function sampleComic() {
   ];
   story.objects.push(
     createObject('sticker', { assetRef: 'blocky-basic/block-stone', ...inPanel(top, 0.42, 0.45, 200, 200) }),
-    createObject('character', { characterId: jj.id, expression: 'surprised', ...figureIn(242, 700, 400) }),
+    createObject('character', { characterId: jj.id, expression: 'surprised', ...figureIn(242, 700, 400, top.id) }),
     createObject('bubble', { text: 'Look, a map!', style: 'speech', ...inPanel(top, 0.32, 0.06, 380, 200), tail: { x: 40, y: 240 } }),
-    createObject('character', { characterId: mikey.id, expression: 'happy', ...figureIn(915, 1257, 400) }),
+    createObject('character', { characterId: mikey.id, expression: 'happy', ...figureIn(915, 1257, 400, bottom.id) }),
     createObject('bubble', { text: 'Treasure! Let\'s go!', style: 'shout', ...inPanel(bottom, 0.18, 0.08, 420, 230), tail: { x: 430, y: 160 } }),
     createObject('sticker', { assetRef: 'blockworld-stickers/ore-treasure-chest', ...inPanel(bottom, 0.08, 0.55, 200, 200) }),
   );
@@ -128,8 +133,8 @@ export function sampleComic() {
   const rp = recap.panels[0];
   recap.narration = 'What happened: ✔ found a map  ✔ made a plan  ✔ set off on an adventure';
   recap.objects.push(
-    createObject('character', { characterId: jj.id, expression: 'happy', ...figureIn(266, 1257, 420) }),
-    createObject('character', { characterId: mikey.id, expression: 'happy', ...figureIn(962, 1257, 420) }),
+    createObject('character', { characterId: jj.id, expression: 'happy', ...figureIn(266, 1257, 420, rp.id) }),
+    createObject('character', { characterId: mikey.id, expression: 'happy', ...figureIn(962, 1257, 420, rp.id) }),
     createObject('sfx', { text: 'To be continued...', ...inPanel(rp, 0.25, 0.42, 560, 200), fill: '#ff8a80' }),
   );
 
