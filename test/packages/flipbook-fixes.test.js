@@ -103,7 +103,7 @@ describe('replaceFrames runs every limit check first (fix 1)', () => {
   it('still puts the starter in when there is room', () => {
     const t = setup();
     t.stack.execute(replaceFrames(t.comic, t.pageId, t.objectId, bouncingBall()));
-    expect(t.ids()).toEqual(['f1', 'f2', 'f3']);
+    expect(t.ids()).toEqual(['f1', 'f2', 'f3', 'f4', 'f5', 'f6']);
     expect(validateComic(t.comic).ok).toBe(true);
     expect(comicBytes(t.comic)).toBe(size(t.comic));
   });

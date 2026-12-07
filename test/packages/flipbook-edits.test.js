@@ -263,23 +263,28 @@ describe('bouncing ball starter', () => {
     return { w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys), cy: (Math.max(...ys) + Math.min(...ys)) / 2 };
   };
 
-  it('makes three valid frames: down, squashed on the ground, back up', () => {
+  it('makes six valid frames: three steps down, the landing, two back up', () => {
     const frames = bouncingBall();
-    expect(frames.map((f) => f.id)).toEqual(['f1', 'f2', 'f3']);
+    expect(frames.map((f) => f.id)).toEqual(['f1', 'f2', 'f3', 'f4', 'f5', 'f6']);
     const fb = createObject('flipbook', { frames });
     expect(flipbookProblem(fb)).toBeNull();
-    const [a, b, c] = frames.map(ballBox);
-    expect(b.cy).toBeGreaterThan(a.cy);
-    expect(c.cy).toBeLessThan(b.cy);
-    expect(b.w).toBeGreaterThan(b.h); // squashed
-    expect(Math.abs(a.w - a.h)).toBeLessThanOrEqual(2); // round in the air
+    const boxes = frames.map(ballBox);
+    // The ball falls, lands on the floor and comes back up.
+    for (let i = 1; i < 4; i += 1) expect(boxes[i].cy).toBeGreaterThan(boxes[i - 1].cy);
+    expect(boxes[4].cy).toBeLessThan(boxes[3].cy);
+    expect(boxes[5].cy).toBeLessThan(boxes[4].cy);
+    expect(boxes[3].w).toBeGreaterThan(boxes[3].h); // squashed on the ground
+    expect(Math.abs(boxes[0].w - boxes[0].h)).toBeLessThanOrEqual(2); // round in the air
+    // Height is lost in bigger steps near the floor than near the top.
+    expect(boxes[1].cy - boxes[0].cy).toBeLessThan(boxes[3].cy - boxes[2].cy);
+    expect(frames[3].hold).toBe(2); // the landing stays for two turns
     expect(bouncingBall()).toEqual(frames); // the same every time
   });
 
   it('replaceFrames puts the starter in as one undo step', () => {
     const t = setup();
     t.stack.execute(replaceFrames(t.comic, t.pageId, t.objectId, bouncingBall()));
-    expect(t.ids()).toEqual(['f1', 'f2', 'f3']);
+    expect(t.ids()).toEqual(['f1', 'f2', 'f3', 'f4', 'f5', 'f6']);
     t.stack.undo();
     expect(t.book().frames).toEqual([{ id: 'f1', hold: 1, strokes: [] }]);
   });

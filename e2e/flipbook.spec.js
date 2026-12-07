@@ -90,7 +90,7 @@ test('the bouncing ball starter and Save as GIF', async ({ page }) => {
   page.on('pageerror', (e) => errors.push(e.message));
   const studio = await newFlipbook(page);
   await studio.getByRole('button', { name: '🏀 Try the bouncing ball' }).click();
-  await expect(studio.locator('.flipbook-count')).toHaveText('Frame 1 of 3');
+  await expect(studio.locator('.flipbook-count')).toHaveText('Frame 1 of 6');
   const [download] = await Promise.all([
     page.waitForEvent('download', { timeout: 20000 }),
     studio.getByRole('button', { name: '💾 Save as GIF' }).click(),
@@ -98,6 +98,44 @@ test('the bouncing ball starter and Save as GIF', async ({ page }) => {
   expect(download.suggestedFilename()).toMatch(/-flipbook\.gif$/);
   const bytes = await readFile(await download.path());
   expect(bytes.subarray(0, 6).toString('latin1')).toBe('GIF89a');
+  expect(errors).toEqual([]);
+});
+
+test('Copy and change, Stay here and Fill in between work from the strip', async ({ page }) => {
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  const studio = await newFlipbook(page);
+  const count = studio.locator('.flipbook-count');
+  const thumbs = studio.locator('.flipbook-thumb');
+
+  await scribble(page, 0.25, 0.3);
+  // Copy and change is the biggest button and makes the next picture the same.
+  const copy = studio.getByRole('button', { name: 'Copy and change' });
+  const size = await copy.boundingBox();
+  expect(size.height).toBeGreaterThanOrEqual(44);
+  await copy.click();
+  await expect(count).toHaveText('Frame 2 of 2');
+
+  // Stay here ×2 keeps this picture for two turns, and the thumb says so.
+  await studio.getByRole('button', { name: 'Stay here for 2 turns' }).click();
+  await expect(studio.locator('.flipbook-thumb').nth(1).locator('.flipbook-thumb-hold')).toHaveText('×2');
+  await expect(studio.getByRole('button', { name: 'Stay here for 2 turns' })).toHaveAttribute('aria-pressed', 'true');
+
+  // Fill in between shows the picture it would add, and adds it on the second press.
+  await thumbs.nth(0).click();
+  await expect(count).toHaveText('Frame 1 of 2');
+  await studio.getByRole('button', { name: 'Fill in between' }).click();
+  const preview = studio.locator('.flipbook-preview');
+  await expect(preview).toBeVisible();
+  await expect(preview).toContainText('between frame 1 and frame 2');
+  await expect(thumbs).toHaveCount(2); // a preview adds nothing yet
+  await preview.locator('.flipbook-preview-add').click();
+  await expect(count).toHaveText('Frame 2 of 3');
+  await expect(thumbs).toHaveCount(3);
+
+  // One Undo takes the whole fill back.
+  await studio.getByRole('button', { name: '↩ Undo' }).click();
+  await expect(thumbs).toHaveCount(2);
   expect(errors).toEqual([]);
 });
 
