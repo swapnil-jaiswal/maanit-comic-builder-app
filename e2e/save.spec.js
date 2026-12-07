@@ -90,12 +90,15 @@ test('opening a changed copy can replace the comic here when that is chosen', as
   await expect(dialog).toBeVisible();
   await dialog.getByRole('button', { name: 'Replace mine' }).click();
   await expect(dialog).toBeHidden();
-  // The file's four pages are the comic now, and no copy was left behind.
+  // The file's four pages are the comic now.
   await expect(page.locator('.page-thumb')).toHaveCount(4);
   await page.reload();
   const recover = page.locator('#recover-dialog');
   await expect(recover).toBeVisible();
-  // The file's comic is the one here now: no copy was left behind.
-  await expect(recover.locator('[data-list]')).toHaveAttribute('hidden', '');
-  await expect(recover.locator('[data-list] button')).toHaveCount(0);
+  // The five-page comic that was here was newer than the file, so it is kept
+  // beside it, named for what it is: nothing newer is thrown away.
+  await expect(recover.locator('[data-list]')).toBeVisible();
+  await expect(recover.locator('[data-list] button')).toHaveCount(1);
+  await expect(recover.locator('[data-list] button')).toContainText('before replace');
+  await expect(recover.locator('[data-title]')).not.toContainText('before replace');
 });

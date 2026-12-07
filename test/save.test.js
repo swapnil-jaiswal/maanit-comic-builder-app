@@ -233,6 +233,108 @@ describe('opening a file that is already here', () => {
     expect((await store.load(saved.id)).title).toBe('Mine');
   });
 
+  it('keeps the newer comic here as "<title> (before replace)" when a file replaces it', async () => {
+    const assets = await AssetStore.open();
+    const store = new ComicStore(assets.db);
+    const mine = createComic('Replace me');
+    mine.updatedAt = '2026-12-06T10:00:00.000Z';
+    mine.pages[0].objects.push(createObject('caption', { text: 'work I did today' }));
+    await store.save(mine);
+
+    // An older file, from before that work: replacing with it loses the work
+    // unless the comic here is kept first (finding 4).
+    const older = createComic('Replace me');
+    older.id = mine.id;
+    older.updatedAt = '2026-12-01T09:00:00.000Z';
+
+    const { comic, copied, kept } = await prepareImport(older, store, { ask: () => 'replace' });
+    expect(copied).toBe(false);
+    expect(comic.updatedAt).toBe(older.updatedAt);
+    expect(kept).toBe('Replace me (before replace)');
+    // The database is shared by this whole file, so only these two rows count.
+    const rows = (await store.list()).filter((r) => r.title.startsWith('Replace me'));
+    expect(rows.map((r) => r.title).sort()).toEqual(['Replace me', 'Replace me (before replace)']);
+    const keep = await store.load(rows.find((r) => r.title === 'Replace me (before replace)').id);
+    expect(keep.updatedAt).toBe(mine.updatedAt);
+    expect(keep.pages[0].objects).toHaveLength(mine.pages[0].objects.length);
+    // Saving it, as the open does, puts the file's version under the old id.
+    await store.save(comic);
+    expect((await store.load(mine.id)).updatedAt).toBe(older.updatedAt);
+  });
+
+  it('does not make that copy when the file is the newer of the two', async () => {
+    const assets = await AssetStore.open();
+    const store = new ComicStore(assets.db);
+    const mine = createComic('Newer file');
+    mine.updatedAt = '2026-12-06T10:00:00.000Z';
+    await store.save(mine);
+    const newer = createComic('Newer file');
+    newer.id = mine.id;
+    newer.updatedAt = '2026-12-06T11:00:00.000Z';
+    const { kept } = await prepareImport(newer, store, { ask: () => 'replace' });
+    expect(kept).toBe('');
+    const rows = (await store.list()).filter((r) => r.title.startsWith('Newer file'));
+    expect(rows.map((r) => r.title)).toEqual(['Newer file']);
+  });
+
+  it('a file the child says "not now" to leaves no picture bytes behind', async () => {
+    const assets = await AssetStore.open();
+    const store = new ComicStore(assets.db);
+    const fromFile = await comicWithImage(assets, pngWithTag(1));
+    const hash = Object.keys(fromFile.assets)[0];
+    const blob = await writeComicFile(fromFile, assets);
+    // A comic saved here under the same id, showing no pictures at all.
+    const here = createComic('JJ & Mikey!');
+    here.id = fromFile.id;
+    here.updatedAt = '2026-12-01T10:00:00.000Z';
+    await store.save(here);
+    await assets.delete(hash); // the picture now lives only inside the file
+
+    const read = await readComicFile(blob, assets);
+    expect(await assets.has(hash)).toBe(true); // reading a file does put it there
+    const result = await prepareImport(read, store, { ask: () => 'cancel' });
+    expect(result.cancelled).toBe(true);
+    expect(await discardPicturesWrittenBy(assets, store, read)).toEqual([hash]);
+    expect(await assets.has(hash)).toBe(false);
+  });
+
+  it('"not now" keeps picture bytes another comic still shows', async () => {
+    const assets = await AssetStore.open();
+    const store = new ComicStore(assets.db);
+    const fromFile = await comicWithImage(assets, pngWithTag(2));
+    const hash = Object.keys(fromFile.assets)[0];
+    const blob = await writeComicFile(fromFile, assets);
+    // Another comic here shows the same picture: bytes are stored once per
+    // hash, so it must stay where it is.
+    const other = await comicWithImage(assets, pngWithTag(2));
+    other.title = 'Another';
+    await store.save(other);
+    const here = createComic('JJ & Mikey!');
+    here.id = fromFile.id;
+    here.updatedAt = '2026-12-01T10:00:00.000Z';
+    await store.save(here);
+    await assets.delete(hash);
+
+    const read = await readComicFile(blob, assets);
+    await prepareImport(read, store, { ask: () => 'cancel' });
+    expect(await discardPicturesWrittenBy(assets, store, read)).toEqual([]);
+    expect(await assets.has(hash)).toBe(true);
+  });
+
+  it('the discard takes away only bytes this read wrote, and only when it is called', async () => {
+    const assets = await AssetStore.open();
+    const store = new ComicStore(assets.db);
+    const fromFile = await comicWithImage(assets, pngWithTag(4));
+    const hash = Object.keys(fromFile.assets)[0];
+    const blob = await writeComicFile(fromFile, assets);
+    await assets.delete(hash);
+    const read = await readComicFile(blob, assets);
+    // Reading a file writes its pictures; nothing takes them away unless an
+    // answer of "not now" asks for it, which is what the discard does.
+    expect(await assets.has(hash)).toBe(true);
+    expect(await discardPicturesWrittenBy(assets, store, read)).toEqual([hash]);
+  });
+
   it('opens an older file as a copy named as it always was', async () => {
     const assets = await AssetStore.open();
     const store = new ComicStore(assets.db);

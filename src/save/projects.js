@@ -619,6 +619,8 @@ export async function renameComic(store, comic, title) {
 export const IMPORT_OLDER_SUFFIX = ' (older copy)';
 /** The words a copy of an opened file gets, when it is a different edit of the comic here. */
 export const IMPORT_COPY_SUFFIX = ' (copy)';
+/** The words the comic that was here gets when a file replaces it (finding 4). */
+export const IMPORT_REPLACE_BACKUP_SUFFIX = ' (before replace)';
 
 /**
  * A copy of a comic under a new id, so both versions can be kept.
@@ -679,9 +681,31 @@ export async function prepareImport(comic, store, { ask = null } = {}) {
   if (!existing || sameComicContents(existing, comic)) return { comic, copied: false };
   const choice = typeof ask === 'function' ? await ask(existing, comic) : 'copy';
   if (choice === 'cancel') return { comic, copied: false, cancelled: true };
-  if (choice === 'replace') return { comic, copied: false };
+  if (choice === 'replace') {
+    // A file dated earlier than the comic saved here is the older of the two:
+    // replacing with it would throw away newer work, so that work is kept as a
+    // copy first (finding 4). Both are then here, and nothing is lost.
+    const kept = String(existing.updatedAt || '') > String(comic.updatedAt || '') ? await keepBeforeReplace(existing, store) : '';
+    return { comic, copied: false, replaced: true, kept };
+  }
   const older = String(existing.updatedAt || '') > String(comic.updatedAt || '');
   return { comic: copyOfComic(comic, older ? IMPORT_OLDER_SUFFIX : IMPORT_COPY_SUFFIX), copied: true };
+}
+
+/**
+ * Keep the comic that was here under a new id before a file replaces it, so a
+ * newer comic is never lost to an older file. Only the row is written; the
+ * pictures are the same bytes, stored once per hash, and stay where they are.
+ * @param {object} existing
+ * @param {{ save?: (comic: object) => Promise<unknown> }} store
+ * @returns {Promise<string>} the new title, or '' when nothing could be kept
+ */
+async function keepBeforeReplace(existing, store) {
+  if (!store || typeof store.save !== 'function') return '';
+  if (typeof existing.title !== 'string' || !existing.pages) return '';
+  const kept = copyOfComic(existing, IMPORT_REPLACE_BACKUP_SUFFIX);
+  await store.save(kept);
+  return kept.title;
 }
 
 /**
