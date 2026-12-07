@@ -4,6 +4,7 @@ import {
   addObject, removeObject, updateObject, reorderObject, addPage, removePage, movePage, updatePage, putCharacter,
 } from '../src/core/edits.js';
 import { createComic, createPage, createObject, validateComic, LIMITS } from '../src/format/comic.js';
+import { clipboardNeeds, pasteObjects, pastedCharacterIds, pastedUses } from '../src/packages/objects/ops.js';
 
 function counter() {
   const state = { n: 0 };
@@ -432,4 +433,119 @@ describe('transactions and references', () => {
     expect(comic.characters.map((c) => c.id)).toEqual(['char_y']);
     expect(validateComic(comic).ok).toBe(true);
   });
+
+  it('undoing a new character keeps it while a flipbook actor moves it', () => {
+    const comic = createComic();
+    const add = putCharacter(comic, { id: 'char_y', name: 'Y', style: 'blocky', parts: {}, colors: {} });
+    add.do();
+    // The character is on no page: only an actor uses it (format v5).
+    comic.pages[0].objects.push(flipbookWithActors('char_y'));
+    add.undo();
+    expect(comic.characters.map((c) => c.id)).toEqual(['char_y']);
+    expect(validateComic(comic).ok).toBe(true);
+  });
+
+  it('still undoes a new character nothing uses, actor or page', () => {
+    const comic = createComic();
+    const add = putCharacter(comic, { id: 'char_y', name: 'Y', style: 'blocky', parts: {}, colors: {} });
+    add.do();
+    // A flipbook whose actor uses a different character keeps nothing alive.
+    comic.pages[0].objects.push(flipbookWithActors('char_somebody_else'));
+    add.undo();
+    expect(comic.characters).toHaveLength(0);
+  });
+
+  it('copying a flipbook brings the characters its actors move', () => {
+    const comic = createComic();
+    comic.characters.push({ id: 'char_mia', name: 'Mia', style: 'blocky', parts: {}, colors: {} });
+    const fb = flipbookWithActors('char_mia');
+    comic.pages[0].objects.push(fb);
+    const extras = clipboardNeeds([fb], comic);
+    expect(extras.characters.map((c) => c.id)).toEqual(['char_mia']);
+    // The sticker actor uses no character, so a sticker-only book brings none.
+    expect(clipboardNeeds([flipbookWithSticker()], comic).characters).toEqual([]);
+  });
+
+  it('pasting a flipbook into another comic brings its actor\'s character back', () => {
+    // The clipboard holds the book; the character it needs is copied with it.
+    const source = createComic('Source');
+    source.characters.push({ id: 'char_mia', name: 'Mia', style: 'blocky', parts: {}, colors: {} });
+    const fb = flipbookWithActors('char_mia');
+    source.pages[0].objects.push(fb);
+    const clipboard = JSON.parse(JSON.stringify([fb]));
+    const extras = clipboardNeeds(clipboard, source);
+
+    // The comic being pasted into has never had that character.
+    const comic = createComic('Target');
+    const pageId = comic.pages[0].id;
+    const pasted = pasteObjects(clipboard, pageId);
+    const needed = pastedCharacterIds(pasted);
+    expect(needed.has('char_mia')).toBe(true);
+    const stack = new CommandStack();
+    stack.transaction('paste', () => {
+      for (const character of extras.characters) {
+        if (!comic.characters.some((c) => c.id === character.id) && needed.has(character.id)) {
+          stack.execute(putCharacter(comic, character, 'add character'));
+        }
+      }
+      for (const object of pasted) stack.execute(addObject(comic, pageId, object));
+    });
+    expect(comic.characters.map((c) => c.id)).toEqual(['char_mia']);
+    expect(comic.pages[0].objects.filter((o) => o.type === 'flipbook')).toHaveLength(1);
+    expect(validateComic(comic).ok).toBe(true);
+    // One Undo takes the whole paste back, character included.
+    stack.undo();
+    expect(comic.pages[0].objects.filter((o) => o.type === 'flipbook')).toHaveLength(0);
+    expect(comic.characters).toHaveLength(0);
+    expect(validateComic(comic).ok).toBe(true);
+  });
+
+  it('a picture character\'s poses come along when only an actor uses it', () => {
+    const comic = createComic();
+    const hash = 'a'.repeat(63).concat('b');
+    comic.assets[hash] = { hash, type: 'image/png', bytes: 10 };
+    comic.characters.push({
+      id: 'char_pic', name: 'Photo', style: 'picture', poses: [{ expression: 'happy', hash }],
+    });
+    const fb = flipbookWithActors('char_pic');
+    const extras = clipboardNeeds([fb], comic);
+    expect(extras.characters.map((c) => c.id)).toEqual(['char_pic']);
+    expect(extras.assets.map((a) => a.hash)).toEqual([hash]);
+    expect(pastedUses([fb], extras.characters, hash)).toBe(true);
+  });
 });
+
+/** A flipbook whose one actor is a character, drawn on f1 and f2. */
+function flipbookWithActors(characterId) {
+  const fb = createObject('flipbook', {
+    w: 400,
+    h: 300,
+    frames: ['f1', 'f2'].map((id) => ({ id, hold: 1, strokes: [] })),
+  });
+  fb.actors = [{
+    id: 'actor_mia',
+    ease: 'even',
+    obj: createObject('character', { characterId, w: 200, h: 400 }),
+    keys: [
+      { frame: 'f1', x: 100, y: 600, scale: 1, rot: 0, flipX: false },
+      { frame: 'f2', x: 800, y: 600, scale: 1, rot: 0, flipX: false },
+    ],
+  }];
+  return fb;
+}
+
+/** A flipbook whose one actor is a sticker, so it needs no character. */
+function flipbookWithSticker() {
+  const fb = createObject('flipbook', {
+    w: 400,
+    h: 300,
+    frames: [{ id: 'f1', hold: 1, strokes: [] }],
+  });
+  fb.actors = [{
+    id: 'actor_star',
+    ease: 'even',
+    obj: createObject('sticker', { assetRef: 'blocky-basic/star', w: 160, h: 160 }),
+    keys: [{ frame: 'f1', x: 100, y: 600, scale: 1, rot: 0, flipX: false }],
+  }];
+  return fb;
+}

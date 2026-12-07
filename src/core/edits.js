@@ -13,7 +13,7 @@
  * refused change leaves the comic and the undo history exactly as they were.
  */
 import { LIMITS } from '../format/comic.js';
-import { flipbookProblem, pageFlipbookProblem, inkProblem } from '../format/flipbook.js';
+import { flipbookProblem, pageFlipbookProblem, inkProblem, actorCharacterIds } from '../format/flipbook.js';
 import {
   jsonBytes, patchDelta, insertDelta, removeDelta, keyRemoveDelta, guardGrowth, chargeGrowth,
 } from './sizeBudget.js';
@@ -478,6 +478,27 @@ function copy(v) {
 }
 
 /**
+ * Is a character still needed by this comic? A page may show it, and a
+ * flipbook's actor may move it (format v5: `flipbook.actors`). Either way the
+ * character must stay, or the saved file names a character that is not there
+ * and will not open again.
+ * @param {object} comic
+ * @param {string} characterId
+ * @returns {boolean}
+ */
+export function characterInUse(comic, characterId) {
+  const pages = comic && Array.isArray(comic.pages) ? comic.pages : [];
+  return pages.some((page) => {
+    const objects = page && Array.isArray(page.objects) ? page.objects : [];
+    return objects.some((object) => {
+      if (!object) return false;
+      if (object.type === 'character' && object.characterId === characterId) return true;
+      return actorCharacterIds(object).includes(characterId);
+    });
+  });
+}
+
+/**
  * Add a character to the comic, or replace the one with the same id (a new
  * look from the character builder). Every page that shows the character
  * changes, so the command has no pageId.
@@ -517,9 +538,9 @@ export function putCharacter(comic, character, label) {
       if (at < 0) return; // never touch the wrong character
       if (before) comic.characters[at] = before;
       else {
-        // A character still shown on a page must stay, or the comic would not open.
-        const inUse = comic.pages.some((p) => p.objects.some((o) => o.type === 'character' && o.characterId === character.id));
-        if (inUse) {
+        // A character still shown on a page — or moving as a flipbook actor —
+        // must stay, or the comic would not open.
+        if (characterInUse(comic, character.id)) {
           touch(comic);
           return;
         }

@@ -15,7 +15,7 @@
 import { addObject, removeObject, reorderObject, updateObject, putCharacter } from '../../core/edits.js';
 import { addAssetCommand } from '../../core/assetEdits.js';
 import { registry } from '../../core/registry.js';
-import { duplicateObjects, pasteObjects, snapToPanel, flipPatch, clipboardNeeds, pasteable, pastedUses } from './ops.js';
+import { duplicateObjects, pasteObjects, snapToPanel, flipPatch, clipboardNeeds, pasteable, pastedUses, pastedCharacterIds } from './ops.js';
 import { APP_MARKER_PREFIX, clipboardPicture, hasAppMarker, noteObjectsFallbackPasted } from '../images/paste.js';
 // A panel colour is a locked drawing that belongs to its panel, not to the
 // child's selection: Select all leaves it alone so the bar's buttons never
@@ -209,6 +209,9 @@ export function setup(editor) {
       const characterIds = new Set([...comic.characters, ...clipboardExtras.characters].map((c) => c.id));
       const hashes = new Set([...Object.keys(comic.assets), ...restorable.map((e) => e.hash)]);
       const pasted = pasteObjects(clipboard.filter((o) => pasteable(o, characterIds, hashes)), pageId, size);
+      // The characters the pasted things need: the ones they show, and the ones
+      // a pasted flipbook's actors move.
+      const needed = pastedCharacterIds(pasted);
       if (pasted.length < clipboard.length) say('Some copied things could not be pasted here.');
       editor.stack.transaction('paste', () => {
         // Pictures first: a character's poses must be in the comic before the
@@ -217,7 +220,7 @@ export function setup(editor) {
           if (pastedUses(pasted, clipboardExtras.characters, entry.hash)) editor.stack.execute(addAssetCommand(comic, entry));
         }
         for (const character of clipboardExtras.characters) {
-          if (!comic.characters.some((c) => c.id === character.id) && pasted.some((o) => o.characterId === character.id)) {
+          if (!comic.characters.some((c) => c.id === character.id) && needed.has(character.id)) {
             editor.stack.execute(putCharacter(comic, character, 'add character'));
           }
         }
