@@ -133,6 +133,9 @@ export function moves(book) {
   return actors.length > 0 || book.pingpong === true;
 }
 
+/** How many pixels of each sprite the palette is chosen from. */
+const SPRITE_SAMPLE_PIXELS = 512;
+
 /**
  * The colours a set of sprites needs, chosen by gifenc's quantiser.
  *
@@ -140,6 +143,12 @@ export function moves(book) {
  * (see usedColors), so a drawing keeps its colour; the rest of the picture's
  * shades are quantised together, at most `max` of them, and land after the
  * pens.
+ *
+ * The samples are spread over the WHOLE picture, not its first few hundred
+ * pixels: a sprite with a see-through top row (most of them) would otherwise
+ * contribute nothing but transparent pixels, and its colours would be missing
+ * from the GIF. See-through pixels are skipped; a picture that is entirely
+ * see-through adds no colours.
  * @param {Array<Uint8Array|Uint8ClampedArray>} pictures RGBA pixels, one per sprite
  * @param {number} [max]
  * @returns {string[]} #rrggbb, lower case
@@ -147,14 +156,20 @@ export function moves(book) {
 export function spriteColors(pictures, max = 24) {
   const list = Array.isArray(pictures) ? pictures.filter((p) => p && p.length >= 4) : [];
   if (!list.length) return [];
-  const pixels = new Uint8ClampedArray(list.length * 256 * 4);
-  let at = 0;
+  /** Every sampled pixel as rgba, exactly the bytes quantize() wants. */
+  const samples = [];
   for (const picture of list) {
-    const take = Math.min(picture.length, 256 * 4);
-    pixels.set(picture.subarray(0, take), at);
-    at += take;
+    const count = Math.floor(picture.length / 4);
+    const stride = Math.max(1, Math.floor(count / SPRITE_SAMPLE_PIXELS));
+    for (let i = 0; i < count; i += stride) {
+      const at = i * 4;
+      if (picture[at + 3] < 8) continue; // see-through: not a colour of the picture
+      samples.push(picture[at], picture[at + 1], picture[at + 2], 255);
+    }
   }
-  const palette = quantize(pixels.subarray(0, at), Math.max(2, Math.min(255, max)));
+  if (!samples.length) return [];
+  const pixels = new Uint8ClampedArray(samples);
+  const palette = quantize(pixels, Math.max(2, Math.min(255, max)));
   return palette.map(([r, g, b]) => `#${[r, g, b].map((v) => v.toString(16).padStart(2, '0')).join('')}`);
 }
 

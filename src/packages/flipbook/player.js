@@ -136,6 +136,12 @@ function playSegments(holds, pingpong) {
 }
 
 /**
+ * A hair less than a beat: the widest a reversed frame's film time may get
+ * before it would land on the NEXT frame's start.
+ */
+const FRAME_EDGE_BEATS = 1e-6;
+
+/**
  * Which frame is on screen `elapsedMs` after the start, and where the film's
  * own time is at that moment.
  *
@@ -145,6 +151,11 @@ function playSegments(holds, pingpong) {
  * timeline: the same as the wall clock when pingpong is off, and mirrored on
  * the way back when it is on, so a there-and-back cartoon runs backwards
  * exactly as it ran forwards, actors included.
+ *
+ * On the way back the film time always stays INSIDE the frame `index` names:
+ * every painter works out which frame to draw from this number, so a reversed
+ * frame whose time sat exactly on the next frame's start would be drawn as
+ * that next frame (the painter and the clock would disagree for one tick).
  *
  * `done` is true once a cartoon that does not loop has finished; the frame it
  * stops on is the last one the play order shows.
@@ -167,7 +178,10 @@ export function atTime(holds, fps, elapsedMs, { loop = true, pingpong = false } 
   /** Where the film time is, inside one segment. */
   function filmBeatOf(segment, offset) {
     const from = starts[segment.f];
-    return segment.back ? from + segment.len - offset : from + offset;
+    if (!segment.back) return from + offset;
+    // Backwards through this frame's own span: [from, from + len), never the
+    // next frame's first beat.
+    return Math.min(from + segment.len - FRAME_EDGE_BEATS, from + segment.len - offset);
   }
 
   if (!loop && raw >= cycle) {

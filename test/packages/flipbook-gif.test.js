@@ -207,12 +207,15 @@ describe('samples', () => {
       frames: [1, 1, 1].map((hold) => ({ hold, strokes: [] })),
     });
     expect(list.map((s) => s.f)).toEqual([0, 0, 1, 1, 2, 2, 1, 1]);
-    // The way back paints the film's own time running backwards.
+    // The way back paints the film's own time running backwards, INSIDE the
+    // frame being shown: frame 3 is two beats into the film, so on the way back
+    // it is sampled at 125 and 83 ms — never on frame 4's first beat, which
+    // would paint the wrong drawing (fix B1).
     const back = list.slice(4).map((s) => s.ms);
     expect(back[0]).toBeCloseTo(166.67, 1);
     expect(back[1]).toBeCloseTo(208.33, 1);
-    expect(back[2]).toBeCloseTo(166.67, 1);
-    expect(back[3]).toBeCloseTo(125, 1);
+    expect(back[2]).toBeCloseTo(125, 1);
+    expect(back[3]).toBeCloseTo(83.33, 1);
   });
 
   it('samples a book that only has drawings too, so pingpong still runs back', () => {

@@ -86,7 +86,11 @@ export function samples(book) {
     const from = starts[segment.f];
     for (let k = 0; k < len * perBeat; k += 1) {
       const offset = k * sampleBeats;
-      const filmBeat = segment.back ? from + len - offset : from + offset;
+      // On the way back the film time runs down through this frame's own span.
+      // Step back one sample at the start of it, so the first reversed sample
+      // is still inside this frame instead of exactly on the next one's first
+      // beat (which paints the wrong drawing).
+      const filmBeat = segment.back ? from + len - sampleBeats - offset : from + offset;
       const end = round((beat + sampleBeats) * beatMs);
       out.push({ ms: filmBeat * beatMs, delay: end - shown, f: segment.f });
       shown = end;

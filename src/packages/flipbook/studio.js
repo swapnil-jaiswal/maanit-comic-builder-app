@@ -67,6 +67,32 @@ export function playLayoutFor(paintMs) {
 }
 
 /**
+ * One measuring step for Cinema Play's layout.
+ *
+ * The very first tick is the browser's warm-up (shader, texture, first-time
+ * compile) and never decides on its own. After it, ONE tick over the budget
+ * is enough to choose the 800 x 600 drawing stage: a machine that paints one
+ * tick slowly paints them all slowly, and a 24-tick average would leave the
+ * child watching a stuttering 1000 x 750 film for its first two seconds. When
+ * every tick fits, the decision is made on the average of the first
+ * PLAY_SAMPLES ticks, as before.
+ *
+ * @param {{ measured: number, paintMs: number }} before the ticks measured so far, and their average
+ * @param {number} tickMs this tick's paint time
+ * @returns {{ measured: number, paintMs: number, layout: 'play' | 'draw' | null }}
+ *   `layout` is null while there is nothing to decide yet
+ */
+export function measureStep(before, tickMs) {
+  const taken = Number.isFinite(tickMs) && tickMs >= 0 ? tickMs : 0;
+  const measured = Math.max(0, Math.round(Number(before && before.measured) || 0)) + 1;
+  const was = Math.max(0, Number(before && before.paintMs) || 0);
+  const paintMs = measured === 1 ? taken : (was * (measured - 1) + taken) / measured;
+  const slow = measured > 1 && taken > PLAY_FRAME_BUDGET_MS;
+  if (!slow && measured < PLAY_SAMPLES) return { measured, paintMs, layout: null };
+  return { measured, paintMs, layout: slow ? 'draw' : playLayoutFor(paintMs) };
+}
+
+/**
  * The words both counters say, from a frame index and how many frames there are.
  * @param {number} index
  * @param {number} total
@@ -523,18 +549,17 @@ export function openStudio(editor, pageId, objectId) {
   }
 
   /**
-   * Measure one painted tick. The first PLAY_SAMPLES ticks decide the layout:
-   * a frame that does not fit in PLAY_FRAME_BUDGET_MS means the big play stage
-   * is too slow on this machine, so Cinema Play falls back to 800 x 600.
+   * Measure one painted tick, and give up the big stage the moment one tick
+   * after the warm-up does not fit in PLAY_FRAME_BUDGET_MS (see measureStep).
    * @param {number} ms
    */
   function measureTick(ms) {
     if (state.layout) return;
-    const taken = Number.isFinite(ms) && ms >= 0 ? ms : 0;
-    state.measured += 1;
-    state.paintMs = state.measured === 1 ? taken : (state.paintMs * (state.measured - 1) + taken) / state.measured;
-    if (state.measured < PLAY_SAMPLES) return;
-    state.layout = playLayoutFor(state.paintMs);
+    const step = measureStep({ measured: state.measured, paintMs: state.paintMs }, ms);
+    state.measured = step.measured;
+    state.paintMs = step.paintMs;
+    if (!step.layout) return;
+    state.layout = step.layout;
     dialog.dataset.playPaintMs = state.paintMs.toFixed(2);
     dialog.dataset.playLayout = state.layout;
     if (state.layout === 'draw') stage.layout('draw');
@@ -901,7 +926,14 @@ export function openStudio(editor, pageId, objectId) {
   dialog.showModal();
   stage.layout();
   sync();
-  if (!dialog.open) return null;
+  if (!dialog.open) {
+    // The dialog did not open, so there is no studio to close. Everything it
+    // built (the player, the sprites, the flick, the editor subscriptions, the
+    // ResizeObserver) is freed here, or it would outlive a studio nobody can
+    // see and keep drawing into a stage that is not on screen.
+    close();
+    return null;
+  }
   closeOpenStudio = close;
   if (watcher) watcher.observe(centre);
   // One more layout once the browser has given the dialog its real size.

@@ -488,9 +488,12 @@ export async function saveGif(flipbook, options = {}) {
 
     if (!bytes) {
       // No worker, or it failed before the first frame: same encoder, here.
+      // It gets the same palette the worker was given, sprites and all, or a
+      // picture's colours would go missing only on the slow machine.
       bytes = await encodeFlipbook(flipbook, {
         width,
         height,
+        palette,
         render,
         onProgress: (done, total) => dialog.setProgress(done, total),
         isCancelled: () => cancelled,

@@ -558,10 +558,14 @@ test.describe('the acceptance cartoon', () => {
     // the right, in the same direction the app moves it. Its exact shade is not
     // checked here: a GIF holds at most 256 colours, so a sprite's own shade is
     // quantised into the palette (the app and the reader above are where the
-    // sticker's exact place is measured).
+    // sticker's exact place is measured). A shade close enough to cyan is
+    // counted on its own (stickerX); a shade further from it is counted with
+    // the rest of the picture (otherX), so the sticker is wherever those
+    // pixels are.
+    const stickerAt = (frame) => (frame.stickerX === null ? frame.otherX : frame.stickerX);
     expect(decoded.filter((frame) => frame.otherPixels > 20).length).toBe(decoded.length);
-    expect(decoded[0].otherX).toBeLessThan(400);
-    expect(decoded[decoded.length - 1].otherX).toBeGreaterThan(600);
+    expect(stickerAt(decoded[0])).toBeLessThan(400);
+    expect(stickerAt(decoded[decoded.length - 1])).toBeGreaterThan(600);
 
     // The pen colour is exact: not one ball pixel is a near miss.
     const withBall = decoded.filter((frame) => frame.redPixels > 0);
