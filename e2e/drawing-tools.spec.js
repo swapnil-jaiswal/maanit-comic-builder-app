@@ -147,6 +147,86 @@ test('Pick on the red fill makes red the colour being used, and keeps it over a 
   await expect(page.locator('.draw-swatch[data-saved-colour="#e53935"]')).toBeVisible();
 });
 
+test('drawing gives the page the screen: the strip goes, the bar is short, nothing hides the page', async ({ page }) => {
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  // The laptop this is for, whatever the runner's own window is.
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await page.goto('./');
+  await page.locator('.page-add').click();
+  await page.keyboard.press('d');
+  await expect(page.locator('.draw-bar')).toBeVisible();
+  // The page strip is put away while drawing, and the stage grows into it.
+  await expect(page.locator('#pages')).toBeHidden();
+  await expect.poll(async () => (await page.locator('#stage canvas.upper-canvas').boundingBox()).height).toBeGreaterThan(480);
+
+  // Two rows of bar, not five: the page is two-thirds of the window where the
+  // old bar and the strip left it just under half.
+  const bar = await page.locator('.draw-bar').boundingBox();
+  expect(bar.height).toBeLessThanOrEqual(180);
+  // ✅ Done rides on the tool row, with Any colour and Keep.
+  await expect(page.locator('.draw-tools .draw-done')).toBeVisible();
+  await expect(page.locator('.draw-tools').getByRole('button', { name: '🌈 Any colour' })).toBeVisible();
+  await expect(page.locator('.draw-tools').getByRole('button', { name: '⭐ Keep this colour' })).toBeVisible();
+  await expect(page.getByRole('button', { name: '✅ Done' })).toBeVisible();
+
+  // Wrapping the bar remeasures it: the page never sits under the bar, with
+  // the shapes menu open (a taller bar) or after the window changes size.
+  const covered = async () => page.evaluate(() => {
+    const stage = document.querySelector('#stage').getBoundingClientRect();
+    const barNow = document.querySelector('.draw-bar').getBoundingClientRect();
+    return Math.round(stage.bottom - barNow.top);
+  });
+  expect(await covered()).toBeLessThanOrEqual(0);
+  await page.getByRole('button', { name: '🔷 Shapes ▾' }).click();
+  await expect(page.locator('[data-shapes-menu]')).toBeVisible();
+  await expect.poll(covered).toBeLessThanOrEqual(0);
+
+  await page.setViewportSize({ width: 1100, height: 700 });
+  await expect.poll(covered).toBeLessThanOrEqual(0);
+
+  // Leaving drawing puts the strip back.
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await page.getByRole('button', { name: '✅ Done' }).click();
+  await expect(page.locator('#pages')).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
+test('S, M and L change how thick the pencil and the brush draw, and M is today', async ({ page }) => {
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await startDrawing(page);
+
+  // The pencil draws its usual 6 page units until the child picks a size.
+  await drag(page, await pointOf(page, 0.2, 0.2), await pointOf(page, 0.3, 0.25));
+  await expect(page.locator('[data-pen-size="M"]')).toHaveAttribute('aria-pressed', 'true');
+  expect((await strokesOf(page))[0].width).toBe(6);
+
+  await page.locator('[data-pen-size="L"]').click();
+  await drag(page, await pointOf(page, 0.2, 0.4), await pointOf(page, 0.3, 0.45));
+  expect((await strokesOf(page))[1].width).toBe(12);
+
+  await page.locator('[data-pen-size="S"]').click();
+  await drag(page, await pointOf(page, 0.2, 0.6), await pointOf(page, 0.3, 0.65));
+  expect((await strokesOf(page))[2].width).toBe(3);
+
+  // The brush keeps its own normal of 18, so a brush line from before is
+  // still a brush line: only the size on top of it is new.
+  await page.getByRole('button', { name: '🖌️ Brush' }).click();
+  await expect(page.locator('[data-pen-sizes]')).toBeVisible();
+  await page.locator('[data-pen-size="M"]').click();
+  await drag(page, await pointOf(page, 0.55, 0.2), await pointOf(page, 0.7, 0.25));
+  expect((await strokesOf(page))[3].width).toBe(18);
+  await page.locator('[data-pen-size="L"]').click();
+  await drag(page, await pointOf(page, 0.55, 0.4), await pointOf(page, 0.7, 0.45));
+  expect((await strokesOf(page))[4].width).toBe(36);
+
+  // A tool that has no sizes of its own puts the size row away.
+  await page.getByRole('button', { name: '📏 Line' }).click();
+  await expect(page.locator('[data-pen-sizes]')).toBeHidden();
+  expect(errors).toEqual([]);
+});
+
 test('the large eraser removes a stroke that the medium one does not touch', async ({ page }) => {
   await startDrawing(page);
   await page.getByRole('button', { name: '📏 Line' }).click();

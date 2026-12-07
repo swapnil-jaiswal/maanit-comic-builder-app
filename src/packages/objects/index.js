@@ -17,6 +17,10 @@ import { addAssetCommand } from '../../core/assetEdits.js';
 import { registry } from '../../core/registry.js';
 import { duplicateObjects, pasteObjects, snapToPanel, flipPatch, clipboardNeeds, pasteable, pastedUses } from './ops.js';
 import { APP_MARKER_PREFIX, clipboardPicture, hasAppMarker, noteObjectsFallbackPasted } from '../images/paste.js';
+// A panel colour is a locked drawing that belongs to its panel, not to the
+// child's selection: Select all leaves it alone so the bar's buttons never
+// offer to move, copy or delete it, and Backward never sends anything under it.
+import { isPanelColour } from '../panels/isColour.js';
 
 /** Page units a copy is moved by when it is duplicated or pasted. */
 const OFFSET = 30;
@@ -90,9 +94,10 @@ function injectStyles() {
 /**
  * Tell the child that a button did not work, without stopping the app.
  * @param {string} message
+ * @param {{ sticky?: boolean }} [options] sticky keeps it on screen until ✖
  */
-function say(message) {
-  document.dispatchEvent(new CustomEvent('app-message', { detail: message }));
+function say(message, { sticky = false } = {}) {
+  document.dispatchEvent(new CustomEvent('app-message', { detail: { message, sticky } }));
 }
 
 /**
@@ -147,7 +152,7 @@ export function setup(editor) {
       fn();
     } catch (e) {
       console.error(`"${label}" did not work:`, e);
-      say('That did not work. Try again?');
+      say('That did not work. Try again?', { sticky: true });
     } finally {
       stack.sealLast();
     }
@@ -262,6 +267,13 @@ export function setup(editor) {
     }, []);
     const edge = direction > 0 ? selectedAt[selectedAt.length - 1] : selectedAt[0];
     if (direction > 0 ? edge === ids.length - 1 : edge === 0) return;
+    // The panel colours keep the back of the page, whatever is pressed: an
+    // object moved under one would vanish (the colour is opaque and full
+    // panel). So the lowest index anything may reach is just above them.
+    const back = page.objects.reduce((floor, object, index) => (
+      isPanelColour(object) ? index + 1 : floor
+    ), 0);
+    if (selectedAt[0] + direction < back) return;
     // The wanted stacking order: the unselected objects, with the selected
     // ones put back one place further up or down.
     const wanted = ids.filter((id) => !inSelection.has(id));
@@ -560,7 +572,7 @@ registry.register({
    * @param {import('../../core/editor.js').Editor} editor
    */
   activate(editor) {
-    const ids = editor.currentPage.objects.map((object) => object.id);
+    const ids = editor.currentPage.objects.filter((object) => !isPanelColour(object)).map((object) => object.id);
     if (ids.length === 0) {
       say('There is nothing to move yet.');
       return;

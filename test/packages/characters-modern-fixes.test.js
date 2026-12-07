@@ -165,6 +165,22 @@ describe('4. the layer cache is bounded and the signature ignores a move', () =>
     expect(build).toHaveBeenCalledTimes(3);
   });
 
+  it('drops one entry on request, so a changed look is drawn again', async () => {
+    const cache = makeLayerCache(5);
+    const build = vi.fn(async () => 'art');
+    await cache.get('char_a|old', build);
+    await cache.get('char_b|look', build);
+    expect(cache.keys()).toEqual(['char_a|old', 'char_b|look']);
+    expect(cache.remove('char_a|old')).toBe(true);
+    expect(cache.remove('char_a|missing')).toBe(false);
+    expect(cache.keys()).toEqual(['char_b|look']);
+    // The dropped key is built again; the other one is still a hit.
+    await cache.get('char_a|old', build);
+    expect(build).toHaveBeenCalledTimes(3);
+    await cache.get('char_b|look', build);
+    expect(build).toHaveBeenCalledTimes(3);
+  });
+
   it('the signature covers the expression, the parts and the colours, not the box', () => {
     const character = blankModern('char_a');
     const base = modernSignature(character, 'happy');

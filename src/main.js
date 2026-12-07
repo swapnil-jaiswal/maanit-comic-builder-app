@@ -6,8 +6,10 @@ import { loadPackages } from './core/packages.js';
 import { registerServiceWorker } from './sw/register.js';
 import { CanvasView, ZOOM_LEVELS } from './canvas/view.js';
 import { PageStrip } from './canvas/pageStrip.js';
-import { removeObject } from './core/edits.js';
+import { removeObject, updateObject } from './core/edits.js';
 import { setupEditWords } from './ui/editWords.js';
+import { renderToolRail, watchRailScroll } from './ui/toolRail.js';
+import { setupShellHint } from './ui/shellHint.js';
 import { ComicStore } from './save/projects.js';
 import { setupSaving } from './save/ui.js';
 import { keepOnlyPinHash } from './save/aiKey.js';
@@ -20,10 +22,52 @@ import { registerFont } from './core/fonts.js';
 registerLookFonts(registerFont);
 
 const status = /** @type {HTMLElement} */ (document.getElementById('status'));
-function say(message) {
-  status.textContent = message;
-  status.hidden = !message;
+// Fall back to detached nodes, so a page without the status markup still runs.
+const statusText = /** @type {HTMLElement} */ (status.querySelector('[data-status-text]') || document.createElement('span'));
+const statusClose = /** @type {HTMLButtonElement} */ (status.querySelector('[data-status-close]') || document.createElement('button'));
+/** How long a normal message stays before it goes away by itself. */
+const STATUS_MS = 6000;
+/** @type {number | ReturnType<typeof setTimeout>} */
+let statusTimer = 0;
+/** True while a message that waits for ✖ is on screen. */
+let statusSticky = false;
+
+function hideStatus() {
+  clearTimeout(statusTimer);
+  statusTimer = 0;
+  statusSticky = false;
+  status.hidden = true;
+  statusClose.hidden = true;
 }
+
+/**
+ * Show a message over the page.
+ *
+ * Normal messages hide after about six seconds. A sticky one (a startup or a
+ * saving problem) stays until the child presses ✖, so an error cannot vanish
+ * unread. While one is up, a routine line is ignored: it would otherwise push
+ * the error away and then hide itself six seconds later, and the child would
+ * never have seen the error at all. Only ✖, say('') or another sticky message
+ * takes a sticky message away (review 20).
+ *
+ * Nothing hides a message on a click: the page is where the child works, and
+ * their clicks must not eat the message (review 3).
+ * @param {string} message empty text hides the message
+ * @param {{ sticky?: boolean }} [options]
+ */
+function say(message, { sticky = false } = {}) {
+  const text = message == null ? '' : String(message);
+  if (statusSticky && text && !sticky) return;
+  clearTimeout(statusTimer);
+  statusTimer = 0;
+  statusText.textContent = text;
+  status.hidden = !text;
+  statusClose.hidden = !(text && sticky);
+  statusSticky = Boolean(text && sticky);
+  if (!text) return;
+  if (!sticky) statusTimer = setTimeout(hideStatus, STATUS_MS);
+}
+statusClose.addEventListener('click', hideStatus);
 
 /** The zoom buttons in the top bar; Ctrl and + or - work too. */
 function setupZoom(view) {
@@ -57,11 +101,13 @@ async function main() {
     assets = await AssetStore.open();
   } catch (e) {
     console.error(e);
-    say('Pictures cannot be saved in this browser window. Check that private browsing is off.');
+    say('Pictures cannot be saved in this browser window. Check that private browsing is off.', { sticky: true });
   }
 
-  // A first visit opens the ready-made adventure to remix (plan B2).
-  const editor = new Editor({ comic: sampleComic(), assets });
+  // A first visit opens the ready-made adventure to remix (plan B2). The id is
+  // kept so the one-time "this is a sample" note only shows on this comic.
+  const sample = sampleComic();
+  const editor = new Editor({ comic: sample, assets });
 
   const undoBtn = /** @type {HTMLButtonElement} */ (document.getElementById('undo'));
   const redoBtn = /** @type {HTMLButtonElement} */ (document.getElementById('redo'));
@@ -76,52 +122,197 @@ async function main() {
   });
 
   let activeTool = null;
+  /**
+   * The last one-shot tool. It leaves no pressed tile behind, but it may leave
+   * something open over the page (Panel colour's colours, the Layout popover),
+   * so it is remembered here and put away when another tool starts (review 20).
+   * @type {{ deactivate?: (editor: object) => void } | null}
+   */
+  let oneShotTool = null;
+  /** The first-run help over the stage; made a little further down. */
+  /** @type {{ refresh: () => boolean } | null} */
+  let hint = null;
+
+  /** Put away whatever the last one-shot tool left open. */
+  function closeOneShot() {
+    const tool = oneShotTool;
+    oneShotTool = null;
+    if (tool && tool.deactivate) tool.deactivate(editor);
+  }
+
   function setActive(tool) {
     // A one-shot tool (like "add a bubble") runs each time and never stays pressed.
     if (tool && tool.oneShot) {
       // Leave a mode such as drawing first, so the new bubble or picture can be picked up.
       if (activeTool) setActive(null);
+      // A popover belongs to one tool: the next one takes the last one away, or
+      // Panel colour's colours would hang over the page while the child draws.
+      if (oneShotTool !== tool) closeOneShot();
+      oneShotTool = tool;
       if (tool.activate) tool.activate(editor);
+      if (hint) hint.refresh(); // a one-shot tool may have left a mode such as drawing
       return;
     }
     if (tool === activeTool) return;
     if (activeTool && activeTool.deactivate) activeTool.deactivate(editor);
+    closeOneShot();
     activeTool = tool;
     for (const b of document.querySelectorAll('#tools button')) {
       b.setAttribute('aria-pressed', String(!!tool && b.dataset.tool === tool.id));
     }
     if (tool && tool.activate) tool.activate(editor);
+    if (hint) hint.refresh();
   }
 
   /** Packages leave their tool this way (for example the draw bar's Done). */
   editor.leaveTool = () => setActive(null);
 
+  const railWrap = /** @type {HTMLElement} */ (document.getElementById('tools-wrap'));
+  const rail = /** @type {HTMLElement} */ (document.getElementById('tools'));
+  const railMore = /** @type {HTMLButtonElement} */ (document.getElementById('tools-more'));
+  const railScroll = watchRailScroll(railWrap, rail, railMore);
+
   function renderTools() {
-    const nav = /** @type {HTMLElement} */ (document.getElementById('tools'));
-    nav.textContent = '';
-    for (const tool of registry.list()) {
-      const b = document.createElement('button');
-      b.type = 'button';
-      b.dataset.tool = tool.id;
-      b.textContent = tool.icon ? `${tool.icon} ${tool.label}` : tool.label;
-      if (tool.shortcut) b.title = `Shortcut: ${tool.shortcut.toUpperCase()}`;
-      b.setAttribute('aria-pressed', String(activeTool === tool));
-      b.addEventListener('click', () => setActive(tool));
-      nav.append(b);
-    }
+    renderToolRail(rail, registry.list(), {
+      activeId: activeTool ? activeTool.id : null,
+      onPick: (tool) => setActive(tool),
+    });
+    railScroll.update();
   }
   registry.onRegister(renderTools);
 
+  /** Arrow keys: one page unit, ten with Shift. @returns {boolean} true when the key was a nudge */
+  const ARROWS = Object.freeze({
+    arrowleft: [-1, 0], arrowright: [1, 0], arrowup: [0, -1], arrowdown: [0, 1],
+  });
+
+  /** True when two nudges move the same objects, in the same order. */
+  const sameMovers = (a, b) => a.length === b.length && a.every((id, i) => id === b[i]);
+
+  /**
+   * Apply a nudge's parts, and put the parts already applied back if a later
+   * one is refused (a comic at its byte cap). `do()` runs for a new press and
+   * for a redo, so a refused nudge never leaves half a move behind, and the
+   * stack records nothing for it (review 20).
+   * @param {{ do: () => void, undo: () => void }[]} parts
+   */
+  function doAllOrRollBack(parts) {
+    let applied = 0;
+    try {
+      for (const part of parts) {
+        part.do();
+        applied += 1;
+      }
+    } catch (e) {
+      for (let i = applied - 1; i >= 0; i -= 1) parts[i].undo();
+      throw e;
+    }
+  }
+
+  /**
+   * Nudge every object in one undo step.
+   *
+   * One object uses its own command, which merges with the press before it; a
+   * group of objects is one command that merges the same way, so a held arrow
+   * key is a single Undo whether one object is selected or three (review 20).
+   * @param {object} page
+   * @param {object[]} movers
+   * @param {number} dx
+   * @param {number} dy
+   */
+  function nudgeOnce(page, movers, dx, dy) {
+    const { stack } = editor;
+    const ids = movers.map((object) => object.id);
+    const commands = movers.map((object) => updateObject(
+      editor.comic, page.id, object.id,
+      { x: object.x + dx, y: object.y + dy },
+      'nudge',
+    ));
+    if (commands.length === 1) {
+      stack.execute(commands[0]);
+      return;
+    }
+    stack.execute({
+      label: 'nudge',
+      pageId: page.id,
+      ids,
+      commands,
+      do() { doAllOrRollBack(commands); },
+      undo() { for (let i = commands.length - 1; i >= 0; i -= 1) commands[i].undo(); },
+      /**
+       * The next press on the same objects: each part takes its new position,
+       * so Undo still takes the whole gesture back at once.
+       * @param {object} next
+       */
+      merge(next) {
+        if (!next || next.label !== 'nudge' || !Array.isArray(next.ids) || !sameMovers(next.ids, ids)) return false;
+        if (!Array.isArray(next.commands) || next.commands.length !== commands.length) return false;
+        let absorbed = true;
+        commands.forEach((command, i) => { absorbed = command.merge(next.commands[i]) === true && absorbed; });
+        return absorbed;
+      },
+    });
+  }
+
+  function nudge(e) {
+    const step = ARROWS[/** @type {keyof typeof ARROWS} */ (e.key.toLowerCase())];
+    if (!step) return false;
+    // The pen owns the page while drawing.
+    if (activeTool && activeTool.id === 'draw') return false;
+    const ids = editor.selection;
+    if (!ids.length) return false;
+    const page = editor.currentPage;
+    const movers = page.objects.filter((o) => ids.includes(o.id) && !o.locked);
+    // A locked selection cannot move: the key is not ours, so the stage keeps
+    // its own scrolling (a locked object must never freeze the page).
+    if (!movers.length) return false;
+    // The stage would scroll on an arrow key; a nudge never scrolls the page.
+    e.preventDefault();
+    const size = e.shiftKey ? 10 : 1;
+    nudgeOnce(page, movers, step[0] * size, step[1] * size);
+    return true;
+  }
+
+  /** Elements that take every key: a field, a dialog, a popover list. */
+  const OWNS_EVERY_KEY = 'input, textarea, select, [contenteditable]:not([contenteditable="false"]), ' +
+    'dialog, [role="dialog"], [role="listbox"]';
+  /** Elements that take the arrow keys, to walk their own buttons. */
+  const OWNS_ARROWS = '[role="toolbar"], [role="menu"]';
+
+  /**
+   * True when the key belongs to something that has the child's attention: a
+   * field, an open dialog, a package popover (Panel colour, the characters
+   * picker, the shapes chooser), or - for the arrow keys only - a toolbar or a
+   * menu such as the drawing bar or the object bar, which walks its own buttons
+   * with them.
+   *
+   * Every other key stays with the page even while a toolbar button has the
+   * focus: tabbing to an object-bar button must not stop Ctrl+Z, Ctrl+Y, Delete
+   * or a tool's letter (review 20).
+   * @param {EventTarget | null} target the focused element
+   * @param {string} key the pressed key, lower case
+   */
+  function keysBelongElsewhere(target, key) {
+    if (target instanceof Element) {
+      if (target.closest(OWNS_EVERY_KEY)) return true;
+      if (ARROWS[key] && target.closest(OWNS_ARROWS)) return true;
+    }
+    if (document.querySelector('dialog[open]')) return true;
+    // A popover stays in the page when it closes, hidden; one that is on screen
+    // still owns the keys, wherever the focus was left.
+    return [...document.querySelectorAll('[role="dialog"]')]
+      .some((node) => !node.hidden && node.getClientRects().length > 0);
+  }
+
   document.addEventListener('keydown', (e) => {
-    const target = e.target;
-    if (target instanceof Element &&
-        target.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])')) return;
-    if (document.querySelector('dialog[open]')) return; // keys belong to the open dialog
-    const key = e.key.toLowerCase();
+    const key = (e.key || '').toLowerCase();
+    // The field, dialog or popover owns this key.
+    if (keysBelongElsewhere(e.target, key)) return;
     const mod = e.ctrlKey || e.metaKey;
     if (mod && key === 'z' && !e.shiftKey) { e.preventDefault(); editor.stack.undo(); return; }
     if (mod && (key === 'y' || (key === 'z' && e.shiftKey))) { e.preventDefault(); editor.stack.redo(); return; }
     if (key === 'escape') { setActive(null); editor.select([]); return; }
+    if (!mod && !e.altKey && nudge(e)) return;
     if ((key === 'delete' || key === 'backspace') && editor.selection.length) {
       e.preventDefault();
       const pageId = editor.currentPageId;
@@ -140,7 +331,7 @@ async function main() {
   // Packages first, so their renderers exist before the page is drawn.
   const { failed } = await loadPackages(import.meta.glob('./packages/*/index.js'), editor);
   renderTools();
-  if (failed.length) say(`Some tools could not start: ${failed.map((f) => f.name).join(', ')}.`);
+  if (failed.length) say(`Some tools could not start: ${failed.map((f) => f.name).join(', ')}.`, { sticky: true });
 
   if (assets) {
     await setupSaving(editor, new ComicStore(assets.db), { say });
@@ -152,7 +343,28 @@ async function main() {
   const view = new CanvasView(editor, /** @type {HTMLElement} */ (document.getElementById('stage')));
   new PageStrip(editor, view, /** @type {HTMLElement} */ (document.getElementById('pages')));
   setupZoom(view);
-  document.addEventListener('app-message', (e) => say(/** @type {CustomEvent} */ (e).detail));
+
+  // The empty-page buttons and the one-time sample note (review 5). The buttons
+  // open their tool exactly as a click on the rail does.
+  hint = setupShellHint(editor, {
+    openTool: (id) => {
+      const tool = registry.get(id);
+      if (tool) setActive(tool);
+    },
+    isDrawing: () => Boolean(activeTool && activeTool.id === 'draw'),
+    sampleId: sample.id,
+  });
+  editor.on('comic', () => hint && hint.refresh());
+  editor.on('page', () => hint && hint.refresh());
+  editor.on('change', () => hint && hint.refresh());
+  hint.refresh();
+
+  // A package may add `sticky: true` to keep a problem on screen until ✖.
+  document.addEventListener('app-message', (e) => {
+    const detail = /** @type {CustomEvent} */ (e).detail;
+    if (detail && typeof detail === 'object') say(detail.message || '', { sticky: detail.sticky === true });
+    else say(detail);
+  });
   const words = setupEditWords(
     editor,
     /** @type {HTMLButtonElement} */ (document.getElementById('edit-words')),
@@ -169,5 +381,5 @@ async function main() {
 
 main().catch((e) => {
   console.error(e);
-  say('Something went wrong while starting. Please reload the page.');
+  say('Something went wrong while starting. Please reload the page.', { sticky: true });
 });

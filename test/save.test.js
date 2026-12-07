@@ -1,12 +1,14 @@
 import 'fake-indexeddb/auto';
 import { describe, it, expect } from 'vitest';
 import { AssetStore } from '../src/core/assets.js';
-import { ComicStore, autoSave, prepareImport } from '../src/save/projects.js';
+import { ComicStore, autoSave, prepareImport, renameComic } from '../src/save/projects.js';
 import { addToHistory, readHistory } from '../src/packages/aipicture/history.js';
 import { writeComicFile, readComicFile, comicFileName, MAX_JSON_BYTES } from '../src/save/comicFile.js';
 import { Editor } from '../src/core/editor.js';
 import { addPage, addObject } from '../src/core/edits.js';
 import { createComic, createPage, createObject } from '../src/format/comic.js';
+import { ComicFullError, comicBytes, jsonBytes, recount } from '../src/core/sizeBudget.js';
+import { FLIP_LIMITS } from '../src/format/flipbook.js';
 import { zipSync, strToU8 } from 'fflate';
 
 async function comicWithImage(assets) {
@@ -171,5 +173,128 @@ describe('.comic files', () => {
   it('makes safe file names', () => {
     expect(comicFileName({ title: 'JJ & Mikey: Part 2!' })).toBe('jj-mikey-part-2.comic');
     expect(comicFileName({ title: '***' })).toBe('comic.comic');
+  });
+});
+
+describe('renaming a saved comic', () => {
+  it('changes the title, saves it and counts as a new edit', async () => {
+    const assets = await AssetStore.open();
+    const store = new ComicStore(assets.db);
+    const comic = createComic('Old name');
+    comic.updatedAt = '2026-12-01T10:00:00.000Z';
+    await store.save(comic);
+
+    const name = await renameComic(store, comic, '  Space   Cats  ');
+
+    expect(name).toBe('Space Cats');
+    expect(comic.title).toBe('Space Cats');
+    // A new edit, so the file export, the recovery question and "Save to Drive"
+    // all see the rename through their ordinary paths.
+    expect(comic.updatedAt > '2026-12-01T10:00:00.000Z').toBe(true);
+    const saved = await store.load(comic.id);
+    expect(saved.title).toBe('Space Cats');
+    expect((await store.list())[0].title).toBe('Space Cats');
+  });
+
+  it('keeps the old name, and writes nothing, for a blank or the same name', async () => {
+    const assets = await AssetStore.open();
+    const store = new ComicStore(assets.db);
+    const comic = createComic('Mine');
+    await store.save(comic);
+    const savedAt = (await store.list())[0].savedAt;
+
+    expect(await renameComic(store, comic, '   ')).toBeNull();
+    expect(await renameComic(store, comic, 'Mine')).toBeNull();
+
+    expect(comic.title).toBe('Mine');
+    expect((await store.list())[0].savedAt).toBe(savedAt);
+  });
+
+  it('stops a very long name at 80 letters, as the name box does', async () => {
+    const assets = await AssetStore.open();
+    const store = new ComicStore(assets.db);
+    const comic = createComic('Short');
+    const name = await renameComic(store, comic, 'x'.repeat(200));
+    expect(name).toHaveLength(80);
+    expect((await store.load(comic.id)).title).toHaveLength(80);
+  });
+
+  // Review fix 1: the whole comic is written again under the new name, so the
+  // running byte total the editor checks every edit against has to move with
+  // it, and a name that would burst the cap is refused before anything changes.
+  it('counts the new name in the running size of the open comic', async () => {
+    const assets = await AssetStore.open();
+    const store = new ComicStore(assets.db);
+    const comic = createComic('A short name');
+    recount(comic);
+    const before = comicBytes(comic);
+    expect(before).toBe(jsonBytes(comic));
+
+    await renameComic(store, comic, 'x'.repeat(80));
+
+    // The counter is the exact size of the comic again, not the size it had
+    // before the rename (an 80-letter name is 79 bytes more than this one).
+    expect(comic.title).toHaveLength(80);
+    expect(comicBytes(comic)).toBe(jsonBytes(comic));
+    expect(comicBytes(comic)).toBeGreaterThan(before);
+  });
+
+  it('saves the same byte count for a name that is shorter', async () => {
+    const assets = await AssetStore.open();
+    const store = new ComicStore(assets.db);
+    const comic = createComic('x'.repeat(80));
+    recount(comic);
+    const before = comicBytes(comic);
+
+    await renameComic(store, comic, 'Short');
+
+    expect(comicBytes(comic)).toBe(jsonBytes(comic));
+    expect(comicBytes(comic)).toBeLessThan(before);
+  });
+
+  it('refuses a new name that would take a full comic over the size cap', async () => {
+    const assets = await AssetStore.open();
+    const store = new ComicStore(assets.db);
+    const comic = createComic('Tiny');
+    // A comic ten bytes under the cap: any longer name bursts it.
+    comic.extra = 'y'.repeat(FLIP_LIMITS.maxComicBytes - jsonBytes(comic) - 10);
+    recount(comic);
+
+    await expect(renameComic(store, comic, 'x'.repeat(80))).rejects.toBeInstanceOf(ComicFullError);
+
+    // Nothing changed, and the counter still matches the comic.
+    expect(comic.title).toBe('Tiny');
+    expect(comicBytes(comic)).toBe(jsonBytes(comic));
+    expect(await store.load(comic.id)).toBeNull();
+  });
+
+  // Review fix 2: a save that fails must not leave the new name in memory, or
+  // the child's retry of the same name would find it already there and do
+  // nothing at all.
+  it('puts the old name and stamp back when the save fails', async () => {
+    const comic = createComic('Old name');
+    comic.updatedAt = '2026-12-01T10:00:00.000Z';
+    recount(comic);
+    const before = comicBytes(comic);
+    let fails = true;
+    const store = {
+      save: async () => {
+        if (fails) throw new Error('Saving was interrupted.');
+        return '2026-12-02T10:00:00.000Z';
+      },
+    };
+
+    await expect(renameComic(store, comic, 'New name')).rejects.toThrow('Saving was interrupted.');
+
+    expect(comic.title).toBe('Old name');
+    expect(comic.updatedAt).toBe('2026-12-01T10:00:00.000Z');
+    expect(comicBytes(comic)).toBe(before);
+
+    // The same name, asked for again, is saved this time.
+    fails = false;
+    expect(await renameComic(store, comic, 'New name')).toBe('New name');
+    expect(comic.title).toBe('New name');
+    expect(comic.updatedAt > '2026-12-01T10:00:00.000Z').toBe(true);
+    expect(comicBytes(comic)).toBe(jsonBytes(comic));
   });
 });

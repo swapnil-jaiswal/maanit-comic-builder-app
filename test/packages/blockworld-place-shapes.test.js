@@ -32,6 +32,8 @@ import { addCharacterToPage, changeCharacter } from '../../src/packages/characte
 const builderAnswer = vi.hoisted(() => ({ character: null }));
 vi.mock('../../src/packages/characters/builder.js', () => ({
   openBuilder: async () => builderAnswer.character,
+  characterArtUrl: async () => null,
+  forgetCharacterArt: () => {},
 }));
 
 const TALL = PAGE_SIZES.tall;

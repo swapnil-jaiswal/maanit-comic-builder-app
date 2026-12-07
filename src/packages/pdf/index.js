@@ -99,9 +99,18 @@ function breathe() {
   return new Promise((resolve) => setTimeout(resolve, 0));
 }
 
-/** Tell the child what is happening, through the app's own message line. */
-function say(text) {
-  document.dispatchEvent(new CustomEvent('app-message', { detail: text }));
+/**
+ * Tell the child what is happening, through the app's own message line.
+ *
+ * A progress line ("Making page 3 of 15…") goes by itself. A real failure is
+ * sticky, so it waits for ✖ instead of hiding after six seconds (review 20).
+ * @param {string} text
+ * @param {{ sticky?: boolean }} [options]
+ */
+function say(text, { sticky = false } = {}) {
+  document.dispatchEvent(new CustomEvent('app-message', {
+    detail: sticky ? { message: text, sticky: true } : text,
+  }));
 }
 
 /** Hand a Blob to the browser as a download, then free its object URL. */
@@ -434,7 +443,7 @@ async function printComic(editor) {
     say('The printer box should open.');
   } catch (e) {
     console.error(e);
-    say('Sorry, printing did not work. Please try again.');
+    say('Sorry, printing did not work. Please try again.', { sticky: true });
     cleanUp();
   }
 }

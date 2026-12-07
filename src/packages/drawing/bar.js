@@ -61,12 +61,29 @@ const ERASER_SIZES = [
   { size: 48, label: 'L', title: 'Large eraser' },
 ];
 
+/**
+ * Pencil and brush sizes, worked out as a share of the tool's own width:
+ * S is half, M is the tool exactly as it draws today, L is twice. Keeping M
+ * at 1 is the promise that a drawing made before these buttons existed looks
+ * the same after them.
+ * @type {{ key: string, label: string, scale: number, title: string }[]}
+ */
+export const PEN_SIZES = [
+  { key: 'S', label: 'S', scale: 0.5, title: 'Thin line' },
+  { key: 'M', label: 'M', scale: 1, title: 'Normal line' },
+  { key: 'L', label: 'L', scale: 2, title: 'Thick line' },
+];
+
+/** The tools that have S/M/L sizes of their own. */
+const SIZED_TOOLS = ['pencil', 'brush'];
+
 /** Sides a polygon can have (the same three shapes.js offers). */
 const POLYGON_SIDES = [5, 6, 8];
 
 /** The default tool, size and side count. */
 const DEFAULT_TOOL = 'pencil';
 const DEFAULT_ERASER_SIZE = 24;
+const DEFAULT_PEN_SIZE = 'M';
 const DEFAULT_SIDES = 6;
 
 /**
@@ -117,6 +134,15 @@ export const DRAWING_BAR_CSS = `
 }
 .draw-btn:hover { background: #e6f0ff; }
 .draw-btn[aria-pressed='true'] { background: #ffe680; color: #1d1d1d; border-width: 3px; }
+/* The small groups - pen sizes, eraser sizes, polygon sides and the saved
+   colours - ride on the tool row, so they wrap as part of it and cost no row
+   of their own. */
+.draw-sizes {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.draw-sizes[hidden] { display: none; }
 .draw-swatch {
   width: 44px;
   padding: 0;
@@ -124,6 +150,24 @@ export const DRAWING_BAR_CSS = `
   color: transparent;
 }
 .draw-swatch[aria-pressed='true'] { box-shadow: 0 0 0 3px #ffe680; border-width: 4px; }
+/*
+ * While drawing, the page strip at the bottom is put away: its row (the third
+ * row of the app's grid) is closed up, so the stage and the page take the
+ * room it had. It comes back the moment drawing ends, because the body class
+ * goes. This lives here, in the drawing package's own stylesheet, so the
+ * drawing mode's layout is one file's business.
+ */
+body.drawing-on { grid-template-rows: auto 1fr 0; }
+body.drawing-on .pages { display: none; }
+/*
+ * The bar is fixed over the bottom of the window and the body keeps room for
+ * it, so the tool rail is about 70 px shorter in drawing mode. The rail's
+ * tiles must keep their full height there rather than squash (their two-line
+ * labels would run into the tile below): the rows stay as tall as their
+ * words, and the rail scrolls with its fade and arrow, as it does when the
+ * window is short.
+ */
+body.drawing-on .tools { grid-auto-rows: max-content; }
 `;
 
 /**
@@ -184,7 +228,7 @@ function colourName(hex) {
  * falls back to the pencil, a bad colour to black, and the saved list comes
  * from this browser when the caller did not pass one.
  * @param {object} [state]
- * @returns {{ tool: string, color: string, eraserSize: number, polygonSides: number,
+ * @returns {{ tool: string, color: string, eraserSize: number, penSize: string, polygonSides: number,
  *   mirror: boolean, menuOpen: boolean, savedColours: string[] }}
  */
 function normalise(state) {
@@ -194,11 +238,13 @@ function normalise(state) {
     ? given.savedColours.map((item) => cleanHex(item)).filter(Boolean).slice(0, MAX_SAVED)
     : savedColours();
   const size = ERASER_SIZES.some((entry) => entry.size === given.eraserSize) ? given.eraserSize : DEFAULT_ERASER_SIZE;
+  const pen = PEN_SIZES.some((entry) => entry.key === given.penSize) ? given.penSize : DEFAULT_PEN_SIZE;
   const sides = POLYGON_SIDES.includes(given.polygonSides) ? given.polygonSides : DEFAULT_SIDES;
   return {
     tool: typeof given.tool === 'string' && given.tool ? given.tool : DEFAULT_TOOL,
     color: colour || '#000000',
     eraserSize: size,
+    penSize: pen,
     polygonSides: sides,
     mirror: given.mirror === true,
     menuOpen: false,
@@ -209,21 +255,22 @@ function normalise(state) {
 /**
  * Build the drawing bar.
  *
- * `state` is read once (`{ tool, color, eraserSize, polygonSides, mirror,
- * savedColours }`); the bar keeps its own copy, so tapping a tool shows the
- * new tool straight away. When the app changes the drawing from somewhere
- * else it calls `bar.refresh(state)` to show that.
+ * `state` is read once (`{ tool, color, eraserSize, penSize, polygonSides,
+ * mirror, savedColours }`); the bar keeps its own copy, so tapping a tool
+ * shows the new tool straight away. When the app changes the drawing from
+ * somewhere else it calls `bar.refresh(state)` to show that.
  *
  * `onChange` gets one small patch per tap: `{ tool }`, `{ color }`,
- * `{ eraserSize }`, `{ polygonSides }`, `{ mirror }` (the new value) or
- * `{ keepColour: true }` when the child asks to save the colour they are
- * using. A colour tapped while the eraser is on also carries
+ * `{ eraserSize }`, `{ penSize }`, `{ polygonSides }`, `{ mirror }` (the new
+ * value) or `{ keepColour: true }` when the child asks to save the colour they
+ * are using. A colour tapped while the eraser is on also carries
  * `tool: 'pencil'`, because picking a colour means "stop rubbing out".
  *
  * The bar does not add itself to the page and starts hidden-free, so the
- * caller decides where it goes and when it shows.
+ * caller decides where it goes and when it shows. `bar.toolRow` is its row of
+ * tools, so the app can add ✅ Done to that row.
  * @param {Document} doc the document to build in
- * @param {{ tool?: string, color?: string, eraserSize?: number, polygonSides?: number,
+ * @param {{ tool?: string, color?: string, eraserSize?: number, penSize?: string, polygonSides?: number,
  *   mirror?: boolean, savedColours?: string[] }} [state]
  * @param {(patch: object) => void} [onChange]
  * @returns {HTMLElement} the bar; `bar.refresh(state)` re-reads a new state
@@ -310,9 +357,42 @@ export function buildDrawingBar(doc, state, onChange) {
   });
   toolRow.append(mirrorButton);
 
-  // ---- Row 2: the eraser size, then the colours --------------------------
+  // ---- The pen size: S, M and L for the pencil and the brush -------------
 
-  const eraserRow = makeRow(target, 'draw-row draw-eraser-sizes');
+  // The same three sizes the eraser has, for the two tools that draw a line
+  // as the child moves the mouse. They sit on the tool row, where they cost
+  // no row of their own (a row of their own pushed the page down by 52 px),
+  // and they show for those two tools only.
+  const penGroup = target.createElement('div');
+  penGroup.className = 'draw-sizes';
+  penGroup.dataset.penSizes = '';
+  const penLabel = target.createElement('span');
+  penLabel.className = 'draw-label';
+  penLabel.textContent = 'Size';
+  penGroup.append(penLabel);
+  /** @type {Map<string, HTMLButtonElement>} */
+  const penButtons = new Map();
+  for (const entry of PEN_SIZES) {
+    const button = makeButton(target, entry.label);
+    button.dataset.penSize = entry.key;
+    button.setAttribute('aria-label', `${entry.label}, ${entry.title.toLowerCase()}`);
+    button.title = `${entry.title} (pencil and brush)`;
+    button.addEventListener('click', () => {
+      view.penSize = entry.key;
+      refresh();
+      change({ penSize: entry.key });
+    });
+    penButtons.set(entry.key, button);
+    penGroup.append(button);
+  }
+  toolRow.append(penGroup);
+
+  // ---- The eraser size, on the tool row too ------------------------------
+
+  // Inline like the pen sizes, so picking the eraser does not make the page
+  // jump: the bar keeps its two rows whatever tool is on.
+  const eraserRow = target.createElement('div');
+  eraserRow.className = 'draw-sizes';
   eraserRow.dataset.eraserSizes = '';
   const sizeLabel = target.createElement('span');
   sizeLabel.className = 'draw-label';
@@ -331,6 +411,7 @@ export function buildDrawingBar(doc, state, onChange) {
     sizeButtons.set(entry.size, button);
     eraserRow.append(button);
   }
+  toolRow.append(eraserRow);
 
   const colourRow = makeRow(target, 'draw-row draw-colours');
   const colourLabel = target.createElement('span');
@@ -369,19 +450,28 @@ export function buildDrawingBar(doc, state, onChange) {
     // picker in Chromium), so opening it is one click and nothing to undo.
     if (typeof picker.click === 'function') picker.click();
   });
-  colourRow.append(anyButton, picker);
+  // The row of tools carries it, so the bar is one row shorter; the input stays
+  // in the colours row, beside the swatches it stands in for.
+  toolRow.append(anyButton);
+  colourRow.append(picker);
 
-  // The child's own colours, newest first, with the button that adds one.
-  const savedRow = makeRow(target, 'draw-row draw-saved');
+  const keepButton = makeButton(target, '⭐ Keep this colour');
+  keepButton.title = 'Keep the colour you are using so it is always here';
+  keepButton.addEventListener('click', () => change({ keepColour: true }));
+  // On the tool row with Any colour: a row of its own for one button cost more
+  // height than it was worth.
+  toolRow.append(keepButton);
+
+  // The child's own colours, newest first, right after the button that adds
+  // one, so a kept colour never pushes the page down with a row of its own.
+  const savedRow = target.createElement('div');
+  savedRow.className = 'draw-sizes';
   savedRow.dataset.savedColours = '';
   const savedLabel = target.createElement('span');
   savedLabel.className = 'draw-label';
   savedLabel.textContent = 'Saved';
   savedRow.append(savedLabel);
-
-  const keepButton = makeButton(target, '⭐ Keep this colour');
-  keepButton.title = 'Keep the colour you are using so it is always here';
-  keepButton.addEventListener('click', () => change({ keepColour: true }));
+  toolRow.append(savedRow);
 
   // ---- Showing the state -------------------------------------------------
 
@@ -408,13 +498,16 @@ export function buildDrawingBar(doc, state, onChange) {
       chip.title = `Use ${name} again`;
       chip.setAttribute('aria-pressed', String(hex === view.color));
       // Appending a chip already in the row just moves it, so the order is
-      // always the saved order and the "keep" button stays last.
+      // always the saved order.
       savedRow.append(chip);
     });
-    savedRow.append(keepButton);
+    // No saved colours yet: the label alone is a row of nothing, so it goes
+    // away until the child keeps their first colour.
+    savedRow.hidden = savedChips.length === 0;
   }
 
-  const sidesRow = makeRow(target, 'draw-row draw-polygon-sides');
+  const sidesRow = target.createElement('div');
+  sidesRow.className = 'draw-sizes';
   sidesRow.dataset.polygonSidesRow = '';
   const sidesLabel = target.createElement('span');
   sidesLabel.className = 'draw-label';
@@ -434,6 +527,7 @@ export function buildDrawingBar(doc, state, onChange) {
     sideButtons.set(sides, button);
     sidesRow.append(button);
   }
+  toolRow.append(sidesRow);
 
   // The shapes menu comes after row 1 so it wraps onto its own line while open
   // and takes no space at all while closed.
@@ -445,6 +539,7 @@ export function buildDrawingBar(doc, state, onChange) {
   function refresh() {
     for (const [id, button] of toolButtons) button.setAttribute('aria-pressed', String(id === view.tool));
     for (const [size, button] of sizeButtons) button.setAttribute('aria-pressed', String(size === view.eraserSize));
+    for (const [key, button] of penButtons) button.setAttribute('aria-pressed', String(key === view.penSize));
     for (const [colour, button] of swatches) button.setAttribute('aria-pressed', String(colour === view.color));
     for (const [sides, button] of sideButtons) button.setAttribute('aria-pressed', String(sides === view.polygonSides));
     mirrorButton.setAttribute('aria-pressed', String(view.mirror));
@@ -454,12 +549,15 @@ export function buildDrawingBar(doc, state, onChange) {
       ? 'Hide the shapes again'
       : 'Shapes: star, heart, arrow, triangle, polygon, speed lines';
     menuRow.hidden = !view.menuOpen;
+    penGroup.hidden = !SIZED_TOOLS.includes(view.tool);
     eraserRow.hidden = view.tool !== 'eraser';
     sidesRow.hidden = view.tool !== 'polygon';
     renderSaved();
   }
 
-  root.append(toolRow, menuRow, eraserRow, sidesRow, colourRow, savedRow);
+  root.append(toolRow, menuRow, colourRow);
+  // The row of tools, so the app can put a button of its own (✅ Done) on it.
+  root.toolRow = toolRow;
   root.refresh = (next) => {
     if (next && typeof next === 'object') Object.assign(view, normalise(next));
     refresh();

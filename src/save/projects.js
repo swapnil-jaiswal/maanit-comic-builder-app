@@ -4,6 +4,7 @@
  */
 import { COMICS_STORE } from '../core/assets.js';
 import { newId } from '../format/comic.js';
+import { chargeGrowth, guardGrowth, patchDelta } from '../core/sizeBudget.js';
 import { clearHistory } from '../packages/aipicture/history.js';
 
 /**
@@ -152,6 +153,71 @@ export function autoSave(editor, store, { delayMs = 1000, onSaved = () => {}, on
     schedule();
   });
   return { flush: run };
+}
+
+/** The longest comic name, in characters (the same rule the name box applies). */
+export const MAX_TITLE_CHARS = 80;
+
+/**
+ * The `updatedAt` stamp for a rename. As with `nextSavedAt`, two renames in the
+ * same millisecond must not tie: "newer" is what every save path compares.
+ */
+let lastTouchedAt = 0;
+function nextUpdatedAt() {
+  const now = Date.now();
+  lastTouchedAt = now > lastTouchedAt ? now : lastTouchedAt + 1;
+  return new Date(lastTouchedAt).toISOString();
+}
+
+/**
+ * Give a saved comic a new name, and save it.
+ *
+ * The title is the only field that changes, but the comic counts as a new edit:
+ * `updatedAt` moves on and the comic is written through the store again. That
+ * is what carries the new name to Google Drive — nothing here renames a Drive
+ * file. The next ordinary "☁️ Save to Drive" uploads the comic, and the file
+ * takes its name from the title (drive/sync.js `driveFileName`), so the sync
+ * rules still decide whether Drive may be written.
+ *
+ * The whole comic is written again, so the name is part of its size too: the
+ * bytes it adds are counted with the shared size-budget helpers, and a name
+ * that would take a nearly full comic over the cap is refused before anything
+ * is changed (review fix 1). A save that fails puts the old name and stamp
+ * back, so the comic on screen never shows a name the store does not have —
+ * and asking for that name again is a real change, not a no-op (review fix 2).
+ *
+ * @param {ComicStore} store
+ * @param {object} comic the comic as it is now (changed in place)
+ * @param {string} title the words the child typed
+ * @returns {Promise<string | null>} the name the comic now has, or null when
+ *   nothing was saved (a blank name, or the one it already had)
+ */
+export async function renameComic(store, comic, title) {
+  const name = String(title === undefined || title === null ? '' : title)
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, MAX_TITLE_CHARS)
+    .trim();
+  if (!name || name === comic.title) return null;
+  const previousTitle = comic.title;
+  const previousUpdatedAt = comic.updatedAt;
+  const updatedAt = nextUpdatedAt();
+  // Counted on the comic as it stands, so nothing has to be put back to work
+  // out what the change costs. A field the comic does not write counts as
+  // absent, which is exactly how compact JSON counts it.
+  const delta = patchDelta(comic, { title: name, updatedAt });
+  guardGrowth(comic, delta);
+  comic.title = name;
+  comic.updatedAt = updatedAt;
+  try {
+    await store.save(comic);
+  } catch (e) {
+    comic.title = previousTitle;
+    comic.updatedAt = previousUpdatedAt;
+    throw e;
+  }
+  chargeGrowth(comic, delta);
+  return name;
 }
 
 /**

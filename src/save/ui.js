@@ -5,7 +5,7 @@ import { createComic } from '../format/comic.js';
 import { nextEpisodeComic } from '../packages/export/episode.js';
 import { createShapeChooser } from '../packages/shapes/chooser.js';
 import { writeComicFile, readComicFile, comicFileName } from './comicFile.js';
-import { autoSave, prepareImport } from './projects.js';
+import { autoSave, prepareImport, renameComic, MAX_TITLE_CHARS } from './projects.js';
 import { keepCopy } from './backup.js';
 import { setupDrive } from './drive/ui.js';
 
@@ -16,7 +16,7 @@ const REMINDER_MS = 20 * 60 * 1000;
  * when setupSaving finishes, so a child who clicks "📂 Open file" on the first
  * second the page is up still gets the file chooser (fix 8). The chosen file is
  * held until setupSaving has the store and the saver.
- * @type {{ editor: import('../core/editor.js').Editor, store: import('./projects.js').ComicStore, saver: { flush: () => Promise<void> }, say: (msg: string) => void } | null}
+ * @type {{ editor: import('../core/editor.js').Editor, store: import('./projects.js').ComicStore, saver: { flush: () => Promise<void> }, say: (msg: string, options?: { sticky?: boolean }) => void } | null}
  */
 let savers = null;
 /** @type {(value: NonNullable<typeof savers>) => void} */
@@ -47,14 +47,14 @@ openInput.addEventListener('change', async () => {
     await ready.store.save(comic);
     ready.say(copied ? 'This file is older than the comic saved here, so it was opened as a copy. Nothing was lost.' : '');
   } catch (e) {
-    ready.say(e.message);
+    ready.say(e.message, { sticky: true });
   }
 });
 
 /**
  * @param {import('../core/editor.js').Editor} editor
  * @param {import('./projects.js').ComicStore} store
- * @param {{ say: (msg: string) => void }} ui
+ * @param {{ say: (msg: string, options?: { sticky?: boolean }) => void }} ui
  */
 export async function setupSaving(editor, store, { say }) {
   if (navigator.storage && navigator.storage.persist) {
@@ -85,7 +85,7 @@ export async function setupSaving(editor, store, { say }) {
     onSaved: () => { savedLabel.textContent = 'Saved ✓'; },
     onError: (e) => {
       console.error(e);
-      say('Your comic could not be saved in this browser. Please use "Save file" now.');
+      say('Your comic could not be saved in this browser. Please use "Save file" now.', { sticky: true });
     },
   });
   editor.on('change', () => { savedLabel.textContent = 'Saving…'; });
@@ -114,7 +114,7 @@ export async function setupSaving(editor, store, { say }) {
       lastDownload = Date.now();
       say('');
     } catch (e) {
-      say(e.message);
+      say(e.message, { sticky: true });
     }
   });
 
@@ -162,6 +162,110 @@ function chooserIn(dialog, before, options = {}) {
   return chooser;
 }
 
+/**
+ * The little bit of layout the saved-comic rows need: the comic's own button
+ * takes the width it can, and ✏️ Rename sits at the right of its row. It is
+ * added once, the same way the shape chooser adds its own look.
+ */
+const ROW_STYLE_ID = 'comic-row-style';
+function addRowStyle() {
+  if (document.getElementById(ROW_STYLE_ID)) return;
+  const style = document.createElement('style');
+  style.id = ROW_STYLE_ID;
+  style.textContent = `
+.comic-row { display: flex; align-items: stretch; gap: 0.4rem; }
+.comic-row > .comic-open, .comic-row > .comic-now { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.comic-row > .comic-now { align-self: center; font-weight: bold; text-align: left; }
+.comic-row > .comic-rename { flex: 0 0 auto; }
+`;
+  document.head.append(style);
+}
+
+/** @type {HTMLDialogElement | null} */
+let renameDialogEl = null;
+
+/**
+ * The "✏️ Rename" question, made the first time it is asked for. It is a small
+ * dialog of the app's own, never the browser's window.prompt, and it opens on
+ * top of My comics so the child never loses the list.
+ * @returns {HTMLDialogElement}
+ */
+function renameDialog() {
+  if (renameDialogEl) return renameDialogEl;
+  const dialog = document.createElement('dialog');
+  dialog.id = 'rename-dialog';
+  dialog.className = 'words-dialog';
+  dialog.setAttribute('aria-labelledby', 'rename-title');
+
+  const form = document.createElement('form');
+  form.method = 'dialog';
+
+  const heading = document.createElement('h2');
+  heading.id = 'rename-title';
+  heading.className = 'comics-title';
+  heading.textContent = '✏️ Rename your comic';
+
+  const label = document.createElement('label');
+  label.htmlFor = 'rename-name';
+  label.textContent = 'What should it be called?';
+
+  const input = document.createElement('input');
+  input.id = 'rename-name';
+  input.className = 'comics-name';
+  input.maxLength = MAX_TITLE_CHARS;
+
+  const buttons = document.createElement('div');
+  buttons.className = 'dialog-buttons';
+
+  const cancel = document.createElement('button');
+  cancel.type = 'button';
+  cancel.value = 'cancel';
+  cancel.textContent = 'Cancel';
+  cancel.addEventListener('click', () => dialog.close('cancel'));
+
+  // The only submit button, so Enter saves the name.
+  const save = document.createElement('button');
+  save.type = 'submit';
+  save.value = 'save';
+  save.className = 'primary';
+  save.textContent = 'Save the new name';
+
+  // An empty name is not a name: it cannot be saved.
+  input.addEventListener('input', () => {
+    save.disabled = input.value.trim() === '';
+  });
+
+  buttons.append(cancel, save);
+  form.append(heading, label, input, buttons);
+  dialog.append(form);
+  document.body.append(dialog);
+  renameDialogEl = dialog;
+  return dialog;
+}
+
+/**
+ * Ask for a comic's new name.
+ * @param {string} current the name it has now
+ * @returns {Promise<string | null>} what the child typed, or null for Cancel
+ */
+function askNewName(current) {
+  const dialog = renameDialog();
+  const input = /** @type {HTMLInputElement} */ (dialog.querySelector('#rename-name'));
+  const save = /** @type {HTMLButtonElement} */ (dialog.querySelector('button[value="save"]'));
+  input.value = String(current || '');
+  save.disabled = input.value.trim() === '';
+  dialog.returnValue = '';
+  dialog.showModal();
+  input.focus();
+  input.select();
+  return new Promise((resolve) => {
+    dialog.addEventListener('close', () => {
+      const typed = String(input.value || '').trim();
+      resolve(dialog.returnValue === 'save' && typed ? typed : null);
+    }, { once: true });
+  });
+}
+
 /** Ask whether to keep working on the last comic, or another recent one. */
 async function offerRecovery(editor, store, say) {
   let saved;
@@ -202,7 +306,7 @@ async function offerRecovery(editor, store, say) {
     if (comic) editor.loadComic(comic);
   } catch (e) {
     console.error(e);
-    say('That comic could not be opened. Starting a new one.');
+    say('That comic could not be opened. Starting a new one.', { sticky: true });
   }
 }
 
@@ -213,7 +317,7 @@ async function offerRecovery(editor, store, say) {
  * @param {import('../core/editor.js').Editor} editor
  * @param {import('./projects.js').ComicStore} store
  * @param {{ flush: () => Promise<void> }} saver
- * @param {(msg: string) => void} say
+ * @param {(msg: string, options?: { sticky?: boolean }) => void} say
  */
 function setupMyComics(editor, store, saver, say) {
   const button = document.getElementById('my-comics');
@@ -224,9 +328,14 @@ function setupMyComics(editor, store, saver, say) {
 
   // The shape cards sit right above the name field: the child answers both
   // questions in one place, and "✨ Start a new comic" reads both answers.
-  const shapeChooser = chooserIn(dialog, nameInput.closest('label'), {
+  // The label is the input's sibling, not its parent, so it is found by the
+  // `for` it names. Anchoring on the input itself put the cards after Close at
+  // the bottom of the dialog (piece 8).
+  const nameLabel = dialog.querySelector('label[for="new-comic-name"]');
+  const shapeChooser = chooserIn(dialog, nameLabel, {
     onCancel: () => dialog.close(),
   });
+  addRowStyle();
 
   /** Save the current comic, then show another one. */
   async function switchTo(comic, message) {
@@ -240,7 +349,7 @@ function setupMyComics(editor, store, saver, say) {
       say(message);
     } catch (e) {
       console.error(e);
-      say('That did not work. Please try again.');
+      say('That did not work. Please try again.', { sticky: true });
     }
   }
 
@@ -261,10 +370,47 @@ function setupMyComics(editor, store, saver, say) {
     switchTo(next, `"${next.title}" started with the same characters.`);
   });
 
+  /**
+   * Give one saved comic a new name. The comic is read from the store, so this
+   * works for one that is not open; the comic being worked on is renamed where
+   * it lives, so its own auto-save cannot put the old name back. Either way the
+   * comic is saved again under the new name — the ordinary save path, which is
+   * also what carries the new name to Google Drive the next time it is saved
+   * there.
+   * @param {{ id: string, title: string }} entry the row's comic
+   * @param {HTMLElement} label the row's own text, renamed with it
+   *
+   * A rename that goes wrong is said out loud and stays on screen until it is
+   * closed (review fix 3): the name is the child's own words, so a message
+   * that fades in six seconds would leave them thinking it had worked.
+   */
+  async function renameSaved(entry, label) {
+    const typed = await askNewName(entry.title || 'Untitled comic');
+    if (typed === null) return;
+    const isOpen = entry.id === editor.comic.id;
+    try {
+      // The comic may have been changed since the list was built: read it now,
+      // unless it is the one on screen, which is already here.
+      const comic = isOpen ? editor.comic : await store.load(entry.id);
+      if (!comic) {
+        say('That comic is not in this browser any more.', { sticky: true });
+        return;
+      }
+      const name = await renameComic(store, comic, typed);
+      if (!name) return;
+      entry.title = name;
+      label.textContent = isOpen ? `📖 ${name} · open now` : `📖 ${name}`;
+      say(`Now called "${name}".`);
+    } catch (e) {
+      console.error(e);
+      say('That new name could not be saved. Please try again.', { sticky: true });
+    }
+  }
+
   button.addEventListener('click', async () => {
     nameInput.value = '';
     shapeChooser.reset();
-    list.querySelectorAll('button').forEach((b) => b.remove());
+    list.querySelectorAll('.comic-row').forEach((row) => row.remove());
     let saved = [];
     try {
       await saver.flush();
@@ -273,20 +419,50 @@ function setupMyComics(editor, store, saver, say) {
       console.error(e);
     }
     for (const entry of saved) {
-      if (entry.id === editor.comic.id) continue;
-      const open = document.createElement('button');
-      open.type = 'button';
-      open.textContent = `📖 ${entry.title || 'Untitled comic'}`;
-      open.addEventListener('click', async () => {
-        try {
-          const comic = await store.load(entry.id);
-          if (comic) await switchTo(comic, '');
-        } catch (e) {
-          console.error(e);
-          say('That comic could not be opened.');
-        }
-      });
-      list.append(open);
+      // The comic being worked on is listed too — otherwise it could never be
+      // renamed — but it has no "open" button, because it is already open.
+      const isOpen = entry.id === editor.comic.id;
+      const row = document.createElement('div');
+      row.className = 'comic-row';
+
+      /** The row's own text: the open comic's name, or its "open" button. */
+      /** @type {HTMLElement} */
+      let label;
+      if (isOpen) {
+        const now = document.createElement('span');
+        now.className = 'comic-now';
+        now.textContent = `📖 ${entry.title || 'Untitled comic'} · open now`;
+        row.append(now);
+        label = now;
+      } else {
+        const open = document.createElement('button');
+        open.type = 'button';
+        open.className = 'comic-open';
+        open.textContent = `📖 ${entry.title || 'Untitled comic'}`;
+        open.addEventListener('click', async () => {
+          try {
+            const comic = await store.load(entry.id);
+            if (comic) await switchTo(comic, '');
+          } catch (e) {
+            console.error(e);
+            say('That comic could not be opened.', { sticky: true });
+          }
+        });
+        row.append(open);
+        label = open;
+      }
+
+      // ✏️ Rename asks for the new name in the app's own small dialog, then
+      // saves the comic under it (projects.js renameComic). The row shows the
+      // new name at once, and the list keeps its place.
+      const rename = document.createElement('button');
+      rename.type = 'button';
+      rename.className = 'comic-rename';
+      rename.textContent = '✏️ Rename';
+      rename.addEventListener('click', () => renameSaved(entry, label));
+
+      row.append(rename);
+      list.append(row);
     }
     list.hidden = list.querySelectorAll('button').length === 0;
     drive.refresh();

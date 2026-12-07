@@ -256,6 +256,44 @@ export function placeCharacterOnPage(style, page = PAGE_SIZES.tall) {
  * fraction of the box height (the same 2 % blockworld.js draws). */
 const FLOOR_GAP = 0.02;
 
+/** How much of its panel a new figure may use: most of the height, nearly all
+ * the width. The review asked for "at most about 85 % of panel height". */
+export const PANEL_FIT_H = 0.85;
+export const PANEL_FIT_W = 0.9;
+
+/**
+ * How far above its box's floor this style's art stands, as a fraction of the
+ * box height. The block-world pack leaves 2 % of empty frame below the feet;
+ * the other styles draw their feet on the box's floor (modern.js's ink ends on
+ * the frame's floor, a blocky kid's legs end at the box's bottom), so setting
+ * that gap to 0 puts their feet exactly on the panel's floor.
+ * @param {string} style
+ * @returns {number}
+ */
+export function figureFloorGap(style) {
+  return style === BLOCKWORLD_STYLE ? FLOOR_GAP : 0;
+}
+
+/**
+ * The one scale a page's new characters are drawn at, from a kid's height and
+ * not from each figure's own: a blocky kid's 300 x 600 box (the reference
+ * every placed size is measured against) is compared with the panel the
+ * figure lands in, and the smaller of the two panel caps wins. Every figure is
+ * multiplied by the same number, so sizes keep their order and a dragon stays
+ * bigger than a kid. Never more than 1: a roomy panel leaves the placed sizes
+ * exactly as they were.
+ * @param {{ w: number, h: number } | null} frame the panel the figure lands in
+ * @returns {number}
+ */
+export function figureScale(frame) {
+  if (!frame || !(frame.w > 0) || !(frame.h > 0)) return 1;
+  return Math.min(
+    1,
+    (frame.h * PANEL_FIT_H) / PLACE_H,
+    (frame.w * PANEL_FIT_W) / PLACE_W,
+  );
+}
+
 /**
  * The panel a new figure stands in: the one holding `at`, or, when `at` falls
  * in a gutter between panels, the one whose middle is nearest.
@@ -280,21 +318,24 @@ export function nearestFrame(frames, at) {
 
 /**
  * A figure standing in a panel: centred across the panel, with its feet on the
- * panel's floor (FLOOR_GAP of its box above the bottom edge, as the art is
- * drawn), and pulled back onto the page when the panel reaches past it.
+ * panel's floor (`floorGap` of its box above the bottom edge, the empty frame
+ * the style's art leaves below the feet), and pulled back onto the page when
+ * the panel reaches past it.
  * @param {{ w: number, h: number }} figure the placed box
  * @param {{ x: number, y: number, w: number, h: number }} frame
  * @param {{ width: number, height: number }} page
+ * @param {number} [floorGap]
  * @returns {{ x: number, y: number }}
  */
-export function standingInFrame(figure, frame, page) {
+export function standingInFrame(figure, frame, page, floorGap = FLOOR_GAP) {
   const w = Math.max(1, Math.round(figure.w));
   const h = Math.max(1, Math.round(figure.h));
   const floor = frame.y + frame.h;
+  const gap = Number.isFinite(floorGap) ? Math.max(0, Math.min(1, floorGap)) : FLOOR_GAP;
   const keepInside = (value, size, limit) => Math.max(0, Math.min(Math.round(value), Math.max(0, limit - size)));
   return {
     x: keepInside(frame.x + (frame.w - w) / 2, w, page.width),
-    y: keepInside(floor - h * (1 - FLOOR_GAP), h, page.height),
+    y: keepInside(floor - h * (1 - gap), h, page.height),
   };
 }
 

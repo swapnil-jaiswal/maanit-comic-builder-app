@@ -11,6 +11,7 @@ import { loadPack, svgText, recolour, findItem } from '../../assets/packs.js';
 import {
   partBoxes, partRef, starterCharacters, blankCharacter, packFor, EXPRESSIONS, SLOT_COLOURS, STYLE_PACKS,
   crossesFrames, placedSize, placeCharacterOnPage, resizedAcrossStyles, nearestFrame, standingInFrame,
+  figureScale, figureFloorGap,
 } from './parts.js';
 import { effectivePanels } from '../panels/effective.js';
 import {
@@ -21,7 +22,7 @@ import {
   BLOCKWORLD_STYLE, blockworldLayers, blockworldColours, blockworldBox, blockworldSignature,
   recolourBlock, blockworldPresets,
 } from './blockworld.js';
-import { openBuilder } from './builder.js';
+import { openBuilder, characterArtUrl, forgetCharacterArt } from './builder.js';
 import { loadPicture } from '../images/index.js';
 import { PICTURE_STYLE, poseFor, libraryPlacement } from '../mychars/poses.js';
 const EXPRESSION_LABELS = { happy: '😀 Happy', sad: '😢 Sad', angry: '😠 Angry', surprised: '😮 Surprised' };
@@ -366,31 +367,67 @@ function ensureCharacter(editor, character) {
 /**
  * Put a character on the current page, adding it to the comic if needed.
  * Exported for the tests: this is the path the library's button takes, and it
- * is where a block-world figure is put on a panel's floor (placeOnPage).
+ * is where every new figure is put on a panel's floor (placeOnPage).
+ *
+ * The size comes from one scale per comic, worked out from a blocky kid's
+ * height and the panel the figure lands in (figureScale), so every style
+ * stands inside its panel and keeps its size next to the other characters. A
+ * block-world figure keeps exactly the page-scaled box it has always had.
  */
 export function addCharacterToPage(editor, character) {
   editor.stack.sealLast();
   editor.stack.transaction(`add ${character.name}`, () => {
     ensureCharacter(editor, character);
+    // The panel the figure lands in: the one holding the middle of the page,
+    // or the nearest one when that middle is in a gutter.
+    const frame = standInPanel(editor);
+    const page = editor.comic.page;
     // A picture character starts in its first pose, in the picture's own shape;
     // a modern kid or a block-world figure is a tall drawing of its own
-    // (placedSize). A block-world figure is scaled to the comic's live page, so
-    // it keeps the same share of the page height on a Wide or Square page
-    // instead of the 978-high box a Tall page gives it, and placeOnPage stands
-    // it on the floor of the panel it lands in.
+    // (placedSize).
     let placement;
     if (character.style === BLOCKWORLD_STYLE) {
-      placement = { expression: 'happy', ...placeCharacterOnPage(character.style, editor.comic.page) };
+      // Unchanged: scaled to the comic's live page so it keeps the same share
+      // of the page height on a Wide or Square page.
+      placement = { expression: 'happy', ...placeCharacterOnPage(character.style, page) };
     } else if (character.style === MODERN_STYLE) {
-      placement = { expression: 'happy', ...placedSize(character.style) };
+      const scale = figureScale(frame);
+      const base = placedSize(character.style);
+      placement = {
+        expression: 'happy',
+        w: Math.max(1, Math.round(base.w * scale)),
+        h: Math.max(1, Math.round(base.h * scale)),
+      };
     } else {
-      placement = libraryPlacement(character, editor.comic.assets, editor.comic.page);
+      const base = libraryPlacement(character, editor.comic.assets, page);
+      const scale = figureScale(frame);
+      placement = {
+        ...base,
+        w: Math.max(1, Math.round(base.w * scale)),
+        h: Math.max(1, Math.round(base.h * scale)),
+      };
     }
-    placeOnPage(editor, createObject('character', {
+    const object = createObject('character', {
       characterId: character.id, w: placement.w, h: placement.h, expression: placement.expression,
-    }));
+    });
+    placeOnPage(editor, object, standOn(editor, object, character.style, frame));
   });
   editor.stack.sealLast();
+}
+
+/**
+ * Where a new character stands: feet on the floor of the panel it lands in,
+ * centred across it — for every style, not only block-world. Existing placed
+ * characters are never moved; this only runs as the object is added.
+ * @param {object} editor
+ * @param {object} object the character about to be added
+ * @param {string} style
+ * @param {{ x: number, y: number, w: number, h: number } | null} frame
+ * @returns {{ x: number, y: number } | null}
+ */
+function standOn(editor, object, style, frame) {
+  if (!frame) return null;
+  return standingInFrame(object, frame, editor.comic.page, figureFloorGap(style));
 }
 
 /** Make a new character with the builder, then put it on the page. */
@@ -408,6 +445,9 @@ export async function changeCharacter(editor, characterId) {
   if (!character || character.style === 'picture') return;
   const changed = await openBuilder(character, { title: `✏️ Change ${character.name}`, saveLabel: '✅ Save' });
   if (!changed) return;
+  // The picker's thumbnail is drawn from the old look: drop it so the card
+  // shows the new look next time the picker opens.
+  forgetCharacterArt(changed.id);
   const from = character.style;
   const to = changed.style;
   editor.stack.sealLast();
@@ -429,39 +469,27 @@ export async function changeCharacter(editor, characterId) {
 }
 
 /**
- * A character of this comic, by id (the objects only keep the id).
- * @param {object} comic
- * @param {object} object
+ * The panel a new character lands in: the one holding the middle of the page,
+ * or, when that middle is in a gutter, the nearest one. Every style stands in
+ * it (the review: only block-world figures used to, so JJ's legs crossed the
+ * border and the phone reader showed the cut).
+ * @returns {{ x: number, y: number, w: number, h: number } | null} null when the page has no panels
  */
-function characterOf(comic, object) {
-  if (!object || object.type !== 'character') return null;
-  return (comic.characters || []).find((c) => c.id === object.characterId) || null;
+function standInPanel(editor) {
+  const { width, height } = editor.comic.page;
+  const frames = effectivePanels(editor.comic, editor.currentPage);
+  return nearestFrame(frames, { x: width / 2, y: height / 2 });
 }
 
 /**
- * Where a new block-world figure goes: standing in the panel it lands in —
- * the one holding the middle of the page, or the nearest one when that middle
- * is in a gutter — with its feet on that panel's floor. Anywhere else the
- * figure hangs in the middle of the page, so on a Wide page its feet land
- * wherever they like and a bottom-row figure crosses the panel's bottom
- * border.
- * @returns {{ x: number, y: number } | null} null for every other kind of object
+ * Put the new object on the page: standing where `stand` says (a character in
+ * its panel), else centred with a little scatter, so two adds do not land
+ * exactly on top of each other — and pulled back inside the page, because a
+ * Wide or Square page is shorter than the Tall one this scatter was written
+ * for.
  */
-function standInPanel(editor, object) {
-  const character = characterOf(editor.comic, object);
-  if (!character || character.style !== BLOCKWORLD_STYLE) return null;
+function placeOnPage(editor, object, stand = null) {
   const { width, height } = editor.comic.page;
-  const frames = effectivePanels(editor.comic, editor.currentPage);
-  const frame = nearestFrame(frames, { x: width / 2, y: height / 2 });
-  return frame ? standingInFrame(object, frame, editor.comic.page) : null;
-}
-
-function placeOnPage(editor, object) {
-  const { width, height } = editor.comic.page;
-  const stand = standInPanel(editor, object);
-  // Centred with a little scatter, so two adds do not land exactly on top of
-  // each other — and pulled back inside the page, because a Wide or Square page
-  // is shorter than the Tall one this scatter was written for.
   const keepInside = (value, size, limit) => Math.max(0, Math.min(Math.round(value), Math.max(0, limit - size)));
   object.x = stand ? stand.x : keepInside((width - object.w) / 2 + (Math.random() - 0.5) * 120, object.w, width);
   object.y = stand ? stand.y : keepInside((height - object.h) / 2 + (Math.random() - 0.5) * 120, object.h, height);
@@ -518,14 +546,93 @@ function injectStyle() {
   const s = document.createElement('style');
   s.textContent = `
 .characters-pop { position: fixed; left: 10rem; top: 4.5rem; z-index: 50; background: #fff; border: 3px solid #1d1d1d;
-  border-radius: 14px; padding: 0.6rem; display: flex; flex-wrap: wrap; gap: 0.5rem; max-width: 26rem;
-  box-shadow: 0 6px 20px rgba(0,0,0,.25); }
+  border-radius: 14px; padding: 0.6rem; display: flex; flex-wrap: wrap; gap: 0.5rem; max-width: 30rem;
+  max-height: calc(100vh - 6rem); overflow-y: auto; box-shadow: 0 6px 20px rgba(0,0,0,.25); }
 .characters-head { width: 100%; display: flex; justify-content: space-between; align-items: center; font-weight: bold; }
+.characters-cards { width: 100%; display: flex; flex-wrap: wrap; gap: 0.6rem; align-items: flex-start; }
+.characters-heading { width: 100%; margin: 0.15rem 0 0; font-size: 1rem; font-weight: bold; color: #1d1d1d; }
+.characters-card { position: relative; }
+.characters-card-pick { width: 6rem; min-height: 6rem; display: flex; flex-direction: column; align-items: center; gap: 0.2rem;
+  padding: 0.35rem; border: 3px solid #d8d8d8; border-radius: 12px; background: #fff; color: #1d1d1d; font: inherit; cursor: pointer; }
+.characters-card-pick:hover, .characters-card-pick:focus-visible { border-color: #2f6fdf; }
+.characters-thumb { width: 64px; height: 64px; display: flex; align-items: center; justify-content: center;
+  background: #f4f7ff; border-radius: 8px; overflow: hidden; font-size: 30px; line-height: 1; }
+.characters-thumb img { width: 64px; height: 64px; object-fit: contain; display: block; }
+.characters-card-name { font-size: 14px; font-weight: bold; max-width: 5.6rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.characters-card-edit { position: absolute; top: -0.5rem; right: -0.5rem; width: 44px; height: 44px; min-width: 44px; min-height: 44px;
+  padding: 0; display: flex; align-items: center; justify-content: center; border: 3px solid #1d1d1d; border-radius: 50%;
+  background: #ffe082; font-size: 18px; cursor: pointer; }
 .characters-grid img { width: 64px; height: 64px; display: block; }
 .characters-library-row { display: flex; gap: 0.3rem; }
 .characters-tint { width: 44px; height: 44px; min-width: 44px; padding: 0; border: 3px solid #fff; box-shadow: 0 0 0 2px #888; }
 .characters-tint[aria-pressed='true'] { box-shadow: 0 0 0 4px #1d1d1d; }`;
   document.head.append(s);
+}
+
+/**
+ * One character's card in the picker: a 64 px thumbnail of the art it is drawn
+ * with on the page (filled in after the picker opens, from the cache), the
+ * name beneath, and the ✏️ in the corner of a character of this comic. The
+ * card's button keeps the entry's accessible name exactly "🧍 <name>", which
+ * is what the browser specs click.
+ * @param {object} editor
+ * @param {object} character
+ * @param {boolean} own one of this comic's characters (so it can be changed)
+ */
+function characterCard(editor, character, own) {
+  const card = document.createElement('div');
+  card.className = 'characters-card';
+  const pick = button('', () => {
+    addCharacterToPage(editor, character);
+    closePopover();
+  });
+  pick.className = 'characters-card-pick';
+  pick.setAttribute('aria-label', `🧍 ${character.name}`);
+  pick.title = `Add ${character.name}`;
+  const thumb = document.createElement('span');
+  thumb.className = 'characters-thumb';
+  const name = document.createElement('span');
+  name.className = 'characters-card-name';
+  name.textContent = character.name;
+  pick.append(thumb, name);
+  card.append(pick);
+  if (own && character.style !== PICTURE_STYLE) {
+    const edit = button('✏️', () => {
+      closePopover();
+      changeCharacter(editor, character.id).catch((e) => console.error(e));
+    });
+    edit.className = 'characters-card-edit';
+    edit.setAttribute('aria-label', `Change ${character.name}`);
+    edit.title = `Change ${character.name}`;
+    card.append(edit);
+  }
+  // Drawn after the picker has opened (a timer, not during the click), so the
+  // panel appears at once and the art arrives a frame later.
+  setTimeout(() => { fillThumb(editor, character, thumb); }, 0);
+  return card;
+}
+
+/**
+ * Fill one card's 64 px thumbnail: the first pose's picture for a picture
+ * character, else the character's own composed art (cached by look).
+ */
+async function fillThumb(editor, character, box) {
+  try {
+    let url = null;
+    if (character.style === PICTURE_STYLE) {
+      const pose = poseFor(character);
+      if (pose && editor.assets) url = await editor.assets.url(pose.hash);
+    } else {
+      url = await characterArtUrl(character);
+    }
+    if (!url || !box.isConnected) return;
+    const img = document.createElement('img');
+    img.alt = '';
+    img.src = url;
+    box.replaceChildren(img);
+  } catch (e) {
+    console.warn('Could not draw a character thumbnail:', e);
+  }
 }
 
 registry.register({
@@ -543,29 +650,22 @@ registry.register({
         makeNewCharacter(editor).catch((e) => console.error(e));
       }));
       // The comic's own characters first, then the ready-made ones it does
-      // not have yet: the blocky starters, then the block-world six.
+      // not have yet (the blocky starters, then the block-world six), under
+      // one "Ready-made" heading.
       const own = editor.comic.characters;
       const missing = (c) => !own.some((o) => o.id === c.id);
-      const starters = starterCharacters().filter(missing);
-      const blockworld = blockworldPresets().filter(missing);
-      for (const character of [...own, ...starters, ...blockworld]) {
-        const row = document.createElement('div');
-        row.className = 'characters-library-row';
-        row.append(button(`🧍 ${character.name}`, () => {
-          addCharacterToPage(editor, character);
-          closePopover();
-        }));
-        if (own.includes(character) && character.style !== 'picture') {
-          const edit = button('✏️', () => {
-            closePopover();
-            changeCharacter(editor, character.id).catch((e) => console.error(e));
-          });
-          edit.setAttribute('aria-label', `Change ${character.name}`);
-          edit.title = `Change ${character.name}`;
-          row.append(edit);
-        }
-        el.append(row);
+      const ready = [...starterCharacters().filter(missing), ...blockworldPresets().filter(missing)];
+      const cards = document.createElement('div');
+      cards.className = 'characters-cards';
+      for (const character of own) cards.append(characterCard(editor, character, true));
+      if (ready.length) {
+        const heading = document.createElement('h3');
+        heading.className = 'characters-heading';
+        heading.textContent = 'Ready-made';
+        cards.append(heading);
+        for (const character of ready) cards.append(characterCard(editor, character, false));
       }
+      el.append(cards);
     });
   },
 });

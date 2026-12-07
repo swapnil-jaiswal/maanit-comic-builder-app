@@ -66,8 +66,14 @@ function injectStyle() {
   if (styleEl) return;
   styleEl = document.createElement('style');
   styleEl.textContent = `
-.aipic-dialog { border: 3px solid #1d1d1d; border-radius: 16px; padding: 0; width: min(48rem, 96vw);
+/* The dialog is three parts stacked: a head, a scrolling body and a footer
+   that never leaves the screen, so the child's buttons are always in reach on
+   a 1366 x 768 laptop (review 4). Only the body scrolls. */
+.aipic-dialog { display: flex; flex-direction: column; max-height: 92vh; overflow: hidden;
+  border: 3px solid #1d1d1d; border-radius: 16px; padding: 0; width: min(48rem, 96vw);
   background: #fffdf7; color: #1d1d1d; font-size: 18px; }
+/* A closed dialog must stay away, even though this one is a flex box. */
+.aipic-dialog:not([open]) { display: none; }
 .aipic-dialog::backdrop { background: rgba(0, 0, 0, .45); }
 /* A part that is not needed yet is marked hidden; a class rule like
    .aipic-field would otherwise outrank the browser's own [hidden] rule. */
@@ -75,7 +81,18 @@ function injectStyle() {
 .aipic-head { display: flex; justify-content: space-between; align-items: center; gap: .5rem;
   padding: .5rem .8rem; border-bottom: 2px solid #e6e2d8; }
 .aipic-title { margin: 0; font-size: 20px; }
-.aipic-body { display: flex; flex-direction: column; gap: .7rem; padding: .8rem; overflow: auto; max-height: 74vh; }
+.aipic-bodywrap { position: relative; display: flex; flex: 1 1 auto; min-height: 0; }
+/* The fade that says the questions carry on under the fold, so a child knows
+   to scroll (a real scrollbar alone is easy to miss). */
+.aipic-bodywrap::after { content: ''; position: absolute; left: 0; right: 0; bottom: 0; height: 2rem;
+  pointer-events: none; opacity: 0; transition: opacity .15s;
+  background: linear-gradient(to bottom, rgba(255, 253, 247, 0), #fffdf7 90%); }
+.aipic-bodywrap.more-below::after { opacity: 1; }
+.aipic-body { display: flex; flex-direction: column; gap: .7rem; padding: .8rem; flex: 1 1 auto;
+  min-height: 0; overflow-y: auto; scrollbar-gutter: stable; }
+.aipic-body::-webkit-scrollbar { width: 14px; }
+.aipic-body::-webkit-scrollbar-track { background: #efece3; border-radius: 8px; }
+.aipic-body::-webkit-scrollbar-thumb { background: #b3ad9c; border: 3px solid #fffdf7; border-radius: 8px; }
 .aipic-question { margin: 0; font-size: 18px; font-weight: bold; }
 .aipic-cards { display: flex; flex-wrap: wrap; gap: .6rem; }
 .aipic-card { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: .2rem;
@@ -100,6 +117,10 @@ function injectStyle() {
   line-height: 1.4; padding: .5rem; border: 2px solid #1d1d1d; border-radius: 10px; background: #f4f1e8;
   color: #1d1d1d; font-family: inherit; resize: vertical; }
 .aipic-actions { display: flex; flex-wrap: wrap; gap: .4rem; }
+/* The pinned footer: the actions of the step, and what to do next. */
+.aipic-foot { display: flex; flex-direction: column; gap: .5rem; flex: 0 0 auto;
+  padding: .6rem .8rem; border-top: 2px solid #e6e2d8; background: #fffdf7; }
+.aipic-status:empty { display: none; }
 .aipic-done { min-height: 52px; font-size: 20px; font-weight: bold; background: #2e7d32; color: #fff; border-color: #1d1d1d; }
 .aipic-steps { margin: 0; padding-left: 1.4rem; font-size: 18px; }
 .aipic-message { margin: 0; font-size: 18px; color: #a31515; }
@@ -376,9 +397,32 @@ function openDialog(editor) {
   const dialog = /** @type {HTMLDialogElement} */ (el('dialog', 'aipic-dialog'));
   dialog.setAttribute('aria-label', 'Make with ChatGPT');
 
+  /**
+   * Everything this opening of the dialog must take away when it closes: the
+   * editors' own listeners, the auto-close timer and the window listeners.
+   * Each is recorded as it is added, and `closeDialog` walks this list, so a
+   * `resize` listener cannot outlive the dialog that added it — it would keep
+   * a removed dialog's body alive and run on every later window resize
+   * (review fix 4).
+   */
+  const offs = [];
+  /** Add a listener that comes off again when this dialog closes. */
+  function listen(target, type, fn) {
+    target.addEventListener(type, fn);
+    offs.push(() => target.removeEventListener(type, fn));
+  }
+  // Held from here on, not at the end: a failure while the rest of the dialog
+  // is built still leaves closeDialog something to take away.
+  current = { dialog, offs };
+
   const head = el('div', 'aipic-head');
   head.append(el('h1', 'aipic-title', '✨ Make with ChatGPT'), button('✖️ Close', () => closeDialog()));
+  /** Only this part scrolls; the head and the footer never do. */
+  const bodyWrap = el('div', 'aipic-bodywrap');
   const body = el('div', 'aipic-body');
+  /** The action row of the step, and its status line, always on screen. */
+  const foot = el('div', 'aipic-foot');
+  bodyWrap.append(body);
 
   /** The box step 2 shows; one only, so the tests find one textbox by name. */
   const wordsBox = /** @type {HTMLTextAreaElement} */ (el('textarea', 'aipic-words'));
@@ -392,7 +436,7 @@ function openDialog(editor) {
   savedBox.rows = 4;
   savedBox.setAttribute('aria-label', 'The saved words');
 
-  dialog.append(head, body);
+  dialog.append(head, bodyWrap, foot);
 
   /** The panel this page should paste pictures into (null: the page). */
   function panelOf(panelId) {
@@ -786,6 +830,8 @@ function openDialog(editor) {
     } else if (state.message) {
       status.append(el('p', 'aipic-message', state.message));
     }
+    // The footer grew or shrank, so the body may now have more to scroll.
+    updateScrollHint();
   }
 
   function requestStep() {
@@ -950,14 +996,41 @@ function openDialog(editor) {
 
   // ---- the whole dialog ----
 
+  /** The fade under the body says there is more to read when there is. */
+  function updateScrollHint() {
+    const more = body.scrollTop + body.clientHeight < body.scrollHeight - 2;
+    bodyWrap.classList.toggle('more-below', more);
+  }
+  listen(body, 'scroll', updateScrollHint);
+  listen(window, 'resize', updateScrollHint);
+
+  /**
+   * A step is built whole, then its action rows (and its status line) are
+   * lifted out of the scrolling body into the footer: the row is rebuilt on
+   * every render, it simply lives somewhere the child can always press it.
+   * @param {DocumentFragment} frag
+   */
+  function pinActions(frag) {
+    const statuses = [...frag.querySelectorAll('.aipic-status')];
+    const rows = [...frag.querySelectorAll('.aipic-actions')];
+    for (const node of statuses) foot.append(node);
+    for (const node of rows) foot.append(node);
+  }
+
   function render() {
     // A new screen is a new decision: a pending auto-close must not take it away.
     clearTimeout(autoCloseTimer);
     autoCloseTimer = 0;
     body.textContent = '';
-    if (state.step === 'history') body.append(historyStep());
-    else if (state.step === 'request') body.append(requestStep());
-    else body.append(pickStep());
+    foot.textContent = '';
+    const frag = document.createDocumentFragment();
+    if (state.step === 'history') frag.append(historyStep());
+    else if (state.step === 'request') frag.append(requestStep());
+    else frag.append(pickStep());
+    pinActions(frag);
+    body.append(frag);
+    foot.hidden = foot.childElementCount === 0;
+    updateScrollHint();
   }
 
   /** A new comic or a new page while the dialog is open: start again. */
@@ -971,8 +1044,11 @@ function openDialog(editor) {
 
   dialog.addEventListener('close', () => closeDialog());
 
-  const offs = [editor.on('comic', onChanged), editor.on('page', onChanged), () => clearTimeout(autoCloseTimer)];
-  current = { dialog, offs };
+  offs.push(
+    editor.on('comic', onChanged),
+    editor.on('page', onChanged),
+    () => clearTimeout(autoCloseTimer),
+  );
   render();
   document.body.append(dialog);
   if (typeof dialog.showModal === 'function') dialog.showModal();

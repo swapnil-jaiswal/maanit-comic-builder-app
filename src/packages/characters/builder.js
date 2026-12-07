@@ -9,15 +9,17 @@ import {
   partBoxes, partRef, packFor, chooseStyle, cleanName, BUILDER_SLOTS, SWATCHES, SLOT_COLOURS, MAX_NAME,
 } from './parts.js';
 import {
-  MODERN_STYLE, MODERN_SWATCHES, modernLayers, modernColours, modernBox, isEmptyLayer, recolourModern,
+  BLOCKWORLD_STYLE, BLOCKWORLD_PACK, BLOCKWORLD_SWATCHES, blockworldLayers, blockworldColours, blockworldBox,
+  BLOCKWORLD_INK_HEIGHT, BLOCKWORLD_INK_BOTTOM, recolourBlock,
+} from './blockworld.js';
+import {
+  MODERN_STYLE, MODERN_FRAME, MODERN_INK_HEIGHT, MODERN_SWATCHES, modernLayers, modernColours, modernBox, isEmptyLayer, recolourModern,
 } from './modern.js';
+import { makeLayerCache } from './layerCache.js';
+import { PICTURE_STYLE } from '../mychars/poses.js';
 import {
   MODERN_GROUPS, MODERN_COLOUR_KEYS, MODERN_COLOUR_LABELS, applyModernOption, modernOptionValue,
 } from './modernOptions.js';
-import {
-  BLOCKWORLD_STYLE, BLOCKWORLD_PACK, BLOCKWORLD_SWATCHES, blockworldLayers, blockworldColours, blockworldBox,
-  recolourBlock,
-} from './blockworld.js';
 import {
   BLOCKWORLD_GROUPS, BLOCKWORLD_COLOUR_KEYS, BLOCKWORLD_COLOUR_LABELS,
   applyBlockworldOption, blockworldOptionValue, canEditBlockworld,
@@ -116,6 +118,100 @@ function packIdFor(style) {
   return style === BLOCKWORLD_STYLE ? BLOCKWORLD_PACK : packFor(style);
 }
 
+// ---------------------------------------------------------- thumbnails ---
+
+/** How many character thumbnails are kept (one 64 px card each). */
+export const THUMB_CACHE_LIMIT = 60;
+
+/** The card thumbnails, by character id and look, so opening the picker is fast. */
+const thumbCache = makeLayerCache(THUMB_CACHE_LIMIT);
+
+/**
+ * What a character's thumbnail depends on: its style, every part, every colour
+ * and (for a picture character) its poses. A change makes a new key, and
+ * forgetCharacterArt() also drops the old one.
+ * @param {object} character
+ * @returns {string}
+ */
+export function characterArtKey(character) {
+  const poses = (character.poses || []).map((pose) => pose.hash).join(',');
+  return `${character.style}|${JSON.stringify(character.parts || {})}|${JSON.stringify(character.colors || {})}|${poses}`;
+}
+
+/** One layer as an <image> filling a box of the composed SVG. */
+function artImage(url, box) {
+  return `<image href="${url}" x="${box.x}" y="${box.y}" width="${box.w}" height="${box.h}"/>`;
+}
+
+/** The composed illustration of one character, as an SVG string, or null. */
+async function characterArtSvg(character) {
+  const style = character.style;
+  const pack = await loadPack(packIdFor(style));
+  if (style === MODERN_STYLE) {
+    const box = modernBox(MODERN_FRAME.w, MODERN_FRAME.h);
+    const skin = modernColours(character).skin;
+    const urls = await Promise.all(modernLayers(pack, character, 'happy')
+      .map((layer) => modernLayerUrl(layer, skin)));
+    const art = urls.filter(Boolean).map((url) => artImage(url, box)).join('');
+    // Cropped to the ink: the frame has empty space above and below the kid.
+    const top = MODERN_FRAME.h - MODERN_INK_HEIGHT;
+    return `<svg xmlns="http://www.w3.org/2000/svg" width="${MODERN_FRAME.w}" height="${MODERN_INK_HEIGHT}" viewBox="0 ${top} ${MODERN_FRAME.w} ${MODERN_INK_HEIGHT}">${art}</svg>`;
+  }
+  if (style === BLOCKWORLD_STYLE) {
+    const box = blockworldBox(MODERN_FRAME.w, MODERN_FRAME.h);
+    const skin = blockworldColours(character).skin;
+    const urls = await Promise.all(blockworldLayers(pack, character, 'happy')
+      .map((layer) => blockworldLayerUrl(layer, skin)));
+    const art = urls.filter(Boolean).map((url) => artImage(url, box)).join('');
+    // The block-world frame is anchored on the feet: crop to the figure's ink.
+    const s = box.h / MODERN_FRAME.h;
+    const top = box.y + (BLOCKWORLD_INK_BOTTOM - BLOCKWORLD_INK_HEIGHT) * s;
+    const height = BLOCKWORLD_INK_HEIGHT * s;
+    return `<svg xmlns="http://www.w3.org/2000/svg" width="${MODERN_FRAME.w}" height="${Math.round(height)}" viewBox="0 ${Math.round(top)} ${MODERN_FRAME.w} ${Math.round(height)}">${art}</svg>`;
+  }
+  // Blocky and cartoon: the same boxes the canvas uses, with the arms drawn.
+  const boxes = partBoxes(300, 600);
+  const skin = character.colors.skin || '#f2c9a0';
+  const strokes = [boxes.armLeft, boxes.armRight].map((arm) => `<rect x="${arm.x}" y="${arm.y}" width="${arm.w}" height="${arm.h}"`
+    + ` fill="${skin}" stroke="#1d1d1d" stroke-width="4" rx="${style === 'cartoon' ? arm.w / 2 : 0}"/>`).join('');
+  const parts = [];
+  for (const slot of ['legs', 'body', 'head', 'eyes', 'mouth', 'accessory']) {
+    const ref = partRef(pack, character, slot, 'happy');
+    if (!ref) continue;
+    parts.push(artImage(await partUrl(ref, character.colors[SLOT_COLOURS[slot]]), boxes[slot]));
+  }
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="300" height="600" viewBox="0 0 300 600">${strokes}${parts.join('')}</svg>`;
+}
+
+/**
+ * A 64 px card thumbnail's data URL for a character, from the art it is drawn
+ * with on the page. Cached: the same look is composed once.
+ * @param {object} character
+ * @returns {Promise<string | null>} null when its art cannot be drawn
+ */
+export async function characterArtUrl(character) {
+  // A picture character has no pack art: the picker shows its own picture.
+  if (!character || character.style === PICTURE_STYLE) return null;
+  const key = `${character.id}|${characterArtKey(character)}`;
+  return thumbCache.get(key, async () => {
+    try {
+      const svg = await characterArtSvg(character);
+      return svg ? `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}` : null;
+    } catch (e) {
+      console.warn('Could not draw a character thumbnail:', e);
+      return null;
+    }
+  });
+}
+
+/**
+ * Forget a character's cached thumbnails, after the builder changed its look.
+ * @param {string} shapeId the character's id
+ */
+export function forgetCharacterArt(shapeId) {
+  for (const key of thumbCache.keys()) if (key.startsWith(`${shapeId}|`)) thumbCache.remove(key);
+}
+
 /** Packs that load; a missing style pack just hides that style. */
 async function availableStyles() {
   const out = [];
@@ -137,13 +233,16 @@ function injectStyle() {
   const s = document.createElement('style');
   s.textContent = `
 .characters-builder { border: 3px solid #1d1d1d; border-radius: 16px; padding: 0.8rem; max-width: min(46rem, 96vw);
-  max-height: 94vh; overflow: auto; }
+  max-height: 94vh; overflow: hidden; }
 .characters-builder::backdrop { background: rgba(0,0,0,.35); }
-.characters-builder-body { display: flex; gap: 1rem; align-items: flex-start; flex-wrap: wrap; }
-.characters-preview { position: relative; width: ${PREVIEW_W}px; height: ${PREVIEW_H}px; flex: none;
+.characters-builder-form { display: flex; flex-direction: column; gap: 0.4rem; min-height: 0; max-height: calc(94vh - 1.6rem - 6px); }
+.characters-builder-body { display: flex; gap: 1rem; align-items: flex-start; flex-wrap: nowrap; flex: 1 1 auto; min-height: 0; }
+.characters-preview { position: sticky; top: 0; width: ${PREVIEW_W}px; height: ${PREVIEW_H}px; flex: none;
   background: #f4f7ff; border-radius: 12px; }
 .characters-preview > * { position: absolute; }
-.characters-choices { flex: 1; min-width: 16rem; display: flex; flex-direction: column; gap: 0.5rem; }
+.characters-choices { flex: 1; min-width: 16rem; min-height: 0; align-self: stretch; max-height: 100%; overflow-y: auto; display: flex; flex-direction: column; gap: 0.5rem; padding-right: 0.3rem; }
+.characters-builder-buttons { position: sticky; bottom: 0; display: flex; gap: 0.5rem; justify-content: flex-end;
+  background: #fff; padding: 0.5rem 0 0.1rem; border-top: 2px solid #e6e6e6; }
 .characters-row { display: flex; flex-wrap: wrap; gap: 0.35rem; align-items: center; }
 .characters-row-label { width: 100%; font-weight: bold; }
 .characters-option { padding: 2px; min-width: 52px; min-height: 52px; }
@@ -181,6 +280,7 @@ export async function openBuilder(start, { title, saveLabel }) {
   dialog.setAttribute('aria-label', title);
   const form = document.createElement('form');
   form.method = 'dialog';
+  form.className = 'characters-builder-form';
   const heading = document.createElement('h2');
   heading.textContent = title;
   heading.style.margin = '0 0 0.5rem';
@@ -205,7 +305,7 @@ export async function openBuilder(start, { title, saveLabel }) {
   body.append(preview, choices);
 
   const buttons = document.createElement('div');
-  buttons.className = 'dialog-buttons';
+  buttons.className = 'dialog-buttons characters-builder-buttons';
   // Cancel is not a submit button, so Enter in the name box saves.
   const cancel = document.createElement('button');
   cancel.type = 'button';

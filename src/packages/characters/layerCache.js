@@ -37,6 +37,17 @@ export function makeLayerCache(limit = LAYER_CACHE_LIMIT) {
     },
     /** @param {string} key */
     clear() { entries.clear(); },
+    /**
+     * Drop one entry, so the next get() builds it again (a character's art
+     * after the builder changes its look).
+     * @param {string} key
+     * @returns {boolean} true when there was something to drop
+     */
+    remove(key) {
+      return entries.delete(key);
+    },
+    /** The keys in use, oldest first (a caller can drop one character's art). */
+    keys() { return [...entries.keys()]; },
     get size() { return entries.size; },
   };
 }

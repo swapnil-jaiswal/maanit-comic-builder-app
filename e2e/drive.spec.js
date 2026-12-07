@@ -374,3 +374,37 @@ test('disconnect asks for the PIN, revokes and goes back to Connect', async ({ p
   // The line pointed at a folder this laptop no longer tracks, so it is gone.
   await expect(where).toBeHidden();
 });
+// Piece 8: a comic that is on Drive and is renamed in My comics goes through
+// the ordinary save path. No Drive call renames the file: the next "Save to
+// Drive" uploads the comic, and the file takes its name from the title.
+test('a renamed comic is saved to Drive under its new name, over its own file', async ({ page, context }) => {
+  const drive = stubDrive();
+  page = await laptop(context, drive);
+  await newComic(page, 'Space Cats');
+  await connect(page);
+  await saveToDrive(page);
+  await expect(driveBlock(page)).toContainText('Saved to Drive ✓');
+  expect(drive.comics().map((f) => f.name)).toEqual(['Space Cats.comic']);
+
+  // Leave that comic in My comics by starting another one.
+  await newComic(page, 'Second comic');
+  await openMyComics(page);
+  const row = comicsDialog(page).locator('[data-list] .comic-row', { hasText: 'Space Cats' }).first();
+  await row.getByRole('button', { name: /Rename/ }).click();
+  const ask = page.locator('#rename-dialog');
+  await ask.getByLabel(/What should it be called/).fill('Moon Cats');
+  await ask.getByRole('button', { name: /Save the new name/ }).click();
+  await expect(ask).toBeHidden();
+
+  // Open the renamed comic and use the normal Drive save: the same file, now
+  // called "Moon Cats.comic".
+  const renamed = comicsDialog(page).locator('[data-list] .comic-row', { hasText: 'Moon Cats' }).first();
+  await expect(renamed.locator('.comic-open')).toContainText('Moon Cats');
+  await renamed.locator('.comic-open').click();
+  await expect(comicsDialog(page)).toBeHidden();
+  await saveToDrive(page);
+  await expect(driveBlock(page)).toContainText('Saved to Drive ✓');
+  expect(drive.comics().length).toBe(1);
+  expect(drive.comics()[0].name).toBe('Moon Cats.comic');
+  expect(page.errors).toEqual([]);
+});

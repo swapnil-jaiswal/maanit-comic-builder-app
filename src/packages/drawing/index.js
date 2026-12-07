@@ -21,7 +21,7 @@ import { registry } from '../../core/registry.js';
 import { renderers } from '../../core/renderers.js';
 import { comicBytes, recount } from '../../core/sizeBudget.js';
 import { createObject } from '../../format/comic.js';
-import { buildDrawingBar } from './bar.js';
+import { buildDrawingBar, PEN_SIZES } from './bar.js';
 import { PALETTE, pickColour, saveColour, savedColours } from './colours.js';
 import { planFill, strokeUnder } from './fill.js';
 import { ellipsePoints, linePoints, rectPoints, round1, simplify } from './geometry.js';
@@ -35,7 +35,12 @@ import {
   trianglePoints,
 } from './shapes.js';
 
-/** The stroke width each tool draws with, in page units. */
+/**
+ * The stroke width each tool draws with, in page units. For the pencil and
+ * the brush this is the middle size (M); S halves it and L doubles it
+ * (drawing/bar.js holds the three), so a child who never touches the size
+ * buttons draws exactly the line they always drew.
+ */
 const WIDTHS = {
   pencil: 6,
   brush: 18,
@@ -79,19 +84,29 @@ const TOLERANCE = 1.5;
 const MIN_ERASER_RADIUS = 3;
 
 /**
- * The bar sits along the bottom, so the page and the page strip move up out of
- * its way while drawing is on (the height is measured when the bar opens):
- * the child must be able to draw on the bottom of the page too. The bar
- * scrolls rather than growing past the window when the shapes menu is open.
+ * The bar sits along the bottom and the page is kept clear of it (the height
+ * is measured when the bar opens and again whenever it wraps), so the child
+ * can draw on the bottom of the page too. The page strip is hidden while
+ * drawing (DRAWING_BAR_CSS in drawing/bar.js). The bar scrolls rather than
+ * growing past the window when the shapes menu is open. ✅ Done rides on the
+ * row of tools, pushed to its right end, so it costs no row of its own.
  */
 const CSS = `
-.draw-done-row { display: flex; }
+.draw-done { margin-left: auto; }
 .draw-bar { max-height: calc(100vh - 110px); overflow-y: auto; }
 `;
 
-/** Give the child a short message in the app's own status bar. */
-function say(text) {
-  document.dispatchEvent(new CustomEvent('app-message', { detail: text }));
+/**
+ * Give the child a short message in the app's own status bar. A failure (a
+ * change the page refused, a drawing mode that cannot start) is sticky, so it
+ * waits for ✖; a hint about how a tool works goes by itself (review 20).
+ * @param {string} text
+ * @param {{ sticky?: boolean }} [options]
+ */
+function say(text, { sticky = false } = {}) {
+  document.dispatchEvent(new CustomEvent('app-message', {
+    detail: sticky ? { message: text, sticky: true } : text,
+  }));
 }
 
 /** Everything drawing mode needs to remember while it is on. */
@@ -101,6 +116,8 @@ const mode = {
   tool: 'pencil',
   color: PALETTE[0].color,
   eraserSize: 24,
+  /** S, M or L for the pencil and the brush (drawing/bar.js PEN_SIZES). */
+  penSize: 'M',
   polygonSides: 6,
   mirror: false,
   /** Flat page-unit points of a freehand stroke. */
@@ -115,11 +132,21 @@ const mode = {
   selectAfter: false,
   saved: null,
   bar: null,
+  /** Watches the bar's height so the page is remeasured when it wraps. */
+  barSizer: null,
 };
 
-/** @param {string} id tool id @returns {number} */
+/**
+ * The width a tool draws with now, in page units. Pencil and brush are
+ * scaled by the size the child picked (S half, M as it is, L double); every
+ * other tool has one width, so its size buttons never appear.
+ * @param {string} id tool id @returns {number}
+ */
 function widthFor(id) {
-  return WIDTHS[id] || 6;
+  const base = WIDTHS[id] || 6;
+  if (!FREEHAND.includes(id)) return base;
+  const chosen = PEN_SIZES.find((entry) => entry.key === mode.penSize);
+  return round1(base * (chosen ? chosen.scale : 1));
 }
 
 /**
@@ -392,7 +419,7 @@ function run(editor, command) {
     editor.stack.execute(command);
     return true;
   } catch (e) {
-    say(e && e.message ? e.message : 'That did not work. Please try again.');
+    say(e && e.message ? e.message : 'That did not work. Please try again.', { sticky: true });
     return false;
   }
 }
@@ -673,6 +700,7 @@ function syncBar() {
     tool: mode.tool,
     color: mode.color,
     eraserSize: mode.eraserSize,
+    penSize: mode.penSize,
     polygonSides: mode.polygonSides,
     mirror: mode.mirror,
   });
@@ -689,6 +717,7 @@ function onBarChange(patch) {
   if (typeof patch.tool === 'string') mode.tool = patch.tool;
   if (typeof patch.color === 'string') mode.color = patch.color;
   if (typeof patch.eraserSize === 'number') mode.eraserSize = patch.eraserSize;
+  if (typeof patch.penSize === 'string' && PEN_SIZES.some((entry) => entry.key === patch.penSize)) mode.penSize = patch.penSize;
   if (typeof patch.polygonSides === 'number') mode.polygonSides = patch.polygonSides;
   if (typeof patch.mirror === 'boolean') mode.mirror = patch.mirror;
   if (patch.keepColour) {
@@ -713,6 +742,7 @@ function stateNow() {
     tool: mode.tool,
     color: mode.color,
     eraserSize: mode.eraserSize,
+    penSize: mode.penSize,
     polygonSides: mode.polygonSides,
     mirror: mode.mirror,
     savedColours: saved,
@@ -721,17 +751,16 @@ function stateNow() {
 
 /**
  * Build the draw bar once, through drawing/bar.js, and add the ✅ Done button
- * the bar leaves to the app. It is real HTML buttons, so it can be read by a
- * screen reader and pressed with the keyboard.
+ * the bar leaves to the app. It rides on the bar's own row of tools (right
+ * end), so it costs no row of its own. It is a real HTML button, so it can be
+ * read by a screen reader and pressed with the keyboard.
  */
 function buildBar() {
   const bar = buildDrawingBar(document, stateNow(), onBarChange);
   bar.hidden = true;
-  const row = document.createElement('div');
-  row.className = 'draw-done-row';
   const done = document.createElement('button');
   done.type = 'button';
-  done.className = 'draw-btn';
+  done.className = 'draw-btn draw-done';
   done.textContent = '✅ Done';
   done.title = 'Finish drawing (Escape)';
   // Leave the tool through the app, so the tool strip stays in step.
@@ -739,11 +768,34 @@ function buildBar() {
     mode.selectAfter = true;
     if (mode.editor && typeof mode.editor.leaveTool === 'function') mode.editor.leaveTool();
   });
-  row.append(done);
-  bar.append(row);
+  (bar.toolRow || bar).append(done);
   document.body.append(bar);
   mode.bar = bar;
   return bar;
+}
+
+/**
+ * How much of the window bottom the bar is covering right now, as CSS px, so
+ * the page is never hidden under it. The bar's own height is the truth: it
+ * grows when its rows wrap and shrinks when a row goes away, so this is read
+ * again on every resize of the bar and of the window rather than once.
+ */
+function measureBar() {
+  if (!mode.bar) return;
+  if (mode.bar.hidden) {
+    document.body.style.paddingBottom = '';
+    return;
+  }
+  document.body.style.paddingBottom = `${mode.bar.offsetHeight + 12}px`;
+}
+
+/** Stop watching the bar for a new height. */
+function forgetBarSize() {
+  if (mode.barSizer) {
+    mode.barSizer.disconnect();
+    mode.barSizer = null;
+  }
+  window.removeEventListener('resize', measureBar);
 }
 
 /**
@@ -754,7 +806,7 @@ function buildBar() {
 function enterDrawing(editor) {
   const canvas = canvasOf(editor);
   if (!canvas) {
-    say('Drawing needs the page to be open. Please try again in a moment.');
+    say('Drawing needs the page to be open. Please try again in a moment.', { sticky: true });
     return;
   }
   if (!mode.bar) buildBar();
@@ -781,8 +833,16 @@ function enterDrawing(editor) {
   window.addEventListener('pointerup', onWindowUp);
   document.body.classList.add('drawing-on');
   mode.bar.hidden = false;
-  // Room for the bar at the bottom of the window, so nothing hides under it.
-  document.body.style.paddingBottom = `${mode.bar.offsetHeight + 12}px`;
+  // Room for the bar at the bottom of the window, so nothing hides under it,
+  // and again every time the bar's rows wrap (a narrower window, the shapes
+  // menu, a row appearing): the page keeps all the height it can have.
+  forgetBarSize();
+  measureBar();
+  if (typeof ResizeObserver === 'function') {
+    mode.barSizer = new ResizeObserver(() => measureBar());
+    mode.barSizer.observe(mode.bar);
+  }
+  window.addEventListener('resize', measureBar);
 }
 
 /**
@@ -810,6 +870,7 @@ function leaveDrawing(editor) {
   const drawingId = mode.drawingId;
   mode.drawingId = null;
   if (mode.bar) mode.bar.hidden = true;
+  forgetBarSize();
   document.body.style.paddingBottom = '';
   if (!canvas) return;
   if (saved) {

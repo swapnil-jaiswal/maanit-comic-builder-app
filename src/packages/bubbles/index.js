@@ -91,6 +91,11 @@ function clamp(v, lo, hi) {
  * The other bubble one joined bubble is joined to, but only for the bubble
  * that draws the band: the first of the group in stacking order, so the band
  * is drawn once and always behind the bubbles it links.
+ *
+ * A join is 2 to 4 bubbles (docs/FORMAT.md). A group of one, or of five and
+ * more, is "drawn apart": the format still accepts the file, it just never
+ * draws a connector for it, so a saved page with a fifth bubble sharing the
+ * joinId does not come back with a band between the first two.
  * @param {import('../../core/renderers.js').RenderContext} ctx
  * @param {object} object
  * @returns {object | null}
@@ -100,7 +105,7 @@ function bandPartner(ctx, object) {
   for (const page of ctx.comic.pages) {
     if (!Array.isArray(page.objects) || !page.objects.some((o) => o.id === object.id)) continue;
     const group = page.objects.filter((o) => o.type === 'bubble' && o.joinId === object.joinId);
-    if (group.length < 2 || group[0].id !== object.id) return null;
+    if (group.length < 2 || group.length > MAX_JOIN || group[0].id !== object.id) return null;
     return group[1];
   }
   return null;
