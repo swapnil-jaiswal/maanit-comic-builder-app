@@ -459,7 +459,10 @@ export function createSync({
         : (remote.appProperties && remote.appProperties.updatedAt) || '';
       if (snap.updatedAt !== baseAt) await store.save(copyOf(snap, ' (this laptop)'));
       const fromDrive = await readRemote(remote.id, onProgress);
-      await store.save(fromDrive);
+      // "Use the Drive one" opens it here, so it is an explicit open too: it
+      // comes out of the bin rather than being opened while queued for
+      // deletion (finding 1).
+      await store.save(fromDrive, { takeOutOfBin: true });
       writeRecord(fromDrive.id, recordFor(remote, fromDrive.updatedAt));
       rememberBase(fromDrive.id, remote.version, fromDrive.updatedAt);
       return { open: fromDrive };
@@ -481,8 +484,11 @@ export function createSync({
 
   /**
    * The comics in the app's Drive folder, newest first (the order Drive
-   * lists them in), with a mark for the ones this laptop already has.
-   * @returns {Promise<{ fileId: string, comicId: string, title: string, modifiedTime: string, size: number, onThisLaptop: boolean }[]>}
+   * lists them in), with a mark for the ones this laptop already has — and a
+   * separate mark for the ones in the bin, which are here but not in My
+   * comics, so the list does not call a binned comic "on this laptop too"
+   * (review fix 6).
+   * @returns {Promise<{ fileId: string, comicId: string, title: string, modifiedTime: string, size: number, onThisLaptop: boolean, binned: boolean }[]>}
    */
   async function listRemote() {
     const state = await readyState();
@@ -491,13 +497,16 @@ export function createSync({
     for (const file of files) {
       const comicId = (file.appProperties && file.appProperties.comicId) || '';
       if (!comicId) continue;
+      const here = await store.info(comicId);
+      const binned = Boolean(here && here.binnedAt);
       out.push({
         fileId: file.id,
         comicId,
         title: String(file.name || '').replace(/\.comic$/i, ''),
         modifiedTime: file.modifiedTime || '',
         size: typeof file.size === 'number' ? file.size : 0,
-        onThisLaptop: !!(await store.info(comicId)),
+        onThisLaptop: Boolean(here) && !binned,
+        binned,
       });
     }
     return out;
@@ -526,7 +535,12 @@ export function createSync({
       if (local) await store.save(copyOf(local, ' (this laptop)'));
     }
     const imported = await prepareImport(downloaded, store);
-    await store.save(imported.comic);
+    // Opening from Drive is the child choosing this comic to work on, so it
+    // comes out of the bin on the way in (finding 1), before it becomes the
+    // open comic. An ordinary save would carry the stamp forward and leave a
+    // comic that is open while queued for deletion, whose edits then go with
+    // it when the bin is emptied or its 30 days run out.
+    await store.save(imported.comic, { takeOutOfBin: true });
     if (!imported.copied) {
       // Only the original id belongs to that Drive file; a copy is not synced
       // until it is saved to Drive itself.

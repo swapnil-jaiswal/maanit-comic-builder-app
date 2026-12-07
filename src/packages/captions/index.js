@@ -27,6 +27,7 @@ import {
 import { CAPTION_PRESETS, applyPreset } from './presets.js';
 import { SOUND_WORDS, artPath, gradientFor } from './sfxArt.js';
 import { storyLines, storyTextBox, STORY_MIN_FONT, STORY_MAX_FONT } from './story.js';
+import { currentDock } from '../../ui/dock.js';
 
 /** The bundled body font, used for the narration and dialogue layer. */
 const STORY_FONT = 'core/comic-body';
@@ -692,6 +693,11 @@ function setupSfxPopover(editor) {
   popover.append(hint, wordRow, colourRow, soundNote);
   document.body.append(popover);
 
+  // The shared dock holds the sound words picker (round 2, Fable #6), so a
+  // tap on a word never lands on the word it is changing.
+  const dock = currentDock();
+  if (dock) dock.add({ id: 'sound-word', title: '💥 Sound words', order: 30, element: popover });
+
   const refresh = () => {
     const object = selectedSfx(editor);
     popover.hidden = !object;
@@ -909,6 +915,12 @@ function setupStylePopover(editor) {
 
   document.body.append(popover);
 
+  // The shared dock holds this popover (round 2, Fable #6): it was 60% of the
+  // window, over the page and the page strip. In the dock it is one folded
+  // section beside the page, clear of the caption it changes.
+  const dock = currentDock();
+  if (dock) dock.add({ id: 'caption', title: '📝 Caption style', order: 25, element: popover });
+
   const refresh = () => {
     const object = selectedCaption(editor);
     popover.hidden = !object;
@@ -942,6 +954,13 @@ function setupStoryPanel(editor) {
   panel.hidden = true;
   panel.setAttribute('role', 'dialog');
   panel.setAttribute('aria-label', 'Story text');
+
+  // The panel is 360 px of fields on the right of the window, the same strip a
+  // Tall page's dock uses. The dock now measures this panel and takes the free
+  // side of the page instead of hiding (dock.js OBSTACLES), so the child keeps
+  // Delete, Lock and the style controls while writing the story: both stay on
+  // screen and neither covers the other. Escape, from inside the panel, closes
+  // it the way ✖ does.
 
   const head = document.createElement('div');
   head.className = 'captions-panel-head';
@@ -1096,26 +1115,39 @@ function setupStoryPanel(editor) {
     if (first) first.focus();
   });
 
+  /** Show or hide the panel. The dock measures it and moves aside by itself. */
+  const setOpen = (open) => {
+    panel.hidden = !open;
+  };
+
   closeBtn.addEventListener('click', () => {
     editor.stack.sealLast();
-    panel.hidden = true;
+    setOpen(false);
+  });
+
+  // Escape closes the panel, from any field in it: the child's hands are on the
+  // keyboard while typing a story, and a stray Escape must do what ✖ does
+  // rather than nothing at all.
+  panel.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape' || panel.hidden) return;
+    event.preventDefault();
+    event.stopPropagation();
+    closeBtn.click();
   });
 
   const offs = [
     editor.on('page', () => sync(false)),
     editor.on('change', () => sync(false)),
-    editor.on('comic', () => {
-      panel.hidden = true;
-    }),
+    editor.on('comic', () => setOpen(false)),
   ];
 
   const api = {
     open() {
-      panel.hidden = false;
+      setOpen(true);
       sync(true);
     },
     close() {
-      panel.hidden = true;
+      setOpen(false);
     },
     offs,
   };

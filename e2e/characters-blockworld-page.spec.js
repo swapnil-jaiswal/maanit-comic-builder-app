@@ -226,13 +226,21 @@ const addCharacter = async (page, name) => {
 const addPreset = (page, name) => addCharacter(page, name);
 
 /**
- * Click the drawn figure in the middle of the page, so the expression bar and
- * Change look appear again after a deselect.
+ * Make sure the expression bar and Change look are up: click the drawn figure
+ * in the middle of the page when nothing is selected.
+ *
+ * The click only happens while the bar is away. Since round 2 the object bar
+ * sits in a dock beside the page instead of floating over it, so a click on
+ * the middle of the page now reaches the paper and clears the selection when
+ * the figure has moved off that point (it used to land on the floating bar).
  */
 const selectFigure = async (page) => {
-  const box = await page.locator('#stage canvas.upper-canvas').boundingBox();
-  await page.mouse.click(box.x + box.width * 0.5, box.y + box.height * 0.5);
-  await expect(page.getByRole('button', { name: '✏️ Change look' })).toBeVisible({ timeout: 10_000 });
+  const changeLook = page.getByRole('button', { name: '✏️ Change look' });
+  if (!(await changeLook.isVisible())) {
+    const box = await page.locator('#stage canvas.upper-canvas').boundingBox();
+    await page.mouse.click(box.x + box.width * 0.5, box.y + box.height * 0.5);
+  }
+  await expect(changeLook).toBeVisible({ timeout: 10_000 });
 };
 
 test('all six block-world characters stand on one page, each sad, angry and surprised', async ({ page }) => {

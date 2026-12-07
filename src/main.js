@@ -10,6 +10,8 @@ import { removeObject, updateObject } from './core/edits.js';
 import { setupEditWords } from './ui/editWords.js';
 import { renderToolRail, watchRailScroll } from './ui/toolRail.js';
 import { setupShellHint } from './ui/shellHint.js';
+import { setupDock } from './ui/dock.js';
+import './ui/dock.css';
 import { ComicStore } from './save/projects.js';
 import { setupSaving } from './save/ui.js';
 import { keepOnlyPinHash } from './save/aiKey.js';
@@ -327,6 +329,11 @@ async function main() {
       if (tool) setActive(tool);
     }
   });
+
+  // The one contextual dock (round 2, Fable #6) is made before the packages,
+  // because each of them puts its object bar or style panel into it as it sets
+  // up. Without a dock they place themselves as they always did.
+  setupDock(editor);
 
   // Packages first, so their renderers exist before the page is drawn.
   const { failed } = await loadPackages(import.meta.glob('./packages/*/index.js'), editor);

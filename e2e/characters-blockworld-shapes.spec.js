@@ -211,6 +211,19 @@ async function newComic(page, shape, name) {
   await dialog.locator(`.choose-card[data-shape="${shape}"]`).click();
   await dialog.getByRole('button', { name: /Start a new comic/ }).click();
   await expect(page.locator('.page-thumb')).toHaveCount(1);
+  // The page strip answers before the new comic is open: the comic being left
+  // had one page too, so the count is back at 1 while the store is still
+  // saving and the canvas is still showing the page of the comic being left
+  // (on a loaded CI machine, over a second later). The canvas taking the
+  // shape that was asked for is the comic being open.
+  const want = PAGE_SIZES[shape].width / PAGE_SIZES[shape].height;
+  await expect.poll(async () => {
+    const c = await page.evaluate(() => {
+      const canvas = globalThis.document.querySelector('#stage canvas.lower-canvas');
+      return canvas ? { w: canvas.width, h: canvas.height } : null;
+    });
+    return c === null ? null : Math.abs(c.w / c.h - want) <= 0.01;
+  }, { timeout: 30_000 }).toBe(true);
 }
 
 /** Add one character from the library; it is selected afterwards. */

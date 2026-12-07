@@ -346,3 +346,46 @@ describe('the where-are-my-comics line', () => {
     expect(whereEl().textContent).toBe('');
   });
 });
+
+describe('the list of comics on Drive', () => {
+  /** The block showing that list, over a Drive folder that is already known. */
+  function listed(entries) {
+    localStorage.setItem('comic-studio:drive', JSON.stringify({
+      folderId: 'f1', folderName: 'Comic Studio', deviceId: 'dev-a', records: {},
+    }));
+    const editor = stubEditor({ id: 'c1', updatedAt: '2026-12-06T10:00:00.000Z', title: 'Space Cats' });
+    const sync = gatedSync();
+    sync.checkOnOpen = vi.fn(async () => 'none');
+    sync.listRemote = vi.fn(async () => entries);
+    setupDrive({
+      editor,
+      store: {},
+      saver: { flush: async () => {} },
+      say: () => {},
+      dialog: null,
+      switchTo: async () => {},
+      pin: { askPin: async () => true, changePin: async () => true, hasPin: () => true },
+      auth: stubAuth(),
+      drive: {},
+      sync,
+    });
+    return sync;
+  }
+
+  it('says a binned comic is in the bin, not on this laptop too', async () => {
+    const sync = listed([
+      { fileId: 'a', title: 'Space Cats', modifiedTime: '2026-12-06T09:00:00.000Z', onThisLaptop: true, binned: false },
+      { fileId: 'b', title: 'Moon Bugs', modifiedTime: '2026-12-06T09:00:00.000Z', onThisLaptop: false, binned: true },
+    ]);
+    document.querySelector('[data-drive-open]').click();
+    await flush();
+    await flush();
+    await flush();
+
+    const words = [...document.querySelectorAll('[data-drive-list] .drive-open')].map((b) => b.textContent);
+    expect(sync.listRemote).toHaveBeenCalled();
+    expect(words[0]).toContain('on this laptop too');
+    expect(words[1]).toContain('in the bin');
+    expect(words[1]).not.toContain('on this laptop too');
+  });
+});

@@ -17,6 +17,7 @@
 import { SOUND_IDS } from '../../format/look.js';
 import { updateObject } from '../../core/edits.js';
 import { play } from './synth.js';
+import { currentDock } from '../../ui/dock.js';
 
 /** Plain names a child reads, in the order SOUND_IDS lists them. */
 const NAMES = Object.freeze({
@@ -162,6 +163,11 @@ function setupBar(editor) {
   bar.append(label, tryButton);
   document.body.append(bar);
 
+  // The shared dock holds the bar (round 2, Fable #6), so picking a sound never
+  // covers the word it is for. Built without a dock (the unit tests) it floats.
+  const dock = currentDock();
+  const docked = dock ? dock.add({ id: 'sound', title: '🔊 Sound', order: 28, element: bar }) : null;
+
   /** The AudioContext, made on the first Try tap and reused afterwards. */
   let audio = null;
 
@@ -184,6 +190,7 @@ function setupBar(editor) {
 
   /** Put the bar just above the selected sound word, or below when there is no room. */
   function place() {
+    if (docked) return; // the dock owns where the bar sits
     const object = selectedSoundWord(editor);
     if (!object) return;
     const stage = document.getElementById('stage');
@@ -285,6 +292,7 @@ function setupBar(editor) {
     }
     if (audio && typeof audio.close === 'function') audio.close().catch(() => {});
     audio = null;
+    if (docked) docked.remove();
     bar.remove();
   };
 }

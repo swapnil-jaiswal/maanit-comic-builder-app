@@ -350,7 +350,7 @@ export function setupDrive({ editor, store, saver, say, dialog, switchTo, pin: p
     }
   }
 
-  /** @param {Array<{ fileId: string, title: string, modifiedTime: string, onThisLaptop: boolean }>} entries */
+  /** @param {Array<{ fileId: string, title: string, modifiedTime: string, onThisLaptop: boolean, binned?: boolean }>} entries */
   function fillList(entries) {
     listEl.textContent = '';
     if (!entries.length) {
@@ -362,8 +362,10 @@ export function setupDrive({ editor, store, saver, say, dialog, switchTo, pin: p
       const button = document.createElement('button');
       button.type = 'button';
       button.className = 'drive-open';
+      // A binned comic is in this browser but not in My comics: say where it
+      // really is instead of "on this laptop too" (review fix 6).
       button.textContent = `📖 ${entry.title} · ${agoText(entry.modifiedTime, Date.now())}` +
-        (entry.onThisLaptop ? ' · 📥 on this laptop too' : '');
+        (entry.binned ? ' · 🗑️ in the bin' : entry.onThisLaptop ? ' · 📥 on this laptop too' : '');
       button.addEventListener('click', () => openEntry(entry.fileId));
       listEl.append(button);
     }

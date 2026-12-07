@@ -5,9 +5,10 @@ import { createComic } from '../format/comic.js';
 import { nextEpisodeComic } from '../packages/export/episode.js';
 import { createShapeChooser } from '../packages/shapes/chooser.js';
 import { writeComicFile, readComicFile, comicFileName } from './comicFile.js';
-import { autoSave, prepareImport, renameComic, MAX_TITLE_CHARS } from './projects.js';
+import { autoSave, prepareImport, renameComic, binClockJumped, BIN_DAYS, MAX_TITLE_CHARS } from './projects.js';
 import { keepCopy } from './backup.js';
 import { setupDrive } from './drive/ui.js';
+import { readDriveState } from './drive/syncState.js';
 
 const REMINDER_MS = 20 * 60 * 1000;
 
@@ -43,13 +44,111 @@ openInput.addEventListener('change', async () => {
   try {
     await ready.saver.flush();
     const { comic, copied } = await prepareImport(await readComicFile(file, ready.editor.assets), ready.store);
+    // Opening a file is the child choosing this comic to work on, so it comes
+    // out of the bin on the way in, before it is the open comic (finding 1): a
+    // comic that is open while still queued for deletion loses its new edits
+    // when the bin is emptied, or when its 30 days run out.
+    await ready.store.save(comic, { takeOutOfBin: true });
     ready.editor.loadComic(comic);
-    await ready.store.save(comic);
     ready.say(copied ? 'This file is older than the comic saved here, so it was opened as a copy. Nothing was lost.' : '');
   } catch (e) {
     ready.say(e.message, { sticky: true });
   }
 });
+
+/** The channel every window of the app names on, to say which comic it has open. */
+const OPEN_CHANNEL = 'comic-studio:open-comic';
+/** How long the bin waits for another window to answer about a comic. */
+const ASK_MS = 300;
+
+/**
+ * Which comic the other windows of this app have open, so the bin can refuse a
+ * comic another window is working on: its auto-save there would write it
+ * straight back into My comics, and the child would see it reappear (review fix
+ * 3). Chromium 112 has BroadcastChannel; the app is Chromium 112 only.
+ *
+ * A window answers only "is this the comic I have open?", never the list of
+ * everything it holds, and the answer comes back within a few milliseconds; a
+ * window that stays silent for ASK_MS is treated as not having the comic, so a
+ * sleeping window can never block the bin. With no channel at all (a test, or a
+ * browser that has none) nothing is refused here, and the store's own `openId`
+ * check still keeps this window's comic safe.
+ *
+ * @param {() => string | null | undefined} getId the comic this window has open
+ * @param {{ Channel?: typeof BroadcastChannel, timeoutMs?: number }} [options]
+ */
+export function createOpenComics(getId, { Channel = globalThis.BroadcastChannel, timeoutMs = ASK_MS } = {}) {
+  /** @type {BroadcastChannel | null} */
+  let channel = null;
+  /** @type {Map<string, (answer: boolean) => void>} */
+  const asking = new Map();
+
+  /** Say which comic is open now, or none for a window being closed. */
+  function announce(id = getId() || null) {
+    if (channel) channel.postMessage({ type: 'open', id });
+  }
+
+  /** @param {MessageEvent} event */
+  function onMessage(event) {
+    const data = event && event.data;
+    if (!data || typeof data !== 'object') return;
+    if (data.type === 'who-has') {
+      if (channel && data.id && data.id === getId()) channel.postMessage({ type: 'it-is-here', token: data.token });
+      return;
+    }
+    if (data.type === 'it-is-here') {
+      const answer = asking.get(data.token);
+      if (answer) answer(true);
+    }
+  }
+
+  return {
+    /** Answer the other windows from now on, and say which comic is open. */
+    start() {
+      if (channel) return true;
+      if (typeof Channel !== 'function') return false;
+      try {
+        channel = new Channel(OPEN_CHANNEL);
+      } catch {
+        return false;
+      }
+      channel.addEventListener('message', onMessage);
+      announce();
+      return true;
+    },
+    announce,
+    /**
+     * Is that comic open in another window? Asked, and waited for only briefly.
+     * @param {string} id
+     * @returns {Promise<boolean>}
+     */
+    ask(id) {
+      if (!channel || !id) return Promise.resolve(false);
+      return new Promise((resolve) => {
+        const token = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+        let timer = 0;
+        /** @param {boolean} answer */
+        const finish = (answer) => {
+          asking.delete(token);
+          clearTimeout(timer);
+          resolve(answer);
+        };
+        timer = setTimeout(() => finish(false), timeoutMs);
+        asking.set(token, finish);
+        channel.postMessage({ type: 'who-has', id, token });
+      });
+    },
+    /** This window is closing: it has no comic open any more. */
+    stop() {
+      if (!channel) return;
+      announce(null);
+      channel.removeEventListener('message', onMessage);
+      if (typeof channel.close === 'function') channel.close();
+      channel = null;
+      for (const finish of [...asking.values()]) finish(false);
+    },
+  };
+}
 
 /**
  * @param {import('../core/editor.js').Editor} editor
@@ -79,6 +178,13 @@ export async function setupSaving(editor, store, { say }) {
   });
 
   await offerRecovery(editor, store, say);
+
+  // From here on, this window says which comic it has open, so the bin in
+  // another window can refuse it (finding 3).
+  const openComics = createOpenComics(() => (editor.comic ? editor.comic.id : null));
+  openComics.start();
+  editor.on('comic', () => openComics.announce());
+  window.addEventListener('pagehide', () => openComics.stop());
 
   const savedLabel = /** @type {HTMLElement} */ (document.getElementById('saved'));
   saver = autoSave(editor, store, {
@@ -121,7 +227,7 @@ export async function setupSaving(editor, store, { say }) {
   // Open a .comic file. The input and its listeners live at module level (see
   // the top of this file), so they work from the first moment the page is up.
 
-  const drive = setupMyComics(editor, store, saver, say);
+  const drive = setupMyComics(editor, store, saver, say, openComics);
 
   // Remind about a backup file before switching laptops (plan B3).
   setInterval(() => {
@@ -176,9 +282,95 @@ function addRowStyle() {
 .comic-row { display: flex; align-items: stretch; gap: 0.4rem; }
 .comic-row > .comic-open, .comic-row > .comic-now { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
 .comic-row > .comic-now { align-self: center; font-weight: bold; text-align: left; }
-.comic-row > .comic-rename { flex: 0 0 auto; }
+.comic-row > .comic-rename, .comic-row > .comic-bin { flex: 0 0 auto; min-height: 44px; }
+
+/* 🗑️ Bin: folded away until the child wants it, so a comic that is gone
+   does not sit in the middle of the ones that are still there. */
+.bin-block { margin: 0.6rem 0; }
+.bin-toggle { width: 100%; text-align: left; min-height: 44px; }
+.bin-hint { margin: 0.2rem 0 0.4rem; }
+.bin-list { display: flex; flex-direction: column; gap: 0.4rem; }
+.bin-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem 0.6rem; }
+.bin-row > .bin-name { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.bin-row > .bin-return { flex: 0 0 auto; min-height: 44px; }
+.bin-row > .bin-days, .bin-row > .bin-drive { flex: 1 0 100%; }
+.bin-empty { min-height: 44px; margin-top: 0.6rem; }
 `;
   document.head.append(style);
+}
+
+/** How a number of comics reads out loud: "1 comic", "3 comics". @param {number} n */
+function comicCount(n) {
+  return `${n} ${n === 1 ? 'comic' : 'comics'}`;
+}
+
+/** "1 day left", "12 days left". @param {number} days */
+function daysLeftText(days) {
+  return days === 1 ? '1 day left' : `${days} days left`;
+}
+
+/**
+ * How much room a few comics take, in words a child reads at a glance:
+ * "less than 1 KB", "about 12 KB", "about 1.4 MB" (review fix 7: the bin said
+ * how many comics it held but never how much room they were taking).
+ * @param {number} bytes
+ */
+function sizeText(bytes) {
+  if (!Number.isFinite(bytes) || bytes < 1024) return 'less than 1 KB';
+  if (bytes < 1024 * 1024) return `about ${Math.round(bytes / 1024)} KB`;
+  return `about ${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+/** Where the time My comics was last opened is kept, for the bin's clock check. */
+const BIN_SEEN_KEY = 'comic-studio:bin-seen';
+
+/**
+ * When My comics was last opened, in milliseconds since 1970, or null when
+ * this browser has no record. It is kept in localStorage because it belongs to
+ * the laptop, not to one window: a clock that jumps is the laptop's fault, and
+ * every window should see the same last-opened time (review fix 5).
+ * @returns {number | null}
+ */
+function lastBinCheck() {
+  try {
+    const raw = globalThis.localStorage ? globalThis.localStorage.getItem(BIN_SEEN_KEY) : null;
+    const at = Number(raw);
+    return raw && Number.isFinite(at) && at > 0 ? at : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The time to keep as the "last opened" baseline after My comics opens
+ * (finding 2). A clock that has jumped more than BIN_CLOCK_SLACK_MS past the
+ * last baseline is not written down: if it were, the comics the jump kept out
+ * of the bin would look 30 days old to the very next open, and the deletion the
+ * guard refused would happen a moment later with nothing protecting it.
+ * @param {number | null} lastOpenedAt the baseline before this open
+ * @param {number} now
+ * @returns {number | null} the baseline after this open
+ */
+export function nextBinCheck(lastOpenedAt, now) {
+  return binClockJumped(lastOpenedAt, now) ? lastOpenedAt : now;
+}
+
+/**
+ * Record that My comics is open now, unless the clock has jumped: then the old
+ * baseline is kept as it is (see `nextBinCheck`). A blocked or full storage only
+ * costs the clock check its history: the bin then behaves as it always did.
+ * @param {number} [now]
+ * @param {number | null} [lastOpenedAt] the baseline before this open
+ */
+function markBinCheck(now = Date.now(), lastOpenedAt = null) {
+  try {
+    const kept = nextBinCheck(lastOpenedAt, now);
+    if (globalThis.localStorage && typeof kept === 'number') {
+      globalThis.localStorage.setItem(BIN_SEEN_KEY, String(kept));
+    }
+  } catch {
+    // No storage: no history to keep.
+  }
 }
 
 /** @type {HTMLDialogElement | null} */
@@ -266,6 +458,191 @@ function askNewName(current) {
   });
 }
 
+/**
+ * The "🗑️ Bin" section that goes under the saved-comic list: folded away with
+ * a count of what is in it, and when opened, one row per binned comic with
+ * "↩️ Take it back" and how many days it has left. Made once (opening My comics
+ * again only refills it), like the shape chooser.
+ * @param {HTMLElement} list the saved-comic list it follows
+ */
+function makeBinSection(list) {
+  const section = document.createElement('section');
+  section.className = 'bin-block';
+  section.hidden = true;
+  section.setAttribute('aria-label', 'Bin');
+
+  const toggle = document.createElement('button');
+  toggle.type = 'button';
+  toggle.className = 'bin-toggle';
+  toggle.setAttribute('aria-expanded', 'false');
+
+  const body = document.createElement('div');
+  body.className = 'bin-body';
+  body.hidden = true;
+
+  const hint = document.createElement('p');
+  hint.className = 'bin-hint';
+  hint.textContent = `Comics here are deleted for good after ${BIN_DAYS} days.`;
+
+  /** The binned comics, one row each. */
+  const rows = document.createElement('div');
+  rows.className = 'bin-list';
+
+  const empty = document.createElement('button');
+  empty.type = 'button';
+  empty.className = 'bin-empty';
+  empty.textContent = '🗑️ Empty the bin';
+
+  body.append(hint, rows, empty);
+  section.append(toggle, body);
+  if (list.parentNode) list.parentNode.insertBefore(section, list.nextSibling);
+
+  const bin = { section, toggle, body, rows, empty, open: false, onEmpty: () => {} };
+  toggle.addEventListener('click', () => {
+    bin.open = !bin.open;
+    renderBinOpen(bin);
+  });
+  empty.addEventListener('click', () => bin.onEmpty());
+  return bin;
+}
+
+/** Show or hide the bin's own rows, keeping the count on the folded button. */
+function renderBinOpen(bin) {
+  bin.body.hidden = !bin.open;
+  bin.toggle.setAttribute('aria-expanded', String(bin.open));
+}
+
+/**
+ * Fill the bin section from the store. Nothing binned means no section at all,
+ * so a child who never uses the bin never sees it.
+ * @param {ReturnType<typeof makeBinSection>} bin
+ * @param {{ id: string, title: string, daysLeft: number, waiting?: boolean }[]} entries
+ * @param {{ count: number, bytes: number }} usage what the binned comics take
+ * @param {(id: string) => void} onTakeBack
+ * @param {() => void} onEmpty
+ */
+function fillBin(bin, entries, usage, onTakeBack, onEmpty) {
+  const count = entries.length;
+  bin.section.hidden = count === 0;
+  // "🗑️ Bin (2 comics · about 12 KB)", so the folded line says how many are
+  // waiting AND how much room they are taking, without opening the bin.
+  bin.toggle.textContent = count === 0
+    ? '🗑️ Bin'
+    : `🗑️ Bin (${comicCount(count)} · ${sizeText(usage.bytes)})`;
+  bin.rows.textContent = '';
+  if (count === 0) {
+    bin.open = false;
+    renderBinOpen(bin);
+    return;
+  }
+  // A comic already on Drive says so: nothing is ever deleted there, so the
+  // child knows their work is still safe even after the 30 days are up.
+  const driveState = readDriveState();
+  for (const entry of entries) {
+    const row = document.createElement('div');
+    row.className = 'bin-row';
+
+    const name = document.createElement('span');
+    name.className = 'bin-name';
+    name.textContent = `📖 ${entry.title || 'Untitled comic'}`;
+
+    const takeBack = document.createElement('button');
+    takeBack.type = 'button';
+    takeBack.className = 'bin-return';
+    takeBack.textContent = '↩️ Take it back';
+    takeBack.addEventListener('click', () => onTakeBack(entry.id));
+
+    const days = document.createElement('span');
+    days.className = 'bin-days';
+    // A comic whose 30 days are up but which could not be deleted — the clock
+    // on this laptop looked wrong, so the bin kept everything (finding 2) — is
+    // still here, and is shown as waiting rather than hidden: it can still be
+    // taken back, and a comic that is stored but shown nowhere is worse than
+    // one the child can see.
+    days.textContent = entry.waiting
+      ? '⏳ waiting — the time on this laptop looks wrong, so it was kept'
+      : daysLeftText(entry.daysLeft);
+
+    row.append(name, takeBack, days);
+    if (driveState.records[entry.id]) {
+      const onDrive = document.createElement('span');
+      onDrive.className = 'bin-drive';
+      onDrive.textContent = 'Still saved on Google Drive';
+      row.append(onDrive);
+    }
+    bin.rows.append(row);
+  }
+  bin.empty.textContent = `🗑️ Empty the bin (${comicCount(count)})`;
+  bin.onEmpty = onEmpty;
+  renderBinOpen(bin);
+}
+
+/** @type {HTMLDialogElement | null} */
+let emptyBinDialogEl = null;
+
+/**
+ * "Are you sure?" for emptying the bin, in the app's own words: how many
+ * comics go, and that this one cannot be undone. The browser's window.confirm
+ * is never used (My comics uses no pop-ups at all).
+ * @returns {HTMLDialogElement}
+ */
+function emptyBinDialog() {
+  if (emptyBinDialogEl) return emptyBinDialogEl;
+  const dialog = document.createElement('dialog');
+  dialog.id = 'empty-bin-dialog';
+  dialog.className = 'words-dialog';
+  dialog.setAttribute('aria-labelledby', 'empty-bin-title');
+
+  const form = document.createElement('form');
+  form.method = 'dialog';
+
+  const heading = document.createElement('h2');
+  heading.id = 'empty-bin-title';
+  heading.className = 'comics-title';
+  heading.textContent = '🗑️ Empty the bin?';
+
+  const text = document.createElement('p');
+  text.setAttribute('data-bin-text', '');
+
+  const buttons = document.createElement('div');
+  buttons.className = 'dialog-buttons';
+
+  const keep = document.createElement('button');
+  keep.type = 'button';
+  keep.value = 'keep';
+  keep.textContent = 'Keep them';
+  keep.addEventListener('click', () => dialog.close('keep'));
+
+  const throwAway = document.createElement('button');
+  throwAway.type = 'submit';
+  throwAway.value = 'empty';
+  throwAway.className = 'primary';
+  throwAway.textContent = 'Yes, throw them away';
+
+  buttons.append(keep, throwAway);
+  form.append(heading, text, buttons);
+  dialog.append(form);
+  document.body.append(dialog);
+  emptyBinDialogEl = dialog;
+  return dialog;
+}
+
+/**
+ * Ask before the bin is emptied.
+ * @param {number} count how many comics are in it
+ * @returns {Promise<boolean>} true when the child said yes
+ */
+function askEmptyBin(count) {
+  const dialog = emptyBinDialog();
+  const text = /** @type {HTMLElement} */ (dialog.querySelector('[data-bin-text]'));
+  text.textContent = `${comicCount(count)} will be thrown away for good. This cannot be undone.`;
+  dialog.returnValue = '';
+  dialog.showModal();
+  return new Promise((resolve) => {
+    dialog.addEventListener('close', () => resolve(dialog.returnValue === 'empty'), { once: true });
+  });
+}
+
 /** Ask whether to keep working on the last comic, or another recent one. */
 async function offerRecovery(editor, store, say) {
   let saved;
@@ -318,8 +695,9 @@ async function offerRecovery(editor, store, say) {
  * @param {import('./projects.js').ComicStore} store
  * @param {{ flush: () => Promise<void> }} saver
  * @param {(msg: string, options?: { sticky?: boolean }) => void} say
+ * @param {ReturnType<typeof createOpenComics>} openComics which comic the other windows have open
  */
-function setupMyComics(editor, store, saver, say) {
+function setupMyComics(editor, store, saver, say, openComics) {
   const button = document.getElementById('my-comics');
   const dialog = /** @type {HTMLDialogElement | null} */ (document.getElementById('comics-dialog'));
   if (!button || !dialog) return { refresh() {}, connected: () => false };
@@ -336,6 +714,7 @@ function setupMyComics(editor, store, saver, say) {
     onCancel: () => dialog.close(),
   });
   addRowStyle();
+  const bin = makeBinSection(list);
 
   /** Save the current comic, then show another one. */
   async function switchTo(comic, message) {
@@ -343,8 +722,11 @@ function setupMyComics(editor, store, saver, say) {
       await saver.flush();
       // Keep the comic being left, even one never changed (like the sample).
       await store.save(editor.comic);
+      // The comic being opened is a comic the child chose to work on, so it
+      // comes out of the bin on the way in (finding 1), before it is the open
+      // comic: one left binned would lose its new edits to "Empty the bin".
+      await store.save(comic, { takeOutOfBin: true });
       editor.loadComic(comic);
-      await store.save(comic);
       dialog.close();
       say(message);
     } catch (e) {
@@ -407,67 +789,219 @@ function setupMyComics(editor, store, saver, say) {
     }
   }
 
-  button.addEventListener('click', async () => {
-    nameInput.value = '';
-    shapeChooser.reset();
+  /**
+   * Put one saved comic in the bin. The comic on screen is never offered it
+   * (its own auto-save would write it straight back), and the store refuses it
+   * too. A comic another window has open is refused as well, in plain words:
+   * that window's auto-save would put it straight back (review fix 3). The rows
+   * are built again from the store, so the list and the bin's count can never
+   * drift apart.
+   * @param {{ id: string, title: string }} entry
+   */
+  async function binSaved(entry) {
+    const title = entry.title || 'Untitled comic';
+    try {
+      if (await openComics.ask(entry.id)) {
+        // Not sticky: the comic is exactly where it was, the list still shows
+        // it, and a sticky line would hide every message after it (main.js).
+        say('That comic is open in another window.');
+        return;
+      }
+      const binnedAt = await store.bin(entry.id, { openId: editor.comic.id });
+      // Nothing was binned: the comic is open here, or it is not in this
+      // browser any more (deleted in another window since the list was built).
+      // Say so and show the list as it really is, instead of doing nothing.
+      if (!binnedAt) {
+        await refreshLists();
+        say(entry.id === editor.comic.id
+          ? 'That comic is open now, so it cannot go in the bin.'
+          : 'That comic is not here any more.', { sticky: true });
+        return;
+      }
+      await refreshLists();
+      say(`"${title}" is in the bin. You can take it back for ${BIN_DAYS} days.`);
+    } catch (e) {
+      console.error(e);
+      // Sticky: the comic is still there, and a message that faded would leave
+      // the child thinking it had gone.
+      say('That comic could not be put in the bin. Please try again.', { sticky: true });
+    }
+  }
+
+  /**
+   * Take a comic back out of the bin. It comes back exactly as it was: the
+   * same comic, not a copy, so the next Save to Drive updates the same file.
+   * @param {string} id
+   */
+  async function takeBackSaved(id) {
+    try {
+      const back = await store.restore(id);
+      if (!back) {
+        await refreshLists();
+        say('That comic is not in the bin any more.', { sticky: true });
+        return;
+      }
+      await refreshLists();
+      say(`"${back.title || 'Untitled comic'}" is back in My comics.`);
+    } catch (e) {
+      console.error(e);
+      say('That comic could not come back. Please try again.', { sticky: true });
+    }
+  }
+
+  /** Throw away everything in the bin, after asking with the number. */
+  async function emptyTheBin() {
+    try {
+      const entries = await store.binList();
+      if (!entries.length) return;
+      if (!(await askEmptyBin(entries.length))) return;
+      // Only the comics the child was just asked about, with the stamps they
+      // had then: one taken back in another window, or one binned after the
+      // question was asked, is not thrown away (review fixes 1 and 2). A comic
+      // that is open is never thrown away either (finding 1): not the one on
+      // screen here, and not one another window says it has open.
+      const gone = await store.emptyBin(
+        entries.map(({ id, binnedAt }) => ({ id, binnedAt })),
+        { openId: editor.comic.id, isOpenElsewhere: (id) => openComics.ask(id) },
+      );
+      await refreshLists();
+      if (gone.length === entries.length) {
+        say(`The bin is empty. ${comicCount(gone.length)} thrown away for good.`);
+      } else if (gone.length === 0) {
+        say('Nothing was thrown away: the bin had changed. It is still there to look at.', { sticky: true });
+      } else {
+        // Plain words, and no claim that the bin is empty: it may have grown.
+        say(`Thrown away ${comicCount(gone.length)} for good. The bin had changed, so the others were kept.`);
+      }
+    } catch (e) {
+      console.error(e);
+      say('The bin could not be emptied. Please try again.', { sticky: true });
+    }
+  }
+
+  /** One saved comic: its name (or "open now"), then ✏️ Rename and 🗑️ Bin. */
+  function addSavedRow(entry) {
+    // The comic being worked on is listed too — otherwise it could never be
+    // renamed — but it has no "open" button, because it is already open.
+    const isOpen = entry.id === editor.comic.id;
+    const row = document.createElement('div');
+    row.className = 'comic-row';
+
+    /** The row's own text: the open comic's name, or its "open" button. */
+    /** @type {HTMLElement} */
+    let label;
+    if (isOpen) {
+      const now = document.createElement('span');
+      now.className = 'comic-now';
+      now.textContent = `📖 ${entry.title || 'Untitled comic'} · open now`;
+      row.append(now);
+      label = now;
+    } else {
+      const open = document.createElement('button');
+      open.type = 'button';
+      open.className = 'comic-open';
+      open.textContent = `📖 ${entry.title || 'Untitled comic'}`;
+      open.addEventListener('click', async () => {
+        try {
+          const comic = await store.load(entry.id);
+          if (comic) await switchTo(comic, '');
+        } catch (e) {
+          console.error(e);
+          say('That comic could not be opened.', { sticky: true });
+        }
+      });
+      row.append(open);
+      label = open;
+    }
+
+    // ✏️ Rename asks for the new name in the app's own small dialog, then
+    // saves the comic under it (projects.js renameComic). The row shows the
+    // new name at once, and the list keeps its place.
+    const rename = document.createElement('button');
+    rename.type = 'button';
+    rename.className = 'comic-rename';
+    rename.textContent = '✏️ Rename';
+    rename.addEventListener('click', () => renameSaved(entry, label));
+    row.append(rename);
+
+    // 🗑️ Put in the bin: gone from this list, but kept whole in the bin below
+    // for 30 days. Never on the comic that is open now (design review 8).
+    if (!isOpen) {
+      const binButton = document.createElement('button');
+      binButton.type = 'button';
+      binButton.className = 'comic-bin';
+      binButton.textContent = '🗑️ Put in the bin';
+      binButton.addEventListener('click', () => binSaved(entry));
+      row.append(binButton);
+    }
+
+    list.append(row);
+  }
+
+  /**
+   * Build the saved-comic list and the bin from the store. Called when My
+   * comics opens and after every change to either, so the two always agree.
+   * @returns {Promise<import('./projects.js').BinEntry[]>} what the bin is holding, as shown
+   */
+  async function refreshLists() {
     list.querySelectorAll('.comic-row').forEach((row) => row.remove());
     let saved = [];
+    let binned = [];
+    let usage = { count: 0, bytes: 0 };
     try {
-      await saver.flush();
       saved = await store.list();
+      binned = await store.binList();
+      usage = await store.binUsage();
     } catch (e) {
       console.error(e);
     }
-    for (const entry of saved) {
-      // The comic being worked on is listed too — otherwise it could never be
-      // renamed — but it has no "open" button, because it is already open.
-      const isOpen = entry.id === editor.comic.id;
-      const row = document.createElement('div');
-      row.className = 'comic-row';
-
-      /** The row's own text: the open comic's name, or its "open" button. */
-      /** @type {HTMLElement} */
-      let label;
-      if (isOpen) {
-        const now = document.createElement('span');
-        now.className = 'comic-now';
-        now.textContent = `📖 ${entry.title || 'Untitled comic'} · open now`;
-        row.append(now);
-        label = now;
-      } else {
-        const open = document.createElement('button');
-        open.type = 'button';
-        open.className = 'comic-open';
-        open.textContent = `📖 ${entry.title || 'Untitled comic'}`;
-        open.addEventListener('click', async () => {
-          try {
-            const comic = await store.load(entry.id);
-            if (comic) await switchTo(comic, '');
-          } catch (e) {
-            console.error(e);
-            say('That comic could not be opened.', { sticky: true });
-          }
-        });
-        row.append(open);
-        label = open;
-      }
-
-      // ✏️ Rename asks for the new name in the app's own small dialog, then
-      // saves the comic under it (projects.js renameComic). The row shows the
-      // new name at once, and the list keeps its place.
-      const rename = document.createElement('button');
-      rename.type = 'button';
-      rename.className = 'comic-rename';
-      rename.textContent = '✏️ Rename';
-      rename.addEventListener('click', () => renameSaved(entry, label));
-
-      row.append(rename);
-      list.append(row);
-    }
+    for (const entry of saved) addSavedRow(entry);
     list.hidden = list.querySelectorAll('button').length === 0;
+    fillBin(bin, binned, usage, (id) => takeBackSaved(id), () => emptyTheBin());
+    return binned;
+  }
+
+  button.addEventListener('click', async () => {
+    nameInput.value = '';
+    shapeChooser.reset();
+    try {
+      await saver.flush();
+    } catch (e) {
+      console.error(e);
+    }
+    // Comics whose 30 days are up leave for good the moment My comics opens,
+    // whether or not the bin itself is opened. The time of this open is kept
+    // either way, so a laptop clock that jumped cannot empty the bin in one go
+    // (review fix 5): a jump is refused now, and the baseline it was measured
+    // against is kept as it was (finding 2), so the next open is not fooled
+    // either.
+    //
+    // Nothing that is open is ever deleted (finding 1): not the comic on screen
+    // here, and not one another window says it has open.
+    const now = Date.now();
+    const lastOpenedAt = lastBinCheck();
+    let expired = 0;
+    try {
+      expired = (await store.purgeBin(now, {
+        lastOpenedAt,
+        openId: editor.comic.id,
+        isOpenElsewhere: (id) => openComics.ask(id),
+      })).length;
+    } catch (e) {
+      console.error(e);
+    }
+    markBinCheck(now, lastOpenedAt);
+    const binned = await refreshLists();
     drive.refresh();
     dialog.showModal();
     nameInput.focus();
+    if (expired) {
+      say(`${comicCount(expired)} ${expired === 1 ? 'was' : 'were'} in the bin for ${BIN_DAYS} days, so ${expired === 1 ? 'it is' : 'they are'} gone now.`);
+    } else if (binned.some((entry) => entry.waiting)) {
+      // Said out loud, because nothing visible moved: the bin still holds the
+      // comics, and the child should know why nothing went.
+      say('The time on this laptop looks wrong, so nothing was deleted from the bin. It is all still there to take back.');
+    }
   });
 
   return drive;
