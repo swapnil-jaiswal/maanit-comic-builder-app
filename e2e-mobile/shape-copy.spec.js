@@ -68,6 +68,49 @@ async function buttonsInView(page, dialog) {
   return scrolled;
 }
 
+/**
+ * The preview picture must be on screen, whole, above the sticky footer at
+ * some scroll position of the dialog: a landscape phone has only about 170 px
+ * above the footer, so the picture had to shrink to fit there (review fix 1).
+ * Waits for the picture to have really loaded first (it is drawn as a canvas
+ * render of a throw-away copy, so an empty box proves nothing).
+ * @param {import('@playwright/test').Page} page
+ * @param {import('@playwright/test').Locator} dialog
+ * @returns {Promise<{ ok: boolean, height: number, at: number, max: number }>}
+ */
+async function previewAboveFooter(page, dialog) {
+  const image = dialog.locator('.shapes-preview-image');
+  await expect(image, 'the preview picture is shown').toBeVisible();
+  await expect.poll(
+    () => image.evaluate((img) => img.complete && img.naturalWidth > 0),
+    { message: 'the preview picture has loaded', timeout: 20000 },
+  ).toBe(true);
+  return dialog.evaluate((d) => {
+    const img = d.querySelector('.shapes-preview-image');
+    const footer = d.querySelector('.shapes-footer');
+    const view = d.getBoundingClientRect();
+    const max = d.scrollHeight - d.clientHeight;
+    const was = d.scrollTop;
+    const result = { ok: false, height: 0, at: -1, max };
+    for (let top = 0; top <= max; top += 4) {
+      d.scrollTop = Math.min(top, max);
+      const box = img.getBoundingClientRect();
+      const foot = footer.getBoundingClientRect();
+      result.height = box.height;
+      const left = box.top >= Math.max(view.top, 0) - 0.5;
+      const right = box.bottom <= Math.min(foot.top, window.innerHeight) + 0.5;
+      const wide = box.left >= view.left - 0.5 && box.right <= view.right + 0.5;
+      if (box.height > 0 && left && right && wide) {
+        result.ok = true;
+        result.at = d.scrollTop;
+        break;
+      }
+    }
+    d.scrollTop = was;
+    return result;
+  });
+}
+
 test('Copy this page as a Wide comic, then open it', async ({ page }) => {
   await ready(page);
   const before = await pageAspect(page);
@@ -83,6 +126,11 @@ test('Copy this page as a Wide comic, then open it', async ({ page }) => {
   // With the preview showing, the copy button and Cancel/Change are on screen
   // without the dialog being scrolled: the footer is sticky.
   expect(await buttonsInView(page, dialog), 'no scrolling before the copy').toEqual([]);
+  // The picture of the new shape is whole and clear of the footer before the
+  // copy, and again after it, when the footer holds the message and Open it.
+  const beforeCopy = await previewAboveFooter(page, dialog);
+  console.log(`[${test.info().project.name}] preview before the copy: ${beforeCopy.height.toFixed(1)} px tall, fully above the footer at scrollTop ${beforeCopy.at} (dialog scrolls to ${beforeCopy.max})`);
+  expect(beforeCopy.ok, 'the preview is fully visible above the footer before the copy').toBe(true);
   await copy.click();
   await expect(dialog.locator('.shapes-message')).toHaveText(new RegExp(`page \\d+ \\(${label}\\)” in My comics`));
   // The message gets room for all of its words: its box is at least as tall as
@@ -104,6 +152,13 @@ test('Copy this page as a Wide comic, then open it', async ({ page }) => {
   const scrolled = await buttonsInView(page, dialog);
   console.log(`[${test.info().project.name}] Cancel/Change/Copy: ${scrolled.length ? `needed scrolling: ${scrolled.join(', ')}` : 'in view without scrolling'}`);
   expect(scrolled, 'the child reaches every button without scrolling').toEqual([]);
+  // The preview the child is deciding on is on screen whole, above the footer
+  // and not under it, at some scroll position: with the footer at its tallest
+  // (warnings, copy row, message and Open it all showing).
+  const preview = await previewAboveFooter(page, dialog);
+  console.log(`[${test.info().project.name}] preview ${preview.height.toFixed(1)} px tall, fully above the footer at scrollTop ${preview.at} (dialog scrolls to ${preview.max})`);
+  expect(preview.height, 'the preview picture has a real height').toBeGreaterThan(0);
+  expect(preview.ok, 'the preview is fully visible above the footer').toBe(true);
   // The open comic was not changed and nothing was put on the undo stack.
   expect(Math.abs((await pageAspect(page)) - before)).toBeLessThan(0.02);
   const open = dialog.locator('.shapes-open-copy');

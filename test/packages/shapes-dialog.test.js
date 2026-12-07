@@ -154,6 +154,30 @@ describe('Change shape dialog', () => {
     expect(warnings().length).toBeGreaterThan(0);
   });
 
+  it('scrolls the warnings into view, clear of the sticky footer', () => {
+    // On a short window the warnings sit above an opaque sticky footer, so a
+    // line that appeared under the footer would be unreadable while Change was
+    // still pressable (review fix 2). jsdom has no layout, so the geometry of
+    // a window whose warnings end 40 px under the footer is given by hand.
+    start({ storyWords: LONG_STORY_WORDS });
+    const dialog = shapeDialog();
+    const area = /** @type {HTMLElement} */ (dialog.querySelector('.shapes-warnings-area'));
+    const footer = /** @type {HTMLElement} */ (dialog.querySelector('.shapes-footer'));
+    let scrollTop = 0;
+    Object.defineProperty(dialog, 'scrollTop', {
+      configurable: true,
+      get: () => scrollTop,
+      set: (value) => { scrollTop = value; },
+    });
+    dialog.getBoundingClientRect = () => ({ top: 100, bottom: 460, height: 360 });
+    footer.getBoundingClientRect = () => ({ top: 300, bottom: 460, height: 160 });
+    area.getBoundingClientRect = () => ({ top: 280, bottom: 340, height: 60 });
+
+    card('wide').click();
+    expect(warnings()).toContain("Page 1: some words won't fit");
+    expect(scrollTop, 'the warnings were scrolled clear of the footer').toBe(40);
+  });
+
   it('says so and changes nothing when no copy can be kept', async () => {
     start();
     editor.services = { backup: () => Promise.reject(new BackupFailed()) };

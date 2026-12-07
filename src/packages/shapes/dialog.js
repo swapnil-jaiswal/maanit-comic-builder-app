@@ -257,7 +257,11 @@ export function createShapeDialog(editor) {
   // Everything the child must reach stays on screen as the dialog scrolls: the
   // copy row, the message and Cancel/Change sit in a footer that sticks to the
   // bottom of the dialog, so a 1366x768 laptop with every row filled in never
-  // hides them under the fold (review fix 1).
+  // hides them under the fold (review fix 1). The warnings stay just above
+  // that footer: a footer tall enough to hold them was measured on an 844x390
+  // landscape phone, where it then covered the shape cards themselves (they
+  // could not be tapped), so the warnings are scrolled into view instead when
+  // they appear (review fix 2).
   const footer = el('div', 'shapes-footer');
   footer.append(copyRow, message, buttons);
 
@@ -311,6 +315,24 @@ export function createShapeDialog(editor) {
     warningList.hidden = !any;
     warningClear.hidden = any;
     warningArea.classList.toggle('has-warnings', any);
+    if (any) scrollWarningsIntoView();
+  }
+
+  /**
+   * Bring the warnings where the child can read them. They sit above the
+   * sticky footer, which is opaque: on a short window they can be under it
+   * while Change is still pressable. The footer was measured too tall to hold
+   * them itself on an 844x390 landscape phone (it covered the shape cards), so
+   * a change that brings warnings scrolls them clear of it instead
+   * (review fix 2).
+   */
+  function scrollWarningsIntoView() {
+    if (!dialog.open) return;
+    const view = dialog.getBoundingClientRect();
+    const footerTop = footer.getBoundingClientRect().top;
+    const box = warningArea.getBoundingClientRect();
+    if (box.bottom > footerTop + 0.5) dialog.scrollTop += box.bottom - footerTop;
+    else if (box.top < view.top - 0.5) dialog.scrollTop -= view.top - box.top;
   }
 
   /**
@@ -386,6 +408,10 @@ export function createShapeDialog(editor) {
   /** @param {string} shape */
   function pick(shape) {
     if (busy || !SHAPES.includes(shape)) return;
+    // A tap on the card that is already picked is not a new pick: the copy
+    // that was just made still belongs to it, so its "Open it" stays (review
+    // fix 4).
+    if (shape === selected) return;
     selected = shape;
     message.textContent = '';
     // The last copy was of the shape that was picked then: picking another one
@@ -512,6 +538,33 @@ export function createShapeDialog(editor) {
   }
 
   /**
+   * The element inside the dialog that has the focus right now, if any: the
+   * one to give the focus back to after paint() disabled the row it was on.
+   * @returns {HTMLElement | null}
+   */
+  function focusedInDialog() {
+    const active = document.activeElement;
+    return active && active !== dialog && dialog.contains(active)
+      ? /** @type {HTMLElement} */ (active)
+      : null;
+  }
+
+  /**
+   * Give the focus back to the button that had it before the copy started.
+   * A button that is disabled loses the focus to the document, which leaves a
+   * child on a keyboard with none; once paint() has enabled the row again the
+   * focus goes back where it was, unless the child has moved it somewhere else
+   * inside the dialog in the meantime (review fix 5).
+   * @param {HTMLElement | null} node
+   */
+  function giveFocusBack(node) {
+    if (!node || !dialog.contains(node) || node.disabled) return;
+    const active = document.activeElement;
+    if (active && active !== document.body && active !== dialog) return; // moved elsewhere
+    node.focus({ preventScroll: true });
+  }
+
+  /**
    * Copy the page the child is on into a comic of the picked shape and save it.
    *
    * The copy is made from the comic as it is now, on a clone (copyPage.js), so
@@ -530,6 +583,7 @@ export function createShapeDialog(editor) {
       return;
     }
     const shape = selected;
+    const hadFocus = focusedInDialog();
     busy = true;
     message.textContent = '';
     lastCopyId = null;
@@ -556,6 +610,7 @@ export function createShapeDialog(editor) {
     } finally {
       busy = false;
       paint();
+      giveFocusBack(hadFocus);
     }
   }
 

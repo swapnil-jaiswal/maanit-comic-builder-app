@@ -59,6 +59,18 @@ const MAX_FONT_SIZE = 400;
 const TEMPLATE_SLACK = 1;
 /** The spared room a last-resort shrink keeps, in page units, so rounding cannot undo it. */
 const ROUND_SLACK = 0.1;
+/**
+ * The smallest side a stored box may have, in page units: the one-decimal grid
+ * cannot go below it, so a box at the minimum cannot be shrunk any further.
+ */
+const MIN_BOX_SIZE = 0.1;
+/**
+ * How many times a too-big box is shrunk before its cell is given up on.
+ * Rounding a shrunk box back onto the tenth grid can leave it a hair too big,
+ * so the shrink is re-measured and repeated; a box that reaches the 0.1
+ * minimum or stops getting smaller ends the loop at once.
+ */
+const SHRINK_ROUNDS = 12;
 
 /** @typedef {{ x: number, y: number, w: number, h: number }} Box */
 /** @typedef {{ id: string | null, x: number, y: number, w: number, h: number }} Frame */
@@ -328,10 +340,17 @@ function convertObject(object, transform, pageSize, options = {}) {
 function nudgeInside(box, shape, cell) {
   let bounds = rotatedBounds({ ...box, rotation: shape.rotation, tail: shape.tail });
   const over = (span, room) => span > room + 1e-6;
-  if (over(bounds.w, Number(cell.w)) || over(bounds.h, Number(cell.h))) {
-    const kx = (Number(cell.w) - ROUND_SLACK) / Math.max(bounds.w, 1e-6);
-    const ky = (Number(cell.h) - ROUND_SLACK) / Math.max(bounds.h, 1e-6);
-    shrinkAboutCentre(box, shape, Math.max(1e-3, Math.min(1, kx, ky)));
+  // Shrink, re-measure, shrink again: rounding a shrunk box back onto the
+  // tenth grid can leave it a hair too big, and a box that reached the 0.1
+  // minimum cannot shrink at all (then it is centred below and left as it is).
+  for (let round = 0; round < SHRINK_ROUNDS &&
+    (over(bounds.w, Number(cell.w)) || over(bounds.h, Number(cell.h))); round += 1) {
+    const room = Math.min(
+      (Number(cell.w) - ROUND_SLACK) / Math.max(bounds.w, 1e-6),
+      (Number(cell.h) - ROUND_SLACK) / Math.max(bounds.h, 1e-6),
+    );
+    if (!(room < 1)) break; // it already fits, or the cell has no room at all
+    if (!shrinkAboutCentre(box, shape, Math.max(1e-3, room))) break;
     bounds = rotatedBounds({ ...box, rotation: shape.rotation, tail: shape.tail });
   }
   for (const axis of ['x', 'y']) {
@@ -356,24 +375,50 @@ function nudgeInside(box, shape, cell) {
 }
 
 /**
- * Shrink a rounded box and its tail by `k` about the box centre, keeping one
- * decimal and rounding the size down so the shrink is never undone. The tail
- * is in the box's own unrotated units, so it shrinks with the box.
+ * Shrink a rounded box and its tail by `k` about the box centre, on the one-
+ * decimal grid every box is stored on, keeping one factor for both sides.
+ *
+ * The width is rounded DOWN to its tenth, and the height is then taken from
+ * the width that can really be stored, so the box keeps its proportions as
+ * closely as the grid allows. Flooring the two sides on their own stretched a
+ * 0.5 x 1000 drawing into 0.3 x 778.6 -- 23% off its shape (review fix 3).
+ *
+ * When the width is already at the 0.1 minimum the grid cannot hold the
+ * shape, so the height takes the factor the width asked for and the minimum is
+ * accepted (a 0.1-wide box is as small as a stored box goes).
+ *
  * @param {Box} box  changed in place
  * @param {{ tail: { x: number, y: number } | null }} shape  its tail changed in place
- * @param {number} k
+ * @param {number} k  the factor to shrink by, less than 1
+ * @returns {boolean} whether the box got smaller; false when it is at the minimum
  */
 function shrinkAboutCentre(box, shape, k) {
+  const had = { w: box.w, h: box.h };
   const cx = box.x + box.w / 2;
   const cy = box.y + box.h / 2;
-  box.w = Math.max(0.1, floor1(box.w * k));
-  box.h = Math.max(0.1, floor1(box.h * k));
-  box.x = round1(cx - box.w / 2);
-  box.y = round1(cy - box.h / 2);
-  if (shape.tail) {
-    shape.tail.x = toward0(shape.tail.x * k);
-    shape.tail.y = toward0(shape.tail.y * k);
+  let s = k;
+  let w = floor1(had.w * k);
+  if (w < MIN_BOX_SIZE) {
+    // No tenth of this width is left: the width stops at the minimum and the
+    // height keeps the factor the shrink asked for, so the shape is lost only
+    // because the grid cannot hold it.
+    w = MIN_BOX_SIZE;
+  } else {
+    // One factor for both sides, and it is the one that can be stored: the
+    // height follows the rounded width instead of its own floor.
+    s = w / had.w;
   }
+  const h = Math.max(MIN_BOX_SIZE, floor1(had.h * s));
+  if (!(w < had.w - 1e-9) && !(h < had.h - 1e-9)) return false;
+  box.w = w;
+  box.h = h;
+  box.x = round1(cx - w / 2);
+  box.y = round1(cy - h / 2);
+  if (shape.tail) {
+    shape.tail.x = toward0(shape.tail.x * s);
+    shape.tail.y = toward0(shape.tail.y * s);
+  }
+  return true;
 }
 
 /**

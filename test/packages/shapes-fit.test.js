@@ -464,6 +464,16 @@ function expectTurnedInside(moved, cell, label) {
     .toBeLessThanOrEqual(cell.y + cell.h + CELL_EPS);
 }
 
+/**
+ * How far a box's width over height moved, as a fraction: 0 keeps the shape.
+ * @param {{ w: number, h: number }} before
+ * @param {{ w: number, h: number }} after
+ * @returns {number}
+ */
+function aspectError(before, after) {
+  return Math.abs((after.w / after.h) / (before.w / before.h) - 1);
+}
+
 describe('an object too big for its cell', () => {
   it('keeps the turned bubble of a hand-arranged page inside its cell (the review repro)', () => {
     const comic = createComic('Repro', 'tall');
@@ -522,8 +532,36 @@ describe('an object too big for its cell', () => {
         const patch = patchOf(plan, 'obj_w');
         expectTurnedInside({ ...object, ...patch }, cellOf(plan, 'p_one'),
           `${width} x 1000 at ${rotation} deg`);
+        // The last-resort shrink must not stretch the box: once the width is
+        // past one page unit the one-decimal grid can hold the shape, so the
+        // proportions are kept to within 2% (review fix 3).
+        if (patch.w >= 1) {
+          expect(aspectError(object, patch), `${width} x 1000 at ${rotation} deg is not stretched`)
+            .toBeLessThanOrEqual(0.02);
+        }
       }
     }
+  });
+
+  it('shrinks a turned box too big for its cell without stretching it (the review repro)', () => {
+    // A Tall panel 40,40,600,1100 holding a 0.5 x 1000 drawing turned 25
+    // degrees. The last-resort shrink floored the width and the height on
+    // their own, so the drawing came back 0.3 x 778.6: 23% off its shape.
+    const comic = createComic('Repro', 'tall');
+    const page = createPage('story', '1');
+    page.panels = [{ id: 'p_one', x: 40, y: 40, w: 600, h: 1100 }];
+    const object = createObject('drawing', {
+      id: 'obj_w', panelId: 'p_one', x: 200, y: 40, w: 0.5, h: 1000, rotation: 25,
+    });
+    page.objects = [object];
+    comic.pages = [page];
+    const plan = planConversion(comic, 'wide');
+    const patch = patchOf(plan, 'obj_w');
+    const cell = cellOf(plan, 'p_one');
+    expectTurnedInside({ ...object, ...patch }, cell, 'the 0.5 x 1000 drawing at 25 deg');
+    // Both sides are stored to one decimal, so the shape can only be kept as
+    // closely as that grid allows; one factor for both is what keeps it there.
+    expect(aspectError(object, patch), 'the drawing keeps its shape').toBeLessThanOrEqual(0.02);
   });
 
   it('holds for every rotation, panel count, shape pair and title bar', () => {

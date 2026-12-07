@@ -11,7 +11,7 @@
   box-sizing: border-box;
   width: min(640px, 94vw);
   max-height: 92vh;
-  padding: 20px 22px 18px;
+  padding: 20px 22px 0;
   border: 0;
   border-radius: 14px;
   background: #ffffff;
@@ -209,12 +209,15 @@
   color: #2e7d4f;
 }
 
-/* The copy row, the message and Cancel/Change, pinned to the bottom of the
-   dialog. A 1366x768 laptop cannot show the cards, the preview and all three
-   rows at once, so the dialog scrolls; the footer stays where the child can
-   reach it (review fix 1). Opaque background so the scrolling rows pass under
-   it, and the dialog's own bottom padding is paid by the padding below. The
-   preview keeps its 220 px: it is above the footer and scrolls. */
+/* The warnings, the copy row, the message and Cancel/Change, pinned to the
+   bottom of the dialog. A 1366x768 laptop cannot show the cards, the preview
+   and all of those rows at once, so the dialog scrolls; the footer stays where
+   the child can reach it (review fix 1). The warnings are in it because
+   "Page 3: some words won't fit" must not scroll out of sight while Change can
+   still be pressed (review fix 2). Opaque background so the scrolling rows pass
+   under it; the dialog's own bottom padding is 0 and the footer pays it below
+   the buttons, so they are not flush with the dialog's edge (review fix 7).
+   The preview keeps its 220 px: it is above the footer and scrolls. */
 .shapes-footer {
   position: sticky;
   bottom: 0;
@@ -223,6 +226,7 @@
   gap: 14px;
   background: #ffffff;
   padding-top: 6px;
+  padding-bottom: 18px;
 }
 
 .shapes-message {
@@ -313,4 +317,33 @@
 .shapes-copy-row button:disabled {
   opacity: 0.5;
   cursor: default;
+}
+
+/* A landscape phone (844x390) leaves about 170 px above the footer, and the
+   preview box's 180 px minimum with a picture up to 220 px was never fully on
+   screen there (review fix 1). On a short window the box keeps no minimum and
+   the picture takes at most a third of the height; the footer's own gaps and
+   padding are tightened too, because with the copy's message on two lines the
+   footer took 210 px of a 318 px dialog and the picture had 96 px to live in.
+   This keeps the whole preview able to sit above the footer; the 1366x768
+   laptop (768 px tall) gets none of this from its own media query. */
+@media (max-height: 520px) {
+  .shapes-preview {
+    /* No minimum height, but the box still keeps its content height: the
+       dialog is a flex column with max-height, and a box that may shrink is
+       squeezed to nothing and the picture spills over the rows around it. */
+    min-height: 0;
+    flex: 0 0 auto;
+    padding: 4px;
+  }
+
+  .shapes-preview-image {
+    max-height: min(220px, 30vh);
+  }
+
+  .shapes-footer {
+    gap: 8px;
+    padding-top: 4px;
+    padding-bottom: 12px;
+  }
 }

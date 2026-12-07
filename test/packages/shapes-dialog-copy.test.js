@@ -243,6 +243,65 @@ describe('Change shape: Copy this page as a new comic', () => {
     expect(dialog().lastElementChild).toBe(footer);
   });
 
+  it('keeps the warnings above the footer, so the footer stays short', () => {
+    // The warnings do not go inside the sticky footer: a footer tall enough to
+    // hold them covered the shape cards on an 844x390 landscape phone, so they
+    // stay in the scrolling part and are scrolled into view instead
+    // (review fix 2, see shapes-dialog.test.js for the scroll itself).
+    start({});
+    const footer = dialog().querySelector('.shapes-footer');
+    const warnings = dialog().querySelector('.shapes-warnings-area');
+    expect(footer.contains(warnings), 'the warnings are not in the footer').toBe(false);
+    expect(warnings.nextElementSibling, 'the warnings sit just above the footer').toBe(footer);
+    expect(footer.lastElementChild).toBe(dialog().querySelector('.shapes-buttons'));
+  });
+
+  it('keeps the Open it offer when the picked card is tapped again', async () => {
+    // A tap on the card that is already picked is not a new pick: the copy
+    // that was just made still belongs to it (review fix 4).
+    start({ saveNewComic: vi.fn(async (comic) => comic.id), openComic: vi.fn() });
+    expect(copyButton().textContent).toContain('as a Tall comic');
+    copyButton().click();
+    await settle();
+    expect(openButton().hidden).toBe(false);
+    card('tall').click();
+    expect(openButton().hidden, 'Open it survives a tap on the same card').toBe(false);
+    expect(message()).toContain('in My comics');
+    expect(copyButton().textContent).toContain('as a Tall comic');
+  });
+
+  it('gives the focus back to the button that had it when the copy ends', async () => {
+    // paint() disables the row for the copy, and a browser drops the focus of
+    // a disabled button to the body: after the copy the child's keyboard
+    // focus must come back where it was (review fix 5).
+    let finish;
+    const saveNewComic = vi.fn(() => new Promise((resolve) => { finish = resolve; }));
+    start({ saveNewComic });
+    card('wide').click();
+    copyButton().focus();
+    expect(document.activeElement).toBe(copyButton());
+    copyButton().click();
+    await settle();
+    expect(copyButton().disabled, 'the button is disabled for the copy').toBe(true);
+    // jsdom keeps the focus on a button that is disabled; a browser drops it.
+    // Drop it here the way a browser does, so the test sees the same hole.
+    /** @type {HTMLElement} */ (document.activeElement).blur();
+    expect(document.activeElement).not.toBe(copyButton());
+    finish('comic_x');
+    await settle();
+    expect(copyButton().disabled).toBe(false);
+    expect(document.activeElement, 'focus is back on Copy this page').toBe(copyButton());
+  });
+
+  it('shrinks the preview to fit a short landscape phone', () => {
+    // 844x390 leaves about 170 px above the footer, and the preview box was
+    // 200 px tall with a picture up to 220: never fully on screen (review fix 1).
+    expect(CSS).toMatch(/@media\s*\(max-height:\s*520px\)/);
+    const rule = CSS.slice(CSS.indexOf('@media (max-height: 520px)'));
+    expect(rule, 'the preview box gives up its minimum height').toMatch(/\.shapes-preview\s*\{[^}]*min-height:\s*0/);
+    expect(rule, 'the picture is capped by the viewport').toMatch(/\.shapes-preview-image\s*\{[^}]*max-height:\s*min\(220px,\s*30vh\)/);
+  });
+
   it('forgets the last copy when another shape is picked', async () => {
     // "Open it" belongs to the copy that was just made for the picked shape;
     // picking another shape takes the offer away instead of leaving a button

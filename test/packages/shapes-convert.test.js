@@ -84,6 +84,14 @@ function visibleOn(box, pageSize) {
   };
 }
 
+/**
+ * @param {number} v
+ * @returns {number} v rounded to one decimal, the grid every stored box uses
+ */
+function round1(v) {
+  return Math.round(v * 10) / 10;
+}
+
 /** A copy of a comic page whose saved panels are clearly not a template. */
 function customPanelComic() {
   const comic = tallComic();
@@ -278,12 +286,14 @@ describe('planConversion', () => {
     const bubble = after.pages[1].objects.find((o) => o.id === 'obj_tail');
     const factor = bubble.w / 20;
     expect(factor).toBeGreaterThan(1);
-    // `factor` comes from the rounded width, and the tail is rounded to one
-    // decimal as well, so the two can differ by up to a tenth (0.05 from each
-    // rounding, 0.1 in all) and no more: asserted explicitly, not as "close
-    // to the nearest whole number", which would pass a two-unit error.
-    expect(Math.abs(bubble.tail.x - 30 * factor)).toBeLessThanOrEqual(0.11);
-    expect(Math.abs(bubble.tail.y - 40 * factor)).toBeLessThanOrEqual(0.11);
+    // `factor` comes from the rounded width and the tail is rounded down to a
+    // tenth of that factor, so both sides are compared at the same tenth: the
+    // tail can miss round1(30 * factor) by the two roundings (a tenth from the
+    // width's rounding, a tenth on the tail itself) and no more. A 0.15 bound
+    // is right, and comparing against the rounded expectation keeps a
+    // two-unit error from passing as "close to the whole number".
+    expect(Math.abs(bubble.tail.x - round1(30 * factor))).toBeLessThanOrEqual(0.15);
+    expect(Math.abs(bubble.tail.y - round1(40 * factor))).toBeLessThanOrEqual(0.15);
   });
 
   it('leaves flipbook frames byte-identical', () => {
