@@ -17,6 +17,9 @@ permissions:
 jobs:
   mobile-e2e:
     runs-on: ubuntu-latest
+    # Five browser projects, three engines: a stuck run stops here rather than
+    # holding a runner for the hour GitHub's default allows.
+    timeout-minutes: 25
     env:
       BASE_PATH: /${{ github.event.repository.name }}/
     steps:
@@ -25,6 +28,11 @@ jobs:
         with:
           node-version: 22
           cache: npm
+          # Both lockfiles: the app's and the suite's own Playwright. Caching
+          # only the first one restores a store the second step cannot use.
+          cache-dependency-path: |
+            package-lock.json
+            e2e-mobile/package-lock.json
       - run: npm ci
       - run: npm run build
       # The suite's own Playwright, so its browser versions are its own.

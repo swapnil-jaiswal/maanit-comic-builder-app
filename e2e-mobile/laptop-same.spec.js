@@ -70,14 +70,18 @@ async function openApp(page) {
   return errors;
 }
 
-/** A picture of the whole 1366x768 window. */
+/** A picture of the whole 1366x768 window, pixel for pixel (S9). */
+const SAME_AS_BASE = { fullPage: false, maxDiffPixels: 0, threshold: 0.2 };
+
 async function expectSameAsBase(page, name) {
-  await expect(page).toHaveScreenshot(name, { fullPage: false });
+  await expect(page).toHaveScreenshot(name, SAME_AS_BASE);
 }
 
 test('home: the sample comic on the first visit', async ({ page }) => {
   const errors = await openApp(page);
   await expect(page.locator('[data-shell-note]')).toBeVisible();
+  // The approved label, in the picture this baseline records (S9).
+  await expect(page.locator('#save-file')).toHaveText('💾 Save an editable copy');
   await expectSameAsBase(page, 'home.png');
   expect(errors).toEqual([]);
 });

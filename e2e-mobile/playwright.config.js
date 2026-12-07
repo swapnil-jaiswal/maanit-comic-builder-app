@@ -42,11 +42,12 @@ export default defineConfig({
   timeout: 45000,
   expect: {
     timeout: 10000,
-    // Screenshots of the same 1366x768 window must match the committed
-    // baselines. A few pixels of font anti-aliasing may differ between one
-    // Linux machine and another, so a tiny difference is allowed and a moved
-    // button is not.
-    toHaveScreenshot: { animations: 'disabled', caret: 'hide', maxDiffPixels: 60, threshold: 0.25 },
+    // The laptop must not move by so much as a pixel, so its screenshots get
+    // no pixel allowance at all and a tight per-pixel tolerance: an anti-
+    // aliasing wobble of a single pixel is a real change on this page. The
+    // laptop spec names the same two numbers beside each assertion, so a
+    // comment here cannot loosen them by accident.
+    toHaveScreenshot: { animations: 'disabled', caret: 'hide', maxDiffPixels: 0, threshold: 0.2 },
   },
   forbidOnly: Boolean(process.env.CI),
   reporter: process.env.CI ? [['line']] : [['list']],
