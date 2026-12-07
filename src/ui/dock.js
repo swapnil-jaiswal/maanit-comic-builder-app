@@ -313,13 +313,18 @@ export function choosePlacement({
     // child's eye expects after the object bar.
     { top: belowTop, maxHeight: below, least: FLOAT_MIN },
     { top: aboveTop, maxHeight: above, least: FLOAT_MIN },
+    // A short dock that scrolls, in the gap that is left, still clear of it.
+    // Before the strip beside the object: a Wide page's dock belongs above or
+    // below the thing being worked on (see the file's header), and the strip
+    // can leave a full-height dock standing over the very object a child is
+    // turning, since a turned object reaches further than the box it is placed
+    // by. A 100 px gap is worth more than a dock beside the caption.
+    { top: belowTop, maxHeight: below },
+    { top: aboveTop, maxHeight: above },
     // Beside the object: as wide as the strip allows, even a narrow one, and
     // over the page rather than over the object.
     { left: target.right + HANDLE, top, maxHeight: bottom - top, boxWidth: Math.min(floatWidth, stripRight) },
     { left: target.left - HANDLE - Math.min(floatWidth, stripLeft), top, maxHeight: bottom - top, boxWidth: Math.min(floatWidth, stripLeft) },
-    // A short dock that scrolls, in the gap that is left, still clear of it.
-    { top: belowTop, maxHeight: below },
-    { top: aboveTop, maxHeight: above },
   ];
   for (const attempt of tries) {
     const spot = settle(attempt);

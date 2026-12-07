@@ -110,6 +110,24 @@ describe('choosePlacement: no room beside the page', () => {
     expect(spot.left).toBeGreaterThanOrEqual(narrow.left + 8);
     expect(spot.left + spot.width).toBeLessThanOrEqual(narrow.right - 8);
   });
+
+  it('clears a turned caption even when the top bar has taken its share of the stage (S12)', () => {
+    // The 1366x768 laptop on the phone branch: "Save an editable copy" is a
+    // longer button, so the top bar wraps to two rows and the stage starts
+    // 17 px lower than it used to. A caption turned 30 degrees reaches well
+    // past the box it is placed by, and leaves 110 px above it: less than a
+    // roomy dock, more than nothing.
+    const stage = box(168, 75.6, 1366, 656);
+    const page = box(257.5, 70.9, 1276.5, 643.9);
+    const turned = box(373, 221, 782, 524);
+    const spot = choosePlacement({ stage, page, anchor: turned });
+    expect(spot.mode).toBe('float');
+    // Above or below it, never beside it: a dock beside a Wide page's caption
+    // stands level with the corner the child is turning.
+    expect(spot.top >= turned.bottom || spot.top + spot.maxHeight <= turned.top,
+      'the dock is above or below the turned caption').toBe(true);
+    expect(overlaps(placed(spot), turned), 'the dock covers the turned caption').toBe(false);
+  });
 });
 
 /** The Story text panel at 1366x768: 360 px of fields on the right. */
