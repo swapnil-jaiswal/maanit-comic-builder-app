@@ -9,8 +9,18 @@ import { autoSave, prepareImport, renameComic, binClockJumped, BIN_DAYS, MAX_TIT
 import { keepCopy } from './backup.js';
 import { setupDrive } from './drive/ui.js';
 import { readDriveState } from './drive/syncState.js';
+import { offerFile } from '../core/shareFile.js';
 
 const REMINDER_MS = 20 * 60 * 1000;
+
+/**
+ * What the backup button says. "Save file" did not tell a child what the file
+ * is: the editable copy, the one they can open again and change — and, on a
+ * phone, the way their comic moves between the browser and the home-screen app
+ * (plan choice 5). The id stays `save-file`, so every test and shortcut that
+ * clicks it keeps working.
+ */
+export const SAVE_COPY_LABEL = '💾 Save an editable copy';
 
 /**
  * The question asked when a file holds a different version of a comic that is
@@ -126,6 +136,12 @@ document.body.append(openInput);
 /** @type {HTMLButtonElement | null} */
 const openButton = /** @type {HTMLButtonElement | null} */ (document.getElementById('open-file'));
 if (openButton) openButton.addEventListener('click', () => openInput.click());
+
+// The backup button is renamed as the page loads, before any comic is open, and
+// before the child can press it: the words are part of the page, not of a
+// saved comic.
+const saveLabelButton = /** @type {HTMLButtonElement | null} */ (document.getElementById('save-file'));
+if (saveLabelButton) saveLabelButton.textContent = SAVE_COPY_LABEL;
 
 openInput.addEventListener('change', async () => {
   const file = openInput.files && openInput.files[0];
@@ -302,7 +318,7 @@ export async function setupSaving(editor, store, { say }) {
     onSaved: () => { savedLabel.textContent = 'Saved ✓'; },
     onError: (e) => {
       console.error(e);
-      say('Your comic could not be saved in this browser. Please use "Save file" now.', { sticky: true });
+      say('Your comic could not be saved in this browser. Please use "Save an editable copy" now.', { sticky: true });
     },
   });
   editor.on('change', () => { savedLabel.textContent = 'Saving…'; });
@@ -314,22 +330,21 @@ export async function setupSaving(editor, store, { say }) {
   savers = { editor, store, saver, say };
   announceSavers(savers);
 
-  // Download a .comic file.
+  // Download a .comic file — or, on a phone that can share files, offer the
+  // fresh "Share or save" tap instead (src/core/shareFile.js). Everywhere else
+  // the file is downloaded at once, exactly as before.
   const saveBtn = /** @type {HTMLButtonElement} */ (document.getElementById('save-file'));
   let lastDownload = Date.now();
   saveBtn.addEventListener('click', async () => {
     try {
       await saver.flush();
       const blob = await writeComicFile(editor.comic, editor.assets);
-      const a = document.createElement('a');
-      a.href = URL.createObjectURL(blob);
-      a.download = comicFileName(editor.comic);
-      document.body.append(a);
-      a.click();
-      a.remove();
-      setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+      const offer = offerFile(blob, comicFileName(editor.comic), {
+        title: editor.comic.title,
+        say,
+      });
       lastDownload = Date.now();
-      say('');
+      say(offer ? 'Your comic is ready. Tap “Share or save”.' : '');
     } catch (e) {
       say(e.message, { sticky: true });
     }
@@ -345,7 +360,7 @@ export async function setupSaving(editor, store, { say }) {
     if (editor.stack.canUndo && Date.now() - lastDownload > REMINDER_MS) {
       say(drive.connected()
         ? 'Tip: open "📚 My comics" and press "☁️ Save to Drive" to keep a copy.'
-        : 'Tip: press "💾 Save file" to keep a copy, for example before you switch laptops.');
+        : 'Tip: press "💾 Save an editable copy" to keep a copy, for example before you switch laptops.');
       lastDownload = Date.now();
     }
   }, 60 * 1000);

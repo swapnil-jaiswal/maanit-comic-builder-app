@@ -29,6 +29,7 @@ import {
 } from './flipData.js';
 import { readerHtml } from './reader.js';
 import { breathe, DEFAULT_SCALE, renderPageJpeg } from './render.js';
+import { offerFile } from '../../core/shareFile.js';
 
 /** Pages are drawn at 1.5 x the page units and JPEG-encoded once. */
 const PAGE_SCALE = DEFAULT_SCALE;
@@ -143,18 +144,6 @@ function rememberNickname(nickname) {
   } catch {
     // Private mode or a full disk: the nickname is simply not remembered.
   }
-}
-
-/** Hand a Blob to the browser as a download, then free its object URL. */
-function download(blob, name) {
-  const a = document.createElement('a');
-  const url = URL.createObjectURL(blob);
-  a.href = url;
-  a.download = name;
-  document.body.append(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 30000);
 }
 
 /**
@@ -471,8 +460,12 @@ function createDialog() {
         credit,
         onProgress: (message) => say(message),
       });
-      download(blob, `${slug}.zip`);
-      say(`Done! Give ${slug}.zip to a grown-up. They upload it to the comics folder on GitHub.`, 'done');
+      // A phone gets a fresh "Share or save" tap, so the zip can go straight to
+      // a grown-up; everywhere else it lands in the downloads at once.
+      const offer = offerFile(blob, `${slug}.zip`, { title, say: (message) => say(message, 'done') });
+      say(offer
+        ? 'Done! Tap “Share or save” to give the zip to a grown-up. They upload it to the comics folder on GitHub.'
+        : `Done! Give ${slug}.zip to a grown-up. They upload it to the comics folder on GitHub.`, 'done');
       galleryLine.hidden = false;
     } catch (e) {
       console.error(e);

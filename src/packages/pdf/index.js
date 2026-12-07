@@ -17,6 +17,7 @@ import { renderPageBlob } from '../export/pages.js';
 import { safeName } from '../export/names.js';
 import { printFrameCss } from '../export/printLayout.js';
 import { buildPdfBlob, PAPER } from './writer.js';
+import { offerFile, isPhoneView } from '../../core/shareFile.js';
 
 /** Export scale: 1.5 x the page's own size, so a Tall page is 1860 x 2631 pixels. */
 const SCALE = 1.5;
@@ -111,19 +112,6 @@ function say(text, { sticky = false } = {}) {
   document.dispatchEvent(new CustomEvent('app-message', {
     detail: sticky ? { message: text, sticky: true } : text,
   }));
-}
-
-/** Hand a Blob to the browser as a download, then free its object URL. */
-function download(blob, name) {
-  const a = document.createElement('a');
-  const url = URL.createObjectURL(blob);
-  a.href = url;
-  a.download = name;
-  a.style.display = 'none';
-  document.body.append(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 30000);
 }
 
 /** The remembered paper size, or A4. Storage errors are ignored. */
@@ -254,7 +242,9 @@ function openPdfDialog(editor) {
     a4Btn.disabled = busy;
     letterBtn.disabled = busy;
     makeBtn.disabled = busy;
-    // "Close" stays usable: closing stops the job after the page it is on.
+    // "Close" stays usable: closing stops the job after the page it is on, so
+    // on a phone it says what it does while the pages are being drawn.
+    closeBtn.textContent = busy ? '✖ Stop' : 'Close';
   };
   /** @param {string} text @param {string} [kind] */
   const show = (text, kind = '') => {
@@ -313,10 +303,18 @@ function openPdfDialog(editor) {
       show('Putting the pages together…');
       await breathe();
       const file = buildPdfBlob(pictures, paper, comic.title);
-      // The Blob holds the same bytes: let the pictures go before the download.
+      // The Blob holds the same bytes: let the pictures go before the file
+      // leaves, so a phone never keeps both.
       pictures = null;
-      download(file, `${safeName(comic.title)}.pdf`);
-      show(`Saved ✓ ${total} ${total === 1 ? 'page is' : 'pages are'} in your downloads.`);
+      // A phone gets a fresh "Share or save" tap; everywhere else the PDF is
+      // downloaded at once, exactly as before.
+      const offer = offerFile(file, `${safeName(comic.title)}.pdf`, {
+        title: comic.title,
+        say: show,
+      });
+      show(offer
+        ? 'Your PDF is ready. Tap “Share or save”.'
+        : `Saved ✓ ${total} ${total === 1 ? 'page is' : 'pages are'} in your downloads.`);
     } catch (e) {
       console.error(e);
       show('Sorry, the PDF did not work. Try again?', 'error');
@@ -462,15 +460,21 @@ registry.register({
   activate: (editor) => openPdfDialog(editor),
 });
 
-registry.register({
-  id: 'print',
-  label: 'Print',
-  icon: '🖨️',
-  group: 'page',
-  order: 54,
-  oneShot: true,
-  activate: (editor) => printComic(editor),
-});
+// A phone has no printer to send a comic to, and printing a whole comic from
+// one would only fill its storage: the tool is not there at all on a phone, in
+// the rail, the Add grid and the More menu alike. A tablet has room and keeps
+// it, like the laptop.
+if (!isPhoneView()) {
+  registry.register({
+    id: 'print',
+    label: 'Print',
+    icon: '🖨️',
+    group: 'page',
+    order: 54,
+    oneShot: true,
+    activate: (editor) => printComic(editor),
+  });
+}
 
 /**
  * The app calls this once, after the editor exists (src/core/packages.js).

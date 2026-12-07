@@ -16,6 +16,7 @@ import { nextEpisodeComic, nextEpisodeNumber } from './episode.js';
 import { printCss, printImageWidth } from './printLayout.js';
 import { openViewer } from '../flipbook/viewer.js';
 import { objectCentre } from '../flipbook/place.js';
+import { offerFile, isPhoneView } from '../../core/shareFile.js';
 
 const STYLE_ID = 'export-style';
 
@@ -122,18 +123,6 @@ function makeButton(label, className) {
   return b;
 }
 
-/** Hand a Blob to the browser as a download, then free its object URL. */
-function download(blob, name) {
-  const a = document.createElement('a');
-  const url = URL.createObjectURL(blob);
-  a.href = url;
-  a.download = name;
-  document.body.append(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 30000);
-}
-
 /** Let the browser paint before a long draw, so text and buttons update. */
 function breathe() {
   return new Promise((resolve) => setTimeout(resolve, 0));
@@ -159,7 +148,10 @@ function openPicturePanel(editor) {
   pop.setAttribute('role', 'dialog');
   pop.setAttribute('aria-label', 'Save a picture');
   const heading = el('h2', 'export-popover-title', '🖼️ Save a picture');
-  const oneBtn = makeButton('🖼️ This page', 'export-big');
+  // On a phone the one page comes first and says "only": it is the quick,
+  // safe thing to make there, and a whole comic can take a while (plan:
+  // "this page only" first on phones).
+  const oneBtn = makeButton(isPhoneView() ? '🖼️ This page only' : '🖼️ This page', 'export-big');
   const allBtn = makeButton('📦 All pages (zip)', 'export-big');
   const status = el('p', 'export-popover-status', '');
   status.setAttribute('aria-live', 'polite');
@@ -167,10 +159,20 @@ function openPicturePanel(editor) {
   pop.append(heading, oneBtn, allBtn, status, closeBtn);
   document.body.append(pop);
 
-  const setBusy = (busy) => {
-    oneBtn.disabled = busy;
-    allBtn.disabled = busy;
-    closeBtn.disabled = busy;
+  /** Set while a file is being made: the job stops after the page it is on. */
+  let busy = false;
+  let cancelled = false;
+  /** Thrown from the progress callback to stop a run of pages (pages.js). */
+  const STOPPED = { stopped: true };
+
+  const setBusy = (value) => {
+    busy = value;
+    cancelled = false;
+    oneBtn.disabled = value;
+    allBtn.disabled = value;
+    // Close stays usable while a file is being made: on a phone a whole
+    // comic's pictures can take longer than the child will wait.
+    closeBtn.textContent = value ? '✖ Stop' : '✖ Close the box';
   };
   /** @param {string} text @param {string} [kind] */
   const say = (text, kind = '') => {
@@ -183,12 +185,16 @@ function openPicturePanel(editor) {
     if (!(target instanceof Node) || pop.contains(target)) return;
     // The tool's own button toggles the panel; everything else closes it.
     if (target instanceof Element && target.closest('[data-tool="export-png"]')) return;
+    // The "Share or save" bar sits at the bottom of the screen, outside this
+    // box: tapping it must not take the box (and its message) away.
+    if (target instanceof Element && target.closest('.share-offer')) return;
     close();
   };
   const onKey = (e) => {
     if (e.key === 'Escape') close();
   };
   function close() {
+    cancelled = true;
     document.removeEventListener('pointerdown', onOutside, true);
     document.removeEventListener('keydown', onKey, true);
     pop.remove();
@@ -198,7 +204,16 @@ function openPicturePanel(editor) {
   document.addEventListener('pointerdown', onOutside, true);
   document.addEventListener('keydown', onKey, true);
 
-  closeBtn.addEventListener('click', close);
+  // A tap while a file is being made stops it, and nothing half-made is
+  // handed over; a tap when nothing is running closes the box as before.
+  closeBtn.addEventListener('click', () => {
+    if (!busy) {
+      close();
+      return;
+    }
+    cancelled = true;
+    say('Stopping…');
+  });
 
   oneBtn.addEventListener('click', async () => {
     setBusy(true);
@@ -208,8 +223,16 @@ function openPicturePanel(editor) {
       const page = editor.currentPage;
       const index = Math.max(0, comic.pages.indexOf(page));
       const blob = await renderPagePng(comic, page, { scale: DEFAULT_SCALE, assets: editor.assets });
-      download(blob, pngFileName(comic, index));
-      say(`Saved ✓ Page ${index + 1} is in your downloads.`);
+      if (cancelled) {
+        say('Stopped. Nothing was saved.');
+        return;
+      }
+      // A phone gets a fresh "Share or save" tap; everywhere else the picture
+      // lands in the downloads the moment it is made, as it always did.
+      const offer = offerFile(blob, pngFileName(comic, index), { title: comic.title, say });
+      say(offer
+        ? 'Your picture is ready. Tap “Share or save”.'
+        : `Saved ✓ Page ${index + 1} is in your downloads.`);
     } catch (e) {
       console.error(e);
       say('Sorry, that picture did not work. Try again?', 'error');
@@ -224,13 +247,25 @@ function openPicturePanel(editor) {
     try {
       const comic = editor.comic;
       const total = comic.pages.length;
-      const onProgress = (done, count) => say(`Making page ${done} of ${count}…`);
+      // Stopping throws from the progress callback, which pages.js calls
+      // before each page: the pages already drawn are dropped with the job.
+      const onProgress = (done, count) => {
+        if (cancelled) throw STOPPED;
+        say(`Making page ${done} of ${count}…`);
+      };
       const zip = await exportAllPngs(comic, editor.assets, onProgress);
-      download(zip, zipFileName(comic));
-      say(`Saved ✓ All ${total} pages are in your downloads.`);
+      if (cancelled) throw STOPPED;
+      const offer = offerFile(zip, zipFileName(comic), { title: comic.title, say });
+      say(offer
+        ? 'Your pages are ready. Tap “Share or save”.'
+        : `Saved ✓ All ${total} pages are in your downloads.`);
     } catch (e) {
-      console.error(e);
-      say('Sorry, the zip did not work. Try one page at a time?', 'error');
+      if (e === STOPPED) {
+        say('Stopped. Nothing was saved.');
+      } else {
+        console.error(e);
+        say('Sorry, the zip did not work. Try one page at a time?', 'error');
+      }
     } finally {
       setBusy(false);
     }
@@ -275,7 +310,9 @@ function openReader(editor) {
   const nextBtn = makeButton('Next ▶', 'export-big');
   const printBtn = makeButton('🖨️ Print', 'export-pill');
   const episodeBtn = makeButton('✨ Make another episode', 'export-pill');
-  bar.append(backBtn, nextBtn, printBtn, episodeBtn);
+  // A phone has no printer to send a comic to, so the button is left out
+  // there rather than shown and unable to do anything.
+  bar.append(backBtn, nextBtn, ...(isPhoneView() ? [] : [printBtn]), episodeBtn);
 
   overlay.append(top, stage, bar);
 
