@@ -104,6 +104,8 @@ export function setupInstallNote({
   const element = /** @type {any} */ (doc ? doc.createElement('aside') : null);
   /** The sentence that names the Save button; its words are set on opening. */
   let moveParagraph = null;
+  /** Takes the phone-rule listener off again; null until the note is shown. */
+  let stopScreen = /** @type {null | (() => void)} */ (null);
   if (element) {
     element.className = 'install-note';
     element.dataset.installNote = '';
@@ -155,6 +157,11 @@ export function setupInstallNote({
   function dismiss() {
     remember();
     if (element) element.hidden = true;
+    // Nothing left to keep up to date: the note does not come back.
+    if (stopScreen) {
+      stopScreen();
+      stopScreen = null;
+    }
     onDismiss();
   }
 
@@ -170,6 +177,10 @@ export function setupInstallNote({
     // that is not a phone reads the short words, a phone the long sentence.
     if (moveParagraph) moveParagraph.textContent = moveLine(saveLabelNow());
     if (element) element.hidden = false;
+    // One listener, however many times it is opened: the shape can change while
+    // the note is up, and a note hidden by a growing window comes back when the
+    // window shrinks again, so it keeps listening until it is dismissed.
+    if (!stopScreen) watchScreen();
     return true;
   }
 
@@ -189,6 +200,9 @@ export function setupInstallNote({
    * The visibility follows the rule too -- that is what `refresh` does -- so a
    * window that grows out of the note's sizes puts it away, as it would have
    * if the note had not been up yet.
+   *
+   * It is taken off again on dismiss: a note that has been read for good keeps
+   * no listener alive in a page a child leaves open all afternoon.
    */
   function watchScreen() {
     const match = typeof globalThis.matchMedia === 'function' ? globalThis.matchMedia : null;
@@ -202,24 +216,20 @@ export function setupInstallNote({
     }
     if (!list) return;
     const onChange = () => refresh();
-    if (list.addEventListener) list.addEventListener('change', onChange);
-    else if (list.addListener) list.addListener(onChange);
+    if (list.removeEventListener) {
+      list.addEventListener('change', onChange);
+      stopScreen = () => list.removeEventListener('change', onChange);
+    } else if (list.addListener) {
+      list.addListener(onChange);
+      stopScreen = () => list.removeListener(onChange);
+    }
   }
-
-  /** Re-quote the button now, without touching whether the note is up. */
-  function requote() {
-    if (moveParagraph) moveParagraph.textContent = moveLine(saveLabelNow());
-  }
-
-  watchScreen();
 
   return {
     element,
     dismiss,
     isVisible: () => Boolean(element && element.isConnected && !element.hidden),
     refresh,
-    /** Put the button's current words in the sentence, for a listener outside. */
-    requote,
   };
 }
 

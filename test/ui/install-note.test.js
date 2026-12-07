@@ -64,9 +64,13 @@ function phoneRule() {
     media: SMALL_SCREEN,
     matches: false,
     addEventListener(type, handler) {
-      if (type === 'change') handlers.push(handler);
+      if (type === 'change' && !handlers.includes(handler)) handlers.push(handler);
     },
-    removeEventListener() {},
+    removeEventListener(type, handler) {
+      if (type !== 'change') return;
+      const at = handlers.indexOf(handler);
+      if (at !== -1) handlers.splice(at, 1);
+    },
     addListener: vi.fn(),
     removeListener: vi.fn(),
   };
@@ -175,6 +179,32 @@ describe('the first-run note', () => {
     const after = noteFrom(document).textContent;
     expect(after).toContain('tap 💾 Save an editable copy,');
     expect(after).not.toContain('Save a copy,');
+  });
+
+  it('takes its phone-rule listener off when it is dismissed', () => {
+    // A note that has been read for good has no more words to keep up to date,
+    // and a listener left behind is a live closure over the whole note for the
+    // rest of the session: it would run "is this still unseen?" on every turn
+    // of a tablet, forever, after the note is gone.
+    const rule = phoneRule();
+    vi.stubGlobal('matchMedia', rule.matchMedia);
+    const note = setupInstallNote({ storage: memoryStorage(), isSmallScreen: phone });
+    expect(rule.listeners, 'it listens while it is up, as the button does').toBeGreaterThan(0);
+
+    note.dismiss();
+    expect(rule.listeners, 'and nothing is left listening once it is gone').toBe(0);
+
+    // The shape flips with the note gone: nothing throws, and nothing comes back.
+    expect(() => rule.set(true)).not.toThrow();
+    expect(note.isVisible()).toBe(false);
+  });
+
+  it('shows only the API its callers use: one note, no dead handles', () => {
+    // `requote` was exported and never called; `refresh` already re-quotes when
+    // the note is shown. A second way to do the same thing is a second thing to
+    // keep working.
+    const note = setupInstallNote({ storage: memoryStorage(), isSmallScreen: phone });
+    expect(Object.keys(note).sort()).toEqual(['dismiss', 'element', 'isVisible', 'refresh']);
   });
 
   it('remembers being read, and does not come back', () => {
