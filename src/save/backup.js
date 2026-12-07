@@ -12,6 +12,11 @@
  *
  * This file is a plain service (no DOM, no editor): the shapes package gets it
  * through `editor.services.backup`.
+ *
+ * The same save-and-read-back also keeps the comic "Copy this page as a <Shape>
+ * comic" made (Change shape F2), through `editor.services.saveNewComic`: that
+ * caller already has its own new id and title, so everything here but the id
+ * and the words is shared.
  */
 import { newId } from '../format/comic.js';
 import { shapeOf } from '../format/shapes.js';
@@ -55,6 +60,50 @@ export function copyTitle(comic) {
 }
 
 /**
+ * Save a comic the caller already made — a copy with its own new id and title —
+ * wait for the write, and read it back to prove it is there.
+ *
+ * "Copy this page as a <Shape> comic" makes its comic first and only then hands
+ * it here, so this is the same promise as "keep a copy" (written once, in one
+ * place): either the comic is on disk and is what was handed in, or nothing is
+ * left behind and the caller is told, in the child's words, that the copy could
+ * not be saved. A comic that came back different is removed again: a half-saved
+ * comic is worse than none, because it would show in My comics and lose
+ * pictures later.
+ *
+ * @param {{ save: (comic: object) => Promise<unknown>, load: (id: string) => Promise<object | null>, delete?: (id: string) => Promise<unknown> }} store
+ *   a ComicStore (or anything with the same three methods)
+ * @param {object} comic the comic to save, as the caller made it
+ * @param {string} [message] what to say if it cannot be saved
+ * @returns {Promise<string>} the comic's id
+ */
+export async function saveNewComic(
+  store,
+  comic,
+  message = "I couldn't save the copy. Your comic is unchanged.",
+) {
+  try {
+    await store.save(comic);
+  } catch {
+    // The browser refused (a full disk, a read-only profile, a blocked store).
+    // A write that half happened is removed again so "nothing changed" is true.
+    await removeQuietly(store, comic.id);
+    throw new BackupFailed(message);
+  }
+
+  const readBack = await readQuietly(store, comic.id);
+  if (!readBack || !sameContent(readBack, comic)) {
+    // Something came back that is not what was saved.
+    await removeQuietly(store, comic.id);
+    throw new BackupFailed(message);
+  }
+  return comic.id;
+}
+
+/** What "keep a copy" says when its copy cannot be kept. */
+const KEEP_FAILED = "I couldn't keep a copy. Your comic is unchanged.";
+
+/**
  * Save an untouched copy of `comic` under a new id, wait for the write, and read
  * it back to prove it is there. The original comic is not changed.
  *
@@ -74,24 +123,9 @@ export async function keepCopy(store, comic) {
   copy.title = copyTitle(comic);
   copy.createdAt = now;
   copy.updatedAt = now;
-
-  try {
-    await store.save(copy);
-  } catch {
-    // The browser refused (a full disk, a read-only profile, a blocked store).
-    // A write that half happened is removed again so "nothing changed" is true.
-    await removeQuietly(store, copy.id);
-    throw new BackupFailed();
-  }
-
-  const readBack = await readQuietly(store, copy.id);
-  if (!readBack || !sameContent(readBack, copy)) {
-    // Something came back that is not what was saved. A half-saved comic is
-    // worse than none: it would show in My comics and lose pictures later.
-    await removeQuietly(store, copy.id);
-    throw new BackupFailed();
-  }
-  return copy.id;
+  // The same save-and-read-back as everything else; only the words differ, and
+  // they stay the ones this button has always said.
+  return saveNewComic(store, copy, KEEP_FAILED);
 }
 
 /**

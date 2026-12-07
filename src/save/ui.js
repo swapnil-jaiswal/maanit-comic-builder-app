@@ -6,7 +6,7 @@ import { nextEpisodeComic } from '../packages/export/episode.js';
 import { createShapeChooser } from '../packages/shapes/chooser.js';
 import { writeComicFile, readComicFile, comicFileName, discardPicturesWrittenBy } from './comicFile.js';
 import { autoSave, prepareImport, renameComic, binClockJumped, BIN_DAYS, MAX_TITLE_CHARS } from './projects.js';
-import { keepCopy } from './backup.js';
+import { keepCopy, saveNewComic } from './backup.js';
 import { setupDrive } from './drive/ui.js';
 import { readDriveState } from './drive/syncState.js';
 import { offerFile, isPhoneView, PHONE_QUERY } from '../core/shareFile.js';
@@ -348,12 +348,27 @@ export async function setupSaving(editor, store, { say }) {
   // saveNow writes the converted comic straight away instead of a second from
   // now, so neither a stray copy nor a stale one is left behind (review fixes
   // 2 and 3).
+  //
+  // The copy dialog (Change shape F2) uses the last two. saveNewComic keeps the
+  // comic the copy dialog made, under its own id and title, and only answers
+  // once it is really in My comics. openComic then shows that comic: the one on
+  // screen is saved first so nothing is lost, and the new one comes out of the
+  // bin on the way in, the same as opening a comic from My comics.
   /** @type {{ flush: () => Promise<void> } | null} */
   let saver = null;
   editor.services = Object.assign(/** @type {object} */ (editor.services || {}), {
     backup: (comic = editor.comic) => keepCopy(store, comic),
     discardBackup: (id) => store.delete(id),
     saveNow: () => (saver ? saver.flush() : Promise.resolve()),
+    saveNewComic: (comic) => saveNewComic(store, comic),
+    openComic: async (id) => {
+      if (saver) await saver.flush();
+      await store.save(editor.comic);
+      const comic = await store.load(id);
+      if (!comic) throw new Error('That comic is gone.');
+      await store.save(comic, { takeOutOfBin: true });
+      editor.loadComic(comic);
+    },
   });
 
   await offerRecovery(editor, store, say);
