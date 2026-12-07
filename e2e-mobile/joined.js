@@ -113,6 +113,87 @@ export async function openTool(page, tool) {
   await page.locator(`#tools button[data-tool="${tool}"]`).click();
 }
 
+/**
+ * Count the presses the page hears, one listener per event kind, installed once.
+ *
+ * A tap the engine never sends is invisible to the app -- no pointerdown, no
+ * click -- and waiting longer cannot help. A tap that *did* arrive and left the
+ * tray open is a fault in the page or in the spot that was tapped, and a second
+ * tap at the same spot would only tell us the same thing twice (or land on the
+ * tray that just slid under the finger). The two are told apart here, at
+ * capture on the document, so a shell that rebuilds its own nodes cannot take
+ * the counting away with the old one, and so nothing on the page can stop the
+ * events reaching us first.
+ * @param {import('@playwright/test').Page} page
+ */
+async function countTaps(page) {
+  await page.evaluate(() => {
+    if (window.mobTapWatched) return;
+    window.mobTapWatched = true;
+    window.mobTaps = { pointerdown: 0, pointerup: 0, click: 0 };
+    for (const type of ['pointerdown', 'pointerup', 'click']) {
+      document.addEventListener(type, () => { window.mobTaps[type] += 1; }, true);
+    }
+  });
+}
+
+/** How many of each tap event the page has heard so far. */
+function tapsHeard(page) {
+  return page.evaluate(() => window.mobTaps || { pointerdown: 0, pointerup: 0, click: 0 });
+}
+
+/**
+ * Tap a point on the page and let the Pages tray put itself away.
+ *
+ * The tray closes on the first `pointerdown` that lands outside it
+ * (src/canvas/pageStrip.js), so a tap here is a real finger tap, sent the way a
+ * thumb sends it. WebKit occasionally loses such a tap entirely -- the page
+ * hears nothing at all -- and that is the engine's own fault, not the app's, so
+ * on a webkit project the tap is sent again (up to three times) while the page
+ * keeps hearing nothing. Every other engine taps once: a retry elsewhere would
+ * hide a real fault behind a second press.
+ *
+ * A tap that did arrive is never repeated. If the page heard it and the tray
+ * stayed open, the point being tapped is wrong (it is under the tray, or under
+ * something that is not the page) or the tray is not closing itself -- either
+ * way, pressing again would only confuse the report, so it fails with what the
+ * page heard and where the finger landed.
+ * @param {import('@playwright/test').Page} page
+ * @param {{ x: number, y: number }} spot a point on the page, clear of the tray
+ * @param {import('@playwright/test').Locator} [tray] the tray that must close
+ */
+export async function tapToClose(page, spot, tray = page.locator('#pages')) {
+  await countTaps(page);
+  const trayOpen = () => tray.evaluate((el) => el.dataset.open === 'true');
+  const attempts = test.info().project.name.startsWith('webkit') ? 3 : 1;
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    const heard = await tapsHeard(page);
+    await page.touchscreen.tap(spot.x, spot.y);
+    try {
+      await expect(tray).toHaveAttribute('data-open', 'false', { timeout: 5000 });
+      return;
+    } catch {
+      // Closed a moment late? Then it is closed.
+      if (!(await trayOpen())) return;
+      const now = await tapsHeard(page);
+      const arrived = now.pointerdown > heard.pointerdown || now.pointerup > heard.pointerup || now.click > heard.click;
+      if (arrived) {
+        const under = await page.evaluate(({ x, y }) => {
+          const el = document.elementFromPoint(x, y);
+          if (!el) return 'nothing';
+          const named = el.closest('#pages') ? 'the Pages tray' : el.closest('#stage') ? 'the page' : 'something else';
+          return `${named} (${el.tagName.toLowerCase()}${el.id ? `#${el.id}` : ''})`;
+        }, spot);
+        throw new Error(`the tap arrived at (${spot.x}, ${spot.y}) and the tray stayed open. The page heard ${JSON.stringify(now)} (up from ${JSON.stringify(heard)}), and the point is over ${under} once the tap lands, so the spot is wrong rather than the tap being lost: the tray closes only on a pointerdown outside itself. Do not retry this: fix the spot, or the tray.`);
+      }
+      // Nothing arrived at all: WebKit lost the tap, and a child would tap again.
+      if (attempt === attempts - 1) {
+        throw new Error(`the tap at (${spot.x}, ${spot.y}) never reached the page (it heard nothing, still ${JSON.stringify(now)}) on ${test.info().project.name} after ${attempts} taps, and the tray is open. This is the engine dropping taps, not the tray: ${await tray.getAttribute('data-open')}`);
+      }
+    }
+  }
+}
+
 /** A ResizeObserver notice the engine reports as an error; it drops a frame's
  * extra resize, changes nothing on screen, and is not the app failing. */
 export const RESIZE_NOTICE = /ResizeObserver loop/;
