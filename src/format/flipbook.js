@@ -399,7 +399,8 @@ export function validateFlipbook(object, path, err, checkObj = null) {
 
   if (!FPS_STEPS.includes(object.fps)) err(`${q}.fps`, `must be one of ${FPS_STEPS.join(', ')}`);
   if (typeof object.loop !== 'boolean') err(`${q}.loop`, 'must be true or false');
-  // Version 5, optional: absent means a cartoon that plays once through.
+  // Version 5, optional: absent means the cartoon plays forwards only, looping
+  // as it always did. Only `true` adds the way back.
   if (object.pingpong !== undefined && typeof object.pingpong !== 'boolean') {
     err(`${q}.pingpong`, 'must be true or false');
   }
@@ -509,9 +510,11 @@ function checkActor(actor, p, order, seen, err, checkObj) {
   if (!isObj(obj)) err(`${p}.obj`, 'must be an object');
   else {
     if (!ACTOR_TYPES.includes(obj.type)) err(`${p}.obj.type`, `must be ${ACTOR_TYPES.join(', ')}`);
-    // The objects' own type fields, by the comic's rules: one checker, both places.
+    // Everything a page object gets: the common fields (id, box, rotation,
+    // flips, locked, panelId) and then its type's own fields, by one checker.
     else if (checkObj) checkObj(obj, `${p}.obj`, err);
-    // w and h are the size in stage units; x, y, rotation and flips are ignored.
+    // w and h are the size in stage units; x, y, rotation and flips are ignored
+    // by the painters, but they are still checked, exactly as on a page.
     if (!isNum(obj.w) || obj.w <= 0) err(`${p}.obj.w`, 'must be a positive number');
     if (!isNum(obj.h) || obj.h <= 0) err(`${p}.obj.h`, 'must be a positive number');
   }

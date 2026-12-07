@@ -361,27 +361,44 @@ function validatePage(pg, p, ids, characterIds, doc, err, full) {
     const o = pg.objects[j];
     const q = `${p}.objects[${j}]`;
     if (!isObj(o)) { err(q, 'not an object'); continue; }
-    checkStr(o.id, `${q}.id`, err);
+    checkObjectFields(o, q, err, { panelIds });
     if (objIds.has(o.id)) err(`${q}.id`, 'duplicate id');
     objIds.add(o.id);
     if (!OBJECT_TYPES.includes(o.type)) { err(`${q}.type`, 'unknown type'); continue; }
-    checkBox(o, q, err);
-    if (typeof o.rotation !== 'number' || !Number.isFinite(o.rotation)) err(`${q}.rotation`, 'must be a number');
-    if (typeof o.flipX !== 'boolean') err(`${q}.flipX`, 'must be true or false');
-    if (typeof o.flipY !== 'boolean') err(`${q}.flipY`, 'must be true or false');
-    if (typeof o.locked !== 'boolean') err(`${q}.locked`, 'must be true or false');
-    if (o.panelId !== null && !panelIds.has(o.panelId)) err(`${q}.panelId`, 'must be null or a panel on this page');
-    checkObjectBody(o, q, err, { characterIds, panelIds, assets: doc.assets });
+    // `full` goes with the ctx, so the shared check stops walking a broken file
+    // at MAX_ERRORS too (see checkObjectBody).
+    checkObjectBody(o, q, err, { characterIds, panelIds, assets: doc.assets, full });
   }
   // Version 4: joined bubbles are a rule of the page, not of one object.
   if (!full()) validateJoins(pg, p, err);
 }
 
 /**
+ * The fields every object has, whichever its type is: its name, its box, its
+ * turn, its mirrors, its lock and the panel it sits in. A page object is
+ * checked by validatePage, and an actor's object by flipbook.js through the
+ * checkObj argument, so the rules are written once here and both get them.
+ * @param {object} o the object
+ * @param {string} q the object's path
+ * @param {(path: string, msg: string) => void} err
+ * @param {{ panelIds: Set<string> }} ctx
+ */
+export function checkObjectFields(o, q, err, ctx) {
+  checkStr(o.id, `${q}.id`, err);
+  checkBox(o, q, err);
+  if (typeof o.rotation !== 'number' || !Number.isFinite(o.rotation)) err(`${q}.rotation`, 'must be a number');
+  if (typeof o.flipX !== 'boolean') err(`${q}.flipX`, 'must be true or false');
+  if (typeof o.flipY !== 'boolean') err(`${q}.flipY`, 'must be true or false');
+  if (typeof o.locked !== 'boolean') err(`${q}.locked`, 'must be true or false');
+  if (o.panelId !== null && !ctx.panelIds.has(o.panelId)) err(`${q}.panelId`, 'must be null or a panel on this page');
+}
+
+/**
  * Check the fields that belong to one object's type. The common fields (id,
  * box, rotation, flips, locked, panelId) and the type's own name are checked by
- * the caller; this is the one type switch, shared by the page objects and by a
- * flipbook's actors, so both accept exactly the same objects.
+ * the caller — checkObjectFields does the common ones — and this is the one
+ * type switch, shared by the page objects and by a flipbook's actors, so both
+ * accept exactly the same objects.
  * @param {object} o the object
  * @param {string} q the object's path
  * @param {(path: string, msg: string) => void} err
@@ -442,7 +459,12 @@ export function checkObjectBody(o, q, err, ctx) {
     case 'flipbook':
       // Version 5: an actor's object may not hold a flipbook of its own, and
       // this is exactly the call that would allow one, so the caller checks it.
-      validateFlipbook(o, q, err, (obj, bodyPath, bodyErr) => checkObjectBody(obj, bodyPath, bodyErr, ctx));
+      // An actor's object gets a page object's whole check: the common fields,
+      // then its type's own fields.
+      validateFlipbook(o, q, err, (obj, bodyPath, bodyErr) => {
+        checkObjectFields(obj, bodyPath, bodyErr, ctx);
+        checkObjectBody(obj, bodyPath, bodyErr, ctx);
+      });
       break;
   }
 }

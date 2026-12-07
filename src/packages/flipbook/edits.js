@@ -21,7 +21,7 @@ import {
   EASE_STEPS, FLIP_LIMITS, FPS_STEPS, MAX_HOLD, STAGE, flipbookProblem, inkProblem, nextFrameId,
   validateFlipbook,
 } from '../../format/flipbook.js';
-import { checkObjectBody } from '../../format/comic.js';
+import { checkObjectBody, checkObjectFields } from '../../format/comic.js';
 import { findActorIndex, keyForFrame } from './model.js';
 import {
   chargeGrowth, guardGrowth, insertDelta, jsonBytes, patchDelta,
@@ -106,6 +106,11 @@ function projectedBytes(object, patch) {
  * Put every actor's keys back in frame order. A key names a frame id, and the
  * format wants keys in the same order as the frames; moving a frame around must
  * not leave an actor's keys out of step.
+ *
+ * Sorts a COPY: another command (deleteFrame) keeps the actor list it changed
+ * so one Undo can put it back, and those actors share their key arrays with the
+ * live ones. Reordering the live list in place would quietly reorder the saved
+ * one too, and the Undo would restore keys the format refuses.
  * @param {object} object the flipbook
  */
 function keysInFrameOrder(object) {
@@ -116,7 +121,7 @@ function keysInFrameOrder(object) {
   });
   for (const actor of Array.isArray(object.actors) ? object.actors : []) {
     if (!actor || !Array.isArray(actor.keys)) continue;
-    actor.keys.sort((a, b) => {
+    actor.keys = actor.keys.slice().sort((a, b) => {
       const ai = a && place.has(a.frame) ? place.get(a.frame) : Number.MAX_SAFE_INTEGER;
       const bi = b && place.has(b.frame) ? place.get(b.frame) : Number.MAX_SAFE_INTEGER;
       return ai - bi;
@@ -148,8 +153,9 @@ function firstPictureOf(object) {
 }
 
 /**
- * The shared object-body check, bound to a comic: an actor's object is checked
- * by exactly the rules a page object is (comic.checkObjectBody's ctx).
+ * The shared object check, bound to a comic: an actor's object is checked by
+ * exactly the rules a page object is — its common fields first, then its type's
+ * own fields (comic.checkObjectFields and comic.checkObjectBody's ctx).
  * @param {object} comic
  * @returns {(obj: object, path: string, err: Function) => void}
  */
@@ -165,7 +171,10 @@ function objectChecker(comic) {
     }
   }
   const ctx = { characterIds, panelIds, assets: isPlainObject(comic.assets) ? comic.assets : {} };
-  return (obj, path, err) => checkObjectBody(obj, path, err, ctx);
+  return (obj, path, err) => {
+    checkObjectFields(obj, path, err, ctx);
+    checkObjectBody(obj, path, err, ctx);
+  };
 }
 
 /** @param {unknown} value @returns {boolean} */
@@ -458,6 +467,37 @@ function actorsWithoutFrame(actors, frameId) {
     const keys = actor.keys.filter((key) => key && key.frame !== frameId);
     if (keys.length === 0) continue;
     next.push(keys.length === actor.keys.length ? actor : { ...actor, keys });
+  }
+  return next.length ? next : null;
+}
+
+/**
+ * The actors as they would be with a whole new frame list: a key whose frame is
+ * still in the film stays, a key whose frame went goes, and an actor left with
+ * no keys at all goes with it (an actor always has at least one key, or the
+ * comic will not open). The keys end up in the new film's order. null means
+ * "no actors field", exactly as a flipbook with no actors stores it.
+ * @param {unknown} actors
+ * @param {Frame[]} frames the frames the flipbook would have
+ * @returns {object[] | null}
+ */
+function actorsForFrames(actors, frames) {
+  if (!Array.isArray(actors)) return null;
+  const place = new Map();
+  frames.forEach((frame, i) => {
+    if (frame && typeof frame.id === 'string' && !place.has(frame.id)) place.set(frame.id, i);
+  });
+  const next = [];
+  for (const actor of actors) {
+    if (!actor || !Array.isArray(actor.keys)) {
+      next.push(actor);
+      continue;
+    }
+    const keys = actor.keys.filter((key) => key && place.has(key.frame));
+    if (keys.length === 0) continue;
+    // `filter` made a new list, so this sort cannot touch the actor's own keys.
+    keys.sort((a, b) => place.get(a.frame) - place.get(b.frame));
+    next.push({ ...actor, keys });
   }
   return next.length ? next : null;
 }
@@ -797,6 +837,13 @@ export function setPlayback(comic, pageId, objectId, settings) {
  * Swap a flipbook's whole frame list, for the starter. The new frames are
  * copied when the command is made, and the old list is kept so undo puts it
  * back in one step.
+ *
+ * The actors came with the old frames, so they are carried over rather than
+ * left pointing at frames that are gone: a key stays in the film when its frame
+ * id is still there, and an actor with no keys left goes too. Without that the
+ * comic would no longer open, and a child who ran the starter after adding an
+ * actor would lose the whole comic. The actors as they were are kept for Undo,
+ * so one Undo restores the frames and the actors exactly.
  * @param {object} comic
  * @param {string} pageId
  * @param {string} objectId
@@ -807,27 +854,50 @@ export function replaceFrames(comic, pageId, objectId, frames) {
   /** @type {Frame[]} */
   const next = /** @type {Frame[]} */ (copy(frames)) || [];
   const current = peekFrames(comic, pageId, objectId);
+  const book = peekObject(comic, pageId, objectId);
+  const actorsAfter = book ? actorsForFrames(book.actors, next) : null;
   /** @type {Frame[] | null} */
   let previous = null;
+  /** @type {object[] | undefined} the actors as they were, before the swap */
+  let savedActors;
+  let hadActors = false;
   return flipCommand(comic, {
     label: 'bouncing ball',
     pageId,
     objectId,
     frameIds: next.map((frame) => frame.id),
-    noRedraw: sameFrame(current[0], next[0]),
+    noRedraw: sameFrame(current[0], next[0]) &&
+      (!book || firstPictureOf(book) === firstPictureOf({ ...book, actors: actorsAfter || [] })),
     apply() {
       const object = findFlipbook(comic, pageId, objectId);
       // The frames the starter would leave must pass every limit first.
       checkLimits(comic, object, next);
-      previous = object.frames;
-      const delta = jsonBytes(next) - jsonBytes(previous);
+      // The actors follow the frames they still have, and the whole flipbook
+      // must still pass the format before anything moves.
+      const nextActors = actorsForFrames(object.actors, next);
+      const candidate = { ...object, frames: next };
+      if (nextActors) candidate.actors = nextActors;
+      else delete candidate.actors;
+      const problem = flipbookCandidateProblem(comic, candidate);
+      if (problem) throw new Error(problem);
+      const wasBytes = jsonBytes(object);
+      const delta = jsonBytes(candidate) - wasBytes;
       guardGrowth(comic, delta);
+      hadActors = Array.isArray(object.actors);
+      previous = object.frames;
+      savedActors = object.actors;
       object.frames = next;
-      return delta;
+      if (nextActors) object.actors = nextActors;
+      else delete object.actors;
+      return jsonBytes(object) - wasBytes;
     },
     revert() {
       const object = findFlipbook(comic, pageId, objectId);
+      const wasBytes = jsonBytes(object);
       object.frames = previous;
+      if (hadActors) object.actors = savedActors;
+      else delete object.actors;
+      return jsonBytes(object) - wasBytes;
     },
   });
 }
