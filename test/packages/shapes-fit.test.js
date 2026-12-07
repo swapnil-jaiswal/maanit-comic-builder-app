@@ -197,12 +197,14 @@ describe('reflowFit', () => {
     const panel = { x: 0, y: 0, w: 300, h: 700 };
     const cell = { x: 0, y: 0, w: 830, h: 330 };
     const tall = { x: 100, y: 100, w: 100, h: 600 };
-    expect(reflowFit(tall, panel, cell).s).toBeCloseTo(330 / 600, 6);
+    // The cap keeps a small margin spare, so rounding the box to one decimal
+    // cannot push it out of the cell: the scale is the fit, within a hair.
+    expect(reflowFit(tall, panel, cell).s).toBeCloseTo(330 / 600, 3);
     const turned = { x: 100, y: 100, w: 200, h: 200, rotation: 30, tail: { x: 0, y: 260 } };
     const bounds = rotatedBounds(turned);
     expect(reflowFit(turned, panel, cell).s).toBeCloseTo(Math.min(
       Math.sqrt((830 * 330) / (300 * 700)), 830 / bounds.w, 330 / bounds.h,
-    ), 6);
+    ), 3);
   });
 
   it('keeps the box centre at the same fraction of the panel', () => {
@@ -397,6 +399,111 @@ describe('the words of a re-flowed page', () => {
     expect(applyPlan(comic, plan).pages[0].objects[0].fontSize).toBeNull();
     expect(patch.tail.x).toBeCloseTo(30 * s, 0);
     expect(patch.tail.y).toBeCloseTo(60 * s, 0);
+  });
+});
+
+/**
+ * n hand-arranged panels on `shape` (jagged, so never the template) with one
+ * turned bubble in each: a tail that hangs well below the bubble, as a child
+ * drags it. Every object names its own panel, so the cell it must stay inside
+ * is known even when boxes overlap.
+ * @param {'tall'|'wide'|'square'} shape
+ * @param {number} n
+ * @param {{ titleBar?: boolean, rotation?: number }} [options]
+ */
+function turnedComic(shape, n, { titleBar = false, rotation = 0 } = {}) {
+  const a = contentArea(PAGE_SIZES[shape], { titleBar, storyText: true });
+  const cols = Math.min(n, 3);
+  const rows = Math.ceil(n / cols);
+  const cellW = a.w / cols;
+  const cellH = a.h / rows;
+  const panels = [];
+  const objects = [];
+  for (let i = 0; i < n; i++) {
+    const x = a.x + (i % cols) * cellW + 6;
+    const y = a.y + Math.floor(i / cols) * cellH + 6;
+    const w = cellW - 12 - (i % 2) * 20;
+    const h = cellH - 12 - (i % 3) * 15;
+    const id = `p${i}`;
+    panels.push({ id, x, y, w, h });
+    objects.push(createObject('bubble', {
+      id: `obj${i}`, panelId: id, text: 'Hi', fontSize: 20,
+      x: x + w * 0.1, y: y + h * 0.55, w: Math.max(60, w * 0.8), h: Math.max(40, h * 0.35),
+      rotation, tail: { x: 40, y: 400 },
+    }));
+  }
+  const comic = createComic('Cells', shape);
+  const page = createPage('story', '1');
+  page.titleBar = titleBar ? { text: 'Cells', color: '#000000' } : null;
+  page.panels = panels;
+  page.objects = objects;
+  comic.pages = [page];
+  return comic;
+}
+
+/**
+ * Every turned outline of a re-flowed page is inside its own new cell.
+ *
+ * `nudgeInside` (convert.js) used to place an object that is bigger than its
+ * cell as `limit + (room - span) / 2`, which is where the outline's START must
+ * go, as if the start equalled the box origin. A turned object (or a bubble
+ * with a tail) has an outline that starts above/left of its box, so the object
+ * was thrown out of its cell: a Tall panel (40, 40, 600, 1100) with a bubble
+ * (139, 1029.6, 900, 200), rotation 275 and tail (40, 400), turned to Wide,
+ * put the outline's top at -662.6 instead of inside the cell.
+ */
+const CELL_EPS = 0.05;
+
+function expectTurnedInside(moved, cell, label) {
+  const bounds = rotatedBounds(moved);
+  expect(bounds.x, `${label} left of its cell`).toBeGreaterThanOrEqual(cell.x - CELL_EPS);
+  expect(bounds.y, `${label} above its cell`).toBeGreaterThanOrEqual(cell.y - CELL_EPS);
+  expect(bounds.x + bounds.w, `${label} right of its cell`)
+    .toBeLessThanOrEqual(cell.x + cell.w + CELL_EPS);
+  expect(bounds.y + bounds.h, `${label} below its cell`)
+    .toBeLessThanOrEqual(cell.y + cell.h + CELL_EPS);
+}
+
+describe('an object too big for its cell', () => {
+  it('keeps the turned bubble of a hand-arranged page inside its cell (the review repro)', () => {
+    const comic = createComic('Repro', 'tall');
+    const page = createPage('story', '1');
+    page.panels = [{ id: 'p_one', x: 40, y: 40, w: 600, h: 1100 }];
+    const bubble = createObject('bubble', {
+      id: 'obj_bubble', panelId: 'p_one', text: 'Hi', fontSize: 20,
+      x: 139, y: 1029.6, w: 900, h: 200, rotation: 275, tail: { x: 40, y: 400 },
+    });
+    page.objects = [bubble];
+    comic.pages = [page];
+    const plan = planConversion(comic, 'wide');
+    const patch = patchOf(plan, 'obj_bubble');
+    const cell = cellOf(plan, 'p_one');
+    expectTurnedInside({ ...bubble, ...patch }, cell, 'the turned bubble');
+  });
+
+  it('holds for every rotation, panel count, shape pair and title bar', () => {
+    for (const from of SHAPES) {
+      for (const to of SHAPES) {
+        if (from === to) continue;
+        for (const titleBar of [false, true]) {
+          for (const rotation of [-40, 5, 25, 275]) {
+            for (let n = 1; n <= 12; n++) {
+              const comic = turnedComic(from, n, { titleBar, rotation });
+              const page = comic.pages[0];
+              const plan = planConversion(comic, to);
+              for (const object of page.objects) {
+                const patch = patchOf(plan, object.id);
+                expectTurnedInside(
+                  { ...object, ...patch },
+                  cellOf(plan, object.panelId),
+                  `${from}->${to} ${n} panels, ${rotation}deg, titleBar ${titleBar}: ${object.id}`,
+                );
+              }
+            }
+          }
+        }
+      }
+    }
   });
 });
 

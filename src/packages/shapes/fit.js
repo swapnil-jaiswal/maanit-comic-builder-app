@@ -32,6 +32,13 @@ export const READABLE_FONT_SIZE = 18;
 
 /** A zero measurement is treated as this, so a broken file cannot divide by zero. */
 const EPS = 1e-6;
+/**
+ * Spare room the fit cap keeps, in page units, before the rounding of a box and
+ * its tail. Both are rounded to one decimal (up to 0.05 each way), and a turned
+ * box turns that rounding into its own outline, so the cap pays 0.1 per axis
+ * plus the turned tenth (capMargin below).
+ */
+const ROUND_SLACK = 0.1;
 
 /** @typedef {{ x: number, y: number, w: number, h: number }} Box */
 
@@ -69,6 +76,18 @@ export function areaScale(panel, cell) {
 }
 
 /**
+ * How much spare room the fit cap keeps on each side of the cell, in page units.
+ * A box and its tail are stored to one decimal, so each can grow by 0.05 on
+ * each axis; a turned box turns that into its own outline (|cos| + |sin|).
+ * @param {object} object
+ * @returns {number}
+ */
+function capMargin(object) {
+  const rad = (num(object && object.rotation) * Math.PI) / 180;
+  return ROUND_SLACK * (1 + Math.abs(Math.cos(rad)) + Math.abs(Math.sin(rad)));
+}
+
+/**
  * Where an object of a re-flowed panel goes. `{ s, ox, oy }` maps its stored
  * box the way convert.js already maps every object: x' = ox + x * s.
  * @param {Box & { rotation?: number, tail?: { x: number, y: number } }} object  the object as it was
@@ -79,8 +98,15 @@ export function areaScale(panel, cell) {
 export function reflowFit(object, panel, cell) {
   // The area ratio, cut down only until the turned box (tail included) fits
   // inside the cell. Scaling by s scales that box by s, so the cap is exact.
+  // The cap keeps a margin spare: a box that fills the cell exactly would
+  // overflow it once its own size and tail are rounded to one decimal.
   const bounds = rotatedBounds(object);
-  const s = Math.min(areaScale(panel, cell), length(cell.w) / length(bounds.w), length(cell.h) / length(bounds.h));
+  const margin = capMargin(object);
+  const s = Math.min(
+    areaScale(panel, cell),
+    (length(cell.w) - margin) / length(bounds.w),
+    (length(cell.h) - margin) / length(bounds.h),
+  );
   const scale = Number.isFinite(s) && s > 0 ? s : 1;
 
   const w = Math.abs(num(object && object.w));

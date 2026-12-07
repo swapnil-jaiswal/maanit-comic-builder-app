@@ -327,7 +327,11 @@ function nudgeInside(box, shape, cell) {
     const span = bounds[size];
     if (!(room > 0)) continue;
     if (span > room + 1e-6) {
-      box[axis] = round1(limit + (room - span) / 2);
+      // Centre the outline, not a box that starts at the outline's start: a
+      // turned object or a bubble with a tail starts above/left of its own
+      // origin, so move the box by the measured difference between where its
+      // outline starts now and where the centred outline must start.
+      box[axis] = round1(box[axis] + limit + (room - span) / 2 - start);
     } else if (start < limit - 1e-6) {
       box[axis] = inward(box[axis] + (limit - start), 1);
     } else if (start + span > limit + room + 1e-6) {

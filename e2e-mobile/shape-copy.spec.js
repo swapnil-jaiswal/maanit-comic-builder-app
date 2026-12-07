@@ -31,6 +31,41 @@ async function pageAspect(page) {
   return box.width / box.height;
 }
 
+/**
+ * Every button the child needs to leave or finish the dialog. A 1366x768 laptop
+ * must not hide Cancel/Change under the preview and the new copy row: either
+ * they are on screen as the dialog opens, or the dialog scrolls so that
+ * scrollIntoViewIfNeeded reaches them.
+ * @param {import('@playwright/test').Page} page
+ * @param {import('@playwright/test').Locator} dialog
+ * @returns {Promise<string[]>} which buttons needed scrolling
+ */
+async function buttonsInView(page, dialog) {
+  const viewport = page.viewportSize();
+  const scrolled = [];
+  for (const [name, locator] of [
+    ['Cancel', dialog.locator('.shapes-cancel')],
+    ['Change', dialog.locator('.shapes-change')],
+  ]) {
+    await expect(locator, `${name} is in the dialog`).toBeVisible();
+    const seen = await locator.evaluate((element) => {
+      const box = element.getBoundingClientRect();
+      return box.top >= 0 && box.left >= 0 &&
+        box.bottom <= window.innerHeight && box.right <= window.innerWidth;
+    });
+    if (!seen) {
+      await locator.scrollIntoViewIfNeeded();
+      scrolled.push(name);
+    }
+    const box = await locator.boundingBox();
+    expect(box, `${name} has a box`).toBeTruthy();
+    expect(box.y, `${name} top on screen`).toBeGreaterThanOrEqual(-1);
+    expect(box.y + box.height, `${name} bottom on screen`).toBeLessThanOrEqual(viewport.height + 1);
+    expect(box.height, `${name} is a 44 px target`).toBeGreaterThanOrEqual(44);
+  }
+  return scrolled;
+}
+
 test('Copy this page as a Wide comic, then open it', async ({ page }) => {
   await ready(page);
   const before = await pageAspect(page);
@@ -64,6 +99,10 @@ test('Copy this page as a Wide comic, then open it', async ({ page }) => {
   });
   expect(room.short).toBeLessThanOrEqual(1);
   expect(room.gap).toBeGreaterThanOrEqual(0);
+  // Cancel and Change stay reachable with the preview and the copy row on
+  // screen: on the 1366x768 laptop, and after the Open row appears.
+  const scrolled = await buttonsInView(page, dialog);
+  console.log(`[${test.info().project.name}] Cancel/Change: ${scrolled.length ? `needed scrolling: ${scrolled.join(', ')}` : 'in view without scrolling'}`);
   // The open comic was not changed and nothing was put on the undo stack.
   expect(Math.abs((await pageAspect(page)) - before)).toBeLessThan(0.02);
   const open = dialog.locator('.shapes-open-copy');
