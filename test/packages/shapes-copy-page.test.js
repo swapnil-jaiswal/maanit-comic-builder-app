@@ -4,7 +4,9 @@
  * touches the open comic, an editor or an undo stack.
  */
 import { describe, it, expect } from 'vitest';
+import { ComicFullError, comicBytes, jsonBytes } from '../../src/core/sizeBudget.js';
 import { createComic, createObject, createPage, validateComic } from '../../src/format/comic.js';
+import { FLIP_LIMITS } from '../../src/format/flipbook.js';
 import { PAGE_SIZES, shapeOf } from '../../src/format/shapes.js';
 import { COPY_TITLE_MAX, makePageCopy, onePageComic, pageCopyTitle } from '../../src/packages/shapes/copyPage.js';
 
@@ -123,5 +125,58 @@ describe('makePageCopy', () => {
         expect(validateComic(copy).errors).toEqual([]);
       }
     }
+  });
+});
+
+/**
+ * The comic size limit (8,000,000 bytes of compact comic.json, the same one
+ * every edit is checked against) applies to the copy too, for every shape and
+ * for the page's own shape. A copy is saved as a comic of its own in My comics,
+ * so a copy past the limit is a comic the child can never save again.
+ *
+ * The copy's new title is what tips a full one-page comic over: the comic was
+ * 7,999,995 bytes and the copies of 8,000,010 and 8,000,011 bytes were accepted
+ * (review finding 3).
+ */
+const LIMIT = FLIP_LIMITS.maxComicBytes;
+/** A hash-shaped asset key: the padding rides in the comic's assets map, which a copy keeps. */
+const PAD_KEY = 'f'.repeat(64);
+
+/** One Tall page with a caption and `pad` spare bytes of asset data. */
+function paddedPage(pad) {
+  const comic = createComic('Dragon Day', 'tall');
+  comic.pages[0].objects = [createObject('caption', { x: 80, y: 80, w: 300, h: 100, text: 'Roar' })];
+  comic.assets[PAD_KEY] = 'A'.repeat(pad);
+  return comic;
+}
+
+/** The padding that makes the copy of a one-page comic `over` bytes past the limit. */
+function padFor(shape, over = 11) {
+  const spare = paddedPage(0);
+  const { comic: trial } = makePageCopy(spare, spare.pages[0].id, shape);
+  return LIMIT + over - jsonBytes(trial);
+}
+
+describe('a copy that would be too big', () => {
+  it('refuses a copy of the page own shape, when the new title tips it over the limit', () => {
+    const comic = paddedPage(padFor('tall'));
+    // The comic itself is still legal: the copy's title is what passes the cap.
+    expect(jsonBytes(comic)).toBeLessThanOrEqual(LIMIT);
+    expect(() => makePageCopy(comic, comic.pages[0].id, 'tall')).toThrow(ComicFullError);
+  });
+
+  it('refuses a converted copy too, in every other shape', () => {
+    for (const shape of ['wide', 'square']) {
+      const comic = paddedPage(padFor(shape));
+      expect(() => makePageCopy(comic, comic.pages[0].id, shape), `copy as ${shape}`)
+        .toThrow(ComicFullError);
+    }
+  });
+
+  it('still makes a copy that fits, and its cached byte total is a fresh recount', () => {
+    const comic = paddedPage(padFor('wide', -5));
+    const { comic: copy } = makePageCopy(comic, comic.pages[0].id, 'wide');
+    expect(jsonBytes(copy)).toBeLessThanOrEqual(LIMIT);
+    expect(comicBytes(copy)).toBe(jsonBytes(copy));
   });
 });

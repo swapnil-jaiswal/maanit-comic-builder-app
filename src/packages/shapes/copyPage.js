@@ -19,7 +19,9 @@
  */
 
 import { CommandStack } from '../../core/commands.js';
+import { ComicFullError, recount } from '../../core/sizeBudget.js';
 import { newId } from '../../format/comic.js';
+import { FLIP_LIMITS } from '../../format/flipbook.js';
 import { shapeOf } from '../../format/shapes.js';
 import { changeShapeCommand } from './command.js';
 import { planConversion } from './convert.js';
@@ -112,5 +114,12 @@ export function makePageCopy(comic, pageId, toShape, { check } = {}) {
     }
   }
   copy.title = pageCopyTitle(comic, pageNumber || 1, toShape);
+  // The copy is a comic of its own, so it must not pass the limit the editor
+  // refuses to write past: the conversion's own check counts the page before the
+  // new title, and a plain copy (the page's own shape) has no check at all. A
+  // full one-page comic plus " - page N (Wide)" is exactly how a copy lands a
+  // few bytes over. `recount` also leaves the copy's cached total equal to a
+  // fresh count, so nothing later reads a total that forgot the title.
+  if (recount(copy) > FLIP_LIMITS.maxComicBytes) throw new ComicFullError();
   return { comic: copy, warnings };
 }
