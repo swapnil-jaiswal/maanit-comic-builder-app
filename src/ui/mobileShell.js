@@ -369,6 +369,13 @@ export function setupMobileShell(editor, options = {}) {
     barDraw.setAttribute('aria-pressed', tile ? tile.getAttribute('aria-pressed') || 'false' : 'false');
     const words = doc.getElementById('edit-words');
     barEdit.hidden = !words || words.hidden;
+    // The words button goes into the More menu, and its own `hidden` changes
+    // in the same turn as the selection: setupEditWords is built after the
+    // shell (src/main.js), so its `selection` listener runs second and unhides
+    // the button after this pass has already read it. Watching the element
+    // itself means the bar catches up in that same turn, wherever the button
+    // has been moved to.
+    watchWords(words);
     // The label comes from the pages strip when it is there, so "n/m" is the
     // same number beside the tray's own "Page n of m" after add, delete, undo.
     const pages = strip();
@@ -418,6 +425,18 @@ export function setupMobileShell(editor, options = {}) {
   // The laptop's buttons change on their own (a press, an undo, a selection);
   // the bar follows without being told.
   let watching = null;
+  /** The words button's own `hidden` is watched, once, wherever it now lives. */
+  /** @type {Element | null} */
+  let watchedWords = null;
+  /**
+   * Watch the words button itself, not just the menu it sits in.
+   * @param {Element | null} words
+   */
+  function watchWords(words) {
+    if (!watching || !words || words === watchedWords) return;
+    watchedWords = words;
+    watching.observe(words, { attributes: true, attributeFilter: ['hidden'] });
+  }
   if (topbarActions && typeof win.MutationObserver === 'function') {
     watching = new win.MutationObserver(() => sync());
     watching.observe(topbarActions, { attributes: true, attributeFilter: ['disabled', 'hidden', 'aria-pressed', 'title'] });

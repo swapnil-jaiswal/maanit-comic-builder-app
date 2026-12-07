@@ -223,6 +223,48 @@ describe('setupMobileShell', () => {
     expect(document.getElementById('add-sheet').hidden).toBe(true);
   });
 
+  it('shows the phone Edit button after a caption is picked, whatever order the listeners run in (S7)', async () => {
+    const editor = start();
+    const words = document.getElementById('edit-words');
+    const edit = document.getElementById('mob-edit');
+    // main.js builds the shell before it builds the words button, so the
+    // shell's own `selection` listener runs first - while #edit-words is still
+    // hidden - and setupEditWords (src/ui/editWords.js) unhides it straight
+    // after. The bar must follow the element itself, not the event.
+    let selected = false;
+    editor.on('selection', () => { words.hidden = !selected; });
+    expect(edit.hidden).toBe(true);
+    selected = true;
+    editor.emit('selection', ['text-1']);
+    expect(words.hidden).toBe(false);
+    await Promise.resolve();
+    expect(edit.hidden).toBe(false);
+    // And it goes away again when nothing is picked.
+    selected = false;
+    editor.emit('selection', []);
+    await Promise.resolve();
+    expect(edit.hidden).toBe(true);
+  });
+
+  it('follows the words button itself, wherever it has been moved to (S7)', async () => {
+    const editor = start();
+    const words = document.getElementById('edit-words');
+    const edit = document.getElementById('mob-edit');
+    // The shell moves the laptop's buttons into its own menus, so the words
+    // button's `hidden` can change while it sits outside every place the shell
+    // watches. The bar must follow the button, not the menu it happened to be
+    // in when the shell was built.
+    words.remove();
+    document.body.append(words);
+    words.hidden = false;
+    await Promise.resolve();
+    expect(edit.hidden).toBe(false);
+    words.hidden = true;
+    await Promise.resolve();
+    expect(edit.hidden).toBe(true);
+    expect(editor.currentPageId).toBe('p2');
+  });
+
   it('puts everything back for a laptop, and can go on again', () => {
     const topbar = document.querySelector('.topbar-actions');
     const order = [...topbar.children].map((node) => node.id || node.className);
