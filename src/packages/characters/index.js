@@ -25,6 +25,7 @@ import {
 import { openBuilder, characterArtUrl, forgetCharacterArt } from './builder.js';
 import { loadPicture } from '../images/index.js';
 import { PICTURE_STYLE, poseFor, libraryPlacement } from '../mychars/poses.js';
+import { currentDock } from '../../ui/dock.js';
 const EXPRESSION_LABELS = { happy: '😀 Happy', sad: '😢 Sad', angry: '😠 Angry', surprised: '😮 Surprised' };
 
 /** The parsed modern layers, by ref | colour | skin (a move reuses them). */
@@ -500,7 +501,10 @@ function placeOnPage(editor, object, stand = null) {
 // ---- Popovers ----
 
 let popover = null;
-function openPopover(title, build) {
+/** The dock section the open picker joined, and the dock that holds it. */
+let popoverSection = null;
+let popoverDock = null;
+function openPopover(title, build, sectionTitle = title) {
   closePopover();
   injectStyle();
   popover = document.createElement('div');
@@ -519,15 +523,33 @@ function openPopover(title, build) {
   popover.append(head);
   build(popover);
   document.body.append(popover);
+  // The picker joins the shared dock (round 2 follow-up): floating at the left
+  // of the window it could still reach a Tall page's dock, and the dock is the
+  // one place that knows where there is room. It keeps its class names, cards
+  // and "🧍 <name>" names; the dock only moves the element into a section.
+  popoverDock = currentDock();
+  if (popoverDock) {
+    popoverSection = popoverDock.add({ id: 'characters', title: sectionTitle, order: 5, element: popover });
+  }
   popover.addEventListener('keydown', (e) => { if (e.key === 'Escape') closePopover(); });
   // A click anywhere else closes it too (after this click has finished).
   setTimeout(() => document.addEventListener('pointerdown', outsideClick, true), 0);
 }
 function outsideClick(e) {
-  if (popover && !popover.contains(/** @type {Node} */ (e.target))) closePopover();
+  if (!popover) return;
+  const target = /** @type {Node} */ (e.target);
+  if (popover.contains(target)) return;
+  // The picker lives in the dock now, so the dock holding it is not "outside":
+  // a tap on another section, or on the picker's own heading, must not put it
+  // away behind the child's back.
+  if (popoverDock && popoverDock.element.contains(target)) return;
+  closePopover();
 }
 function closePopover() {
   document.removeEventListener('pointerdown', outsideClick, true);
+  if (popoverSection) popoverSection.remove();
+  popoverSection = null;
+  popoverDock = null;
   if (popover) popover.remove();
   popover = null;
 }
@@ -666,7 +688,7 @@ registry.register({
         for (const character of ready) cards.append(characterCard(editor, character, false));
       }
       el.append(cards);
-    });
+    }, '🧍 Characters');
   },
 });
 
@@ -718,7 +740,7 @@ registry.register({
         b.setAttribute('aria-label', img.alt);
         el.append(b);
       }
-    });
+    }, '⭐ Stickers');
   },
 });
 
@@ -732,8 +754,16 @@ const TINTS = ['#e53935', '#fb8c00', '#fdd835', '#43a047', '#2f6fdf', '#8e24aa',
  */
 export function setup(editor) {
   let bar = null;
+  /** The dock section the bar joined (when there is a dock) and its title. */
+  let barSection = null;
+  let barDock = null;
+  let barTitle = '';
   let token = 0;
   const removeBar = () => {
+    if (barSection) barSection.remove();
+    barSection = null;
+    barDock = null;
+    barTitle = '';
     if (bar) bar.remove();
     bar = null;
   };
@@ -742,12 +772,22 @@ export function setup(editor) {
       injectStyle();
       bar = document.createElement('div');
       bar.className = 'characters-pop';
-      // Bottom right, beside the page rather than over the comic.
-      Object.assign(bar.style, { top: 'auto', left: 'auto', right: '1rem', bottom: '8.5rem', maxWidth: '15rem' });
+      barDock = currentDock();
+      if (!barDock) {
+        // Without a dock, bottom right, beside the page rather than over the comic.
+        Object.assign(bar.style, { top: 'auto', left: 'auto', right: '1rem', bottom: '8.5rem', maxWidth: '15rem' });
+      }
       document.body.append(bar);
     }
     bar.setAttribute('aria-label', label);
     bar.textContent = '';
+    // The bar follows the selection: the dock gives it a section like the
+    // bubble, caption and sound panels, so it sits beside the page instead of
+    // over the dock's right edge. The heading says what the buttons change.
+    if (barDock && label !== barTitle) {
+      barTitle = label;
+      barSection = barDock.add({ id: 'character', title: `🧍 ${label}`, order: 26, element: bar });
+    }
     return bar;
   };
   const change = (object, patch, label) => {

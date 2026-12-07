@@ -60,7 +60,7 @@ function overlaps(a, b) {
 }
 
 /** Every floating panel the dock speaks for (each keeps its own class). */
-const PANELS = ['.dock', '.objects-bar', '.bubbles-pop', '.captions-style', '.captions-popover', '.sounds-bar'];
+const PANELS = ['.dock', '.objects-bar', '.bubbles-pop', '.captions-style', '.captions-popover', '.sounds-bar', '.characters-pop'];
 
 /**
  * Nothing the dock shows may cover the selected object: not the dock itself,
@@ -244,3 +244,122 @@ test('the dock hides while the child is drawing', async ({ page }) => {
   await page.locator('.draw-done').click();
   await expect(page.locator('.dock')).toBeVisible();
 });
+
+/**
+ * At 1366x768 the characters picker and the expression bar are dock sections:
+ * they keep their own class, cards and "🧍 <name>" names but the dock owns
+ * where they sit, so neither can reach past the dock's right edge (the follow-
+ * up from the dock change) and neither covers the character it acts on.
+ */
+test('a Tall page: the characters picker and expression bar sit inside the dock', async ({ page }) => {
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await blankPage(page);
+
+  // The picker, opened the way the Character tool opens it.
+  await page.locator('#tools button[data-tool="character"]').click();
+  const picker = page.getByRole('dialog', { name: 'Add a character' });
+  await expect(picker).toBeVisible();
+  await expect(page.locator('.dock')).toBeVisible();
+  await expect(page.locator('#contextual-dock .characters-pop')).toHaveCount(1);
+
+  let dock = await page.locator('.dock').boundingBox();
+  let found = await picker.boundingBox();
+  // Inside the dock: never out past its right edge, where it used to float.
+  // (The picker is taller than the dock and scrolls inside its body, so only
+  // its top and its left/right edges have to be inside.)
+  expect(found.x).toBeGreaterThanOrEqual(dock.x - 1);
+  expect(found.x + found.width).toBeLessThanOrEqual(dock.x + dock.width + 1);
+  expect(found.y).toBeGreaterThanOrEqual(dock.y - 1);
+
+  // Adding one selects it: the expression bar takes a section of its own.
+  await picker.getByRole('button', { name: '🧍 JJ', exact: true }).click();
+  await expect(picker).toBeHidden();
+  const bar = page.locator('.characters-pop[aria-label="Expression"]');
+  await expect(bar).toBeVisible();
+  await expect(bar).toHaveCount(1);
+
+  dock = await page.locator('.dock').boundingBox();
+  found = await bar.boundingBox();
+  expect(found.x).toBeGreaterThanOrEqual(dock.x - 1);
+  expect(found.x + found.width).toBeLessThanOrEqual(dock.x + dock.width + 1);
+
+  // The dock and every panel in it stay clear of the character it acts on.
+  const comic = await savedComic(page);
+  const figure = newest(comic, 'character');
+  const box = (await mapper(page, comic))(figure);
+  expect(overlaps(dock, box), 'the dock covers the character').toBe(false);
+  await expectUncovered(page, box, 'character');
+  await expectInsideStage(page);
+
+  expect(errors).toEqual([]);
+});
+
+/** A blank page on the sample Tall comic or on the checked-in Wide one. */
+async function blankPageOf(page, shape) {
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await page.goto('./');
+  await expect(page.locator('#stage canvas.lower-canvas')).toBeVisible();
+  if (shape === 'wide') {
+    const chooser = page.waitForEvent('filechooser');
+    await page.locator('#open-file').click();
+    await (await chooser).setFiles(WIDE_FIXTURE);
+    await expect(page.locator('.page-thumb')).toHaveCount(3);
+  }
+  await page.locator('.page-add').click();
+  await expect(page.locator('.page-thumb')).toHaveCount(4);
+}
+
+/** No two of these selector's visible boxes may intersect at 1366x768. */
+async function expectNoOverlapAmong(page, selectors) {
+  const boxes = [];
+  for (const selector of selectors) {
+    const panel = page.locator(selector).first();
+    if (await panel.count() === 0 || !(await panel.isVisible())) continue;
+    const where = await panel.boundingBox();
+    if (where) boxes.push({ selector, where });
+  }
+  for (let i = 0; i < boxes.length; i += 1) {
+    for (let j = i + 1; j < boxes.length; j += 1) {
+      expect(overlaps(boxes[i].where, boxes[j].where),
+        `${boxes[i].selector} intersects ${boxes[j].selector}`).toBe(false);
+    }
+  }
+}
+
+/**
+ * The Story text panel is a 360 px dialog on the right, exactly where a Tall
+ * page's dock sits. It now takes the screen alone: the dock steps aside while
+ * the panel is open, so the two boxes can never intersect on a Tall or a Wide
+ * page, and the dock comes back when the panel closes.
+ */
+for (const shape of ['Tall', 'Wide']) {
+  test(`the Story text panel and the dock never share the screen, on a ${shape} page`, async ({ page }) => {
+    const errors = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    await blankPageOf(page, shape === 'Wide' ? 'wide' : 'tall');
+
+    // A character, so the dock is up with both of its sections to be covered.
+    await page.locator('#tools button[data-tool="character"]').click();
+    await page.getByRole('button', { name: '🧍 JJ', exact: true }).click();
+    await expect(page.locator('.dock')).toBeVisible();
+
+    await page.locator('#tools button[data-tool="story"]').click();
+    const panel = page.locator('.captions-panel');
+    await expect(panel).toBeVisible();
+    // The dock stands down: no two visible floating boxes share the screen.
+    await expect(page.locator('.dock')).toBeHidden();
+    await expectNoOverlapAmong(page, ['.dock', '.captions-panel']);
+
+    // Closing the panel brings the dock back, still clear of the character.
+    await panel.locator('.captions-close').click();
+    await expect(panel).toBeHidden();
+    await expect(page.locator('.dock')).toBeVisible();
+    const comic = await savedComic(page);
+    const box = (await mapper(page, comic))(newest(comic, 'character'));
+    expect(overlaps(await page.locator('.dock').boundingBox(), box), `the dock covers the character on a ${shape} page`).toBe(false);
+    await expectNoOverlapAmong(page, ['.dock', '.captions-panel']);
+
+    expect(errors).toEqual([]);
+  });
+}

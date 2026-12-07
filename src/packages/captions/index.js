@@ -955,6 +955,16 @@ function setupStoryPanel(editor) {
   panel.setAttribute('role', 'dialog');
   panel.setAttribute('aria-label', 'Story text');
 
+  // The panel is 360 px of fields on the right of the window; a Tall page's
+  // dock is the same right-hand strip. While the child is typing a story the
+  // panel is the one thing they need, so the dock steps aside instead of
+  // showing through underneath it (round 2 follow-up). The dock measures
+  // itself on its own events, so hiding it here lasts until the panel closes.
+  const dock = currentDock();
+  const showDock = (show) => {
+    if (dock && dock.element) dock.element.style.display = show ? '' : 'none';
+  };
+
   const head = document.createElement('div');
   head.className = 'captions-panel-head';
   const title = document.createElement('strong');
@@ -1108,26 +1118,30 @@ function setupStoryPanel(editor) {
     if (first) first.focus();
   });
 
+  /** Show the panel, and stand the dock down while it is up (or undo that). */
+  const setOpen = (open) => {
+    panel.hidden = !open;
+    showDock(!open);
+  };
+
   closeBtn.addEventListener('click', () => {
     editor.stack.sealLast();
-    panel.hidden = true;
+    setOpen(false);
   });
 
   const offs = [
     editor.on('page', () => sync(false)),
     editor.on('change', () => sync(false)),
-    editor.on('comic', () => {
-      panel.hidden = true;
-    }),
+    editor.on('comic', () => setOpen(false)),
   ];
 
   const api = {
     open() {
-      panel.hidden = false;
+      setOpen(true);
       sync(true);
     },
     close() {
-      panel.hidden = true;
+      setOpen(false);
     },
     offs,
   };
