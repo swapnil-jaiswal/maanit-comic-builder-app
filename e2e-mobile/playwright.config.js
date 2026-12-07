@@ -107,7 +107,12 @@ export default defineConfig({
       command: `npx vite preview --port ${port} --strictPort --host 127.0.0.1`,
       cwd: '..',
       url: BRANCH_URL,
-      reuseExistingServer: !process.env.CI,
+      // Never reused, anywhere: a server already answering on this port may be
+      // an older build, or a copy left behind by another run, and every picture
+      // would then be a picture of that instead of the code being tested. In
+      // CI a second build is not even the same commit as the checkout. Starting
+      // our own is the only way the port is known to serve this branch.
+      reuseExistingServer: false,
       timeout: 60000,
       // The preview server, not just the build, has to know the path the site is
       // served under: every asset URL in index.html is written with it.
