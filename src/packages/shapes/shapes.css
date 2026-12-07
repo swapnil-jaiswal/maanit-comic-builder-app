@@ -191,6 +191,11 @@
   font-size: 18px;
   font-weight: 600;
   color: #a31515;
+  /* It keeps its own height in the dialog's column. Without this the box is
+     squeezed (a paragraph's automatic minimum is given up by min-height, and
+     the column has a max height) and the words run out of the box and over the
+     Cancel/Change row; the dialog scrolls instead. */
+  flex: 0 0 auto;
 }
 
 .shapes-buttons {

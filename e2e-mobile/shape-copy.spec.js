@@ -51,6 +51,19 @@ test('Copy this page as a Wide comic, then open it', async ({ page }) => {
   expect(copyBox.x + copyBox.width).toBeLessThanOrEqual(viewport.width + 1);
   await copy.click();
   await expect(dialog.locator('.shapes-message')).toHaveText(new RegExp(`page \\d+ \\(${label}\\)” in My comics`));
+  // The message gets room for all of its words: its box is at least as tall as
+  // the text it holds, and the text does not run over the Cancel/Change row
+  // under it (a squeezed box did exactly that on a 390x844 phone).
+  const room = await dialog.evaluate((d) => {
+    const message = d.querySelector('.shapes-message');
+    const buttons = d.querySelector('.shapes-buttons');
+    return {
+      short: message.scrollHeight - message.clientHeight,
+      gap: buttons.getBoundingClientRect().top - message.getBoundingClientRect().bottom,
+    };
+  });
+  expect(room.short).toBeLessThanOrEqual(1);
+  expect(room.gap).toBeGreaterThanOrEqual(0);
   // The open comic was not changed and nothing was put on the undo stack.
   expect(Math.abs((await pageAspect(page)) - before)).toBeLessThan(0.02);
   const open = dialog.locator('.shapes-open-copy');
