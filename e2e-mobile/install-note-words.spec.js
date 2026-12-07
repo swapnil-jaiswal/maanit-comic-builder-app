@@ -52,9 +52,17 @@ test('the note names the Save button the child can see', async ({ page }, testIn
   // never sees it. Asked of the page, as the note asks it, rather than read off
   // the project's name: a project added later is covered by this the day it is
   // added, and a laptop-sized finger project is not wrongly left out.
+  //
+  // The size is the page's own, not the project's `use.viewport`: a project's
+  // viewport is a wish handed to the browser, and a run that opened at another
+  // size (a real window, a page that resized itself, a device whose screen is
+  // the real one) would be judged against a size it never had. A page that
+  // reports no size at all is judged on the finger alone.
   const finger = await page.evaluate(() => window.matchMedia('(pointer: coarse)').matches);
+  const vp = page.viewportSize();
+  const phoneSized = Boolean(vp) && isPhoneSize(vp);
   test.skip(
-    !finger && !isPhoneSize(testInfo.project.use.viewport),
+    !finger && !phoneSized,
     'no note on a big screen with a mouse: it is for a finger or a phone-sized screen',
   );
 
@@ -66,7 +74,7 @@ test('the note names the Save button the child can see', async ({ page }, testIn
   // The button's own words at this size, so the check is not circular: a note
   // that quoted the wrong label and a button that read it would still fail
   // here.
-  expect(onScreen, `the Save button at ${testInfo.project.name}`).toBe(isPhoneSize(page.viewportSize()) ? PHONE_WORDS : SHORT_WORDS);
+  expect(onScreen, `the Save button at ${testInfo.project.name}`).toBe(phoneSized ? PHONE_WORDS : SHORT_WORDS);
 
   const text = (await note.textContent()) || '';
   expect(text).toContain(`tap ${onScreen},`);
