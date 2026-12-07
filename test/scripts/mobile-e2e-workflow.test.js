@@ -80,7 +80,11 @@ describe('the laptop screenshots', () => {
 
   it('name the laptop save label in the state they record', () => {
     // The short words are the laptop's own; the long sentence belongs to a
-    // phone, where the copy is how a comic reaches the home-screen app.
-    expect(LAPTOP_SPEC).toContain('💾 Save a copy');
+    // phone, where the copy is how a comic reaches the home-screen app. What
+    // says so is the assertion, not a mention anywhere in the file: a comment
+    // that quoted the words would pass while the spec expected nothing.
+    expect(LAPTOP_SPEC).toMatch(/const BRANCH_SAVE_LABEL = '💾 Save a copy';/);
+    expect(LAPTOP_SPEC).toMatch(/toHaveText\(BRANCH_SAVE_LABEL\)/);
+    expect(LAPTOP_SPEC).not.toContain('💾 Save an editable copy');
   });
 });

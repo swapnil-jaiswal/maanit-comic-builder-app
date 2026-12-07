@@ -28,11 +28,12 @@ export const SAVE_COPY_LABEL = '💾 Save an editable copy';
  * and the home-screen app; a laptop has a downloads folder a child can find.
  * At 1366x768 the top bar also holds My comics, Open file and the zoom
  * buttons, so the short, plain words keep every one of them on one row.
- * A screen that is phone-shaped — or a tablet turned upright, which is — gets
- * the long words, so both labels come from the one phone rule every piece of
- * this work shares (`(max-width: 700px), (max-height: 500px)`), never from the
- * user agent. The visible words are also the accessible name; both name the
- * thing the button makes, so nothing has to be read out that is not on screen.
+ * A screen that crosses the phone rule (a turned phone, a split view, a small
+ * tablet) gets the long words, so both labels come from the one phone rule
+ * every piece of this work shares (`(max-width: 700px), (max-height: 500px)`),
+ * never from the user agent. The visible words are also the accessible name;
+ * both name the thing the button makes, so nothing has to be read out that is
+ * not on screen.
  */
 export const SAVE_SHORT_LABEL = '💾 Save a copy';
 
@@ -41,21 +42,50 @@ export const SAVE_SHORT_LABEL = '💾 Save a copy';
  * @param {Window | object} [win]
  */
 export function applySaveLabel(win = globalThis) {
-  const button = /** @type {HTMLButtonElement | null} */ (globalThis.document.getElementById('save-file'));
+  const doc = (win && win.document) || globalThis.document;
+  const button = /** @type {HTMLButtonElement | null} */ (doc.getElementById('save-file'));
   if (!button) return;
   const label = isPhoneView(win) ? SAVE_COPY_LABEL : SAVE_SHORT_LABEL;
   if (button.textContent !== label) button.textContent = label;
 }
 
 /**
+ * The words on the backup button as a child sees them right now.
+ *
+ * The reminder and the "could not be saved" line name the button, and the name
+ * they were given ("Save an editable copy") is only half of what the button
+ * says now: a laptop reads "💾 Save a copy". So both lines read the button
+ * itself and quote its words, which are always the words on screen. With no
+ * button to read — a window without the top bar — the phone rule picks the
+ * words instead.
+ * @param {Window | object} [win]
+ * @returns {string}
+ */
+export function saveLabelNow(win = globalThis) {
+  const doc = (win && win.document) || globalThis.document;
+  const button = doc ? doc.getElementById('save-file') : null;
+  const words = button && button.textContent ? button.textContent.trim() : '';
+  if (words) return words;
+  return isPhoneView(win) ? SAVE_COPY_LABEL : SAVE_SHORT_LABEL;
+}
+
+/**
  * Follow the phone rule, so the words are right again after the screen changes
  * shape with the app open (a turned tablet, a phone put into a split view).
- * The same listener shape the page strip uses.
+ * The same listener shape the page strip uses: a browser too old to return a
+ * list, or to answer the query at all, keeps the words it has.
  * @param {Window | object} [win]
  */
 export function watchSaveLabel(win = globalThis) {
   if (!win || typeof win.matchMedia !== 'function') return;
-  const list = win.matchMedia(PHONE_QUERY);
+  /** @type {MediaQueryList | null} */
+  let list;
+  try {
+    list = win.matchMedia(PHONE_QUERY);
+  } catch {
+    return;
+  }
+  if (!list) return;
   const onChange = () => applySaveLabel(win);
   if (list.addEventListener) list.addEventListener('change', onChange);
   else if (list.addListener) list.addListener(onChange);
@@ -358,7 +388,7 @@ export async function setupSaving(editor, store, { say }) {
     onSaved: () => { savedLabel.textContent = 'Saved ✓'; },
     onError: (e) => {
       console.error(e);
-      say('Your comic could not be saved in this browser. Please use "Save an editable copy" now.', { sticky: true });
+      say(`Your comic could not be saved in this browser. Please use "${saveLabelNow()}" now.`, { sticky: true });
     },
   });
   editor.on('change', () => { savedLabel.textContent = 'Saving…'; });
@@ -400,7 +430,7 @@ export async function setupSaving(editor, store, { say }) {
     if (editor.stack.canUndo && Date.now() - lastDownload > REMINDER_MS) {
       say(drive.connected()
         ? 'Tip: open "📚 My comics" and press "☁️ Save to Drive" to keep a copy.'
-        : 'Tip: press "💾 Save an editable copy" to keep a copy, for example before you switch laptops.');
+        : `Tip: press "${saveLabelNow()}" to keep a copy, for example before you switch laptops.`);
       lastDownload = Date.now();
     }
   }, 60 * 1000);

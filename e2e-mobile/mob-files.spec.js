@@ -156,6 +156,20 @@ for (const [name, size] of [['412 x 915', { width: 412, height: 915 }], ['844 x 
   });
 }
 
+test.describe('a mouse in a phone-shaped window, 600 x 800', () => {
+  // The phone rule is the shape of the screen, not the pointer: a 600 px wide
+  // window crosses `(max-width: 700px)` even with a mouse, so it reads the
+  // phone's long words. The words are never the user agent's business, and
+  // never the finger's either.
+  test.use({ viewport: { width: 600, height: 800 }, hasTouch: false, isMobile: false });
+
+  test('gets the phone words by the shape of the screen alone', async ({ page }) => {
+    await page.goto('./');
+    await expect(page.locator('#stage canvas.lower-canvas')).toBeVisible();
+    await expect(page.locator('#save-file')).toHaveText('💾 Save an editable copy');
+  });
+});
+
 test.describe('the laptop, 1366 x 768, mouse', () => {
   // A mouse, not a finger: `hasTouch: false` keeps (pointer: fine) even when
   // this file also runs inside a phone project's context.

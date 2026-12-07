@@ -54,8 +54,10 @@ same rasteriser, and a font that differs from the machine the suite was written
 on cannot fail the run.
 
 The row of buttons in the top bar is left out of the comparison: the Save
-button's approved "Save an editable copy" is 123 px wider than "Save file", and
-the row is laid out from its right edge, so every button in it moves. Everything
+button's words are not main's words ("Save a copy" against "Save file"), so the
+row, which is laid out from its right edge, moves by as much as the words
+differ. The row is checked on its own instead -- the same buttons, in the same
+order, saying the same words (`actionsRow` in the spec). Everything
 else -- the brand, the page, the tools, the dock, the page strip -- is compared
 pixel for pixel (`maxDiffPixels: 0`, `threshold: 0.2`).
 
