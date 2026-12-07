@@ -660,6 +660,44 @@ describe('opening from Drive', () => {
     expect(two.store.rows.size).toBe(1);
   });
 
+  it('a Drive file that does not claim the comic inside it opens as a copy, and the comic here is untouched', async () => {
+    const drive = memoryDrive();
+    const one = setup('dev-a', drive);
+    await one.sync.saveComic(comicAt('Space Cats', T1, 'c1'));
+    const two = setup('dev-b', drive);
+    await two.store.save(comicAt('Space Cats', T2, 'c1')); // work here, not sent
+    const [entry] = await two.sync.listRemote();
+    // Someone drops another comic into this laptop's Drive file, leaving the
+    // file's own appProperties naming "c1": the contents say otherwise.
+    drive.files.get(entry.fileId).blob = await writeComicFile(comicAt('Not mine', T3, 'intruder'), noAssets);
+
+    const { comic, copied } = await two.sync.openRemote(entry.fileId);
+    expect(copied).toBe(true);
+    expect(comic.id).not.toBe('c1');
+    expect(comic.title).toBe('Not mine (copy)');
+    // The comic saved here is exactly as it was, and nothing was relinked to
+    // that Drive file.
+    expect(two.store.rows.get('c1').updatedAt).toBe(T2);
+    expect(two.store.rows.size).toBe(2);
+    expect(readDriveState(two.storage).records[comic.id]).toBeUndefined();
+  });
+
+  it('a Drive file with no comicId at all opens as a copy', async () => {
+    const drive = memoryDrive();
+    const one = setup('dev-a', drive);
+    await one.sync.saveComic(comicAt('Space Cats', T1, 'c1'));
+    const two = setup('dev-b', drive);
+    await two.store.save(comicAt('Space Cats', T2, 'c1'));
+    const file = [...drive.files.values()].find((f) => !f.folder);
+    delete file.appProperties.comicId;
+
+    const { comic, copied } = await two.sync.openRemote(file.id);
+    expect(copied).toBe(true);
+    expect(comic.id).not.toBe('c1');
+    expect(two.store.rows.get('c1').updatedAt).toBe(T2);
+    expect(readDriveState(two.storage).records[comic.id]).toBeUndefined();
+  });
+
   it('checkOnOpen says "newer" only when another laptop saved a later edit', async () => {
     const { sync, drive } = setup();
     const comic = comicAt('Space Cats', T1, 'c1');

@@ -105,20 +105,98 @@ describe('ComicStore', () => {
   });
 });
 
-describe('opening an older file', () => {
-  it('opens it as a copy so newer work is kept', async () => {
+describe('opening a file that is already here', () => {
+  it('opens an identical file straight away, with no question', async () => {
+    const assets = await AssetStore.open();
+    const store = new ComicStore(assets.db);
+    const saved = createComic('Mine');
+    saved.updatedAt = '2026-12-06T10:00:00.000Z';
+    await store.save(saved);
+
+    let asked = 0;
+    const result = await prepareImport(structuredClone(saved), store, { ask: () => { asked += 1; return 'copy'; } });
+    expect(asked).toBe(0);
+    expect(result.copied).toBe(false);
+    expect(result.comic).toEqual(saved);
+  });
+
+  it('asks before a changed file with the same id can replace the comic here', async () => {
+    const assets = await AssetStore.open();
+    const store = new ComicStore(assets.db);
+    const saved = createComic('Mine');
+    saved.updatedAt = '2026-12-06T10:00:00.000Z';
+    await store.save(saved);
+
+    // Someone hands back an altered copy, dated far in the future so that it
+    // used to win: it must never replace the comic without being asked.
+    const altered = structuredClone(saved);
+    altered.updatedAt = '9999-12-31T23:59:59.000Z';
+    altered.pages[0].objects.push(createObject('caption', { text: 'not from me' }));
+
+    const answers = [];
+    const { comic, copied } = await prepareImport(altered, store, { ask: () => { answers.push('asked'); return 'copy'; } });
+    expect(answers).toHaveLength(1);
+    expect(copied).toBe(true);
+    expect(comic.id).not.toBe(saved.id);
+    expect(comic.title).toBe('Mine (copy)');
+    // The comic that was here is untouched.
+    const kept = await store.load(saved.id);
+    expect(kept).toEqual(JSON.parse(JSON.stringify(saved)));
+  });
+
+  it('opens a copy when nobody can be asked', async () => {
+    const assets = await AssetStore.open();
+    const store = new ComicStore(assets.db);
+    const saved = createComic('Mine');
+    await store.save(saved);
+    const altered = structuredClone(saved);
+    altered.title = 'Mine, changed';
+    const { copied } = await prepareImport(altered, store);
+    expect(copied).toBe(true);
+    expect((await store.load(saved.id)).title).toBe('Mine');
+  });
+
+  it('replaces the comic here only when that was the answer', async () => {
+    const assets = await AssetStore.open();
+    const store = new ComicStore(assets.db);
+    const saved = createComic('Mine');
+    saved.updatedAt = '2026-12-06T10:00:00.000Z';
+    await store.save(saved);
+    const changed = structuredClone(saved);
+    changed.updatedAt = '2026-12-06T11:00:00.000Z';
+    changed.title = 'Mine, renamed';
+
+    const { comic, copied } = await prepareImport(changed, store, { ask: () => 'replace' });
+    expect(copied).toBe(false);
+    expect(comic.id).toBe(saved.id);
+    await store.save(comic);
+    expect((await store.load(saved.id)).title).toBe('Mine, renamed');
+  });
+
+  it('changes nothing when the child says "not now"', async () => {
+    const assets = await AssetStore.open();
+    const store = new ComicStore(assets.db);
+    const saved = createComic('Mine');
+    await store.save(saved);
+    const changed = structuredClone(saved);
+    changed.title = 'Mine, renamed';
+    const result = await prepareImport(changed, store, { ask: () => 'cancel' });
+    expect(result.cancelled).toBe(true);
+    expect((await store.load(saved.id)).title).toBe('Mine');
+  });
+
+  it('opens an older file as a copy named as it always was', async () => {
     const assets = await AssetStore.open();
     const store = new ComicStore(assets.db);
     const newer = createComic('Mine');
     newer.updatedAt = '2026-12-06T10:00:00.000Z';
     await store.save(newer);
-    const older = { ...newer, updatedAt: '2026-12-01T10:00:00.000Z' };
+    const older = structuredClone(newer);
+    older.updatedAt = '2026-12-01T10:00:00.000Z';
     const { comic, copied } = await prepareImport(older, store);
     expect(copied).toBe(true);
     expect(comic.id).not.toBe(newer.id);
     expect(comic.title).toBe('Mine (older copy)');
-    const same = await prepareImport({ ...newer, updatedAt: '2026-12-07T10:00:00.000Z' }, store);
-    expect(same.copied).toBe(false);
   });
 });
 

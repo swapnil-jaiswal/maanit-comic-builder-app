@@ -13,6 +13,93 @@ import { readDriveState } from './drive/syncState.js';
 const REMINDER_MS = 20 * 60 * 1000;
 
 /**
+ * The question asked when a file holds a different version of a comic that is
+ * already saved here (finding 3). It is a question, not a refusal: both answers
+ * keep the child's work, and opening as a copy is the default.
+ */
+export const IMPORT_CONFLICT_TEXT = 'You already have this comic. Open this file as a copy, or replace yours?';
+
+/**
+ * The "copy or replace" question, in the same dialog style as the Drive
+ * conflict question (`.words-dialog`, `.dialog-buttons`). "Open as a copy" is
+ * the default: it is the primary button and it has the focus, so Enter and a
+ * stray click both take the choice that cannot lose anything. Closing the
+ * dialog any other way is "not now", and nothing is opened or replaced.
+ * @param {Document} doc
+ * @returns {{ ask: () => Promise<'copy' | 'replace' | 'cancel'> }}
+ */
+export function createImportQuestion(doc = globalThis.document) {
+  /** @type {HTMLDialogElement | null} */
+  let dialog = null;
+
+  function build() {
+    if (dialog || !doc || !doc.body) return dialog;
+    const made = /** @type {HTMLDialogElement} */ (doc.createElement('dialog'));
+    made.className = 'words-dialog';
+    made.id = 'import-conflict-dialog';
+    const form = doc.createElement('form');
+    form.method = 'dialog';
+    const heading = doc.createElement('h2');
+    heading.textContent = '📂 You already have this comic';
+    const text = doc.createElement('p');
+    text.dataset.text = '';
+    text.textContent = IMPORT_CONFLICT_TEXT;
+    const buttons = doc.createElement('div');
+    buttons.className = 'dialog-buttons';
+    /** @type {[string, string, boolean][]} */
+    const choices = [
+      ['copy', '📄 Open as a copy', true],
+      ['replace', '🔁 Replace mine', false],
+      ['cancel', '✖️ Not now', false],
+    ];
+    for (const [value, label, primary] of choices) {
+      const button = doc.createElement('button');
+      button.type = 'submit';
+      button.value = value;
+      button.textContent = label;
+      if (primary) {
+        button.className = 'primary';
+        button.autofocus = true;
+      }
+      buttons.append(button);
+    }
+    form.append(heading, text, buttons);
+    made.append(form);
+    doc.body.append(made);
+    dialog = made;
+    return dialog;
+  }
+
+  return {
+    /**
+     * @returns {Promise<'copy' | 'replace' | 'cancel'>} the answer; anything
+     *   that is not 'replace' or 'cancel' means the safe choice, a copy
+     */
+    ask() {
+      const box = build();
+      // A browser with no dialog support (or no page yet) still opens the file,
+      // as a copy: nothing is lost and the question could not be asked.
+      if (!box || typeof box.showModal !== 'function') return Promise.resolve('copy');
+      box.returnValue = '';
+      try {
+        box.showModal();
+      } catch {
+        return Promise.resolve('copy');
+      }
+      return new Promise((resolve) => {
+        box.addEventListener('close', () => {
+          const answer = box.returnValue;
+          resolve(answer === 'replace' || answer === 'cancel' ? answer : 'copy');
+        }, { once: true });
+      });
+    },
+  };
+}
+
+/** The one question this page asks when a file meets a comic saved here. */
+const importQuestion = createImportQuestion();
+
+/**
  * The hidden file input and its listeners are made when this module loads, not
  * when setupSaving finishes, so a child who clicks "📂 Open file" on the first
  * second the page is up still gets the file chooser (fix 8). The chosen file is
@@ -43,14 +130,26 @@ openInput.addEventListener('change', async () => {
   const ready = await saversReady;
   try {
     await ready.saver.flush();
-    const { comic, copied } = await prepareImport(await readComicFile(file, ready.editor.assets), ready.store);
+    // A file with the same id and the same contents simply opens. A different
+    // version of a comic saved here is a question (finding 3), never a silent
+    // replacement: opening as a copy is the default, and "not now" changes
+    // nothing at all.
+    const { comic, copied, cancelled } = await prepareImport(
+      await readComicFile(file, ready.editor.assets),
+      ready.store,
+      { ask: () => importQuestion.ask() },
+    );
+    if (cancelled) {
+      ready.say('Nothing changed.');
+      return;
+    }
     // Opening a file is the child choosing this comic to work on, so it comes
     // out of the bin on the way in, before it is the open comic (finding 1): a
     // comic that is open while still queued for deletion loses its new edits
     // when the bin is emptied, or when its 30 days run out.
     await ready.store.save(comic, { takeOutOfBin: true });
     ready.editor.loadComic(comic);
-    ready.say(copied ? 'This file is older than the comic saved here, so it was opened as a copy. Nothing was lost.' : '');
+    ready.say(copied ? 'Opened this file as a copy, so the comic already here is kept. Nothing was lost.' : '');
   } catch (e) {
     ready.say(e.message, { sticky: true });
   }
