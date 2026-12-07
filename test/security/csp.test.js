@@ -41,7 +41,7 @@ describe('index.html: the content security policy', () => {
       "default-src 'self'; " +
       "script-src 'self' https://accounts.google.com/gsi/client; " +
       'frame-src https://accounts.google.com; ' +
-      "connect-src 'self' https://www.googleapis.com https://accounts.google.com; " +
+      "connect-src 'self' https://www.googleapis.com https://accounts.google.com https://oauth2.googleapis.com; " +
       "img-src 'self' blob: data:; " +
       "style-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/style; " +
       "worker-src 'self' blob:; " +
@@ -50,6 +50,13 @@ describe('index.html: the content security policy', () => {
       "base-uri 'self'; " +
       "form-action 'none'",
     );
+  });
+
+  it('lets the Google sign-in revoke call out to oauth2.googleapis.com', () => {
+    // Disconnecting Drive calls google.accounts.oauth2.revoke(), which posts to
+    // https://oauth2.googleapis.com/revoke: without it here, the browser blocks
+    // the call and the token is never dropped at Google's end.
+    expect(directive('connect-src').split(/\s+/)).toContain('https://oauth2.googleapis.com');
   });
 
   it('never allows eval, a wildcard, or an inline script', () => {
