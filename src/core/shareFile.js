@@ -3,15 +3,18 @@
  *
  * On a phone a file that lands in a downloads folder is hard to find, and the
  * home-screen app and the browser keep separate comics, so the editable copy
- * is the way a child moves their work. Where the browser can hand a file to
- * another app (`navigator.share` with `navigator.canShare({ files })`), the app
- * offers a fresh **Share or save** tap after the file is made: the tap keeps
- * the share sheet inside the child's own click, which iOS insists on.
+ * is the way a child moves their work. On a phone, or on anything used with a
+ * finger, where the browser can hand a file to another app (`navigator.share`
+ * with `navigator.canShare({ files })`), the app offers a fresh **Share or
+ * save** tap after the file is made: the tap keeps the share sheet inside the
+ * child's own click, which iOS insists on.
  *
- * Everywhere else — the laptop, and any browser that cannot share files — the
- * file is downloaded the moment it is made, exactly as it always was. A
- * refusal from the share sheet (or a cancelled one) still keeps the file, by
- * the same download, so nothing a child made can be lost.
+ * Everywhere else — the laptop, which has a mouse and a downloads folder it
+ * can find — the file is downloaded the moment it is made, exactly as it
+ * always was, even in a browser that could share. A refusal from the share
+ * sheet still keeps the file, by the same download. A sheet the child closes
+ * themselves is different: they chose not to send it, so nothing is saved
+ * behind their back.
  *
  * Sizes are read from the shape of the screen and the pointer, never from the
  * user agent: phone means `(max-width: 700px), (max-height: 500px)` and touch
