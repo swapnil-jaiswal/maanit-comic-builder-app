@@ -227,3 +227,45 @@
   opacity: 0.5;
   cursor: default;
 }
+
+/* Copy this page as a comic of its own: one row under the preview and the
+   warnings. On a phone sheet the two buttons wrap onto their own lines rather
+   than run off the side, and each stays a 44 px finger target with 18 px words
+   (the words may wrap, so the height is a minimum, never a fixed box). */
+.shapes-copy-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: stretch;
+  gap: 12px;
+}
+
+.shapes-copy-row button {
+  box-sizing: border-box;
+  flex: 1 1 220px;
+  min-height: 48px;
+  padding: 8px 18px;
+  border: 0;
+  border-radius: 10px;
+  font-family: inherit;
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.25;
+  white-space: normal;
+  cursor: pointer;
+}
+
+.shapes-copy-page {
+  border: 2px solid #2f6fed;
+  background: #eaf1ff;
+  color: #1c3f9e;
+}
+
+.shapes-open-copy {
+  background: #e4e7ee;
+  color: #1c1c22;
+}
+
+.shapes-copy-row button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}

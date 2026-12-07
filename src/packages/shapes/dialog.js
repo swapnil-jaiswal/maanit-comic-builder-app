@@ -32,6 +32,14 @@
  * browser that cannot draw it (a test, an old canvas-less window) loses the
  * picture, not the tool.
  *
+ * The same dialog can also copy the page the child is on into a comic of its
+ * own: "📄 Copy this page as a Wide comic" (change shape F2, PLAN.md D3-D5).
+ * The copy is made by shapes/copyPage.js from the comic as it is now and saved
+ * through `editor.services.saveNewComic`; the open comic and its undo stack are
+ * never touched, so a copy can never be undone into the page. When the copy is
+ * on disk the child may press "📂 Open it" (`editor.services.openComic`), which
+ * closes this dialog because it now belongs to the old comic.
+ *
  * Warnings are measured with the real comic font through a canvas measure, so
  * the dialog agrees with what the renderer will do; a window without a canvas
  * falls back to the plain per-letter estimate of shapes/overflow.js.
@@ -43,6 +51,7 @@ import { DEFAULT_FONT } from '../../format/comic.js';
 import { PAGE_SIZES, SHAPES, shapeOf } from '../../format/shapes.js';
 import { changeShapeCommand } from './command.js';
 import { planConversion } from './convert.js';
+import { makePageCopy } from './copyPage.js';
 import { checkOverflow, estimateTextWidth } from './overflow.js';
 
 /** How the child reads each shape's name. */
@@ -54,6 +63,12 @@ const NO_COPY = "I couldn't keep a copy, so nothing was changed.";
 const TOO_BIG = 'This comic is too big to change. Remove a picture first.';
 /** Anything else that went wrong: still plain words, still nothing changed. */
 const FAILED = 'Something went wrong, so nothing was changed. Try again.';
+/** The copy could not be made or saved: the open comic is untouched either way. */
+const NO_SAVE_COPY = "I couldn't save the copy, so nothing was changed.";
+/** The page is too big to become the picked shape (the command's own refusal). */
+const TOO_BIG_COPY = 'This page is too big to copy. Remove a picture first.';
+/** The copy is saved but could not be opened; it is still in My comics. */
+const OPEN_FAILED = 'That comic could not be opened. It is in My comics.';
 
 /** The warning kinds of piece 5 in a child's words. */
 const WARNING_TEXT = Object.freeze({
@@ -158,6 +173,8 @@ export function createShapeDialog(editor) {
   let plan = null;
   let busy = false;
   let previewToken = 0;
+  /** The id of the last page copy, until the dialog is opened again. */
+  let lastCopyId = null;
 
   const dialog = /** @type {HTMLDialogElement} */ (el('dialog', 'shapes-dialog'));
   dialog.setAttribute('aria-labelledby', 'shapes-title');
@@ -210,6 +227,22 @@ export function createShapeDialog(editor) {
   const message = el('p', 'shapes-message', '');
   message.setAttribute('role', 'status');
 
+  // Copy this page into a comic of its own. The words follow the picked card,
+  // and the copy may be made with the page's own shape (a plain copy, D3).
+  const copyRow = el('div', 'shapes-copy-row');
+  const copyPage = el('button', 'shapes-copy-page');
+  copyPage.setAttribute('type', 'button');
+  copyPage.addEventListener('click', () => {
+    void runCopy();
+  });
+  const openCopy = el('button', 'shapes-open-copy', '📂 Open it');
+  openCopy.setAttribute('type', 'button');
+  openCopy.hidden = true;
+  openCopy.addEventListener('click', () => {
+    void openLastCopy();
+  });
+  copyRow.append(copyPage, openCopy);
+
   const buttons = el('div', 'shapes-buttons');
   const cancel = el('button', 'shapes-cancel', 'Cancel');
   cancel.setAttribute('type', 'button');
@@ -221,7 +254,7 @@ export function createShapeDialog(editor) {
   });
   buttons.append(cancel, change);
 
-  dialog.append(title, tip, cards, keepLabel, preview, warningArea, message, buttons);
+  dialog.append(title, tip, cards, keepLabel, preview, warningArea, copyRow, message, buttons);
 
   /**
    * Draw the dialog's own state: which card is the page's shape ("now"), which
@@ -239,6 +272,9 @@ export function createShapeDialog(editor) {
     }
     change.disabled = busy || selected === current;
     cancel.disabled = busy;
+    copyPage.textContent = `📄 Copy this page as a ${SHAPE_LABELS[selected]} comic`;
+    copyPage.disabled = busy;
+    openCopy.disabled = busy;
   }
 
   /**
@@ -263,6 +299,19 @@ export function createShapeDialog(editor) {
     warningArea.classList.toggle('has-warnings', any);
   }
 
+  /**
+   * The warnings check of piece 5, with the real font measure when this window
+   * has a canvas. The copy runs the same check as the preview, so it warns
+   * about exactly what the preview warns about.
+   * @param {import('./convert.js').CheckContext} context
+   * @returns {Warning[]}
+   */
+  function overflowCheck(context) {
+    return checkOverflow(context.comic, context, measure
+      ? { measure: measure.measure, measureBold: measure.bold }
+      : {});
+  }
+
   /** Work the picked shape out from the comic as it is now, warnings included. */
   function refreshPlan() {
     const current = shapeOf(editor.comic.page);
@@ -271,11 +320,7 @@ export function createShapeDialog(editor) {
       showWarnings([]);
       return;
     }
-    plan = planConversion(editor.comic, selected, (context) =>
-      checkOverflow(context.comic, context, measure
-        ? { measure: measure.measure, measureBold: measure.bold }
-        : {}),
-    );
+    plan = planConversion(editor.comic, selected, overflowCheck);
     showWarnings(plan ? plan.warnings : []);
   }
 
@@ -342,11 +387,7 @@ export function createShapeDialog(editor) {
    * @returns {ReturnType<typeof changeShapeCommand> | null}
    */
   function prepare(wanted) {
-    const fresh = planConversion(editor.comic, wanted, (context) =>
-      checkOverflow(context.comic, context, measure
-        ? { measure: measure.measure, measureBold: measure.bold }
-        : {}),
-    );
+    const fresh = planConversion(editor.comic, wanted, overflowCheck);
     if (!fresh) return null;
     const command = changeShapeCommand(editor.comic, fresh);
     // The refusal the command would make in do(), made here first: a comic too
@@ -451,11 +492,88 @@ export function createShapeDialog(editor) {
     }
   }
 
+  /**
+   * Copy the page the child is on into a comic of the picked shape and save it.
+   *
+   * The copy is made from the comic as it is now, on a clone (copyPage.js), so
+   * this dialog, the open comic and its undo stack are never changed by it; the
+   * page's own shape is allowed and makes a plain copy. Guarded against a double
+   * click: `busy` is set before the first await, so a second click makes no
+   * second copy.
+   */
+  async function runCopy() {
+    if (busy) return;
+    const services = editor.services || {};
+    const save = services.saveNewComic;
+    if (typeof save !== 'function') {
+      message.textContent = NO_SAVE_COPY;
+      openCopy.hidden = true;
+      return;
+    }
+    const shape = selected;
+    busy = true;
+    message.textContent = '';
+    lastCopyId = null;
+    openCopy.hidden = true;
+    paint();
+    try {
+      const copy = makePageCopy(editor.comic, editor.currentPageId, shape, { check: overflowCheck });
+      // Saved before it is offered, so "Open it" can never name a comic that is
+      // not on disk yet.
+      const id = await save(copy.comic);
+      lastCopyId = typeof id === 'string' && id ? id : copy.comic.id;
+      message.textContent = `Made “${copy.comic.title}” in My comics.`;
+      // Only a window that can open comics is offered the button.
+      openCopy.hidden = typeof services.openComic !== 'function';
+    } catch (error) {
+      if (error && error.name === 'ComicFullError') {
+        message.textContent = TOO_BIG_COPY;
+      } else {
+        console.error(error);
+        message.textContent = NO_SAVE_COPY;
+      }
+      lastCopyId = null;
+      openCopy.hidden = true;
+    } finally {
+      busy = false;
+      paint();
+    }
+  }
+
+  /**
+   * Open the comic just copied. It is on disk already, so failing here only
+   * costs the child the trip: the dialog stays and says where the copy is.
+   */
+  async function openLastCopy() {
+    if (busy) return;
+    const open = editor.services && editor.services.openComic;
+    if (typeof open !== 'function' || !lastCopyId) return;
+    const id = lastCopyId;
+    busy = true;
+    message.textContent = '';
+    paint();
+    try {
+      await open(id);
+      lastCopyId = null;
+      busy = false;
+      // The open comic is another comic now: this dialog belongs to the old one.
+      close();
+    } catch (error) {
+      console.error(error);
+      message.textContent = OPEN_FAILED;
+      busy = false;
+      paint();
+    }
+  }
+
   function open() {
     selected = shapeOf(editor.comic.page);
     busy = false;
     message.textContent = '';
     keepBox.checked = true;
+    // The last copy belonged to the dialog as it was: forget it.
+    lastCopyId = null;
+    openCopy.hidden = true;
     refreshPlan();
     paint();
     if (!dialog.open) {
