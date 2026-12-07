@@ -75,7 +75,7 @@ A pose `name` is the label the child types in the My characters dialog, and a fi
 
 None of the three is required, alone or together, so a comic saved before My stuff existed still validates and opens with empty shelves. `validateComic` checks each one only when it is there; an app that does not know them keeps them as they are, and adding them was not a format version of its own (the version went 2 → 3 for page shapes, not for My stuff). A shelved picture counts as **in use** (`assetInUse` in `src/core/assetEdits.js`), so undo, a removed pose and any cleanup never take its bytes away while it is on a shelf; taking the tag off is what frees it. `shelfOf`, `shelfItems` and `shelfCommand` live in `src/packages/mychars/shelf.js`.
 
-Limits: 60 pages, 200 objects, 12 panels and 40 dialogue lines a page, 50 characters, 500 strokes and 20,000 points a drawing, 2000 characters a text field and 300 pictures a comic, plus the flipbook limits above. A `.comic` file may be at most 60 MB, and it may unpack to at most 160 MB (8 MB for `comic.json` and 12 MB a picture); other files in the zip are ignored.
+Limits: 60 pages, 200 objects, 12 panels and 40 dialogue lines a page, 50 characters, 500 strokes and 20,000 points a drawing, 2000 characters a text field and 300 pictures a comic, plus the flipbook limits above. A `.comic` file may be at most 60 MB, and it may unpack to at most 160 MB (8 MB for `comic.json` and 12 MB a picture); the zip's own end record is read first, so a zip64 archive or one with more than 400 entries is refused before anything is unpacked, and the bytes that really come out are counted against these limits; other files in the zip are ignored.
 
 **8,000,000 bytes compact comic.json is an edit limit** (`src/core/sizeBudget.js`): `comic.json` is written compact, the editor keeps its exact byte total, and a change that would pass the ceiling is refused in plain words with the comic and the undo history unchanged. Shrinking an oversized older comic is always allowed, and import validation does not check the byte size, so such a comic can still be opened and made smaller.
 
@@ -119,7 +119,9 @@ Code: `src/core/registry.js`.
 - `src/core/textFit.js` has `fitText` and `canvasMeasure` for shrinking text to a box. The "✏️ Edit words" button is part of the core and works for any selected object with a `text` field.
 - Groups are `add`, `draw`, `arrange` and `page`. Shortcuts are single keys. Z, Y, C, V, Delete, Backspace and Escape are reserved for the app.
 - **Ctrl+V** pastes a clipboard picture into the target panel (or the page) when the clipboard holds one, as one undo step: `pastePlace` and the paste listener live in `src/packages/images/paste.js`. With no picture on the clipboard, Ctrl+V still pastes the app's own copied objects (Ctrl+C marks them `comic-studio:objects:<n>` in `text/plain`, and the picture paste leaves that marker alone). While a `<dialog>` is open, or while the child is typing, neither happens.
-- **✨ Make with ChatGPT** (`src/packages/aipicture/`) builds the words of a request and copies them; the child pastes them into ChatGPT himself and brings the picture back with Ctrl+V. The app makes no network call, and the last 20 requests of each comic are kept in this browser under `comic-studio:ai-requests` (never in the comic JSON, a `.comic` file or a published comic); deleting a comic forgets its list.
+- **✨ Make with ChatGPT** (`src/packages/aipicture/`) builds the words of a request and copies them; a grown-up pastes them into ChatGPT (users must be 13 or older, so a younger
+child does not use a grown-up's account), submits the request and brings the
+picture back with Ctrl+V. The app makes no network call, and the last 20 requests of each comic are kept in this browser under `comic-studio:ai-requests` (never in the comic JSON, a `.comic` file or a published comic); deleting a comic forgets its list.
 - Packages do not edit shared files.
 
 ## 4. Asset pack index v1

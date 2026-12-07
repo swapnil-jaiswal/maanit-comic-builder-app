@@ -34,7 +34,8 @@ export const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
 
 /**
  * Google Identity Services' own script. Google says not to self-host it, so
- * it is loaded lazily from here when My comics opens (piece D).
+ * it is loaded lazily from here, by `loadGis()` in auth.js, on the first
+ * `connect()` — not when My comics opens.
  * @type {string}
  */
 export const GIS_URL = 'https://accounts.google.com/gsi/client';
