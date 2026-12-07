@@ -13,13 +13,29 @@ import { expect } from '@playwright/test';
 
 /**
  * Add a page, the way the window in front of us allows.
+ *
+ * Pressing Pages is a toggle, and only one sheet may be open at a time: the
+ * dock announces itself when a selection brings it back, and another piece's
+ * sheet can take the screen in the same moment the tray opens. On a loaded
+ * machine that turned a press into nothing at all, so the press is made again
+ * (up to three times), exactly as a child would, instead of failing the run.
  * @param {import('@playwright/test').Page} page
  */
 export async function addPage(page) {
   await expect(page.locator('#stage canvas.lower-canvas')).toBeVisible({ timeout: 20000 });
   const pages = page.locator('#mob-pages');
   if (await pages.isVisible()) {
-    await pages.click();
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      await pages.click();
+      try {
+        await expect(page.locator('#pages')).toHaveAttribute('data-open', 'true', { timeout: 4000 });
+        break;
+      } catch {
+        // Another sheet took the screen as the tray opened, and the tray stood
+        // aside (only one sheet is open at a time). Press again.
+        await expect(page.locator('#pages')).toHaveAttribute('data-open', 'false', { timeout: 4000 });
+      }
+    }
     await expect(page.locator('#pages')).toHaveAttribute('data-open', 'true');
     await page.locator('#pages').getByRole('button', { name: /New page/ }).click();
     await expect(page.locator('#pages')).toHaveAttribute('data-open', 'false');
