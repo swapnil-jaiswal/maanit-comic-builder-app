@@ -32,7 +32,8 @@ Contents
 ```text
 flipbook {
   fps, loop, frames,                  // as today
-  pingpong?: true|false               // optional; absent = plays once through
+  pingpong?: true|false               // optional; absent = forwards only, looping as before
+                                      // (only `true` adds the way back)
   actors?: [ actor, ... ]             // optional; 1 to 6
 }
 actor {
@@ -64,10 +65,12 @@ plays. Rules of play:
 
 ### 1b. The playbook (the one shape every painter draws from)
 
-`toPlaybook(flipbookObject)` gives exactly this and nothing else:
+`toPlaybook(flipbookObject)` gives exactly this and nothing else, apart from `objectId`, which it
+writes only when the object it is given has an id:
 
 ```text
 playbook {
+  objectId?,                          // the flipbook object's own id; absent for a hand-made book
   fps, loop, pingpong,
   frames: [ { hold, strokes: [ { color, width, points } ] } ],
   actors: [ {
@@ -81,6 +84,10 @@ playbook {
 ```
 
 - `f` is the frame INDEX (0-based), never an id: a painter never looks anything up.
+- `objectId` is the flipbook object's own id, and the ONE thing a book cannot work out from what it
+  holds: two books on a comic can be identical apart from the art of an actor with the same id, so a
+  sprite lookup keys on this id (section 8). It is written only when the object has one, so a
+  hand-made book is shaped exactly as it always was.
 - `sprite` is the name of the picture to draw, from `actorSprite` (section 2): one name for the
   sprite cache, the published PNG and the reader's lookup.
 - `hide` is `true` or absent (never `false`); `squash` is `true` or absent (never `false`).
@@ -105,7 +112,8 @@ nextFrameId(frames) -> 'f<n>'
 frameInk(frame) / flipbookInk(object) / comicInk(comic) -> { strokes, points }
 flipbookProblem(object) / pageFlipbookProblem(objects) / inkProblem(comic, removed, added) -> null | friendly words
 validateFlipbook(object, path, err, checkObj?)      // checkObj is comic.checkObjectBody, bound; comic.js passes it
-toPlaybook(object) -> playbook                      // section 1b; pure, deep-copies strokes
+toPlaybook(object) -> playbook                      // section 1b; pure, deep-copies strokes;
+                                                   // carries objectId when the object has an id
 actorSprite(actor, expression?) -> string           // '<actorId>:<expression>' | '<actorId>:art' | '<actorId>:word'
 actorCharacterIds(object) -> string[]               // the characters its actors use, once each
 ```
@@ -154,6 +162,9 @@ atTime(holds, fps, elapsedMs, { loop = true, pingpong = false } = {})
 	// filmBeat/filmMs: the time in the film's FORWARD timeline — the same as beat/beat*1000/fps
 	// when pingpong is false, and the mirrored value on the way back with pingpong true, so a
 	// there-and-back cartoon runs backwards exactly as it ran forwards (actors included).
+	// On the way back the film time always stays INSIDE the span of the frame `index` names
+	// ([from, from + len - 1e-6)), because every painter chooses the frame to draw from this
+	// number: a time sitting on the next frame's first beat would be painted as that frame.
 	// done: true once a non-looping cartoon has finished.
 
 cues(book) -> [ { filmBeat, filmMs, sound, actor } ]
@@ -223,6 +234,9 @@ fitStageEs5(boxW, boxH) / atTimeEs5(holds, fps, elapsedMs, opts) /
 poseAtEs5(book, actorIndex, filmMs) / paintAtEs5(ctx, book, filmMs, fit, opts)
 	// PAINT_SOURCE run once at module load, so a test can compare both painters
 	// call-for-call (flipbook-paint-es5: 20 timestamps, identical canvas calls).
+	// atTimeEs5 is player.atTime's algorithm exactly, the reverse-leg clamp included: at a
+	// There-and-back boundary the two name (and paint) the same frame, never one apart
+	// (flipbook-pr26-fixd: four frames at 2 a second, t = 2000 ms is frame 3, not frame 4).
 ```
 
 `PAINT_SOURCE` must not use `let`, arrow functions, default parameters, template strings or
@@ -282,6 +296,10 @@ fillInBetween(comic, pageId, objectId, fromFrameId, toFrameId, count) -> command
 
 ```js
 // sprites.js — one picture per actor + pose, rasterised once on a throwaway canvas
+scopedSpriteName(scope, name) -> string
+	// '<objectId>~<name>' (or just `name` with no scope): the cache name of one book's
+	// picture, and the very name the publisher writes (flipData.bookSpriteName). An actor id
+	// is unique only inside its flipbook, so the book's id is part of every picture's name.
 createSprites({ editor, maxSide = 256 }) -> {
   get(actor, expression) -> HTMLCanvasElement | null
 	// by actorSprite(actor, expression); null until it has been drawn (call warm first)
@@ -296,7 +314,9 @@ createSprites({ editor, maxSide = 256 }) -> {
 
 A sprite is at most `maxSide` (256) pixels on its longest side; one cache entry per actor and
 expression; the rasterising canvas is disposed when the sprites are disposed. Sprites are never
-stored in the comic.
+stored in the comic. A book is matched to its flipbook object by its `objectId` when it carries one,
+so two books identical apart from the art of a same-named actor keep their own pictures; a book with
+no id is matched by what it holds, as before.
 
 ```js
 // poster.js
@@ -354,6 +374,13 @@ openStudio(editor, pageId, objectId) -> close() | null
 openViewer(flipbook, { title }) -> close()
 	// the same painter and the same cues; its counter still updates
 
+measureStep({ measured, paintMs }, tickMs) -> { measured, paintMs, layout }
+	// Cinema Play's one-tick judgement: `layout` is null while there is nothing to decide
+	// (the first tick is the browser's warm-up and never decides). After it, ONE tick over
+	// PLAY_FRAME_BUDGET_MS is enough to choose the 800 x 600 drawing stage ('draw'); when
+	// every tick fits, the choice is made on the average of the first PLAY_SAMPLES ticks.
+PLAY_FRAME_BUDGET_MS; playLayoutFor(paintMs)              // the budget and the paint-time rule
+
 keyAction(event); speedStep(fps, dir) -> number          // unchanged; an unknown speed snaps to DEFAULT_FPS
 createControls({ host, api }) -> { refresh(), retire() }
 	// Once / Loop / There-and-back (pingpong), hold buttons, speed label '<fps> a second'
@@ -399,8 +426,16 @@ A book with no actors produces the same bytes as today: same palette, same delay
 
 ```js
 // flipData.js — one place that turns flipbooks into the reader's data
+bookSpriteName(objectId, sprite) -> string
+	// '<objectId>~<sprite>' (or just `sprite` with no id): the name one book's picture has in
+	// a publication, identical to sprites.js's scopedSpriteName. One picture table serves every
+	// book on every page, so the book's id is part of the name (and `SPRITE_KEY_RE` allows it).
 flipEntries(comic) -> [ { pageIndex, objectId, x, y, w, h, book } ]
 	// one entry per flipbook, pages in order, `book` = toPlaybook(object); box in page units
+flipPictures(comic) -> Map<string, object>
+	// sprite name (bookSpriteName) → the object to draw at that pose, for the publisher's own
+	// rasterising pass; the names are the very ones the books carry, so what is written and
+	// what the reader asks for cannot disagree
 flipSpriteKeys(entries) -> string[]
 	// every distinct sprite key those entries need, in a stable order
 flipScriptData(entries, spriteFiles) -> string
