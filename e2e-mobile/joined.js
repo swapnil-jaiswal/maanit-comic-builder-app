@@ -25,15 +25,24 @@ export async function addPage(page) {
   await expect(page.locator('#stage canvas.lower-canvas')).toBeVisible({ timeout: 20000 });
   const pages = page.locator('#mob-pages');
   if (await pages.isVisible()) {
-    for (let attempt = 0; attempt < 3; attempt += 1) {
+    // Press Pages until the tray is really open. A press can be lost before the
+    // app hears any of it: under load this engine sometimes drops the synthetic
+    // tap outright (an instrumented press-and-log run caught presses where no
+    // pointerdown and no click ever reached the page, while the tray stayed
+    // closed), and waiting longer cannot open a tray whose press never arrived.
+    // A child would press again, so this does too.
+    //
+    // Pressing is a toggle, so the tray is only pressed again while it is still
+    // closed: a press that opened it a moment late is left alone instead of
+    // being toggled shut again.
+    let open = false;
+    for (let attempt = 0; attempt < 3 && !open; attempt += 1) {
       await pages.click();
       try {
-        await expect(page.locator('#pages')).toHaveAttribute('data-open', 'true', { timeout: 4000 });
-        break;
+        await expect(page.locator('#pages')).toHaveAttribute('data-open', 'true', { timeout: 3000 });
+        open = true;
       } catch {
-        // Another sheet took the screen as the tray opened, and the tray stood
-        // aside (only one sheet is open at a time). Press again.
-        await expect(page.locator('#pages')).toHaveAttribute('data-open', 'false', { timeout: 4000 });
+        // No press reached the app. Press again.
       }
     }
     await expect(page.locator('#pages')).toHaveAttribute('data-open', 'true');

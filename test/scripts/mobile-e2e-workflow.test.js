@@ -24,7 +24,7 @@ const WORKFLOW = read('.github/workflows/mobile-e2e.yml');
 const CONFIG = read('e2e-mobile/playwright.config.js');
 const LAPTOP_SPEC = read('e2e-mobile/laptop-same.spec.js');
 
-/** The lines of the `mobile-e2e` job, up to the next job. */
+/** The lines of the job called `name`, up to the next job. */
 function jobLines(text, name) {
   const lines = text.split('\n');
   const at = lines.findIndex((line) => line.trim() === `${name}:`);
@@ -38,9 +38,17 @@ function jobLines(text, name) {
 }
 
 describe('the phone suite workflow', () => {
-  it('stops the job after 25 minutes instead of an hour', () => {
-    const lines = jobLines(WORKFLOW, 'mobile-e2e').map((line) => line.trim());
+  it('stops each group of projects after 25 minutes instead of an hour', () => {
+    const lines = jobLines(WORKFLOW, 'mobile-e2e-tests').map((line) => line.trim());
     expect(lines).toContain('timeout-minutes: 25');
+    expect(lines).toContain('fail-fast: false');
+  });
+
+  it('keeps the required "mobile-e2e" check, passing only when every group passed', () => {
+    const lines = jobLines(WORKFLOW, 'mobile-e2e').map((line) => line.trim());
+    expect(lines).toContain('needs: mobile-e2e-tests');
+    expect(lines).toContain('if: always()');
+    expect(lines.join('\n')).toContain('needs.mobile-e2e-tests.result');
   });
 
   it('caches both lockfiles, so each npm ci gets the store it needs', () => {

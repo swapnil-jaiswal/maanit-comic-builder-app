@@ -54,10 +54,6 @@ jobs:
       # The projects this leg runs, so the suite starts main's server only where
       # laptop-same.spec.js is going to look at it.
       PW_PROJECTS: ${{ matrix.projects }}
-      # The build of main that the laptop is compared against. Outside the
-      # checkout on purpose: a second copy of the repository inside it would be
-      # picked up by npm test and check:private.
-      MAIN_BUILD_DIR: ${{ runner.temp }}/main-build
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
@@ -80,7 +76,7 @@ jobs:
         if: matrix.main-build
         run: |
           git fetch --no-tags --depth=1 origin main
-          git worktree add --detach "$MAIN_BUILD_DIR" FETCH_HEAD
+          git worktree add --detach "$RUNNER_TEMP/main-build" FETCH_HEAD
       - run: npm ci
         if: matrix.main-build
         working-directory: ${{ runner.temp }}/main-build
@@ -95,6 +91,12 @@ jobs:
       - run: npx playwright install --with-deps ${{ matrix.browsers }}
         working-directory: e2e-mobile
       - name: The suite, one group of projects
+        env:
+          # The build of main that the laptop is compared against. Outside the
+          # checkout on purpose: a second copy of the repository inside it would
+          # be picked up by npm test and check:private. Set here, not in the
+          # job's env, because the runner context does not exist at job level.
+          MAIN_BUILD_DIR: ${{ runner.temp }}/main-build
         run: |
           projects=()
           for project in $(echo "$PW_PROJECTS" | tr ',' ' '); do
