@@ -41,8 +41,8 @@ const WIDE_COMIC = fileURLToPath(new URL('../test/fixtures/wide-3page.comic', im
 /** The checkout this spec runs in: main's own files are read from its git. */
 const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url));
 
-/** The approved words on this branch's Save button (plan choice 5). */
-const BRANCH_SAVE_LABEL = '💾 Save an editable copy';
+/** The words on this branch's Save button on a laptop (plan choice 5). */
+const BRANCH_SAVE_LABEL = '💾 Save a copy';
 
 /**
  * Refuse to run under `--update-snapshots`, before anything is pressed.
@@ -199,15 +199,17 @@ async function openApp(page, url, errors) {
  * A picture of the whole 1366x768 window, pixel for pixel (S9).
  *
  * Everything is compared as painted, except the row of buttons in the top bar.
- * The Save button now says "Save an editable copy" (the approved label), which
- * is 123 px wider than "Save file"; the row is laid out from its right edge, so
- * that one wider button moves every button in the row. The row is therefore the
- * one place where the two builds are allowed to differ, and its pixels are taken
- * out of both pictures -- by hiding it with `visibility`, which leaves the layout
- * alone, rather than by Playwright's `mask`, whose pink box would be as wide as
- * the row and so 123 px wider on this branch. The brand is NOT hidden: it must
- * still fit on one line beside the wider row, and that squeeze is exactly the
- * kind of thing this comparison is here to catch.
+ * Main's backup button says "Save file" and this branch's says "Save a copy":
+ * the row is laid out from its right edge, so a wider button moves every button
+ * in the row. That one row is therefore the only place where the two builds are
+ * allowed to differ, and its pixels are taken out of both pictures -- by hiding
+ * it with `visibility`, which leaves the layout alone, rather than by
+ * Playwright's `mask`, whose pink box would be as wide as the row and so a few
+ * pixels wider on this branch. The row holds #saved, #my-comics, #open-file,
+ * #save-file, #edit-words, the zoom buttons and Undo/Redo, so every button that
+ * slides with the save words is inside it. The brand is NOT hidden: it must
+ * still fit on one line beside the row, and that squeeze is exactly the kind of
+ * thing this comparison is here to catch.
  */
 const SAME_AS_MAIN = { maxDiffPixels: 0, threshold: 0 };
 
@@ -304,7 +306,9 @@ for (const state of STATES) {
     await openApp(page, './', errors);
     await state.act(page);
     await settle(page);
-    // The approved label, in the state this picture records (S9).
+    // The laptop's own words, in the state this picture records (S9): the long
+    // sentence is a phone's, where the copy is how a comic reaches the
+    // home-screen app.
     await expect(page.locator('#save-file')).toHaveText(BRANCH_SAVE_LABEL);
     const branchRow = await actionsRow(page);
 

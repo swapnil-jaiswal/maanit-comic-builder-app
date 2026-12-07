@@ -11,7 +11,10 @@
  *   phone at all;
  * - the picture picker has a second camera input with `capture`, so the phone
  *   opens its camera app;
- * - the backup button calls the file what it is: "Save an editable copy".
+ * - the backup button calls the file what it is: "Save an editable copy" on a
+ *   phone, where the copy is the way a comic moves between the browser and the
+ *   home-screen app, and "Save a copy" on a laptop, which has room for the
+ *   plain truth.
  *
  * These run with a share sheet the page can pretend to have, because the
  * desktop Chromium used locally has none.
@@ -161,7 +164,10 @@ test.describe('the laptop, 1366 x 768, mouse', () => {
   test('keeps its own words, its printer and no camera input', async ({ page }) => {
     await page.goto('./');
     await expect(page.locator('#stage canvas.lower-canvas')).toBeVisible();
-    // The wider "Save an editable copy" label must still leave the top bar one
+    // The short words are the laptop's: the long sentence is for a phone,
+    // where the backup file is how a comic moves to the home-screen app.
+    await expect(page.locator('#save-file')).toHaveText('💾 Save a copy');
+    // The short "Save a copy" label must still leave the top bar one
     // row at 1366x768, with nothing pushed off the right edge.
     const bar = await page.evaluate(() => {
       const top = globalThis.document.querySelector('.topbar');

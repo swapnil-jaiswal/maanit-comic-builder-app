@@ -9,7 +9,7 @@ import { autoSave, prepareImport, renameComic, binClockJumped, BIN_DAYS, MAX_TIT
 import { keepCopy } from './backup.js';
 import { setupDrive } from './drive/ui.js';
 import { readDriveState } from './drive/syncState.js';
-import { offerFile } from '../core/shareFile.js';
+import { offerFile, isPhoneView, PHONE_QUERY } from '../core/shareFile.js';
 
 const REMINDER_MS = 20 * 60 * 1000;
 
@@ -21,6 +21,45 @@ const REMINDER_MS = 20 * 60 * 1000;
  * clicks it keeps working.
  */
 export const SAVE_COPY_LABEL = '💾 Save an editable copy';
+
+/**
+ * What the same button says on a laptop. The long words were chosen for a
+ * phone, where the backup is the only way a comic moves between the browser
+ * and the home-screen app; a laptop has a downloads folder a child can find.
+ * At 1366x768 the top bar also holds My comics, Open file and the zoom
+ * buttons, so the short, plain words keep every one of them on one row.
+ * A screen that is phone-shaped — or a tablet turned upright, which is — gets
+ * the long words, so both labels come from the one phone rule every piece of
+ * this work shares (`(max-width: 700px), (max-height: 500px)`), never from the
+ * user agent. The visible words are also the accessible name; both name the
+ * thing the button makes, so nothing has to be read out that is not on screen.
+ */
+export const SAVE_SHORT_LABEL = '💾 Save a copy';
+
+/**
+ * Put the right words on the backup button for the shape of the screen now.
+ * @param {Window | object} [win]
+ */
+export function applySaveLabel(win = globalThis) {
+  const button = /** @type {HTMLButtonElement | null} */ (globalThis.document.getElementById('save-file'));
+  if (!button) return;
+  const label = isPhoneView(win) ? SAVE_COPY_LABEL : SAVE_SHORT_LABEL;
+  if (button.textContent !== label) button.textContent = label;
+}
+
+/**
+ * Follow the phone rule, so the words are right again after the screen changes
+ * shape with the app open (a turned tablet, a phone put into a split view).
+ * The same listener shape the page strip uses.
+ * @param {Window | object} [win]
+ */
+export function watchSaveLabel(win = globalThis) {
+  if (!win || typeof win.matchMedia !== 'function') return;
+  const list = win.matchMedia(PHONE_QUERY);
+  const onChange = () => applySaveLabel(win);
+  if (list.addEventListener) list.addEventListener('change', onChange);
+  else if (list.addListener) list.addListener(onChange);
+}
 
 /**
  * The question asked when a file holds a different version of a comic that is
@@ -139,9 +178,10 @@ if (openButton) openButton.addEventListener('click', () => openInput.click());
 
 // The backup button is renamed as the page loads, before any comic is open, and
 // before the child can press it: the words are part of the page, not of a
-// saved comic.
-const saveLabelButton = /** @type {HTMLButtonElement | null} */ (document.getElementById('save-file'));
-if (saveLabelButton) saveLabelButton.textContent = SAVE_COPY_LABEL;
+// saved comic. Which words depends on the shape of the screen: the long
+// sentence on a phone, the short plain one on a laptop.
+applySaveLabel();
+watchSaveLabel();
 
 openInput.addEventListener('change', async () => {
   const file = openInput.files && openInput.files[0];

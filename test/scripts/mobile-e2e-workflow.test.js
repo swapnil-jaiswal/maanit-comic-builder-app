@@ -78,7 +78,9 @@ describe('the laptop screenshots', () => {
     expect(LAPTOP_SPEC).toMatch(/threshold:\s*0\s*\}/);
   });
 
-  it('name the approved save label in the state they record', () => {
-    expect(LAPTOP_SPEC).toContain('Save an editable copy');
+  it('name the laptop save label in the state they record', () => {
+    // The short words are the laptop's own; the long sentence belongs to a
+    // phone, where the copy is how a comic reaches the home-screen app.
+    expect(LAPTOP_SPEC).toContain('💾 Save a copy');
   });
 });

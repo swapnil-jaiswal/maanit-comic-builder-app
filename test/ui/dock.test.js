@@ -112,11 +112,11 @@ describe('choosePlacement: no room beside the page', () => {
   });
 
   it('clears a turned caption even when the top bar has taken its share of the stage (S12)', () => {
-    // The 1366x768 laptop on the phone branch: "Save an editable copy" is a
-    // longer button, so the top bar wraps to two rows and the stage starts
-    // 17 px lower than it used to. A caption turned 30 degrees reaches well
-    // past the box it is placed by, and leaves 110 px above it: less than a
-    // roomy dock, more than nothing.
+    // A window whose top bar has wrapped to two rows -- a narrow window, or a
+    // phone-shaped one showing the long "Save an editable copy" words -- starts
+    // the stage 17 px lower than the 1366x768 laptop does. A caption turned 30
+    // degrees reaches well past the box it is placed by, and leaves 110 px above
+    // it: less than a roomy dock, more than nothing.
     const stage = box(168, 75.6, 1366, 656);
     const page = box(257.5, 70.9, 1276.5, 643.9);
     const turned = box(373, 221, 782, 524);
