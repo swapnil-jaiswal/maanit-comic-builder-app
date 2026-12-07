@@ -78,7 +78,32 @@ describe('the laptop screenshots', () => {
     expect(LAPTOP_SPEC).toMatch(/threshold:\s*0\s*\}/);
   });
 
-  it('name the approved save label in the state they record', () => {
-    expect(LAPTOP_SPEC).toContain('Save an editable copy');
+  it('name the laptop save label in the state they record', () => {
+    // The short words are the laptop's own; the long sentence belongs to a
+    // phone, where the copy is how a comic reaches the home-screen app. The
+    // words are written once (src/save/labels.js) and imported, so a changed
+    // word cannot drift between the button, this spec and the note's spec.
+    expect(LAPTOP_SPEC).toMatch(/import \{ SAVE_SHORT_LABEL \} from '\.\.\/src\/save\/labels\.js';/);
+    expect(LAPTOP_SPEC).toMatch(/const BRANCH_SAVE_LABEL = SAVE_SHORT_LABEL;/);
+    expect(LAPTOP_SPEC).toMatch(/toHaveText\(BRANCH_SAVE_LABEL\)/);
+    expect(LAPTOP_SPEC).not.toContain('💾 Save an editable copy');
+    expect(read('e2e-mobile/install-note-words.spec.js')).toMatch(/from '\.\.\/src\/save\/labels\.js';/);
+  });
+
+  it("prove the second server is main's build, from the build itself", () => {
+    // The bytes: the index.html MAIN_URL hands out, against the file main's own
+    // build wrote. A second copy of this branch cannot produce main's bytes.
+    expect(LAPTOP_SPEC).toMatch(/join\(MAIN_DIR, 'dist', 'index\.html'\)/);
+    expect(LAPTOP_SPEC).toMatch(/request\.get\(`\$\{MAIN_URL\}index\.html`\)/);
+    expect(LAPTOP_SPEC).toMatch(/served\.equals\(wrote\)/);
+    // The commit: the build's HEAD against origin/main, with the ref looked for
+    // where the build was made and then in this checkout.
+    expect(LAPTOP_SPEC).toMatch(/'rev-parse', 'HEAD'/);
+    expect(LAPTOP_SPEC).toMatch(/'rev-parse', 'origin\/main'/);
+    // And never a label out of main's source: main says what this branch says
+    // the moment this PR merges, so its words would prove nothing and would
+    // turn the check red for every later PR.
+    expect(LAPTOP_SPEC).not.toContain("'src', 'save', 'ui.js'");
+    expect(LAPTOP_SPEC).not.toMatch(/not\.toBe\(BRANCH_SAVE_LABEL\)/);
   });
 });

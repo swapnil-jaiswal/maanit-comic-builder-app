@@ -53,11 +53,34 @@ both pictures of a state are painted by the same browser, the same fonts and the
 same rasteriser, and a font that differs from the machine the suite was written
 on cannot fail the run.
 
+**How the spec knows the second server is main.** From the build, and never
+from words on the page:
+
+- the `index.html` that `MAIN_URL` hands out is byte-identical to
+  `${MAIN_BUILD_DIR}/dist/index.html`, the file main's build wrote. Every asset
+  URL in a built `index.html` carries a content hash, so the bytes name the
+  build: a second copy of this branch cannot produce main's bytes, and a stale
+  build on that port cannot produce today's.
+- `git -C $MAIN_BUILD_DIR rev-parse HEAD` is `origin/main`. In CI the job makes
+  `MAIN_BUILD_DIR` a detached worktree of `origin/main`, so the ref answers
+  from inside the worktree; the spec looks there first, then in this checkout.
+  A machine with no such ref at all (an archive checkout) gets a note in the
+  log, and the check stands on the bytes.
+
+Nothing is read out of main's source. The Save words were once the proof,
+because main renamed the button to words no page held; after the merge that
+brings this work to main, main's button says what this branch's says, so a label
+read from a file or from a page would prove nothing -- and a "main's label must
+differ" assertion would turn this check red for every later PR.
+
 The row of buttons in the top bar is left out of the comparison: the Save
-button's approved "Save an editable copy" is 123 px wider than "Save file", and
-the row is laid out from its right edge, so every button in it moves. Everything
-else -- the brand, the page, the tools, the dock, the page strip -- is compared
-pixel for pixel (`maxDiffPixels: 0`, `threshold: 0.2`).
+button's words are the approved difference between the two builds, so the row,
+which is laid out from its right edge, moves by as much as the words differ.
+Its pixels come out of both pictures, and the button's text is left out of the
+row comparison. The rest of the row is checked on its own instead -- the same
+buttons, in the same order, saying the same words (`actionsRow` in the spec).
+Everything else -- the brand, the page, the tools, the dock, the page strip --
+is compared pixel for pixel (`maxDiffPixels: 0`, `threshold: 0`).
 
 If a picture differs, main's own picture of that state is in
 `e2e-mobile/.main-seen/`, and Playwright writes the actual and diff images in

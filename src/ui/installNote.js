@@ -21,6 +21,7 @@
  */
 // The note's phone look (src/ui/mobile-install-note.css) arrives from
 // src/main.js's single eager glob of ui/mobile-*.css, in that order.
+import { saveLabelNow } from '../save/ui.js';
 
 /** Where the "I have read this" flag is kept, beside the app's other flags. */
 export const NOTE_KEY = 'comic-studio.install-note-seen';
@@ -30,11 +31,30 @@ export const SMALL_SCREEN = '(max-width: 700px), (max-height: 500px)';
 
 export const NOTE_TITLE = 'Two piles of comics';
 
-/** One sentence a line: the note is short enough for a child to finish. */
+/**
+ * The first sentence a child reads. One sentence a line: the note is short
+ * enough for a child to finish.
+ *
+ * The second sentence names the Save button, and the button's words depend on
+ * the shape of the screen -- the long sentence on a phone, the short one on a
+ * laptop, and a tablet that is wide enough not to be a phone reads the short
+ * one too. So those words are not written here: `moveLine` asks the button
+ * itself, every time the note opens, and the note never names a button that is
+ * not on the screen (finding: the note said "Save an editable copy" on an iPad
+ * whose button said "Save a copy").
+ */
 export const NOTE_LINES = Object.freeze([
   'Comic Studio on your home screen and Comic Studio in your browser keep separate comics. Nothing moves between them on its own.',
-  'To move a comic across, open it and tap Save an editable copy, then tap Open file in the other one.',
 ]);
+
+/**
+ * The second sentence, quoting the Save button's own words as they are now.
+ * @param {string} saveWords what the backup button says, e.g. "💾 Save a copy"
+ * @returns {string}
+ */
+export function moveLine(saveWords) {
+  return `To move a comic across, open it and tap ${saveWords}, then tap Open file in the other one.`;
+}
 
 /** The one button, in the child's words. */
 export const NOTE_BUTTON = 'Got it';
@@ -82,6 +102,8 @@ export function setupInstallNote({
   const doc = globalThis.document;
   /** A browser without a document (a test harness) gets nothing to show. */
   const element = /** @type {any} */ (doc ? doc.createElement('aside') : null);
+  /** The sentence that names the Save button; its words are set on opening. */
+  let moveParagraph = null;
   if (element) {
     element.className = 'install-note';
     element.dataset.installNote = '';
@@ -101,6 +123,8 @@ export function setupInstallNote({
       paragraph.textContent = line;
       body.append(paragraph);
     }
+    moveParagraph = doc.createElement('p');
+    body.append(moveParagraph);
 
     const button = doc.createElement('button');
     button.type = 'button';
@@ -142,17 +166,60 @@ export function setupInstallNote({
       return false;
     }
     if (element && !element.isConnected && container) container.append(element);
+    // The button's words as they are now, every time the note opens: a tablet
+    // that is not a phone reads the short words, a phone the long sentence.
+    if (moveParagraph) moveParagraph.textContent = moveLine(saveLabelNow());
     if (element) element.hidden = false;
     return true;
   }
 
   refresh();
 
+  /**
+   * Follow the phone rule while the note is open.
+   *
+   * The sentence quotes the Save button, and the button is renamed by the same
+   * phone rule on the same `change` event (src/save/ui.js's `watchSaveLabel`).
+   * A tablet turned over, or a phone put into a split view, crosses that rule
+   * with the note still on screen; without this, the note would go on naming
+   * the words from the shape the screen had a moment ago. The listener is the
+   * one the button uses, and it asks the note the same question the note asks
+   * itself when it opens: are those words still the button's?
+   *
+   * The visibility follows the rule too -- that is what `refresh` does -- so a
+   * window that grows out of the note's sizes puts it away, as it would have
+   * if the note had not been up yet.
+   */
+  function watchScreen() {
+    const match = typeof globalThis.matchMedia === 'function' ? globalThis.matchMedia : null;
+    if (!match) return;
+    /** @type {MediaQueryList | null} */
+    let list;
+    try {
+      list = match(SMALL_SCREEN);
+    } catch {
+      return;
+    }
+    if (!list) return;
+    const onChange = () => refresh();
+    if (list.addEventListener) list.addEventListener('change', onChange);
+    else if (list.addListener) list.addListener(onChange);
+  }
+
+  /** Re-quote the button now, without touching whether the note is up. */
+  function requote() {
+    if (moveParagraph) moveParagraph.textContent = moveLine(saveLabelNow());
+  }
+
+  watchScreen();
+
   return {
     element,
     dismiss,
     isVisible: () => Boolean(element && element.isConnected && !element.hidden),
     refresh,
+    /** Put the button's current words in the sentence, for a listener outside. */
+    requote,
   };
 }
 

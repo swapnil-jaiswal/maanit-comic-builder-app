@@ -9,18 +9,69 @@ import { autoSave, prepareImport, renameComic, binClockJumped, BIN_DAYS, MAX_TIT
 import { keepCopy } from './backup.js';
 import { setupDrive } from './drive/ui.js';
 import { readDriveState } from './drive/syncState.js';
-import { offerFile } from '../core/shareFile.js';
+import { offerFile, isPhoneView, PHONE_QUERY } from '../core/shareFile.js';
+// The button's own words, in one place for the Drive line and the tests too
+// (src/save/labels.js); they are re-exported below, where they have always
+// been imported from.
+import { SAVE_COPY_LABEL, SAVE_SHORT_LABEL } from './labels.js';
+
+export { SAVE_COPY_LABEL, SAVE_SHORT_LABEL };
 
 const REMINDER_MS = 20 * 60 * 1000;
 
 /**
- * What the backup button says. "Save file" did not tell a child what the file
- * is: the editable copy, the one they can open again and change — and, on a
- * phone, the way their comic moves between the browser and the home-screen app
- * (plan choice 5). The id stays `save-file`, so every test and shortcut that
- * clicks it keeps working.
+ * Put the right words on the backup button for the shape of the screen now.
+ * @param {Window | object} [win]
  */
-export const SAVE_COPY_LABEL = '💾 Save an editable copy';
+export function applySaveLabel(win = globalThis) {
+  const doc = (win && win.document) || globalThis.document;
+  const button = /** @type {HTMLButtonElement | null} */ (doc.getElementById('save-file'));
+  if (!button) return;
+  const label = isPhoneView(win) ? SAVE_COPY_LABEL : SAVE_SHORT_LABEL;
+  if (button.textContent !== label) button.textContent = label;
+}
+
+/**
+ * The words on the backup button as a child sees them right now.
+ *
+ * The reminder and the "could not be saved" line name the button, and the name
+ * they were given ("Save an editable copy") is only half of what the button
+ * says now: a laptop reads "💾 Save a copy". So both lines read the button
+ * itself and quote its words, which are always the words on screen. With no
+ * button to read — a window without the top bar — the phone rule picks the
+ * words instead.
+ * @param {Window | object} [win]
+ * @returns {string}
+ */
+export function saveLabelNow(win = globalThis) {
+  const doc = (win && win.document) || globalThis.document;
+  const button = doc ? doc.getElementById('save-file') : null;
+  const words = button && button.textContent ? button.textContent.trim() : '';
+  if (words) return words;
+  return isPhoneView(win) ? SAVE_COPY_LABEL : SAVE_SHORT_LABEL;
+}
+
+/**
+ * Follow the phone rule, so the words are right again after the screen changes
+ * shape with the app open (a turned tablet, a phone put into a split view).
+ * The same listener shape the page strip uses: a browser too old to return a
+ * list, or to answer the query at all, keeps the words it has.
+ * @param {Window | object} [win]
+ */
+export function watchSaveLabel(win = globalThis) {
+  if (!win || typeof win.matchMedia !== 'function') return;
+  /** @type {MediaQueryList | null} */
+  let list;
+  try {
+    list = win.matchMedia(PHONE_QUERY);
+  } catch {
+    return;
+  }
+  if (!list) return;
+  const onChange = () => applySaveLabel(win);
+  if (list.addEventListener) list.addEventListener('change', onChange);
+  else if (list.addListener) list.addListener(onChange);
+}
 
 /**
  * The question asked when a file holds a different version of a comic that is
@@ -139,9 +190,10 @@ if (openButton) openButton.addEventListener('click', () => openInput.click());
 
 // The backup button is renamed as the page loads, before any comic is open, and
 // before the child can press it: the words are part of the page, not of a
-// saved comic.
-const saveLabelButton = /** @type {HTMLButtonElement | null} */ (document.getElementById('save-file'));
-if (saveLabelButton) saveLabelButton.textContent = SAVE_COPY_LABEL;
+// saved comic. Which words depends on the shape of the screen: the long
+// sentence on a phone, the short plain one on a laptop.
+applySaveLabel();
+watchSaveLabel();
 
 openInput.addEventListener('change', async () => {
   const file = openInput.files && openInput.files[0];
@@ -318,7 +370,7 @@ export async function setupSaving(editor, store, { say }) {
     onSaved: () => { savedLabel.textContent = 'Saved ✓'; },
     onError: (e) => {
       console.error(e);
-      say('Your comic could not be saved in this browser. Please use "Save an editable copy" now.', { sticky: true });
+      say(`Your comic could not be saved in this browser. Please use "${saveLabelNow()}" now.`, { sticky: true });
     },
   });
   editor.on('change', () => { savedLabel.textContent = 'Saving…'; });
@@ -360,7 +412,7 @@ export async function setupSaving(editor, store, { say }) {
     if (editor.stack.canUndo && Date.now() - lastDownload > REMINDER_MS) {
       say(drive.connected()
         ? 'Tip: open "📚 My comics" and press "☁️ Save to Drive" to keep a copy.'
-        : 'Tip: press "💾 Save an editable copy" to keep a copy, for example before you switch laptops.');
+        : `Tip: press "${saveLabelNow()}" to keep a copy, for example before you switch laptops.`);
       lastDownload = Date.now();
     }
   }, 60 * 1000);
@@ -861,7 +913,7 @@ function setupMyComics(editor, store, saver, say, openComics) {
     }
   }
 
-  const drive = setupDrive({ editor, store, saver, say, dialog, switchTo });
+  const drive = setupDrive({ editor, store, saver, say, dialog, switchTo, saveWords: () => saveLabelNow() });
 
   /** @type {HTMLButtonElement} */ (dialog.querySelector('[data-new]')).addEventListener('click', () => {
     const name = nameInput.value.trim().slice(0, 80) || 'My comic';

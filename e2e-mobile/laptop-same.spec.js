@@ -10,10 +10,29 @@
  * a PNG committed from a laptop, say -- is a claim about that laptop's fonts,
  * and fails on a runner with nothing changed at all.
  *
+ * What proves the second server really is main -- and not a second copy of this
+ * branch, which would paint the same picture, pass every assertion here and say
+ * nothing about the laptop -- is the build itself, and only the build:
+ *
+ *   1. The `index.html` MAIN_URL hands out is byte-identical to
+ *      `${MAIN_BUILD_DIR}/dist/index.html`, the file main's own build wrote.
+ *      Every asset URL in it carries a content hash, so this is the whole build
+ *      answering, not just a page that happens to look right.
+ *   2. `git -C $MAIN_BUILD_DIR rev-parse HEAD` is `origin/main`, when that ref
+ *      exists (skipped, with a note, where the checkout has no refs at all).
+ *
+ * It deliberately reads no words out of main's source: main's save button is
+ * about to say what this branch says (the merge brings the short laptop label
+ * with it), so a label read from a file would prove nothing after the merge and
+ * would turn this check red for every later PR. Nor does it read a label off
+ * main's page: main's `index.html` holds the words from before the rename.
+ *
  * The six states are the ones a child moves between all day: the sample comic
  * on the first visit; a fresh Tall page; a Wide comic; a caption chosen with
  * its style dock beside it; the drawing bar with one line on the page; and the
- * flipbook studio.
+ * flipbook studio. Main's save-button words are not asserted anywhere: the
+ * button row is taken out of both pictures and its words are left out of the
+ * row comparison, exactly as before.
  *
  * If a picture differs, the expected, the actual and a diff image are written
  * beside it in `.main-seen/` and in `test-results/`. A moved button, a wider
@@ -32,17 +51,22 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test, expect } from '@playwright/test';
 import { MAIN_URL } from './targets.js';
+import { mainBuildDir } from './main-build.js';
+import { SAVE_SHORT_LABEL } from '../src/save/labels.js';
 
 test.setTimeout(90000);
 
 /** A Wide comic, three pages, used by the canvas and dock specs too. */
 const WIDE_COMIC = fileURLToPath(new URL('../test/fixtures/wide-3page.comic', import.meta.url));
 
-/** The checkout this spec runs in: main's own files are read from its git. */
+/** The checkout this spec runs in: it is main's build that is proved here. */
 const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url));
 
-/** The approved words on this branch's Save button (plan choice 5). */
-const BRANCH_SAVE_LABEL = '💾 Save an editable copy';
+/** Where the build of main that MAIN_URL serves was made (CI hands it over). */
+const MAIN_DIR = mainBuildDir();
+
+/** The words on this branch's Save button on a laptop (plan choice 5). */
+const BRANCH_SAVE_LABEL = SAVE_SHORT_LABEL;
 
 /**
  * Refuse to run under `--update-snapshots`, before anything is pressed.
@@ -63,53 +87,76 @@ function refuseSnapshotUpdates(testInfo, state) {
 }
 
 /**
- * Whatever main's own Save button says, read from main's own file.
+ * One `git rev-parse`, or null when git cannot answer at all.
  *
- * The second build on the other port has to be main, not a second copy of this
- * branch: two copies of the branch would paint the same picture, pass every
- * assertion here, and say nothing about the laptop. Main's Save words are
- * written in its `index.html` and were never changed, so reading them from the
- * page main's build was made from is the cheapest honest proof of which build
- * answered.
- *
- * In CI the job hands us main's build in MAIN_BUILD_DIR, and then its own
- * built page is read: that is the file the server on the second port serves,
- * so it cannot disagree with what is on screen, and the check needs no git ref
- * at all (a shallow or detached checkout need not have origin/main). Elsewhere
- * the branch's own git has origin/main, and that is read instead.
- * @returns {string}
+ * A checkout with no history -- an archive, or a worktree whose repository has
+ * no refs -- is not an error here: it is a machine that cannot be asked this
+ * part of the question, and the note says which part went unasked.
+ * @param {string[]} args
+ * @param {string} cwd
+ * @returns {string | null}
  */
-function mainSaveLabel() {
-  const served = mainBuildIndex();
-  const html = served ? readFileSync(served, 'utf8') : gitShowMainIndex();
-  const button = html.match(/<button[^>]*id="save-file"[^>]*>([^<]*)<\/button>/);
-  if (!button) {
-    throw new Error(`${served || 'origin/main\'s index.html'} has no #save-file button: main cannot be told apart from this branch`);
+function gitRef(args, cwd) {
+  try {
+    const out = execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    return out || null;
+  } catch {
+    return null;
   }
-  return button[1].trim();
 }
 
 /**
- * Main's own built page in MAIN_BUILD_DIR, or null when the job did not set it.
+ * Prove the second server serves main's build, from the build itself.
  *
- * `dist/index.html` is the built page the preview server serves (main-build.js
- * checks for it in the same place); a checkout's own `index.html` is the same
- * words before the build.
- * @returns {string|null}
+ * The second build on the other port has to be main, not a second copy of this
+ * branch: two copies of the branch would paint the same picture, pass every
+ * assertion here, and say nothing about the laptop. The words on the button
+ * were once the proof, because main renamed it to words no page held; after
+ * this PR merges main says what the branch says, so those words prove nothing
+ * and the check has to stand on the build:
+ *
+ *   1. The `index.html` MAIN_URL hands out is byte-identical to the one main's
+ *      build wrote into `${MAIN_BUILD_DIR}/dist/`. Every asset URL in a built
+ *      index.html carries a content hash, so the file says which build it came
+ *      from: a server answering with this branch's build cannot hand out main's
+ *      bytes, and a stale build on that port cannot hand out today's.
+ *   2. `git -C $MAIN_BUILD_DIR rev-parse HEAD` is `origin/main`, so the build
+ *      that wrote that file was made from main's commit and not from a checkout
+ *      of something else under that name. The ref is looked for in the build's
+ *      own repository first (that is where git resolves it for a CI worktree),
+ *      then in this checkout; where neither has one, the note says so and the
+ *      check stands on the bytes alone.
+ *
+ * Where the build itself is missing, this throws rather than guessing: a run
+ * with no `dist/index.html` in MAIN_BUILD_DIR cannot say what answered, and a
+ * silent pass would be the very thing this file exists to prevent.
+ * @param {import('@playwright/test').APIRequestContext} request
  */
-function mainBuildIndex() {
-  const dir = process.env.MAIN_BUILD_DIR;
-  if (!dir) return null;
-  const built = join(dir, 'dist', 'index.html');
-  if (existsSync(built)) return built;
-  const source = join(dir, 'index.html');
-  if (existsSync(source)) return source;
-  throw new Error(`MAIN_BUILD_DIR is ${dir}, but it holds no index.html: the job builds main before the tests run`);
-}
+async function expectServerServesMain(request) {
+  const built = join(MAIN_DIR, 'dist', 'index.html');
+  if (!existsSync(built)) {
+    throw new Error(`no ${built}: this spec proves which build answered from the build itself, and MAIN_BUILD_DIR (CI hands it a checkout of main) must hold one`);
+  }
+  // index.html is served as the folder's own file; the trailing name keeps a
+  // server that redirects to a directory listing from passing for a page.
+  const response = await request.get(`${MAIN_URL}index.html`);
+  expect(response.ok(), `MAIN_URL answers with main's index.html (${response.status()})`).toBe(true);
+  const served = await response.body();
+  const wrote = readFileSync(built);
+  expect(served.length, `MAIN_URL hands out the file main's build wrote (${served.length} bytes served, ${wrote.length} written)`).toBe(wrote.length);
+  expect(served.equals(wrote), 'MAIN_URL serves main\'s own build: MOB_PORT and MAIN_PORT must be two different builds, and MAIN_BUILD_DIR must hold the one on MAIN_PORT').toBe(true);
 
-/** Main's own `index.html`, read from the ref the branch's clone has. */
-function gitShowMainIndex() {
-  return execFileSync('git', ['show', 'origin/main:index.html'], { cwd: REPO_ROOT, encoding: 'utf8' });
+  // The build's own commit, when this machine can be asked. In CI the job
+  // makes MAIN_BUILD_DIR a detached worktree of origin/main, so the ref lives
+  // in the branch's repository and answers from inside the worktree too.
+  const head = gitRef(['rev-parse', 'HEAD'], MAIN_DIR);
+  const want = gitRef(['rev-parse', 'origin/main'], MAIN_DIR) || gitRef(['rev-parse', 'origin/main'], REPO_ROOT);
+  if (!head || !want) {
+    // Logged, not silently dropped: the bytes are the whole proof here.
+    console.log(`[laptop-same] no git ref to compare: HEAD=${head || 'unknown'}, origin/main=${want || 'absent'} (MAIN_BUILD_DIR ${MAIN_DIR}); main is proved by the served bytes alone`);
+    return;
+  }
+  expect(head, "the build MAIN_URL serves was made from origin/main, not from another checkout under the same name").toBe(want);
 }
 
 /**
@@ -199,15 +246,19 @@ async function openApp(page, url, errors) {
  * A picture of the whole 1366x768 window, pixel for pixel (S9).
  *
  * Everything is compared as painted, except the row of buttons in the top bar.
- * The Save button now says "Save an editable copy" (the approved label), which
- * is 123 px wider than "Save file"; the row is laid out from its right edge, so
- * that one wider button moves every button in the row. The row is therefore the
- * one place where the two builds are allowed to differ, and its pixels are taken
- * out of both pictures -- by hiding it with `visibility`, which leaves the layout
- * alone, rather than by Playwright's `mask`, whose pink box would be as wide as
- * the row and so 123 px wider on this branch. The brand is NOT hidden: it must
- * still fit on one line beside the wider row, and that squeeze is exactly the
- * kind of thing this comparison is here to catch.
+ * The save button's words are the approved difference between the two builds
+ * today ("Save an editable copy" there, "Save a copy" here, and both after the
+ * merge): the row is laid out from its right edge, so a wider button moves
+ * every button in the row. That one row is therefore the only place
+ * where the two builds are allowed to differ, and its pixels are taken out of
+ * both pictures -- by hiding
+ * it with `visibility`, which leaves the layout alone, rather than by
+ * Playwright's `mask`, whose pink box would be as wide as the row and so a few
+ * pixels wider on this branch. The row holds #saved, #my-comics, #open-file,
+ * #save-file, #edit-words, the zoom buttons and Undo/Redo, so every button that
+ * slides with the save words is inside it. The brand is NOT hidden: it must
+ * still fit on one line beside the row, and that squeeze is exactly the kind of
+ * thing this comparison is here to catch.
  */
 const SAME_AS_MAIN = { maxDiffPixels: 0, threshold: 0 };
 
@@ -296,7 +347,7 @@ const STATES = [
 ];
 
 for (const state of STATES) {
-  test(`${state.name}: ${state.why}`, async ({ page, context }, testInfo) => {
+  test(`${state.name}: ${state.why}`, async ({ page, context, request }, testInfo) => {
     refuseSnapshotUpdates(testInfo, state.name);
     const errors = [];
 
@@ -304,20 +355,23 @@ for (const state of STATES) {
     await openApp(page, './', errors);
     await state.act(page);
     await settle(page);
-    // The approved label, in the state this picture records (S9).
+    // The laptop's own words, in the state this picture records (S9): the long
+    // sentence is a phone's, where the copy is how a comic reaches the
+    // home-screen app.
     await expect(page.locator('#save-file')).toHaveText(BRANCH_SAVE_LABEL);
     const branchRow = await actionsRow(page);
+
+    // The second build really is main, and not a second copy of this branch:
+    // proved from the build on MAIN_PORT, before its picture is taken. A run
+    // whose MAIN_URL answered with the branch would compare the branch with
+    // itself, pass, and say nothing about the laptop. Main's own Save words are
+    // not part of that proof, and are not asserted here or anywhere else: the
+    // merge makes them this branch's words, and the row is out of the picture.
+    await expectServerServesMain(request);
 
     // Main, painted here, in this run: the "before" of the very same picture.
     const before = await context.newPage();
     await openApp(before, MAIN_URL, errors);
-    // The second build really is main, and not a second copy of this branch:
-    // main's own Save words, read from main's own index.html, and not the words
-    // this branch paints. A run whose MAIN_URL answered with the branch would
-    // compare the branch with itself, pass, and say nothing about the laptop.
-    const mainLabel = mainSaveLabel();
-    expect(mainLabel, 'MAIN_URL serves a build that is not main: MOB_PORT and MAIN_PORT must be two different builds').not.toBe(BRANCH_SAVE_LABEL);
-    await expect(before.locator('#save-file')).toHaveText(mainLabel);
     await state.act(before);
     await settle(before);
 

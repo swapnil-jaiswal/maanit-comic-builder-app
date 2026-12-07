@@ -5,13 +5,14 @@
  * so only the wiring is exercised: it shows once, on a phone or a tablet, in
  * words a child can follow, and it goes away for good.
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
   setupInstallNote,
   initInstallNote,
   NOTE_KEY,
   NOTE_LINES,
   NOTE_BUTTON,
+  SMALL_SCREEN,
 } from '../../src/ui/installNote.js';
 
 /** A storage that keeps values, like the browser's, without the browser. */
@@ -28,12 +29,71 @@ function memoryStorage(initial = {}) {
 const phone = () => true;
 const laptop = () => false;
 
+/**
+ * A `matchMedia` that answers the phone rule as a given size would, with the
+ * listener methods the label code uses. The note is not fed its words: it asks
+ * the same question the button's label asks (src/save/ui.js's `saveLabelNow`).
+ * @param {(query: string) => boolean} matchesFor
+ */
+function matchMediaAnswering(matchesFor) {
+  return vi.fn((query) => ({
+    matches: Boolean(matchesFor(query)),
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+    addListener: vi.fn(),
+    removeListener: vi.fn(),
+  }));
+}
+
 function noteFrom(document) {
   return document.querySelector('[data-install-note]');
 }
 
+/**
+ * A `matchMedia` whose phone rule the test can turn over.
+ *
+ * The note listens to the same rule the Save button's label does
+ * (src/ui/installNote.js and src/save/ui.js), so a test has to be able to hand
+ * its listeners the `change` event a browser sends when a tablet is turned or a
+ * window is resized. Only the note's own query is answered.
+ */
+function phoneRule() {
+  /** @type {((event: { matches: boolean }) => void)[]} */
+  const handlers = [];
+  const list = {
+    media: SMALL_SCREEN,
+    matches: false,
+    addEventListener(type, handler) {
+      if (type === 'change') handlers.push(handler);
+    },
+    removeEventListener() {},
+    addListener: vi.fn(),
+    removeListener: vi.fn(),
+  };
+  return {
+    matchMedia: vi.fn((query) => (query === SMALL_SCREEN ? list : {
+      matches: false,
+      addEventListener() {},
+      removeEventListener() {},
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+    })),
+    set(matches) {
+      list.matches = matches;
+      for (const handler of handlers) handler({ matches });
+    },
+    get listeners() {
+      return handlers.length;
+    },
+  };
+}
+
 beforeEach(() => {
   document.body.innerHTML = '';
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
 });
 
 describe('the first-run note', () => {
@@ -56,12 +116,65 @@ describe('the first-run note', () => {
   });
 
   it('says that the two piles are separate, and names both buttons', () => {
+    // A phone: the Save button reads its long sentence there (src/save/ui.js).
+    document.body.innerHTML = '<button type="button" id="save-file">💾 Save an editable copy</button>';
     setupInstallNote({ storage: memoryStorage(), isSmallScreen: phone });
     const text = noteFrom(document).textContent;
     expect(text.toLowerCase()).toContain('separate');
     // The two buttons that already exist, exactly as they are labelled.
     expect(text).toContain('Save an editable copy');
     expect(text).toContain('Open file');
+  });
+
+  it("quotes the words on the button, whatever they are", () => {
+    // The note never types the button's words itself: it asks the button. A
+    // label written into the note is the finding this guards.
+    document.body.innerHTML = '<button type="button" id="save-file">💾 Save a copy</button>';
+    setupInstallNote({ storage: memoryStorage(), isSmallScreen: phone });
+    const text = noteFrom(document).textContent;
+    expect(text).toContain('tap 💾 Save a copy,');
+    expect(text).not.toContain('Save an editable copy');
+  });
+
+  it("quotes the phone's long words on a phone", () => {
+    // 390x844: the phone rule matches, so the button is renamed to the long
+    // sentence and the note must say that.
+    vi.stubGlobal('matchMedia', matchMediaAnswering(() => true));
+    setupInstallNote({ storage: memoryStorage(), isSmallScreen: phone });
+    expect(noteFrom(document).textContent).toContain('tap 💾 Save an editable copy,');
+  });
+
+  it('quotes the short words on an iPad, which shows the note but is not a phone', () => {
+    // 1024x768 with a finger: the note is for a finger, and it shows, but the
+    // button reads the laptop's short words (the phone rule is 700 px wide,
+    // 500 px tall), so the note must name those and not the long sentence it
+    // used to name.
+    vi.stubGlobal('matchMedia', matchMediaAnswering(() => false));
+    setupInstallNote({ storage: memoryStorage(), isSmallScreen: phone });
+    const text = noteFrom(document).textContent;
+    expect(text).toContain('tap 💾 Save a copy,');
+    expect(text).not.toContain('Save an editable copy');
+  });
+
+  it('quotes the button again when the phone rule flips while the note is open', () => {
+    // A tablet whose note is up: it is there because of the finger, and it
+    // opened while the button said the short words (a wide tablet is no phone).
+    document.body.innerHTML = '<button type="button" id="save-file">💾 Save a copy</button>';
+    const rule = phoneRule();
+    vi.stubGlobal('matchMedia', rule.matchMedia);
+    setupInstallNote({ storage: memoryStorage(), isSmallScreen: phone });
+    expect(noteFrom(document).textContent).toContain('tap 💾 Save a copy,');
+
+    // The screen is turned over and crosses the phone rule. The button's own
+    // listener renames it (src/save/ui.js), and the note -- listening to the
+    // same rule -- must stop naming words that are no longer on the screen.
+    document.getElementById('save-file').textContent = '💾 Save an editable copy';
+    expect(rule.listeners, 'the note follows the phone rule, as the button does').toBeGreaterThan(0);
+    rule.set(true);
+
+    const after = noteFrom(document).textContent;
+    expect(after).toContain('tap 💾 Save an editable copy,');
+    expect(after).not.toContain('Save a copy,');
   });
 
   it('remembers being read, and does not come back', () => {

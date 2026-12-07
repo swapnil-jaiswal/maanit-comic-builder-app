@@ -88,8 +88,13 @@ export function ensureMainBuild(dir = mainBuildDir()) {
  *
  * Playwright starts this before the tests and stops it after them; the child
  * preview server is killed with this process, so the port is free afterwards.
+ *
+ * Only when this file is the program that was run: laptop-same.spec.js imports
+ * `mainBuildDir` from here, and a spec that happened to be started with the
+ * word "serve" after it must not end up starting a second preview server.
  */
-if (process.argv[2] === 'serve') {
+const ranDirectly = Boolean(process.argv[1]) && process.argv[1].endsWith('main-build.js');
+if (ranDirectly && process.argv[2] === 'serve') {
   const dir = ensureMainBuild();
   const child = spawn(
     process.execPath,

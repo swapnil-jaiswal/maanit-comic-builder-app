@@ -7,6 +7,7 @@
  * secret in it.
  */
 import { CHUNK_BYTES } from './api.js';
+import { SAVE_SHORT_LABEL } from '../labels.js';
 
 /** Shown instead of the last-synced line when there is no internet. */
 export const OFFLINE_TEXT = 'Needs the internet';
@@ -113,14 +114,22 @@ export function progressText(verb, done, total) {
 /**
  * A Drive failure in plain words. Only `error.code` is read, never
  * `error.message`, which could hold a URL.
+ *
+ * The words on the backup button depend on the shape of the screen: the long
+ * sentence on a phone, the short one on a laptop. So `saveLabel` is the words
+ * the button says right now, passed in by the caller that can see the page
+ * (`setupDrive`'s `saveWords`); a caller with no page to look at gets the
+ * laptop's short words (src/save/labels.js), never the words the button
+ * carried years ago, which no button says any more.
  * @param {{ code?: string } | null | undefined} error
+ * @param {string} [saveLabel] the words on the Save button now
  * @returns {string}
  */
-export function driveMessage(error) {
+export function driveMessage(error, saveLabel = SAVE_SHORT_LABEL) {
   const code = error && error.code;
   if (code === 'auth') return 'Ask a grown-up to connect Drive again.';
   if (code === 'offline') return 'No internet. Your comic is still safe on this laptop.';
-  if (code === 'too-big') return 'This comic is too big for Drive. Use "💾 Save file" instead.';
+  if (code === 'too-big') return `This comic is too big for Drive. Use "${saveLabel}" instead.`;
   if (code === 'not-found') return 'That comic is not on Drive any more.';
   return 'Drive did not answer. Your comic is still safe on this laptop. Try again later.';
 }
