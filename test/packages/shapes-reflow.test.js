@@ -225,7 +225,15 @@ describe('planConversion with hand-arranged panels', () => {
     const frames = plan.pages[0].panels;
     const p4 = frames[3];
     const patch = plan.pages[0].objects.find((o) => o.id === caption.id).patch;
-    const s = Math.min(p4.w / old.w, p4.h / old.h);
+    // A re-flowed panel scales its objects by the area ratio of the panel into
+    // the cell, cut down only until the object's turned box fits (fit.js) —
+    // not by the letterbox min(cell w / panel w, cell h / panel h) any more.
+    const s = Math.min(
+      Math.sqrt((p4.w * p4.h) / (old.w * old.h)),
+      p4.w / 300,
+      p4.h / 120,
+    );
+    expect(s).toBeGreaterThan(Math.min(p4.w / old.w, p4.h / old.h));
     expect(patch.w).toBeCloseTo(300 * s, 0);
     expect(patch.h).toBeCloseTo(120 * s, 0);
     expect(patch.fontSize).toBeCloseTo(Math.max(8, 40 * s), 0);

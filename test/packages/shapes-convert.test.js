@@ -278,8 +278,10 @@ describe('planConversion', () => {
     const bubble = after.pages[1].objects.find((o) => o.id === 'obj_tail');
     const factor = bubble.w / 20;
     expect(factor).toBeGreaterThan(1);
-    expect(bubble.tail.x).toBeCloseTo(30 * factor, 1);
-    expect(bubble.tail.y).toBeCloseTo(40 * factor, 1);
+    // `factor` comes from the rounded width, and the tail is rounded to one
+    // decimal as well, so the two can differ by up to a tenth.
+    expect(bubble.tail.x).toBeCloseTo(30 * factor, 0);
+    expect(bubble.tail.y).toBeCloseTo(40 * factor, 0);
   });
 
   it('leaves flipbook frames byte-identical', () => {

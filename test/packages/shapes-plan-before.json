@@ -1,0 +1,392 @@
+[
+  {
+    "name": "tall->wide",
+    "plan": {
+      "pageSize": {
+        "width": 1760,
+        "height": 990
+      },
+      "pages": [
+        {
+          "pageId": "page_legacy_1",
+          "layout": "w3",
+          "panels": [],
+          "objects": [
+            {
+              "id": "obj_legacy_bubble",
+              "patch": {
+                "x": 682.6,
+                "y": 244.6,
+                "w": 350.9,
+                "h": 155.9,
+                "tail": {
+                  "x": 58.5,
+                  "y": 165.7
+                }
+              }
+            },
+            {
+              "id": "obj_legacy_sticker",
+              "patch": {
+                "x": 1210.4,
+                "y": 154.9,
+                "w": 16.4,
+                "h": 16.4
+              }
+            }
+          ]
+        },
+        {
+          "pageId": "page_legacy_2",
+          "layout": "4",
+          "panels": [],
+          "objects": [
+            {
+              "id": "obj_legacy_flipbook",
+              "patch": {
+                "x": 637.7,
+                "y": 180,
+                "w": 230.7,
+                "h": 173
+              }
+            },
+            {
+              "id": "obj_legacy_pixel",
+              "patch": {
+                "x": 1243.9,
+                "y": 699.4,
+                "w": 22.8,
+                "h": 22.8
+              }
+            }
+          ]
+        }
+      ],
+      "warnings": []
+    }
+  },
+  {
+    "name": "tall->square",
+    "plan": {
+      "pageSize": {
+        "width": 1240,
+        "height": 1240
+      },
+      "pages": [
+        {
+          "pageId": "page_legacy_1",
+          "layout": "3",
+          "panels": [],
+          "objects": [
+            {
+              "id": "obj_legacy_bubble",
+              "patch": {
+                "x": 189.6,
+                "y": 574.9,
+                "w": 233.6,
+                "h": 103.8,
+                "tail": {
+                  "x": 38.9,
+                  "y": 110.3
+                }
+              }
+            },
+            {
+              "id": "obj_legacy_sticker",
+              "patch": {
+                "x": 1017.4,
+                "y": 177.1,
+                "w": 19.7,
+                "h": 19.7
+              }
+            }
+          ]
+        },
+        {
+          "pageId": "page_legacy_2",
+          "layout": "4",
+          "panels": [],
+          "objects": [
+            {
+              "id": "obj_legacy_flipbook",
+              "patch": {
+                "x": 331.8,
+                "y": 214.4,
+                "w": 274.5,
+                "h": 205.9
+              }
+            },
+            {
+              "id": "obj_legacy_pixel",
+              "patch": {
+                "x": 839.1,
+                "y": 832.5,
+                "w": 27.2,
+                "h": 27.2
+              }
+            }
+          ]
+        }
+      ],
+      "warnings": []
+    }
+  },
+  {
+    "name": "wide->tall",
+    "plan": {
+      "pageSize": {
+        "width": 1240,
+        "height": 1754
+      },
+      "pages": [
+        {
+          "pageId": "page_wide_1",
+          "layout": "splash",
+          "panels": [],
+          "objects": []
+        },
+        {
+          "pageId": "page_wide_2",
+          "layout": "3",
+          "panels": [
+            {
+              "id": "panel_wide_w3_1",
+              "x": 40,
+              "y": 40,
+              "w": 1160,
+              "h": 597
+            },
+            {
+              "id": "panel_wide_w3_2",
+              "x": 40,
+              "y": 667,
+              "w": 565,
+              "h": 597
+            },
+            {
+              "id": "panel_wide_w3_3",
+              "x": 635,
+              "y": 667,
+              "w": 565,
+              "h": 597
+            }
+          ],
+          "objects": [
+            {
+              "id": "obj_wide_sticker_1",
+              "patch": {
+                "x": 446.2,
+                "y": 116.1,
+                "w": 202.9,
+                "h": 202.9
+              }
+            },
+            {
+              "id": "obj_wide_bubble_1",
+              "patch": {
+                "x": 463.1,
+                "y": 378.2,
+                "w": 304.4,
+                "h": 143.8,
+                "tail": {
+                  "x": 152.2,
+                  "y": 211.4
+                }
+              }
+            },
+            {
+              "id": "obj_wide_sticker_2",
+              "patch": {
+                "x": 148.7,
+                "y": 743.1,
+                "w": 202.9,
+                "h": 202.9
+              }
+            },
+            {
+              "id": "obj_wide_bubble_2",
+              "patch": {
+                "x": 165.6,
+                "y": 1005.2,
+                "w": 304.4,
+                "h": 143.8,
+                "tail": {
+                  "x": 152.2,
+                  "y": 211.4
+                }
+              }
+            },
+            {
+              "id": "obj_wide_sticker_3",
+              "patch": {
+                "x": 744.2,
+                "y": 743.1,
+                "w": 202.9,
+                "h": 202.9
+              }
+            },
+            {
+              "id": "obj_wide_bubble_3",
+              "patch": {
+                "x": 761.1,
+                "y": 1005.2,
+                "w": 304.4,
+                "h": 143.8,
+                "tail": {
+                  "x": 152.2,
+                  "y": 211.4
+                }
+              }
+            }
+          ]
+        },
+        {
+          "pageId": "page_wide_3",
+          "layout": "4",
+          "panels": [],
+          "objects": [
+            {
+              "id": "obj_wide_mia",
+              "patch": {
+                "x": 776.6,
+                "y": 874.1,
+                "w": 161.8,
+                "h": 175.3
+              }
+            }
+          ]
+        }
+      ],
+      "warnings": []
+    }
+  },
+  {
+    "name": "wide->square",
+    "plan": {
+      "pageSize": {
+        "width": 1240,
+        "height": 1240
+      },
+      "pages": [
+        {
+          "pageId": "page_wide_1",
+          "layout": "splash",
+          "panels": [],
+          "objects": []
+        },
+        {
+          "pageId": "page_wide_2",
+          "layout": "3",
+          "panels": [
+            {
+              "id": "panel_wide_w3_1",
+              "x": 36,
+              "y": 36,
+              "w": 1168,
+              "h": 406
+            },
+            {
+              "id": "panel_wide_w3_2",
+              "x": 36,
+              "y": 470,
+              "w": 570,
+              "h": 406
+            },
+            {
+              "id": "panel_wide_w3_3",
+              "x": 634,
+              "y": 470,
+              "w": 570,
+              "h": 406
+            }
+          ],
+          "objects": [
+            {
+              "id": "obj_wide_sticker_1",
+              "patch": {
+                "x": 501.8,
+                "y": 87.8,
+                "w": 138,
+                "h": 138
+              }
+            },
+            {
+              "id": "obj_wide_bubble_1",
+              "patch": {
+                "x": 513.3,
+                "y": 266,
+                "w": 207,
+                "h": 97.8,
+                "tail": {
+                  "x": 103.5,
+                  "y": 143.8
+                }
+              }
+            },
+            {
+              "id": "obj_wide_sticker_2",
+              "patch": {
+                "x": 202.8,
+                "y": 521.8,
+                "w": 138,
+                "h": 138
+              }
+            },
+            {
+              "id": "obj_wide_bubble_2",
+              "patch": {
+                "x": 214.3,
+                "y": 700,
+                "w": 207,
+                "h": 97.8,
+                "tail": {
+                  "x": 103.5,
+                  "y": 143.8
+                }
+              }
+            },
+            {
+              "id": "obj_wide_sticker_3",
+              "patch": {
+                "x": 801.1,
+                "y": 521.8,
+                "w": 138,
+                "h": 138
+              }
+            },
+            {
+              "id": "obj_wide_bubble_3",
+              "patch": {
+                "x": 812.6,
+                "y": 700,
+                "w": 207,
+                "h": 97.8,
+                "tail": {
+                  "x": 103.5,
+                  "y": 143.8
+                }
+              }
+            }
+          ]
+        },
+        {
+          "pageId": "page_wide_3",
+          "layout": "4",
+          "panels": [],
+          "objects": [
+            {
+              "id": "obj_wide_mia",
+              "patch": {
+                "x": 776.8,
+                "y": 580.8,
+                "w": 163.2,
+                "h": 176.8
+              }
+            }
+          ]
+        }
+      ],
+      "warnings": []
+    }
+  }
+]

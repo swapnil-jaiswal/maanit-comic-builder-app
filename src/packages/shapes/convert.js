@@ -19,10 +19,17 @@
  * 2. An object follows the panel it belongs to (its panelId, or else the frame
  *    that holds it, plan C3), and a background or a picture across the page
  *    follows the page content area. Each move is a uniform, centred
- *    contain-fit, so nothing is stretched.
+ *    contain-fit, so nothing is stretched. The one exception is a hand-arranged
+ *    page that is re-flowed: its panels get new cells, and an object of one is
+ *    scaled by the area ratio of its panel into its cell — cut down only until
+ *    its turned box fits the cell — with its centre keeping its fractional
+ *    place inside the panel (fit.js), so a tall panel's words stay readable in
+ *    a short wide cell.
  * 3. Text is what a child notices: fontSize and the bubble tail are scaled by
  *    the same factor, and the font is clamped to 8..400. `null` (shrink to fit)
- *    stays null.
+ *    stays null. On a re-flowed page a font that was 18 or more before is never
+ *    left below 18; the box keeps its computed size, and the overflow checker
+ *    warns when the bigger words no longer fit.
  * 4. An object bigger than the whole new page is scaled down until it fits,
  *    font and tail by the same extra factor, and every object keeps at least
  *    min(40, w, h) units of its turned box on the page. Turned boxes are
@@ -42,6 +49,7 @@ import {
   contentArea, layoutFor, metricsFor, panelsForLayout, reservesStoryText,
 } from '../panels/layouts.js';
 import { rotatedBounds, roundBox, visibleShift } from './bounds.js';
+import { READABLE_FONT_SIZE, reflowFit } from './fit.js';
 import { reflowPanels } from './reflow.js';
 
 /** The font range a converted text object stays in (format limits). */
@@ -133,8 +141,14 @@ function convertPage(comic, page, toShape, pageSize) {
     if (frame && isPanelColour(object)) {
       return { id: object.id, patch: roundBox(panelBox(frame)) };
     }
-    const transform = frame ? containFit(sourceFrames[index], frame) : pageTransform;
-    return { id: object.id, patch: convertObject(object, transform, pageSize) };
+    // A hand-arranged page keeps objects balanced and readable: by area rather
+    // than by the letterbox of the old panel into the new cell, kept inside
+    // the cell, and a font that was readable stays readable (fit.js).
+    const transform = frame
+      ? (custom ? reflowFit(object, sourceFrames[index], frame) : containFit(sourceFrames[index], frame))
+      : pageTransform;
+    const options = frame && custom ? { cell: frame, fontFloor: READABLE_FONT_SIZE } : {};
+    return { id: object.id, patch: convertObject(object, transform, pageSize, options) };
   });
   return { pageId: page.id, layout, panels, objects };
 }
@@ -216,6 +230,13 @@ function matchesTemplate(panels, pageSize, layout, titleBar) {
 }
 
 /**
+ * @typedef {{ cell?: Box | null, fontFloor?: number | null }} ConvertOptions
+ *   `cell`: the new cell of a re-flowed panel; the object's turned box is kept
+ *   inside it. `fontFloor`: a font that was at least this big before the change
+ *   is never left below it.
+ */
+
+/**
  * Where one object goes: its box scaled, fitted to the page if it is bigger
  * than the page, pulled back on the page when too little of it would show, and
  * rounded. Font and tail follow every scale factor, so the bubble still holds
@@ -223,9 +244,10 @@ function matchesTemplate(panels, pageSize, layout, titleBar) {
  * @param {object} object
  * @param {{ s: number, ox: number, oy: number }} transform
  * @param {{ width: number, height: number }} pageSize
+ * @param {ConvertOptions} [options] set for an object of a re-flowed panel
  * @returns {object} the fields that change (always x, y, w and h)
  */
-function convertObject(object, transform, pageSize) {
+function convertObject(object, transform, pageSize, options = {}) {
   const rotation = Number(object.rotation) || 0;
   const tail = object.type === 'bubble' && object.tail && typeof object.tail === 'object'
     ? { x: (Number(object.tail.x) || 0) * transform.s, y: (Number(object.tail.y) || 0) * transform.s }
@@ -263,6 +285,17 @@ function convertObject(object, transform, pageSize) {
   const box = roundBox({ x, y, w, h });
   if (fontSize !== null) fontSize = round1(fontSize);
   const roundedTail = tail ? { x: round1(tail.x), y: round1(tail.y) } : null;
+  // A re-flowed panel's object stays inside its own cell: the fractional place
+  // it kept can leave a box near the panel's edge outside, and a cell is not
+  // the page. Rounding away from the edge keeps the one-decimal box inside.
+  if (options.cell) nudgeInside(box, { rotation, tail: roundedTail }, options.cell);
+  // "Balanced and readable": words that were readable before are not left
+  // small. The box keeps the size computed above, so nothing is stretched; if
+  // the bigger words no longer fit, the overflow checker warns in the preview.
+  if (fontSize !== null && options.fontFloor && Number(object.fontSize) >= options.fontFloor &&
+      fontSize < options.fontFloor) {
+    fontSize = options.fontFloor;
+  }
   const shift = visibleShift({ ...box, rotation, tail: roundedTail }, pageSize);
   if (shift.dx) box.x = inward(box.x + shift.dx, shift.dx);
   if (shift.dy) box.y = inward(box.y + shift.dy, shift.dy);
@@ -274,6 +307,33 @@ function convertObject(object, transform, pageSize) {
     patch.tail = roundedTail;
   }
   return patch;
+}
+
+/**
+ * Keep a rounded box's turned outline (tail included) inside `cell`, rounding
+ * away from the edge it crossed so the one-decimal box never spills. An
+ * outline too big for the cell (rounding can add a tenth) is centred instead.
+ * @param {Box} box  moved in place
+ * @param {{ rotation: number, tail: { x: number, y: number } | null }} shape
+ * @param {Box} cell
+ */
+function nudgeInside(box, shape, cell) {
+  const bounds = rotatedBounds({ ...box, rotation: shape.rotation, tail: shape.tail });
+  for (const axis of ['x', 'y']) {
+    const size = axis === 'x' ? 'w' : 'h';
+    const start = bounds[axis];
+    const limit = Number(cell[axis]);
+    const room = Number(cell[size]);
+    const span = bounds[size];
+    if (!(room > 0)) continue;
+    if (span > room + 1e-6) {
+      box[axis] = round1(limit + (room - span) / 2);
+    } else if (start < limit - 1e-6) {
+      box[axis] = inward(box[axis] + (limit - start), 1);
+    } else if (start + span > limit + room + 1e-6) {
+      box[axis] = inward(box[axis] - (start + span - limit - room), -1);
+    }
+  }
 }
 
 /**
