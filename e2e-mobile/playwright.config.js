@@ -7,13 +7,14 @@
  * in landscape, Firefox and Chromium at Pixel size, and a plain 1366x768
  * Chromium window where the laptop must not change at all (laptop-same.spec.js).
  *
- * The site is built first (npm run build, with BASE_PATH), then served by
- * `vite preview`, exactly as CI serves it.
+ * Two builds are on screen: this branch, and main beside it on the next port, so
+ * that the laptop's pictures are compared against what main paints in the same
+ * run rather than against a baseline recorded on somebody else's machine. Both
+ * are built with BASE_PATH, then served by `vite preview`, exactly as CI serves
+ * them.
  */
 import { defineConfig, devices } from '@playwright/test';
-
-const base = process.env.BASE_PATH || '/';
-const port = 4273;
+import { BASE_PATH as base, BRANCH_PORT as port, BRANCH_URL, MAIN_URL } from './targets.js';
 
 /**
  * A child who has used the app before: the two first-visit notes are already
@@ -59,17 +60,40 @@ export default defineConfig({
   forbidOnly: Boolean(process.env.CI),
   reporter: process.env.CI ? [['line']] : [['list']],
   workers: process.env.CI ? 2 : undefined,
+  // Main's own picture of a state is written here at the start of every run and
+  // compared against straight away: a run artifact, never a committed baseline,
+  // so it cannot drift from the machine it was taken on.
+  snapshotPathTemplate: '{testDir}/.main-seen/{projectName}/{arg}{ext}',
   use: {
-    baseURL: `http://127.0.0.1:${port}${base}`,
+    baseURL: BRANCH_URL,
     trace: 'retain-on-failure',
   },
-  webServer: {
-    command: `npx vite preview --port ${port} --strictPort --host 127.0.0.1`,
-    cwd: '..',
-    url: `http://127.0.0.1:${port}${base}`,
-    reuseExistingServer: !process.env.CI,
-    timeout: 60000,
-  },
+  webServer: [
+    {
+      // This branch's build (npm run build, with BASE_PATH, before the tests).
+      command: `npx vite preview --port ${port} --strictPort --host 127.0.0.1`,
+      cwd: '..',
+      url: BRANCH_URL,
+      reuseExistingServer: !process.env.CI,
+      timeout: 60000,
+      // The preview server, not just the build, has to know the path the site is
+      // served under: every asset URL in index.html is written with it.
+      env: { BASE_PATH: base },
+    },
+    {
+      // Main's build beside it: the laptop's "before" picture. In CI the job
+      // builds it and sets MAIN_BUILD_DIR; on a laptop the script makes a
+      // worktree of origin/main and builds it once per main.
+      command: 'node e2e-mobile/main-build.js serve',
+      cwd: '..',
+      url: MAIN_URL,
+      reuseExistingServer: !process.env.CI,
+      // Installing main's dependencies is the slow part of a cold laptop run,
+      // and happens once per main.
+      timeout: 300000,
+      env: { BASE_PATH: base },
+    },
+  ],
   projects: [
     // A phone held upright and then turned sideways, in Safari's engine.
     { name: 'webkit-iphone-390x844', use: { ...devices['iPhone 13'], storageState: SEEN_NOTES }, testIgnore: LAPTOP_ONLY },

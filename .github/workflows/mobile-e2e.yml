@@ -22,6 +22,10 @@ jobs:
     timeout-minutes: 25
     env:
       BASE_PATH: /${{ github.event.repository.name }}/
+      # The build of main that the laptop is compared against. Outside the
+      # checkout on purpose: a second copy of the repository inside it would be
+      # picked up by npm test and check:private.
+      MAIN_BUILD_DIR: ${{ runner.temp }}/main-build
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
@@ -35,6 +39,19 @@ jobs:
             e2e-mobile/package-lock.json
       - run: npm ci
       - run: npm run build
+      # Main, as it is today, built beside the branch with the same BASE_PATH.
+      # laptop-same.spec.js photographs the six states of BOTH builds in this
+      # run and compares them pixel for pixel, so the laptop's "before" is
+      # painted by this runner's own fonts and rasteriser: no committed PNG
+      # baseline, and nothing that can drift from the machine it was taken on.
+      - name: A build of main, to compare the laptop against
+        run: |
+          git fetch --no-tags --depth=1 origin main
+          git worktree add --detach "$RUNNER_TEMP/main-build" FETCH_HEAD
+      - run: npm ci
+        working-directory: ${{ runner.temp }}/main-build
+      - run: npm run build
+        working-directory: ${{ runner.temp }}/main-build
       # The suite's own Playwright, so its browser versions are its own.
       - run: npm ci
         working-directory: e2e-mobile

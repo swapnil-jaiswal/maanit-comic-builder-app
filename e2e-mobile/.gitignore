@@ -1,0 +1,3 @@
+# Main's own picture of each laptop state, written by the run and compared
+# against straight away. A run artifact, never a committed baseline.
+.main-seen/

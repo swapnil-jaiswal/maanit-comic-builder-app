@@ -16,9 +16,10 @@ the current Playwright on the phones and tablets instead.
 `smoke.spec.js` says the app opens cleanly everywhere: no exception, no console
 error, a drawn page and the sample comic's three pages.
 
-`laptop-same.spec.js` compares six ordinary 1366x768 states with pictures made
-from the commit before the phone work started. It runs on the laptop project
-only; the phone projects skip it.
+`laptop-same.spec.js` compares six ordinary 1366x768 states with what main
+paints in the same run. It runs on the laptop project only; the phone projects
+skip it, and the laptop project skips `mob-draw.spec.js`, whose three
+phone-sized describes belong to the phones.
 
 ## Run it
 
@@ -29,7 +30,11 @@ npm --prefix e2e-mobile ci
 (cd e2e-mobile && npx playwright test)
 ```
 
-The suite starts `vite preview` on port 4273 by itself, so build first.
+The suite starts `vite preview` on port 4273 by itself, so build first, with the
+same `BASE_PATH` you serve with (`BASE_PATH=/mj-comic-studio/ npm run build`).
+Pass that in the environment too: `BASE_PATH=/mj-comic-studio/ npx playwright
+test`. `MOB_PORT` and `MAIN_PORT` move the two servers off 4273/4274 when
+another suite has them.
 
 ## Adding a spec
 
@@ -38,17 +43,23 @@ Put `e2e-mobile/<piece>.spec.js` here and import `test`/`expect` from
 item, a button is at least 44 px, the page does not scroll sideways. Say what
 the child can do, not how the CSS does it.
 
-## Baselines
+## The laptop's comparison
 
-`laptop-same.spec.js-snapshots/*.png` were made on Linux with the Playwright
-version pinned in `package.json`. To remake them after a deliberate laptop
-change (there should not be one):
+There are no committed baselines, on purpose. `laptop-same.spec.js` needs main
+built from source and served beside this branch, on the next port:
+`main-build.js` makes a worktree of `origin/main` in the temp folder, installs
+it and builds it once (and again whenever main moves on), then serves it. So
+both pictures of a state are painted by the same browser, the same fonts and the
+same rasteriser, and a font that differs from the machine the suite was written
+on cannot fail the run.
 
-```sh
-cd e2e-mobile && npx playwright test laptop-same --update-snapshots
-```
+The row of buttons in the top bar is left out of the comparison: the Save
+button's approved "Save an editable copy" is 123 px wider than "Save file", and
+the row is laid out from its right edge, so every button in it moves. Everything
+else -- the brand, the page, the tools, the dock, the page strip -- is compared
+pixel for pixel (`maxDiffPixels: 0`, `threshold: 0.2`).
 
-Look at the new pictures before committing them: the whole point is that the
-laptop did not move. A changed button shows up as thousands of differing
-pixels; a few anti-aliased letters are allowed by `expect.toHaveScreenshot` in
-`playwright.config.js`.
+If a picture differs, main's own picture of that state is in
+`e2e-mobile/.main-seen/`, and Playwright writes the actual and diff images in
+`test-results/` beside it. Look at the diff: a moved button or a wider rail is
+the failure this file exists to catch.
