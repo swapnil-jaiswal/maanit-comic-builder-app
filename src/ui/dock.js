@@ -426,6 +426,18 @@ export function setupDock(editor) {
    * opened counts as the next thing the child picked.
    */
   let suppressedFor = '';
+  /**
+   * True until the first pass that runs after that sheet took the screen.
+   *
+   * A sheet can move the selection itself in the very press that opened it:
+   * the tray clears what the page being left had selected, and a captions
+   * sheet selects the caption it just added. That selection is the sheet's own
+   * doing, not the child picking something, but it lands after `suppressedFor`
+   * was recorded -- and reading it as news took the screen back from the sheet
+   * a frame after it opened. Until the dock has laid itself out once since the
+   * sheet announced itself, the selection is adopted instead of counted.
+   */
+  let suppressedFresh = false;
   /** True while this dock is on screen as a phone sheet. */
   let shownAsSheet = false;
   /** True once destroy() has run: a queued pass must do nothing more. */
@@ -629,17 +641,25 @@ export function setupDock(editor) {
     // for a selection made after that sheet opened. One that was already on
     // screen (a pass had not caught up yet) is not news, and must not take the
     // screen back from the sheet the child just asked for.
+    const turn = phoneTurn();
     const selectionKey = (editor.selection || []).join('+');
-    if (selectionKey !== lastSelection) {
+    if (turn && suppressedBy && suppressedFresh) {
+      // The sheet's own press moved the selection: adopt it, so the sheet keeps
+      // the screen instead of the dock leaping back over it.
+      suppressedFor = selectionKey;
+      lastSelection = selectionKey;
+    } else if (selectionKey !== lastSelection) {
       lastSelection = selectionKey;
       if (suppressedBy && selectionKey !== suppressedFor) suppressedBy = '';
       setTucked(false);
     }
+    // One pass after the sheet opened is as long as a press lasts: after it,
+    // every new selection is the child's.
+    suppressedFresh = false;
 
+    const drawing = document.body.classList.contains('drawing-on');
     // A phone-sized screen gets a sheet under the stage (portrait) or a drawer
     // beside it (landscape); a laptop screen keeps exactly what it had.
-    const turn = phoneTurn();
-    const drawing = document.body.classList.contains('drawing-on');
     // On a phone the dock is never over the page, so a drag cannot land on it
     // and it stays where the child can see it while they move a thing.
     const busy = drawing || open.length === 0 || (turn ? Boolean(suppressedBy) : transforming);
@@ -807,6 +827,10 @@ export function setupDock(editor) {
     // The selection on screen now is the one that is *not* news when the next
     // pass runs; only something picked after this moment brings the dock back.
     suppressedFor = (editor.selection || []).join('+');
+    // ...except that this press may itself move the selection a moment later
+    // (a sheet's own handler picks the thing it just made): the next pass keeps
+    // the sheet's screen, whatever the selection has become by then.
+    suppressedFresh = true;
     schedule();
   }
 

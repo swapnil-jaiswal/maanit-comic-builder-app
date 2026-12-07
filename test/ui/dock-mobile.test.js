@@ -339,6 +339,48 @@ describe('the dock as a phone sheet', () => {
     expect(dock.element.hidden).toBe(true);
     expect(heard.filter((line) => line.endsWith(':dock'))).toHaveLength(0);
   });
+
+  it('keeps the screen for a sheet whose own press moves the selection', async () => {
+    // A sheet can change the selection itself in the very press that opened
+    // it: the tray clears what the page being left had selected, and a
+    // captions sheet selects the caption it just added. That selection is the
+    // sheet's doing, not the child picking something new, so it must not take
+    // the screen back from the sheet a frame after it opened -- the press
+    // would look like it did nothing.
+    lookLikePhone();
+    const { editor } = harness();
+    const dock = setupDock(editor);
+    stops.push(dock.destroy);
+    const heard = [];
+    const listen = (event) => heard.push(`${event.type}:${event.detail && event.detail.id}`);
+    window.addEventListener('comic:sheet-open', listen);
+    window.addEventListener('comic:sheet-close', listen);
+    stops.push(() => {
+      window.removeEventListener('comic:sheet-open', listen);
+      window.removeEventListener('comic:sheet-close', listen);
+    });
+
+    editor.selection = ['object-1'];
+    dock.add({ id: 'objects', title: '🧰 This thing', order: 10, element: panelFor() });
+    dock.refresh();
+    await settle();
+    dock.refresh();
+    expect(dock.element.hidden).toBe(false);
+
+    // Pages opens, and its own handler moves the selection in that same press,
+    // before the dock's next pass.
+    document.dispatchEvent(new CustomEvent('comic:sheet-open', { detail: { id: 'pages' } }));
+    editor.selection = ['object-2'];
+    dock.refresh();
+    expect(dock.element.hidden).toBe(true);
+    expect(heard.filter((line) => line.startsWith('comic:sheet-open:dock'))).toHaveLength(1);
+
+    // A press of the child's own, once the sheet is on screen, still brings the
+    // dock back: the sheet has had its turn.
+    editor.selection = ['object-3'];
+    dock.refresh();
+    expect(dock.element.hidden).toBe(false);
+  });
 });
 
 describe('the dock on a laptop screen', () => {
