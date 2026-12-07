@@ -16,6 +16,7 @@ import * as fabric from 'fabric';
 import { registry } from '../../core/registry.js';
 import { addObject, updateObject } from '../../core/edits.js';
 import { assetInUse } from '../../core/assetEdits.js';
+import { hashBlob } from '../../core/assets.js';
 import { createObject, MAX_POSES } from '../../format/comic.js';
 import { buildObject, renderContext } from '../../canvas/page.js';
 import { checkPictureFile, pictureSize, sizeAllowed } from '../images/files.js';
@@ -1073,12 +1074,19 @@ function showPictureStep(mode, character = null, startingBlob = null) {
     step.busy = true;
     saveButton.disabled = true;
     let entry = null;
+    // Pictures are kept once per content hash and every comic that shows one
+    // points at that one copy, so this save must only ever take back bytes it
+    // wrote itself: bytes that were already on the laptop may belong to another
+    // comic that is not open right now.
+    let fresh = false;
     try {
+      fresh = !(await editor.assets.has(await hashBlob(step.blob)));
       entry = await editor.assets.put(step.blob, { width: step.image.width, height: step.image.height });
       // The child may have changed page or opened another comic while saving.
       if (!current || editor.comic !== comic || !comic.pages.some((p) => p.id === pageId)) {
-        // Nothing will show this picture: do not leave its bytes behind.
-        if (!assetInUse(comic, entry.hash)) editor.assets.delete(entry.hash).catch(() => false);
+        // Nothing will show this picture: do not leave its bytes behind — but
+        // only the bytes this save just wrote, never a shared older copy.
+        if (fresh && !assetInUse(comic, entry.hash)) editor.assets.delete(entry.hash).catch(() => false);
         return;
       }
       if (onShelf) {
@@ -1097,9 +1105,9 @@ function showPictureStep(mode, character = null, startingBlob = null) {
       showLibrary();
     } catch (e) {
       console.error('Could not save the character:', e);
-      // The transaction did not go through: take the stored bytes back out
-      // when the comic does not hold the picture after all.
-      if (entry && !assetInUse(comic, entry.hash) && !(editor.comic && assetInUse(editor.comic, entry.hash))) {
+      // The transaction did not go through: take the stored bytes back out —
+      // the ones this save wrote, and only while nothing shows them.
+      if (entry && fresh && !assetInUse(comic, entry.hash) && !(editor.comic && assetInUse(editor.comic, entry.hash))) {
         editor.assets.delete(entry.hash).catch(() => false);
       }
       say(e.message || 'The character could not be saved. Please try again.');
