@@ -181,6 +181,35 @@ describe('the first-run note', () => {
     expect(after).not.toContain('Save a copy,');
   });
 
+  it('listens from the start, so a window that shrinks shows the note it skipped', () => {
+    // A session can begin on a big screen with a mouse and be made small later
+    // (a tablet turned up, a window dragged narrow). The note is unread, so it
+    // must arrive when the screen becomes one -- not stay away because the very
+    // first look showed nothing to do.
+    const rule = phoneRule();
+    vi.stubGlobal('matchMedia', rule.matchMedia);
+    let small = false;
+    const note = setupInstallNote({ storage: memoryStorage(), isSmallScreen: () => small });
+    expect(note.isVisible()).toBe(false);
+    expect(noteFrom(document)).toBeNull();
+    expect(rule.listeners, 'an unread note listens even before it has anything to show').toBeGreaterThan(0);
+
+    small = true;
+    rule.set(true);
+    expect(note.isVisible()).toBe(true);
+    expect(noteFrom(document).hidden).toBe(false);
+  });
+
+  it('starts no listener once it has been read', () => {
+    // The listener exists to bring a note that has not been read yet; a note
+    // that is never coming back must not keep a closure over the page.
+    const rule = phoneRule();
+    vi.stubGlobal('matchMedia', rule.matchMedia);
+    const storage = memoryStorage({ [NOTE_KEY]: '1' });
+    setupInstallNote({ storage, isSmallScreen: laptop });
+    expect(rule.listeners).toBe(0);
+  });
+
   it('takes its phone-rule listener off when it is dismissed', () => {
     // A note that has been read for good has no more words to keep up to date,
     // and a listener left behind is a live closure over the whole note for the

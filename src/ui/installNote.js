@@ -184,10 +184,23 @@ export function setupInstallNote({
     return true;
   }
 
+  // An unread note listens from the start, not from the moment it is first
+  // shown: the screen it starts on may be the wrong one, and the crossing after
+  // that is the one that brings it. A note that has been read installs nothing.
+  if (read() !== '1') watchScreen();
   refresh();
 
   /**
-   * Follow the phone rule while the note is open.
+   * Follow the phone rule from the start, while the note is unread.
+   *
+   * The note is only shown on a small or finger-sized screen, but the screen
+   * that starts a session is not the one it ends on: a tablet turned up, a
+   * window dragged narrow, a phone handed from a parent's laptop-sized window
+   * to the child. A listener installed only when the note is first shown never
+   * hears that first crossing, so the note that the laptop-sized start skipped
+   * was skipped for the rest of the session. `setupInstallNote` installs it
+   * before the first look, for every unread note; `refresh` puts the note up
+   * when the rule arrives.
    *
    * The sentence quotes the Save button, and the button is renamed by the same
    * phone rule on the same `change` event (src/save/ui.js's `watchSaveLabel`).
@@ -201,8 +214,9 @@ export function setupInstallNote({
    * window that grows out of the note's sizes puts it away, as it would have
    * if the note had not been up yet.
    *
-   * It is taken off again on dismiss: a note that has been read for good keeps
-   * no listener alive in a page a child leaves open all afternoon.
+   * It is taken off again on dismiss, and never installed for a note that has
+   * been read: a note that is gone for good keeps no listener alive in a page a
+   * child leaves open all afternoon.
    */
   function watchScreen() {
     const match = typeof globalThis.matchMedia === 'function' ? globalThis.matchMedia : null;
