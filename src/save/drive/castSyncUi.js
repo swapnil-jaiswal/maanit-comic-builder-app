@@ -1,0 +1,204 @@
+/**
+ * The "☁️ Sync My cast" button, its "N new to send" badge and its progress line
+ * (plan B7, wave 2).
+ *
+ * Nothing here decides anything about a sync: the button is a way to start
+ * castSync.js's runCastSync() and a place to say how it went. The two plain
+ * lines it carries are shown once, because they answer the two questions every
+ * grown-up asks the first time: which account, and can I just drag files into
+ * Drive instead.
+ *
+ * Reused classes only (drive-block, drive-status, drive-hint, dialog-buttons):
+ * a phone shows this inside a dialog body capped at 68vh, so the block is a few
+ * short lines and never a panel of its own.
+ */
+import { driveMessage } from './words.js';
+import { REBUILD_NO, REBUILD_YES, castToSend, rebuildQuestion, runCastSync } from './castSync.js';
+
+/** Said when there is no Drive client yet: the same plain tone as words.js. */
+export const CONNECT_FIRST = 'Ask a grown-up to connect Google Drive first.';
+/** The two lines that are shown once, under the button. */
+export const SAME_ACCOUNT = 'Use the same Google account on both devices.';
+export const BY_HAND = 'Pictures put into Drive by hand are not seen.';
+/** What the line says while it works. */
+export const WORKING = 'Syncing My cast…';
+
+/**
+ * What one sync did, in a line a child reads: nothing counts, everything counts.
+ * @param {{ sent: number, received: number, keptBoth: number, removed: number, failed: number }} counts
+ * @returns {string}
+ */
+export function summaryText(counts) {
+  const { sent = 0, received = 0, keptBoth = 0, removed = 0, failed = 0 } = counts || {};
+  if (failed && !sent && !received && !removed && !keptBoth) {
+    return 'Drive did not answer. My cast is still safe on this laptop. Try again in a minute.';
+  }
+  const parts = [];
+  if (sent) parts.push(`sent ${sent}`);
+  if (received) parts.push(`got ${received} from Drive`);
+  if (removed) parts.push(`${removed} put in the bin`);
+  if (keptBoth) parts.push(`${keptBoth} kept as two copies`);
+  if (!parts.length) return 'My cast is the same on both devices ✓';
+  const line = `My cast: ${parts.join(', ')}.`;
+  return failed ? `${line} ${failed} did not go: try again in a minute.` : line;
+}
+
+/**
+ * The count the badge shows, from this device's own state.
+ * @param {object} castStore
+ * @returns {Promise<number>}
+ */
+export async function badgeCount(castStore) {
+  try {
+    return await castToSend({ castStore });
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * Put the sync button in a container and keep it up to date.
+ *
+ * @param {HTMLElement} container
+ * @param {object} options
+ * @param {() => object | null} options.getApi the Drive client, or null while no
+ *   grown-up has connected Drive
+ * @param {object} options.castStore the My cast store
+ * @param {object} options.assets the picture store
+ * @param {object} [options.comicsStore] My comics (saved ones and the bin): a
+ *   downloaded item's pictures are swept only if no comic uses them
+ * @param {object | null} [options.comic] the comic that is open, if any
+ * @param {Function} [options.rebuild] what "add them from my comics" runs
+ * @param {(message: string) => void} [options.say] the top-bar message
+ * @returns {{ refresh: () => Promise<void>, running: () => boolean }}
+ */
+export function renderCastSyncButton(container, { getApi, castStore, assets, comicsStore = null, comic = null, rebuild, say }) {
+  const root = document.createElement('div');
+  root.className = 'drive-block';
+  root.setAttribute('data-cast-sync', '');
+  root.innerHTML = [
+    '<div class="dialog-buttons">',
+    '  <button type="button" class="primary" data-cast-sync-run>☁️ Sync My cast</button>',
+    '  <span class="drive-status" data-cast-sync-badge role="status" hidden></span>',
+    '</div>',
+    '<p class="drive-status" data-cast-sync-progress role="status"></p>',
+    '<div class="dialog-buttons" data-cast-sync-ask hidden>',
+    '  <p class="drive-status" data-cast-sync-question></p>',
+    '  <button type="button" class="primary" data-cast-sync-yes></button>',
+    '  <button type="button" data-cast-sync-no></button>',
+    '</div>',
+    '<p class="drive-hint" data-cast-sync-same></p>',
+    '<p class="drive-hint" data-cast-sync-hand></p>',
+  ].join('\n');
+  container.append(root);
+
+  const runBtn = /** @type {HTMLButtonElement} */ (root.querySelector('[data-cast-sync-run]'));
+  const badgeEl = /** @type {HTMLElement} */ (root.querySelector('[data-cast-sync-badge]'));
+  const progressEl = /** @type {HTMLElement} */ (root.querySelector('[data-cast-sync-progress]'));
+  const askEl = /** @type {HTMLElement} */ (root.querySelector('[data-cast-sync-ask]'));
+  const questionEl = /** @type {HTMLElement} */ (root.querySelector('[data-cast-sync-question]'));
+  const yesBtn = /** @type {HTMLButtonElement} */ (root.querySelector('[data-cast-sync-yes]'));
+  const noBtn = /** @type {HTMLButtonElement} */ (root.querySelector('[data-cast-sync-no]'));
+  /** The two plain lines: plain words, set once, never HTML. */
+  const sameEl = /** @type {HTMLElement} */ (root.querySelector('[data-cast-sync-same]'));
+  const handEl = /** @type {HTMLElement} */ (root.querySelector('[data-cast-sync-hand]'));
+  sameEl.textContent = SAME_ACCOUNT;
+  handEl.textContent = BY_HAND;
+  yesBtn.textContent = REBUILD_YES;
+  noBtn.textContent = REBUILD_NO;
+
+  let busy = false;
+  /** @type {((yes: boolean) => void) | null} */
+  let answer = null;
+
+  /** Show the question and wait for a button: never a silent rebuild. */
+  function askRebuild({ count = null } = {}) {
+    questionEl.textContent = rebuildQuestion(count);
+    askEl.hidden = false;
+    yesBtn.focus();
+    return new Promise((resolve) => {
+      answer = (yes) => {
+        askEl.hidden = true;
+        answer = null;
+        resolve(yes);
+      };
+    });
+  }
+
+  function renderProgress(text) {
+    progressEl.textContent = text;
+  }
+
+  function render() {
+    const connected = Boolean(getApi());
+    runBtn.disabled = busy || !connected;
+    yesBtn.disabled = !busy;
+    noBtn.disabled = !busy;
+    if (!connected && !busy) renderProgress(CONNECT_FIRST);
+  }
+
+  async function refreshBadge() {
+    const count = await badgeCount(castStore);
+    if (count > 0) {
+      badgeEl.textContent = `${count} new to send`;
+      badgeEl.hidden = false;
+    } else {
+      badgeEl.textContent = '';
+      badgeEl.hidden = true;
+    }
+  }
+
+  async function run() {
+    if (busy) return;
+    const api = getApi();
+    if (!api) {
+      renderProgress(CONNECT_FIRST);
+      if (typeof say === 'function') say(CONNECT_FIRST);
+      return;
+    }
+    busy = true;
+    renderProgress(WORKING);
+    render();
+    let counts;
+    try {
+      counts = await runCastSync({
+        api,
+        castStore,
+        assets,
+        comicsStore,
+        comic,
+        rebuild,
+        ask: askRebuild,
+        onProgress: ({ done, total, label }) => renderProgress(`${label}… ${done} of ${total}`),
+      });
+      const line = summaryText(counts);
+      renderProgress(line);
+      if (typeof say === 'function') say(line);
+    } catch (error) {
+      // The code only: an error's own message may hold a URL with a secret in it.
+      const line = driveMessage(error);
+      renderProgress(line);
+      if (typeof say === 'function') say(line);
+    } finally {
+      busy = false;
+      if (askEl.hidden === false) askEl.hidden = true;
+      render();
+      await refreshBadge();
+    }
+  }
+
+  yesBtn.addEventListener('click', () => { if (answer) answer(true); });
+  noBtn.addEventListener('click', () => { if (answer) answer(false); });
+  runBtn.addEventListener('click', () => { run(); });
+
+  render();
+  refreshBadge();
+
+  return {
+    refresh: async () => {
+      render();
+      await refreshBadge();
+    },
+    running: () => busy,
+  };
+}

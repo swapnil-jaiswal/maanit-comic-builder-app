@@ -14,7 +14,8 @@ const START = Date.UTC(2026, 11, 6, 10, 0, 0);
 /**
  * Make a fake Drive.
  * @param {{ chunkBytes?: number }} [options] how big each upload step is
- * @returns {object} the same seven methods as api.js, plus `files` (the Map)
+ * @returns {object} every method api.js offers (the seven the comics use, plus
+ *   patchMeta, listByApp and createFolder for My cast), plus `files` (the Map)
  *   and the controls `failNextChunk`, `setOffline`, `expireToken`,
  *   `renewToken`, `trash` and `otherDeviceWrites` that the tests and the e2e
  *   build use
@@ -139,6 +140,65 @@ export function createFakeDrive({ chunkBytes = CHUNK_BYTES } = {}) {
     return null;
   }
 
+  /** Newest first, as api.js answers: the same `appProperties.app` query, done in a Map. */
+  async function listByApp(appTag) {
+    check();
+    const out = [];
+    for (const f of files.values()) {
+      if (f.appProperties.app === appTag && !f.trashed) out.push(toMeta(f));
+    }
+    out.sort((a, b) => (a.modifiedTime < b.modifiedTime ? 1 : a.modifiedTime > b.modifiedTime ? -1 : 0));
+    return out;
+  }
+
+  /**
+   * Change appProperties and/or the name, keeping the bytes and the size. Drive
+   * merges the keys it is given, so a mark like removedAt is added to the rest.
+   * @param {string} fileId
+   * @param {{ appProperties?: object, name?: string }} changes
+   * @returns {Promise<object>} the file meta
+   */
+  async function patchMeta(fileId, { appProperties, name } = {}) {
+    check();
+    const f = files.get(fileId);
+    if (!f || f.trashed) throw new DriveError('not-found', 404);
+    // Drive's rule for appProperties: a key set to null is deleted, the rest merge.
+    for (const [key, value] of Object.entries(appProperties && typeof appProperties === 'object' ? appProperties : {})) {
+      if (value === null) delete f.appProperties[key];
+      else f.appProperties[key] = value;
+    }
+    if (typeof name === 'string' && name) f.name = name;
+    // A metadata change is a new version in Drive, but the picture bytes stay put.
+    f.version += 1;
+    f.modifiedTime = stamp();
+    return toMeta(f);
+  }
+
+  /**
+   * Make a folder with a name, a place and a tag: what My cast needs under
+   * "Comic Studio".
+   * @param {{ name: string, parentId?: string, appProperties?: object }} folder
+   * @returns {Promise<object>} the folder meta
+   */
+  async function createFolder({ name, parentId, appProperties } = {}) {
+    check();
+    const id = `folder-${nextId++}`;
+    const rec = {
+      id,
+      name: String(name || FOLDER_NAME),
+      mimeType: FOLDER_MIME,
+      parents: parentId ? [parentId] : [],
+      appProperties: { ...(appProperties || {}) },
+      version: 1,
+      modifiedTime: stamp(),
+      size: 0,
+      trashed: false,
+      bytes: new Blob([], { type: 'application/zip' }),
+    };
+    files.set(id, rec);
+    return toMeta(rec);
+  }
+
   async function download(fileId, { onProgress, maxBytes = MAX_FILE_BYTES } = {}) {
     check();
     const f = files.get(fileId);
@@ -237,6 +297,9 @@ export function createFakeDrive({ chunkBytes = CHUNK_BYTES } = {}) {
     list,
     getMeta,
     findByComicId,
+    listByApp,
+    patchMeta,
+    createFolder,
     download,
     upload,
     files,
