@@ -19,10 +19,13 @@
  * nothing at all.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { SHAPE_TIP_KEY, SHAPE_TIP_TEXT } from '../../src/save/ui.js';
+import { SHAPE_TIP_KEY, SHAPE_TIP_TEXT, SHAPE_TIP_TEXT_PHONE } from '../../src/save/ui.js';
 import { CHANGE_SHAPE_ICON, CHANGE_SHAPE_LABEL, CHANGE_SHAPE_WORDS } from '../../src/packages/shapes/labels.js';
+import { LAYOUT_ICON, LAYOUT_LABEL, LAYOUT_WORDS } from '../../src/packages/panels/labels.js';
 // Registers the 📐 tool, so the test can read the words a child really sees.
 import '../../src/packages/shapes/index.js';
+// Registers the 🔲 Layout tile, which the phone's tip names instead.
+import '../../src/packages/panels/index.js';
 import { registry } from '../../src/core/registry.js';
 
 const RECOVER_MARKUP = `
@@ -123,6 +126,9 @@ beforeEach(() => {
   stubDialogs();
   document.body.textContent = '';
   localStorage.clear();
+  // A laptop unless a test says otherwise: the tip reads this at the moment it
+  // is said (review fix 1).
+  delete document.documentElement.dataset.phone;
 });
 
 describe('the start box does not ask about the page shape', () => {
@@ -214,6 +220,52 @@ describe('the start box does not ask about the page shape', () => {
     await startingSecond;
 
     expect(second).not.toHaveBeenCalledWith(SHAPE_TIP_TEXT);
+  });
+
+  it('says the phone\'s own way to the shape when the page is drawn as a phone', async () => {
+    const { setupSaving } = await import('../../src/save/ui.js');
+    const dialog = buildPage();
+    const say = vi.fn();
+    const editor = fakeEditor({ id: 'comic-1', title: 'My comic', page: { width: 1240, height: 1754 } });
+    // The shell has marked this window a phone: no rail, so no 📐 tile.
+    document.documentElement.dataset.phone = 'portrait';
+
+    const starting = setupSaving(editor, fakeStore([{ id: 'comic-1', title: 'My comic' }]), { say });
+    await vi.waitFor(() => expect(dialog.open).toBe(true));
+    answer('new');
+    await starting;
+
+    // A phone reaches the shape behind ➕ Add and then the 🔲 Layout tile, and
+    // the tip quotes that tile's own words rather than a second copy of them
+    // (review round 2, fix 6): the same constants the rail is registered with.
+    expect(SHAPE_TIP_TEXT_PHONE).toBe('Want a wide or square page? Tap ➕ Add, then 🔲 Layout.');
+    expect(SHAPE_TIP_TEXT_PHONE).toBe(`Want a wide or square page? Tap ➕ Add, then ${LAYOUT_WORDS}.`);
+    expect(LAYOUT_WORDS).toBe(`${LAYOUT_ICON} ${LAYOUT_LABEL}`);
+    const layout = registry.get('layout');
+    expect(layout).not.toBeNull();
+    expect(SHAPE_TIP_TEXT_PHONE).toContain(`${layout.icon} ${layout.label}.`);
+    expect(say).toHaveBeenCalledWith(SHAPE_TIP_TEXT_PHONE);
+  });
+
+  it('goes back to the laptop\'s words when the phone mark is gone by the time it speaks', async () => {
+    const { setupSaving } = await import('../../src/save/ui.js');
+    const dialog = buildPage();
+    const say = vi.fn();
+    const editor = fakeEditor({ id: 'comic-1', title: 'My comic', page: { width: 1240, height: 1754 } });
+    // A phone when the box opens; a laptop again (split view widened, a tablet
+    // turned) by the time the child answers it.
+    document.documentElement.dataset.phone = 'landscape';
+
+    const starting = setupSaving(editor, fakeStore([{ id: 'comic-1', title: 'My comic' }]), { say });
+    await vi.waitFor(() => expect(dialog.open).toBe(true));
+    delete document.documentElement.dataset.phone;
+    answer('new');
+    await starting;
+
+    // The tip reads the page as it is at the moment it is said, not as it was
+    // when the box went up.
+    expect(say).toHaveBeenCalledWith(SHAPE_TIP_TEXT);
+    expect(say).not.toHaveBeenCalledWith(SHAPE_TIP_TEXT_PHONE);
   });
 });
 

@@ -49,16 +49,31 @@ export const DESKTOP_TIP_TEXT_IPHONE = 'Your browser is showing the desktop vers
 
 /**
  * iPhone and iPad browsers that are not Safari — Chrome, Firefox, Edge, Opera,
- * the Google app. They are iOS under the glass, but the aA is Safari's alone:
- * each of them has its own menu instead, with the same switch in it.
+ * Opera Touch, the Google app. They are iOS under the glass, but the aA is
+ * Safari's alone: each of them has its own menu instead, with the same switch
+ * in it. Firefox is the trap here: in desktop mode it stops saying FxiOS and
+ * sends a plain Mac string, so it lands on DESKTOP_TIP_TEXT_IOS_NEUTRAL below
+ * rather than being mistaken for Safari (review 35).
  */
 export const DESKTOP_TIP_TEXT_IOS_BROWSER = 'Your browser is showing the desktop version. Tap the browser menu, then Request Mobile Website, to get the phone layout.';
 
 /**
- * The iOS browsers that are not Safari, as each one spells itself: Chrome says
- * CriOS, Firefox FxiOS, Edge EdgiOS, Opera OPiOS, the Google app GSA/.
+ * The words for an iOS device whose browser cannot be told from what it says:
+ * one with no browser token of its own that is not an iPhone either. iOS
+ * Firefox in desktop mode is the case that found this — it sends a plain Mac
+ * Safari user agent, so the FxiOS is gone and nothing is left to tell it from
+ * Safari — and Safari's own "Request Desktop Website" looks exactly the same.
+ * Both the address bar's aA and the browser's menu lead to the same switch, so
+ * name both rather than send the child looking for the one they have not got.
  */
-export const IOS_OTHER_BROWSER_RE = /CriOS|FxiOS|EdgiOS|OPiOS|GSA\//;
+export const DESKTOP_TIP_TEXT_IOS_NEUTRAL = 'Your browser is showing the desktop version. Tap aA or the browser menu, then Request Mobile Website, to get the phone layout.';
+
+/**
+ * The iOS browsers that are not Safari, as each one spells itself: Chrome says
+ * CriOS, Firefox FxiOS, Edge EdgiOS, Opera OPiOS, Opera Touch OPT/, the Google
+ * app GSA/.
+ */
+export const IOS_OTHER_BROWSER_RE = /CriOS|FxiOS|EdgiOS|OPiOS|OPT\/|GSA\//;
 
 /**
  * Is this an iOS browser that is not Safari? Only Safari has the aA button.
@@ -94,14 +109,46 @@ export function isIos(win = globalThis) {
 }
 
 /**
+ * Is this clearly an iPhone or an iPod? The question is only asked of a device
+ * that has already said it is iOS, so an iPhone that names itself is Safari on
+ * an iPhone — nothing else on an iPhone hides the browser it is (that is what
+ * the browser tokens above are for).
+ *
+ * An iPad is not one of these: iPadOS 13 and later say they are a Mac, and an
+ * iPad told the desktop site gives the same plain Mac string an iPhone in
+ * desktop mode does. So this answers false for them, and desktopTipText names
+ * both switches instead of guessing.
+ * @param {any} [win]
+ * @returns {boolean}
+ */
+export function isIosPhone(win = globalThis) {
+  const nav = win && win.navigator ? win.navigator : null;
+  if (!nav) return false;
+  if (/iPhone|iPod/.test(String(nav.platform || ''))) return true;
+  return /iPhone|iPod/.test(String(nav.userAgent || ''));
+}
+
+/**
  * The words that name this browser's own switch.
+ *
+ * A browser token is the one certain thing: CriOS, FxiOS and the rest mean the
+ * child has a menu and no aA, whatever screen they are on. With no token, the
+ * aA is only promised to an iPhone; anything else that says it is iOS — an
+ * iPad, or any browser in desktop mode, where the token is simply not sent —
+ * is told about both (review 35).
  * @param {any} [win]
  * @returns {string}
  */
 export function desktopTipText(win = globalThis) {
   if (!isIos(win)) return DESKTOP_TIP_TEXT;
   // Only Safari has the aA: every other iOS browser has its own menu.
-  return isIosOtherBrowser(win) ? DESKTOP_TIP_TEXT_IOS_BROWSER : DESKTOP_TIP_TEXT_IPHONE;
+  if (isIosOtherBrowser(win)) return DESKTOP_TIP_TEXT_IOS_BROWSER;
+  // Safari on an iPhone, where the aA is in the address bar in front of them.
+  if (isIosPhone(win)) return DESKTOP_TIP_TEXT_IPHONE;
+  // An iOS device that did not say which browser it is: iOS Firefox in desktop
+  // mode sends the plain Mac Safari string, no FxiOS anywhere. Name both ways
+  // to the one switch rather than the one this browser may not have.
+  return DESKTOP_TIP_TEXT_IOS_NEUTRAL;
 }
 
 /**

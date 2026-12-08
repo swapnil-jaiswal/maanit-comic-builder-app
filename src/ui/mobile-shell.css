@@ -316,6 +316,13 @@
   html[data-phone] .mobile-sheet .tools-more,
   html[data-phone] .mobile-sheet .tools-wrap::after { display: none; }
 
+  /* 📐 Change shape is not a tile on a phone: the page's shape is chosen at the
+     top of the 🔲 Layout pop-up, which opens this same dialog. The tile is only
+     hidden here, inside the phone query and behind `data-phone`, so the
+     laptop's rail keeps it in the same place and order (e2e/ clicks that tile,
+     and e2e/panel-colour.spec.js checks the rail's order). */
+  html[data-phone] #tools button[data-tool='change-shape'] { display: none; }
+
   /* ---------- the More menu ---------- */
   html[data-phone] .more-items {
     display: grid;

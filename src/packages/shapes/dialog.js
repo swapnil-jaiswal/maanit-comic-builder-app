@@ -52,10 +52,10 @@ import { PAGE_SIZES, SHAPES, shapeOf } from '../../format/shapes.js';
 import { changeShapeCommand } from './command.js';
 import { planConversion } from './convert.js';
 import { makePageCopy } from './copyPage.js';
+// The shape names, so the dialog and the 🔲 Layout pop-up's "Page shape" row
+// cannot end up with two spellings of Tall.
+import { SHAPE_LABELS } from './labels.js';
 import { checkOverflow, estimateTextWidth } from './overflow.js';
-
-/** How the child reads each shape's name. */
-const SHAPE_LABELS = Object.freeze({ tall: 'Tall', wide: 'Wide', square: 'Square' });
 
 /** The one sentence a failed kept copy gets. Nothing was changed, so it is true. */
 const NO_COPY = "I couldn't keep a copy, so nothing was changed.";
@@ -165,7 +165,7 @@ function measureFor() {
 /**
  * Build the dialog and hand back what the tool and the tests use.
  * @param {import('../../core/editor.js').Editor} editor
- * @returns {{ open: () => void, close: () => void, destroy: () => void }}
+ * @returns {{ open: (options?: { shape?: string }) => boolean, close: () => void, destroy: () => void }}
  */
 export function createShapeDialog(editor) {
   const measure = measureFor();
@@ -677,8 +677,30 @@ export function createShapeDialog(editor) {
     }
   }
 
-  function open() {
-    selected = shapeOf(editor.comic.page);
+  /**
+   * Open the dialog.
+   *
+   * `shape` is the shape the child has already asked for: the 🔲 Layout
+   * pop-up's "Page shape" row closes itself and opens this dialog with the
+   * shape picked, so the child still sees the preview, the warnings and
+   * "📄 Copy this page as a … comic" before anything changes. With no option
+   * the dialog opens on the comic's own shape, exactly as it always has.
+   *
+   * Returns whether it opened, so a caller that has just given something up
+   * for it (the 🔲 Layout pop-up closes itself) can keep what it had instead
+   * of leaving the child with nothing (review round 2, fix 4).
+   * @param {{ shape?: string }} [options]
+   * @returns {boolean} true when the dialog is open on the asked-for shape
+   */
+  function open({ shape } = {}) {
+    // A dialog that is already open and busy is not reopened. The reset below
+    // clears `busy` and puts the picked shape back to the page's own, which
+    // would let a second press start a copy or a change on top of the one still
+    // running - and take away the "Open it" button of a copy already made
+    // (review round 2, fix 5: a finished copy is one of those, so it counts as
+    // busy for this guard too).
+    if (dialog.open && (busy || lastCopyId)) return false;
+    selected = SHAPES.includes(shape) ? /** @type {string} */ (shape) : shapeOf(editor.comic.page);
     busy = false;
     message.textContent = '';
     keepBox.checked = true;
@@ -699,6 +721,7 @@ export function createShapeDialog(editor) {
       }
     }
     void showPreview();
+    return true;
   }
 
   function close() {
