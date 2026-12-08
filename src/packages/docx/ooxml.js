@@ -29,6 +29,14 @@ export const A_NS = 'http://schemas.openxmlformats.org/drawingml/2006/main';
 export const PIC_NS = 'http://schemas.openxmlformats.org/drawingml/2006/picture';
 /** Wordprocessing drawing: wp:inline and wp:docPr. */
 export const WP_NS = 'http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing';
+/** The shape language a text box is written in (the overlay of piece docx-c). */
+export const WPS_NS = 'http://schemas.microsoft.com/office/word/2010/wordprocessingShape';
+/** Markup compatibility: mc:AlternateContent, which keeps a shape readable everywhere. */
+export const MC_NS = 'http://schemas.openxmlformats.org/markup-compatibility/2006';
+/** The older drawing language, used for the plain fallback of a shape. */
+export const VML_NS = 'urn:schemas-microsoft-com:vml';
+/** The Word half of VML: w10:wrap puts a fallback shape in front of the text. */
+export const W10_NS = 'urn:schemas-microsoft-com:office:word';
 /** The package's own relationships namespace (used by the two .rels files). */
 export const PKG_REL_NS = 'http://schemas.openxmlformats.org/package/2006/relationships';
 /** The package's content-type table namespace. */
@@ -303,6 +311,12 @@ export function sectionPropertiesXml({ paper = 'a4', landscape = false, margin =
 /**
  * word/document.xml: every block in order, and the section properties last in
  * the body, which is where the schema puts them.
+ *
+ * The prefixes a page picture needs are always declared, and so are the four a
+ * text box needs (mc, wps, v, w10): a namespace that is declared and not used
+ * costs a few bytes and is valid, which is what lets an overlay's XML be built
+ * before the document that holds it. mc:Ignorable is not needed for a shape
+ * inside mc:Choice, because `Requires` already says what it needs.
  * @param {string[]} blocks
  * @param {string} sectionProperties from sectionPropertiesXml()
  * @returns {string}
@@ -311,7 +325,8 @@ export function documentXml(blocks, sectionProperties) {
   const body = (Array.isArray(blocks) ? blocks : []).join('');
   return XML_DECL
     + `<w:document xmlns:w="${W_NS}" xmlns:r="${R_NS}" xmlns:wp="${WP_NS}"`
-    + ` xmlns:a="${A_NS}" xmlns:pic="${PIC_NS}">`
+    + ` xmlns:a="${A_NS}" xmlns:pic="${PIC_NS}"`
+    + ` xmlns:mc="${MC_NS}" xmlns:wps="${WPS_NS}" xmlns:v="${VML_NS}" xmlns:w10="${W10_NS}">`
     + `<w:body>${body}${sectionProperties}</w:body></w:document>`;
 }
 
