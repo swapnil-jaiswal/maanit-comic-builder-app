@@ -95,7 +95,7 @@ function statusTimedOut() {
  *
  * Nothing hides a message on a click: the page is where the child works, and
  * their clicks must not eat the message (review 3).
- * @param {string} message empty text hides the message
+ * @param {string} message empty text clears the line (a soft line comes back)
  * @param {{ sticky?: boolean, soft?: boolean }} [options]
  * @returns {boolean} true when these words reached the screen, false when a
  *   sticky line was already up and kept them off it
@@ -110,6 +110,15 @@ function say(message, { sticky = false, soft = false } = {}) {
   clearTimeout(statusTimer);
   statusTimer = 0;
   if (!text) {
+    // Empty words are how a routine caller clears the line, and they are not a
+    // ✖: a soft line under them must survive — only ✖ or a real sticky line
+    // takes it away. So the tip comes back, ✖ and all, and the clear counts as
+    // done (review 35).
+    if (statusSoft) {
+      statusSticky = false;
+      writeStatus(statusSoft, true);
+      return true;
+    }
     hideStatus();
     return false;
   }

@@ -48,11 +48,38 @@ export const DESKTOP_TIP_TEXT = 'Your browser is showing the desktop version. Tu
 export const DESKTOP_TIP_TEXT_IPHONE = 'Your browser is showing the desktop version. Tap aA, then Request Mobile Website, to get the phone layout.';
 
 /**
+ * iPhone and iPad browsers that are not Safari — Chrome, Firefox, Edge, Opera,
+ * the Google app. They are iOS under the glass, but the aA is Safari's alone:
+ * each of them has its own menu instead, with the same switch in it.
+ */
+export const DESKTOP_TIP_TEXT_IOS_BROWSER = 'Your browser is showing the desktop version. Tap the browser menu, then Request Mobile Website, to get the phone layout.';
+
+/**
+ * The iOS browsers that are not Safari, as each one spells itself: Chrome says
+ * CriOS, Firefox FxiOS, Edge EdgiOS, Opera OPiOS, the Google app GSA/.
+ */
+export const IOS_OTHER_BROWSER_RE = /CriOS|FxiOS|EdgiOS|OPiOS|GSA\//;
+
+/**
+ * Is this an iOS browser that is not Safari? Only Safari has the aA button.
+ * @param {any} [win]
+ * @returns {boolean}
+ */
+export function isIosOtherBrowser(win = globalThis) {
+  const nav = win && win.navigator ? win.navigator : null;
+  if (!nav) return false;
+  return IOS_OTHER_BROWSER_RE.test(String(nav.userAgent || ''));
+}
+
+/**
  * Is this an iPhone or an iPad? Asked of the window it is given, so it can be
  * tried with a stand-in; a window that says nothing is not one.
  *
  * iPadOS 13 and later say they are a Mac — with a finger on the glass
- * (`maxTouchPoints` above 1), which no real Mac has.
+ * (`maxTouchPoints` above 1), which no real Mac has. That branch is for the
+ * words (desktopTipText) rather than for the tip itself: isDesktopSiteOnPhone
+ * asks the screen instead, and an iPad's 800 x 1280 is over PHONE_SCREEN_MAX,
+ * so no iPad is shown the tip today.
  * @param {any} [win]
  * @returns {boolean}
  */
@@ -72,7 +99,9 @@ export function isIos(win = globalThis) {
  * @returns {string}
  */
 export function desktopTipText(win = globalThis) {
-  return isIos(win) ? DESKTOP_TIP_TEXT_IPHONE : DESKTOP_TIP_TEXT;
+  if (!isIos(win)) return DESKTOP_TIP_TEXT;
+  // Only Safari has the aA: every other iOS browser has its own menu.
+  return isIosOtherBrowser(win) ? DESKTOP_TIP_TEXT_IOS_BROWSER : DESKTOP_TIP_TEXT_IPHONE;
 }
 
 /**
@@ -213,7 +242,7 @@ const spokenTo = new WeakSet();
  * has been closed with ✖.
  *
  * @param {{
- *   say?: (msg: string, options?: { sticky?: boolean, soft?: boolean }) => void,
+ *   say?: (text: string, opts?: { sticky?: boolean, soft?: boolean }) => boolean | void,
  *   win?: any,
  *   storage?: Storage | null,
  * }} [options]
@@ -225,9 +254,12 @@ export function initDesktopSiteTip({ say, win = globalThis, storage } = {}) {
   if (!isDesktopSiteOnPhone(win)) return false;
   const store = storage === undefined ? storageOf(win) : storage;
   if (closedBefore(store)) return false;
+  // Spoken to either way: the tip is once a page load, and a line an error is
+  // holding off would otherwise be tried again on every later look.
   spokenTo.add(win);
   const text = desktopTipText(win);
-  say(text, { sticky: true, soft: true });
+  // say() answers false when a sticky line kept the words off the screen.
+  if (say(text, { sticky: true, soft: true }) === false) return false;
   watchClose(win, store, text);
   return true;
 }

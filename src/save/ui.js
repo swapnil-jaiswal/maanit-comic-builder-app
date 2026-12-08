@@ -172,7 +172,7 @@ const importQuestion = createImportQuestion();
  * when setupSaving finishes, so a child who clicks "📂 Open file" on the first
  * second the page is up still gets the file chooser (fix 8). The chosen file is
  * held until setupSaving has the store and the saver.
- * @type {{ editor: import('../core/editor.js').Editor, store: import('./projects.js').ComicStore, saver: { flush: () => Promise<void> }, say: (msg: string, options?: { sticky?: boolean }) => void } | null}
+ * @type {{ editor: import('../core/editor.js').Editor, store: import('./projects.js').ComicStore, saver: { flush: () => Promise<void> }, say: (text: string, opts?: { sticky?: boolean, soft?: boolean }) => boolean | void } | null}
  */
 let savers = null;
 /** @type {(value: NonNullable<typeof savers>) => void} */
@@ -470,7 +470,7 @@ export function createOpenComics(getId, { Channel = globalThis.BroadcastChannel,
 /**
  * @param {import('../core/editor.js').Editor} editor
  * @param {import('./projects.js').ComicStore} store
- * @param {{ say: (msg: string, options?: { sticky?: boolean }) => void }} ui
+ * @param {{ say: (text: string, opts?: { sticky?: boolean, soft?: boolean }) => boolean | void }} ui
  */
 export async function setupSaving(editor, store, { say }) {
   if (navigator.storage && navigator.storage.persist) {
@@ -982,7 +982,7 @@ export const SHAPE_TIP_KEY = 'comic-studio:shape-tip-shown';
  * was never seen is never said again (review 35). `say` answers false when it
  * could not show the words; anything else (undefined from a caller that does
  * not answer) counts as shown.
- * @param {(msg: string, options?: { sticky?: boolean }) => boolean | void} say
+ * @param {(text: string, opts?: { sticky?: boolean, soft?: boolean }) => boolean | void} say
  */
 function sayShapeTipOnce(say) {
   let storage;
@@ -1067,7 +1067,7 @@ async function offerRecovery(editor, store, say) {
  * @param {import('../core/editor.js').Editor} editor
  * @param {import('./projects.js').ComicStore} store
  * @param {{ flush: () => Promise<void> }} saver
- * @param {(msg: string, options?: { sticky?: boolean }) => void} say
+ * @param {(text: string, opts?: { sticky?: boolean, soft?: boolean }) => boolean | void} say
  * @param {ReturnType<typeof createOpenComics>} openComics which comic the other windows have open
  */
 function setupMyComics(editor, store, saver, say, openComics) {

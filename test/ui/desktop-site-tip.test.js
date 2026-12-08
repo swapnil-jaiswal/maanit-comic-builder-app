@@ -13,6 +13,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import {
   DESKTOP_TIP_CLOSED_KEY,
   DESKTOP_TIP_TEXT,
+  DESKTOP_TIP_TEXT_IOS_BROWSER,
   DESKTOP_TIP_TEXT_IPHONE,
   PHONE_LAYOUT_QUERY,
   initDesktopSiteTip,
@@ -55,6 +56,23 @@ const ANDROID_CHROME = {
 const IPHONE_SAFARI = {
   platform: 'iPhone',
   userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1',
+  maxTouchPoints: 5,
+};
+
+/**
+ * iPhone Chrome: the same engine as Safari, its own menu, and no aA button.
+ * Chrome on iOS says CriOS; Firefox says FxiOS, and so on.
+ */
+const IPHONE_CHROME = {
+  platform: 'iPhone',
+  userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/121.0.6167.66 Mobile/15E148 Safari/604.1',
+  maxTouchPoints: 5,
+};
+
+/** iPhone Firefox, which says FxiOS and has neither aA nor Android's ⋮. */
+const IPHONE_FIREFOX = {
+  platform: 'iPhone',
+  userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) FxiOS/120.0 Mobile/15E148 Safari/605.1.15',
   maxTouchPoints: 5,
 };
 
@@ -138,6 +156,23 @@ describe('the tip', () => {
     initDesktopSiteTip({ say, win: stubWindow({ screen: [1366, 768], layout: [1366, 768] }) });
     expect(say).not.toHaveBeenCalled();
   });
+
+  it('answers false when the line could not take the words, and keeps quiet after', () => {
+    // A sticky error is up: say() answers false, so nothing reached the screen.
+    const say = vi.fn(() => false);
+    const win = stubWindow({ ...ANDROID_DESKTOP_SITE, navigator: ANDROID_CHROME });
+
+    expect(initDesktopSiteTip({ say, win, storage: localStorage })).toBe(false);
+    // Still once a page load: it is not tried again on this page.
+    expect(initDesktopSiteTip({ say, win, storage: localStorage })).toBe(false);
+    expect(say).toHaveBeenCalledTimes(1);
+  });
+
+  it('answers true when the line took the words', () => {
+    const say = vi.fn(() => true);
+    const win = stubWindow({ ...ANDROID_DESKTOP_SITE, navigator: ANDROID_CHROME });
+    expect(initDesktopSiteTip({ say, win, storage: localStorage })).toBe(true);
+  });
 });
 
 describe('the words name the switch this browser has', () => {
@@ -159,6 +194,20 @@ describe('the words name the switch this browser has', () => {
 
   it('names aA on an iPad too (iPadOS says it is a Mac)', () => {
     expect(said({ navigator: IPAD_SAFARI })).toBe(DESKTOP_TIP_TEXT_IPHONE);
+  });
+
+  it('says "Tap the browser menu" on iPhone Chrome, which has no aA', () => {
+    const text = said({ navigator: IPHONE_CHROME });
+    expect(text).toBe(DESKTOP_TIP_TEXT_IOS_BROWSER);
+    expect(text).toContain('browser menu');
+    expect(text).toContain('Request Mobile Website');
+    // Chrome's own menu is not Safari's aA, and not Android's ⋮ either.
+    expect(text).not.toContain('aA');
+    expect(text).not.toContain('⋮');
+  });
+
+  it('says "Tap the browser menu" on iPhone Firefox too', () => {
+    expect(said({ navigator: IPHONE_FIREFOX })).toBe(DESKTOP_TIP_TEXT_IOS_BROWSER);
   });
 
   it('keeps the Android words on Android Chrome', () => {

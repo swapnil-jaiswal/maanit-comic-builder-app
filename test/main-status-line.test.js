@@ -165,6 +165,19 @@ describe('a soft line: the desktop tip', () => {
     expect(statusText.textContent).toBe(DESKTOP_TIP_TEXT);
   });
 
+  it('is not ended by a routine say of empty words, which puts it back instead', () => {
+    sayOnChannel(DESKTOP_TIP_TEXT, { sticky: true, soft: true });
+    sayOnChannel('Getting your comic ready…');
+    expect(statusText.textContent).toBe('Getting your comic ready…');
+
+    // A save with no share offer says '' on this very line (src/save/ui.js),
+    // and an empty routine say is a clear, not a ✖: the tip stays.
+    expect(say('')).toBe(true);
+    expect(statusText.textContent).toBe(DESKTOP_TIP_TEXT);
+    expect(statusBox.hidden).toBe(false);
+    expect(statusClose.hidden).toBe(false);
+  });
+
   it('goes for good when ✖ is pressed on it', () => {
     sayOnChannel(DESKTOP_TIP_TEXT, { sticky: true, soft: true });
     statusClose.click();
