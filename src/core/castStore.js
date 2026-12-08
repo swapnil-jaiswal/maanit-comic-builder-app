@@ -14,6 +14,7 @@
  * still in use, so nothing sweeps them until the bin really lets the item go.
  */
 import { CAST_STORE, openDatabase } from './assets.js';
+import { claimHashes, CLAIM_GRACE_MS } from './castGuard.js';
 import { MAX_POSES } from '../format/comic.js';
 import { binDaysLeft, binExpired } from '../save/projects.js';
 
@@ -49,14 +50,13 @@ function rowBytes(row) {
 }
 
 /**
- * The row to write for an item, with the size of its pictures. An item that is
- * not one of the three kinds, or a character with too many poses, is refused
- * before anything is written.
+ * The row a cast item may be written as: it must be one of the three kinds, and
+ * a character must not have too many poses. The size of its pictures is added
+ * by the writer, which knows the row it replaces.
  * @param {object} item
- * @param {number} bytes
  * @returns {object}
  */
-function castRow(item, bytes) {
+function castRow(item) {
   const kind = item && item.kind;
   if (!CAST_KINDS.includes(kind)) {
     throw new Error(`My cast keeps characters, objects and backgrounds, not "${kind}".`);
@@ -64,8 +64,22 @@ function castRow(item, bytes) {
   if (kind === 'character' && Array.isArray(item.poses) && item.poses.length > CAST_LIMITS.maxPoses) {
     throw new Error(`A character can have at most ${CAST_LIMITS.maxPoses} poses.`);
   }
+  return { ...item };
+}
+
+/**
+ * The size of an item's pictures, as it may be written. A save that does not
+ * know the size keeps the one already charged for the item; a size that is not
+ * a real count is a bug in the caller, not something to store as 0.
+ * @param {unknown} bytes
+ * @returns {number}
+ */
+function checkedBytes(bytes) {
   const size = Number(bytes);
-  return { ...item, bytes: Number.isFinite(size) && size > 0 ? size : 0 };
+  if (!Number.isFinite(size) || size < 0) {
+    throw new TypeError('The size of a cast item\'s pictures must be a number of bytes, zero or more.');
+  }
+  return size;
 }
 
 /**
@@ -119,22 +133,63 @@ export class CastStore {
    * update: it keeps its place and takes its new size, so a rename or a new pose
    * is never "one more".
    *
+   * The bin is the store's own business, not the item's: a saved copy of an
+   * item that another window binned must not un-bin it, and a copy taken while
+   * the item was in the bin must not put a restored one back there. Only bin(),
+   * restore(), markRemoved() and the options below change those stamps.
+   *
    * @param {object} item the cast item (src/format/cast.js)
-   * @param {{ bytes?: number }} [options] `bytes` is the size of the item's
-   *   pictures, counted towards the 50 MB budget
+   * @param {{ bytes?: number, takeOutOfBin?: boolean, clearRemoved?: boolean }} [options]
+   *   `bytes` is the size of the item's pictures, counted towards the 50 MB
+   *   budget; leaving it out keeps the size already charged for the item
    * @returns {Promise<object>} the row that was written
    * @throws {CastFullError} when the kind is full, or the bytes budget would be passed
+   * @throws {TypeError} when `bytes` is not a count of bytes
    * @throws {Error} when the kind is not one of CAST_KINDS, or a character has too many poses
    */
-  async put(item, { bytes = 0 } = {}) {
-    const row = castRow(item, bytes);
+  async put(item, { bytes, takeOutOfBin = false, clearRemoved = false } = {}) {
+    const row = castRow(item);
+    if (bytes !== undefined) checkedBytes(bytes);
+    // The pictures are taken before anything is read or written: a sweep that
+    // answered "nothing wants these" a moment ago must not delete them while
+    // this row, which refers to them, goes in.
+    const release = claimHashes(hashesOf(row, new Set()));
+    let saved = null;
+    try {
+      saved = await this.write(row, { bytes, takeOutOfBin, clearRemoved });
+      return saved;
+    } finally {
+      // After a success a read of My cast sees the row, so the claim only has
+      // to outlive a read that was already on its way (CLAIM_GRACE_MS).
+      release({ graceMs: saved ? CLAIM_GRACE_MS : 0 });
+    }
+  }
+
+  /**
+   * Write one row, in one transaction that first reads the row it replaces.
+   * @param {object} item a checked cast item
+   * @param {{ bytes?: number, takeOutOfBin: boolean, clearRemoved: boolean }} options
+   * @returns {Promise<object>} the row that was written
+   */
+  async write(item, { bytes, takeOutOfBin, clearRemoved }) {
+    let written = null;
     await new Promise((resolve, reject) => {
       const t = this.db.transaction(CAST_STORE, 'readwrite');
       const store = t.objectStore(CAST_STORE);
       const rows = store.getAll();
       let refused = null;
       rows.onsuccess = () => {
-        const before = rows.result.find((other) => other.castId === row.castId) || null;
+        const before = rows.result.find((other) => other.castId === item.castId) || null;
+        const row = { ...item, bytes: bytes === undefined ? rowBytes(before) : checkedBytes(bytes) };
+        // A stale copy of the item carries stamps the store no longer has (or
+        // not the ones it has): the row that is really here wins.
+        const keep = (key, cleared) => {
+          const value = cleared ? undefined : (before ? before[key] : item[key]);
+          if (value === undefined || value === null) delete row[key];
+          else row[key] = value;
+        };
+        keep('binnedAt', takeOutOfBin);
+        keep('removedAt', clearRemoved);
         try {
           checkRoom(rows.result, before, row);
         } catch (e) {
@@ -145,12 +200,13 @@ export class CastStore {
           return;
         }
         store.put(row);
+        written = row;
       };
-      t.oncomplete = () => resolve(row);
+      t.oncomplete = () => resolve();
       t.onerror = () => reject(t.error);
       t.onabort = () => reject(refused || t.error || new Error('Saving was interrupted.'));
     });
-    return row;
+    return written;
   }
 
   /**
@@ -207,13 +263,52 @@ export class CastStore {
    * Take an item back out of the bin, exactly as it went in. An item a Drive
    * sync marked removed is in the bin too, and taking it back makes it part of
    * My cast again, so the `removedAt` stamp goes with the `binnedAt` one.
+   *
+   * Taking it back takes a place in its kind again, so the room is checked in
+   * the same transaction that clears the stamp: an item that cannot come back
+   * stays in the bin, where the child can still see it and let it go.
    * @param {string} castId
+   * @throws {CastFullError} when its kind is full, or the bytes budget would be passed
    */
   async restore(castId) {
-    await this.change(castId, (row) => {
-      delete row.binnedAt;
-      delete row.removedAt;
-    });
+    /** @type {((options?: { graceMs?: number }) => void) | null} */
+    let release = null;
+    let landed = false;
+    try {
+      await new Promise((resolve, reject) => {
+        const t = this.db.transaction(CAST_STORE, 'readwrite');
+        const store = t.objectStore(CAST_STORE);
+        const rows = store.getAll();
+        let refused = null;
+        rows.onsuccess = () => {
+          const before = rows.result.find((other) => other.castId === castId);
+          if (!before) return;
+          // A stamp this app cannot read is no reason to keep an item out of My
+          // cast: taking it back only removes the stamps.
+          const back = { ...before };
+          delete back.binnedAt;
+          delete back.removedAt;
+          // The pictures are held for as long as this write is in flight, the
+          // same way put() holds them: a sweep that answered "nothing wants
+          // this" a moment ago cannot take them while the stamp is cleared.
+          release = claimHashes(hashesOf(back, new Set()));
+          try {
+            checkRoom(rows.result, before, back);
+          } catch (e) {
+            refused = e;
+            t.abort();
+            return;
+          }
+          store.put(back);
+          landed = true;
+        };
+        t.oncomplete = () => resolve();
+        t.onerror = () => reject(t.error);
+        t.onabort = () => reject(refused || t.error || new Error('Saving was interrupted.'));
+      });
+    } finally {
+      if (release) release({ graceMs: landed ? CLAIM_GRACE_MS : 0 });
+    }
   }
 
   /**

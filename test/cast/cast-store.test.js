@@ -2,6 +2,7 @@ import { IDBFactory } from 'fake-indexeddb';
 import { describe, it, expect } from 'vitest';
 import { openDatabase, COMICS_STORE } from '../../src/core/assets.js';
 import { CAST_STORE, CAST_KINDS, CAST_LIMITS, CAST_FULL_MESSAGE, CastFullError, CastStore } from '../../src/core/castStore.js';
+import { isClaimed } from '../../src/core/castGuard.js';
 import { MAX_POSES } from '../../src/format/comic.js';
 import { BIN_DAYS } from '../../src/save/projects.js';
 
@@ -162,5 +163,120 @@ describe('CastStore', () => {
     expect(row.removedAt).toBe('2026-12-08T12:00:00.000Z');
     expect(row.binnedAt).toBeTruthy();
     expect(await cast.list()).toEqual([]);
+  });
+
+  it('keeps the byte charge when a save does not say how big the pictures are', async () => {
+    const cast = await CastStore.open(new IDBFactory());
+    await cast.put(character('a'), { bytes: 1234 });
+    const renamed = { ...character('a'), name: 'Zap the Great' };
+    await cast.put(renamed);
+    const row = await cast.get('a');
+    expect(row.name).toBe('Zap the Great');
+    expect(row.bytes).toBe(1234);
+    expect(await cast.usage()).toBe(1234);
+  });
+
+  it('refuses a size that is not a count of bytes', async () => {
+    const cast = await CastStore.open(new IDBFactory());
+    for (const bytes of [-1, Number.NaN, Number.POSITIVE_INFINITY, 'lots']) {
+      const err = await cast.put(character('a'), { bytes }).catch((e) => e);
+      expect(err).toBeInstanceOf(TypeError);
+    }
+    // Nothing was written by a refused save.
+    expect(await cast.get('a')).toBeNull();
+    expect(await cast.usage()).toBe(0);
+  });
+
+  it('a stale rename does not take an item out of the bin', async () => {
+    const cast = await CastStore.open(new IDBFactory());
+    await cast.put(character('a'), { bytes: 5 });
+    // A copy taken while the item was in My cast (no stamp on it).
+    const stale = { ...character('a'), name: 'Renamed while binned' };
+    await cast.bin('a', { now: Date.parse('2026-12-08T12:00:00Z') });
+    await cast.put(stale);
+    const row = await cast.get('a');
+    expect(row.name).toBe('Renamed while binned');
+    expect(row.binnedAt).toBe('2026-12-08T12:00:00.000Z');
+    expect(await cast.list()).toEqual([]);
+    expect((await cast.binList()).map((r) => r.castId)).toEqual(['a']);
+  });
+
+  it('a stale binned copy does not put a restored item back in the bin', async () => {
+    const cast = await CastStore.open(new IDBFactory());
+    await cast.put(character('a'), { bytes: 5 });
+    await cast.bin('a', { now: Date.parse('2026-12-08T12:00:00Z') });
+    // A copy taken while it was binned: it carries the stamp.
+    const stale = { ...(await cast.get('a')), name: 'Back again' };
+    await cast.restore('a');
+    await cast.put(stale);
+    const row = await cast.get('a');
+    expect(row.name).toBe('Back again');
+    expect(row.binnedAt).toBeUndefined();
+    expect(row.removedAt).toBeUndefined();
+    expect((await cast.list()).map((r) => r.castId)).toEqual(['a']);
+  });
+
+  it('takes an item out of the bin only when the caller asks for it', async () => {
+    const cast = await CastStore.open(new IDBFactory());
+    await cast.put(character('a'), { bytes: 5 });
+    await cast.bin('a');
+    await cast.put({ ...character('a'), updatedAt: '2026-12-09T10:00:00.000Z' }, { takeOutOfBin: true });
+    expect((await cast.get('a')).binnedAt).toBeUndefined();
+    expect(await cast.list()).toHaveLength(1);
+  });
+
+  it('will not restore an item when its kind is already full, and leaves it binned', async () => {
+    const cast = await CastStore.open(new IDBFactory());
+    for (let i = 0; i < CAST_LIMITS.perKind; i++) await cast.put(character(`c${i}`), { bytes: 1 });
+    // Let one item go to the bin, then fill its place with a new one.
+    await cast.bin('c0');
+    await cast.put(character('filler'), { bytes: 1 });
+    const err = await cast.restore('c0').catch((e) => e);
+    expect(err).toBeInstanceOf(CastFullError);
+    expect((await cast.get('c0')).binnedAt).toBeTruthy();
+    expect((await cast.binList()).map((r) => r.castId)).toContain('c0');
+    // Room in another kind is no room here: the object it was never was.
+    await expect(cast.put(character('o', { kind: 'object' }), { bytes: 1 })).resolves.toBeTruthy();
+  });
+
+  it('holds its pictures while it takes an item back out of the bin', async () => {
+    const cast = await CastStore.open(new IDBFactory());
+    const item = character('a', { poses: 2 });
+    await cast.put(item, { bytes: 1 });
+    await cast.bin('a');
+    await cast.restore('a');
+    // The pictures are held a moment longer than the write, exactly as a save
+    // holds them, so a sweep already on its way cannot take them.
+    for (const pose of item.poses) expect(isClaimed(pose.hash)).toBe(true);
+  });
+
+  it('a restore never doubles the byte charge, because the bin already holds it', async () => {
+    const cast = await CastStore.open(new IDBFactory());
+    await cast.put(character('big'), { bytes: 1000 });
+    await cast.bin('big');
+    await cast.put(character('other'), { bytes: CAST_LIMITS.maxBytes - 1000 });
+    // The budget is exactly full and the binned item's bytes are part of it, so
+    // taking it back adds nothing: the room check sees the same total.
+    expect(await cast.usage()).toBe(CAST_LIMITS.maxBytes);
+    await cast.restore('big');
+    expect(await cast.usage()).toBe(CAST_LIMITS.maxBytes);
+    expect((await cast.get('big')).binnedAt).toBeUndefined();
+  });
+
+  it('can erase an item whose bin stamp this app cannot read', async () => {
+    const cast = await CastStore.open(new IDBFactory());
+    await cast.put(character('a'), { bytes: 1 });
+    await cast.put(character('b'), { bytes: 1 });
+    // A stamp written by something that is not this app, or damaged since.
+    await cast.change('a', (row) => { row.binnedAt = 'last Tuesday'; });
+    await cast.change('b', (row) => { row.binnedAt = 'last Tuesday'; });
+    // The bin's own 30-day sweep cannot read it, so it never lets it go...
+    expect(await cast.purgeBin(Date.now())).toEqual([]);
+    // ...but the child can still take it back, or throw it away for good.
+    await cast.restore('a');
+    expect((await cast.get('a')).binnedAt).toBeUndefined();
+    expect((await cast.list()).map((r) => r.castId)).toEqual(['a']);
+    await cast.delete('b');
+    expect(await cast.get('b')).toBeNull();
   });
 });

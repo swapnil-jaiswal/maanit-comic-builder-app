@@ -7,7 +7,7 @@ import { hashBlob } from '../core/assets.js';
 import { LIMITS, migrateComic, validateComic } from '../format/comic.js';
 import { pictureSignature, pictureSize, sizeAllowed } from '../packages/images/files.js';
 import { recount, utf8Length } from '../core/sizeBudget.js';
-import { castHashes } from '../core/castGuard.js';
+import { discardIfUnused } from '../core/castGuard.js';
 
 /** Biggest .comic file we will open (protects the 32-bit laptop). */
 export const MAX_FILE_BYTES = 60 * 1024 * 1024;
@@ -23,7 +23,8 @@ export const MAX_ENTRIES = LIMITS.maxAssets + 100;
 
 const IMAGE_NAME = /^images\/[0-9a-f]{64}\.(png|jpg)$/;
 
-class TooBig extends Error {}
+/** A file or picture that is past a budget, kept apart from a damaged one. */
+export class TooBig extends Error {}
 
 /** Bytes in a zip's end records, within the last 64 KB of any zip. */
 const EOCD_SIGNATURE = 0x06054b50;
@@ -205,23 +206,15 @@ export async function discardPicturesWrittenBy(assets, store, comic) {
   if (!hashes || !hashes.length) return [];
   writtenByRead.delete(comic);
   if (!assets || typeof assets.delete !== 'function') return [];
-  // A cast that cannot be read might hold any of these pictures, so none of
-  // them goes. Its hashes count as in use, the same as another comic's.
-  const cast = await castHashes();
-  if (cast === null) return [];
+  // Every comic is asked first and My cast LAST, so the cast answer is the
+  // freshest one there is when the bytes go.
   const used = await picturesStillUsed(store, comic.id);
-  for (const hash of cast) used.add(hash);
   const gone = [];
   for (const hash of hashes) {
     if (used.has(hash)) continue;
-    try {
-      if (typeof assets.has === 'function' && !(await assets.has(hash))) continue;
-      await assets.delete(hash);
-      gone.push(hash);
-    } catch {
-      // A store that cannot delete leaves the bytes where they are: an extra
-      // picture is harmless, and nothing else about the open may fail for it.
-    }
+    // discardIfUnused asks the guard once more, in the same tick as the delete,
+    // so a cast save that started meanwhile keeps its pictures.
+    if (await discardIfUnused(assets, hash)) gone.push(hash);
   }
   return gone;
 }
