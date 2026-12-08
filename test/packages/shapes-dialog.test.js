@@ -22,7 +22,7 @@ import { shapeOf } from '../../src/format/shapes.js';
 import { BackupFailed } from '../../src/save/backup.js';
 import { planConversion } from '../../src/packages/shapes/convert.js';
 import { checkOverflow } from '../../src/packages/shapes/overflow.js';
-import { setup } from '../../src/packages/shapes/index.js';
+import { openShapeDialog, setup } from '../../src/packages/shapes/index.js';
 
 /**
  * The real stylesheet, because jsdom does not apply an imported CSS file.
@@ -136,6 +136,35 @@ describe('Change shape dialog', () => {
     // Picking the page's own shape again turns it back off: it is a no-op.
     card('tall').click();
     expect(changeButton().disabled).toBe(true);
+  });
+
+  it('opens with the shape the Layout pop-up picked already chosen', () => {
+    editor = makeEditor();
+    cleanUp = setup(editor);
+    expect(openShapeDialog('wide')).toBe(true);
+    expect(shapeDialog()).not.toBeNull();
+    expect(shapeDialog().open).toBe(true);
+    // Wide is picked, not applied: the comic is still Tall, and Cancel or Esc
+    // leaves it that way.
+    expect(card('wide').getAttribute('aria-pressed')).toBe('true');
+    expect(card('tall').getAttribute('aria-pressed')).toBe('false');
+    expect(card('tall').classList.contains('is-now')).toBe(true);
+    expect(card('wide').classList.contains('is-picked')).toBe(true);
+    expect(changeButton().disabled).toBe(false);
+    expect(shapeDialog().querySelector('.shapes-copy-page').textContent)
+      .toBe('📄 Copy this page as a Wide comic');
+    expect(shapeOf(editor.comic.page)).toBe('tall');
+  });
+
+  it('opens on the comic\'s own shape when it is opened without one', () => {
+    start();
+    expect(shapeDialog().open).toBe(true);
+    expect(card('tall').getAttribute('aria-pressed')).toBe('true');
+    expect(card('wide').getAttribute('aria-pressed')).toBe('false');
+    expect(card('wide').classList.contains('is-picked')).toBe(false);
+    expect(changeButton().disabled).toBe(true);
+    expect(shapeDialog().querySelector('.shapes-copy-page').textContent)
+      .toBe('📄 Copy this page as a Tall comic');
   });
 
   it('names the page of every warning it shows', () => {

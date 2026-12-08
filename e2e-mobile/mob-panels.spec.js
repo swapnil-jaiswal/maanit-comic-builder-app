@@ -29,7 +29,9 @@ const PANELS = [
   { name: 'Panels', tool: 'layout', panel: '.panels-popover' },
   { name: 'Panel colour', tool: 'panel-colour', panel: '.panels-colour-popover' },
   { name: 'Storyboard', tool: 'storyboard', panel: '.storyboard-dialog' },
-  { name: 'Change shape', tool: 'change-shape', panel: '.shapes-dialog' },
+  // Change shape is not a tile on a phone any more: the page's shape is chosen
+  // at the top of 🔲 Layout, which opens this same dialog (see openShape).
+  { name: 'Change shape', tool: 'change-shape', panel: '.shapes-dialog', open: openShape },
   { name: 'Sounds', tool: 'sfx', panel: '.sounds-bar' },
   { name: 'My stuff', tool: 'mychars', panel: '.mychars-dialog' },
   { name: 'Make with ChatGPT', tool: 'ai-picture', panel: '.aipic-dialog' },
@@ -57,6 +59,20 @@ async function openTool(page, tool) {
   }
   await page.locator(`#tools button[data-tool="${tool}"]`).click();
   // The tile closes the Add sheet and the tool builds its panel.
+  await page.waitForTimeout(350);
+}
+
+/**
+ * Open Change shape the way a phone can: its tile has moved into 🔲 Layout, so
+ * the child opens the pop-up and taps a shape, which shows the same dialog with
+ * that shape picked.
+ * @param {import('@playwright/test').Page} page
+ */
+async function openShape(page) {
+  await openTool(page, 'layout');
+  await expect(page.locator('.panels-popover')).toBeVisible();
+  await page.locator('.panels-shapes button[data-shape="wide"]').click();
+  await expect(page.locator('dialog.shapes-dialog')).toBeVisible();
   await page.waitForTimeout(350);
 }
 
@@ -168,12 +184,12 @@ for (const size of SIZES) {
     // window), which is not the phone these checks are about.
     test.use({ viewport: { width: size.width, height: size.height }, hasTouch: true, isMobile: false });
 
-    for (const { name, tool, panel } of PANELS) {
+    for (const { name, tool, panel, open = (target) => openTool(target, tool) } of PANELS) {
       test(`${name} fits the screen and reaches its last button`, async ({ page }) => {
         const errors = [];
         page.on('pageerror', (e) => errors.push(e.message));
         await ready(page);
-        await openTool(page, tool);
+        await open(page);
         const found = await measure(page, panel);
         expect(found.missing, `${panel} never appeared`).toBeFalsy();
         // The shell has said which way up this phone is: without it none of

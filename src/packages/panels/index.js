@@ -4,17 +4,23 @@
  * Two things live here:
  * - a page layer that draws the title bar and the panel frames under every
  *   object, so a child sees the frames straight away on a new page;
- * - the "Layout" tool, a popover with five big layout buttons and a title bar
- *   switch, which saves real panels through one undoable transaction.
+ * - the "Layout" tool, a popover with the page's shape, five big layout
+ *   buttons and a title bar switch, which saves real panels through one
+ *   undoable transaction.
  *
  * A page may have a layout but no saved panels (new pages do). In that case
  * the layer draws the frames from layouts.js instead of adding panels at
  * start-up, which would light up Undo before the child did anything.
  */
 import { DEFAULT_FONT } from '../../format/comic.js';
-import { shapeOf } from '../../format/shapes.js';
+import { SHAPES, shapeOf } from '../../format/shapes.js';
 import { pageLayers } from '../../core/renderers.js';
 import { registry } from '../../core/registry.js';
+// The page's shape is part of the layout, but changing it belongs to the
+// 📐 Change shape dialog: the package hands one function over for that, so
+// nothing here has to know how the dialog is built.
+import { openShapeDialog } from '../shapes/index.js';
+import { SHAPE_ICONS, SHAPE_LABELS } from '../shapes/labels.js';
 import { applyLayout, defaultTitleText } from './apply.js';
 // The "🎨 Panel colour" tool lives in its own file; importing it registers it.
 import './colour.js';
@@ -172,6 +178,23 @@ const STYLES = `
   margin-top: 0.7rem;
   flex-wrap: wrap;
 }
+/* The "Page shape" row at the top: the same row as the title's, with the label
+   beside its three buttons. On a phone the pop-up is full width, so the three
+   share the row; on a narrow one they wrap under the label instead of running
+   off the side. Layout only: the buttons keep the app's own button border,
+   background and pressed look (button[aria-pressed='true']), and nothing here
+   adds a colour, a border or a shadow. They are not .panels-choice, because
+   that class is the list of layouts, which must stay exactly as it was. */
+.panels-shapes {
+  margin: 0 0 0.6rem;
+  gap: 0.4rem;
+}
+.panels-shape {
+  flex: 1 1 4.5rem;
+  justify-content: center;
+  padding: 0.4rem 0.3rem;
+}
+.panels-shape[aria-pressed='true'] { cursor: default; }
 .panels-wide,
 .panels-text {
   width: 100%;
@@ -247,6 +270,32 @@ function showPopover(editor) {
   const heading = document.createElement('h2');
   heading.textContent = '🔲 How many panels?';
   popover.append(heading);
+
+  // The page's shape sits above the layouts, because it decides which layouts
+  // there are. A tap on another shape does not change anything here: it opens
+  // the Change shape dialog with that shape already picked, so the child still
+  // sees the preview, the warnings and "📄 Copy this page as a … comic" first.
+  const shapeRow = document.createElement('div');
+  shapeRow.className = 'panels-row panels-shapes';
+  shapeRow.setAttribute('role', 'group');
+  shapeRow.setAttribute('aria-label', 'Page shape');
+  const shapeRowName = document.createElement('span');
+  shapeRowName.textContent = 'Page shape';
+  shapeRow.append(shapeRowName);
+  /** @type {Map<string, HTMLButtonElement>} */
+  const shapeButtons = new Map();
+  for (const name of SHAPES) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'panels-shape';
+    button.dataset.shape = name;
+    button.setAttribute('aria-pressed', 'false');
+    button.textContent = `${SHAPE_ICONS[name]} ${SHAPE_LABELS[name]}`;
+    button.addEventListener('click', () => chooseShape(name));
+    shapeButtons.set(name, button);
+    shapeRow.append(button);
+  }
+  popover.append(shapeRow);
 
   const choices = document.createElement('div');
   choices.className = 'panels-choices';
@@ -342,6 +391,19 @@ function showPopover(editor) {
   }
 
   /**
+   * Go to the Change shape dialog with this shape picked. The shape the comic
+   * already has is not a change, so a tap on it does nothing at all; any other
+   * closes the pop-up and shows the dialog the 📐 tile shows, with the shape
+   * already chosen (preview, warnings and the page copy are all still there).
+   * @param {string} name
+   */
+  function chooseShape(name) {
+    if (name === shapeOf(editor.comic.page)) return;
+    close();
+    openShapeDialog(name);
+  }
+
+  /**
    * Change the page and bring the popover back in line with the comic.
    * @param {string} layout   the layout to use
    * @param {undefined | null | { text: string, color: string }} [titleBar]
@@ -363,6 +425,10 @@ function showPopover(editor) {
   function refresh() {
     const page = editor.currentPage;
     for (const [layout, button] of buttons) button.setAttribute('aria-pressed', String(layout === page.layout));
+    const pageShape = shapeOf(editor.comic.page);
+    for (const [name, button] of shapeButtons) {
+      button.setAttribute('aria-pressed', String(name === pageShape));
+    }
     const on = Boolean(page.titleBar);
     toggle.textContent = on ? '🏷️ Title bar: on' : '🏷️ Title bar: off';
     toggle.setAttribute('aria-pressed', String(on));

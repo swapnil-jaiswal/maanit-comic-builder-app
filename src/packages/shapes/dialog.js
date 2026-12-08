@@ -52,10 +52,10 @@ import { PAGE_SIZES, SHAPES, shapeOf } from '../../format/shapes.js';
 import { changeShapeCommand } from './command.js';
 import { planConversion } from './convert.js';
 import { makePageCopy } from './copyPage.js';
+// The shape names, so the dialog and the 🔲 Layout pop-up's "Page shape" row
+// cannot end up with two spellings of Tall.
+import { SHAPE_LABELS } from './labels.js';
 import { checkOverflow, estimateTextWidth } from './overflow.js';
-
-/** How the child reads each shape's name. */
-const SHAPE_LABELS = Object.freeze({ tall: 'Tall', wide: 'Wide', square: 'Square' });
 
 /** The one sentence a failed kept copy gets. Nothing was changed, so it is true. */
 const NO_COPY = "I couldn't keep a copy, so nothing was changed.";
@@ -165,7 +165,7 @@ function measureFor() {
 /**
  * Build the dialog and hand back what the tool and the tests use.
  * @param {import('../../core/editor.js').Editor} editor
- * @returns {{ open: () => void, close: () => void, destroy: () => void }}
+ * @returns {{ open: (options?: { shape?: string }) => void, close: () => void, destroy: () => void }}
  */
 export function createShapeDialog(editor) {
   const measure = measureFor();
@@ -677,8 +677,18 @@ export function createShapeDialog(editor) {
     }
   }
 
-  function open() {
-    selected = shapeOf(editor.comic.page);
+  /**
+   * Open the dialog.
+   *
+   * `shape` is the shape the child has already asked for: the 🔲 Layout
+   * pop-up's "Page shape" row closes itself and opens this dialog with the
+   * shape picked, so the child still sees the preview, the warnings and
+   * "📄 Copy this page as a … comic" before anything changes. With no option
+   * the dialog opens on the comic's own shape, exactly as it always has.
+   * @param {{ shape?: string }} [options]
+   */
+  function open({ shape } = {}) {
+    selected = SHAPES.includes(shape) ? /** @type {string} */ (shape) : shapeOf(editor.comic.page);
     busy = false;
     message.textContent = '';
     keepBox.checked = true;
