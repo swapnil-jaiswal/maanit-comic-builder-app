@@ -152,6 +152,14 @@ async function expectServerServesMain(request) {
   const head = gitRef(['rev-parse', 'HEAD'], MAIN_DIR);
   const want = gitRef(['rev-parse', 'origin/main'], MAIN_DIR) || gitRef(['rev-parse', 'origin/main'], REPO_ROOT);
   if (!head || !want) {
+    // A run that was handed main's build is held to the commit as well as the
+    // bytes: CI makes MAIN_BUILD_DIR a worktree of origin/main (and setting it
+    // by hand says the same thing), so a ref that cannot be read there means
+    // the build's provenance is unknown, and bytes that happen to match would
+    // let a build of some other commit pass for main.
+    if (process.env.CI || process.env.MAIN_BUILD_DIR) {
+      throw new Error(`no git ref to compare: HEAD=${head || 'unknown'}, origin/main=${want || 'absent'} (MAIN_BUILD_DIR ${MAIN_DIR}); a CI or MAIN_BUILD_DIR run must be able to say which commit its build came from, so fetch main into that checkout (git fetch --no-tags origin main) before the tests run`);
+    }
     // Logged, not silently dropped: the bytes are the whole proof here.
     console.log(`[laptop-same] no git ref to compare: HEAD=${head || 'unknown'}, origin/main=${want || 'absent'} (MAIN_BUILD_DIR ${MAIN_DIR}); main is proved by the served bytes alone`);
     return;
@@ -188,8 +196,12 @@ function actionsRow(page) {
         && box.width > 0 && box.height > 0,
       // Wholly inside the window, not just measured: the row is laid out from
       // its right edge, so one wider button can push its left-hand neighbours
-      // off the screen while the hidden row's pixels say nothing.
-      inView: box.left >= 0 && box.right <= window.innerWidth,
+      // off the screen while the hidden row's pixels say nothing. One pixel of
+      // tolerance each side: a fractional layout rounds differently between
+      // the two builds by a hair, and the window's own width is the
+      // documentElement's client width (innerWidth includes the scrollbar the
+      // phone layout may or may not draw).
+      inView: box.left >= -1 && box.right <= document.documentElement.clientWidth + 1,
       // A button that stopped being pressable is a different button to a child,
       // and no picture shows it.
       disabled: Boolean(button.disabled),

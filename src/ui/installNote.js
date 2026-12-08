@@ -104,6 +104,8 @@ export function setupInstallNote({
   const element = /** @type {any} */ (doc ? doc.createElement('aside') : null);
   /** The sentence that names the Save button; its words are set on opening. */
   let moveParagraph = null;
+  /** Takes the phone-rule listener off again; null until the note is shown. */
+  let stopScreen = /** @type {null | (() => void)} */ (null);
   if (element) {
     element.className = 'install-note';
     element.dataset.installNote = '';
@@ -155,6 +157,11 @@ export function setupInstallNote({
   function dismiss() {
     remember();
     if (element) element.hidden = true;
+    // Nothing left to keep up to date: the note does not come back.
+    if (stopScreen) {
+      stopScreen();
+      stopScreen = null;
+    }
     onDismiss();
   }
 
@@ -170,13 +177,30 @@ export function setupInstallNote({
     // that is not a phone reads the short words, a phone the long sentence.
     if (moveParagraph) moveParagraph.textContent = moveLine(saveLabelNow());
     if (element) element.hidden = false;
+    // One listener, however many times it is opened: the shape can change while
+    // the note is up, and a note hidden by a growing window comes back when the
+    // window shrinks again, so it keeps listening until it is dismissed.
+    if (!stopScreen) watchScreen();
     return true;
   }
 
+  // An unread note listens from the start, not from the moment it is first
+  // shown: the screen it starts on may be the wrong one, and the crossing after
+  // that is the one that brings it. A note that has been read installs nothing.
+  if (read() !== '1') watchScreen();
   refresh();
 
   /**
-   * Follow the phone rule while the note is open.
+   * Follow the phone rule from the start, while the note is unread.
+   *
+   * The note is only shown on a small or finger-sized screen, but the screen
+   * that starts a session is not the one it ends on: a tablet turned up, a
+   * window dragged narrow, a phone handed from a parent's laptop-sized window
+   * to the child. A listener installed only when the note is first shown never
+   * hears that first crossing, so the note that the laptop-sized start skipped
+   * was skipped for the rest of the session. `setupInstallNote` installs it
+   * before the first look, for every unread note; `refresh` puts the note up
+   * when the rule arrives.
    *
    * The sentence quotes the Save button, and the button is renamed by the same
    * phone rule on the same `change` event (src/save/ui.js's `watchSaveLabel`).
@@ -189,6 +213,10 @@ export function setupInstallNote({
    * The visibility follows the rule too -- that is what `refresh` does -- so a
    * window that grows out of the note's sizes puts it away, as it would have
    * if the note had not been up yet.
+   *
+   * It is taken off again on dismiss, and never installed for a note that has
+   * been read: a note that is gone for good keeps no listener alive in a page a
+   * child leaves open all afternoon.
    */
   function watchScreen() {
     const match = typeof globalThis.matchMedia === 'function' ? globalThis.matchMedia : null;
@@ -202,24 +230,20 @@ export function setupInstallNote({
     }
     if (!list) return;
     const onChange = () => refresh();
-    if (list.addEventListener) list.addEventListener('change', onChange);
-    else if (list.addListener) list.addListener(onChange);
+    if (list.removeEventListener) {
+      list.addEventListener('change', onChange);
+      stopScreen = () => list.removeEventListener('change', onChange);
+    } else if (list.addListener) {
+      list.addListener(onChange);
+      stopScreen = () => list.removeListener(onChange);
+    }
   }
-
-  /** Re-quote the button now, without touching whether the note is up. */
-  function requote() {
-    if (moveParagraph) moveParagraph.textContent = moveLine(saveLabelNow());
-  }
-
-  watchScreen();
 
   return {
     element,
     dismiss,
     isVisible: () => Boolean(element && element.isConnected && !element.hidden),
     refresh,
-    /** Put the button's current words in the sentence, for a listener outside. */
-    requote,
   };
 }
 

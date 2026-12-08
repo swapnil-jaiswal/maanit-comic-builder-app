@@ -11,6 +11,7 @@
  */
 /* global window, document, getComputedStyle, CustomEvent */
 import { test, expect } from '@playwright/test';
+import { tapToClose } from './joined.js';
 
 /** True when this window is a phone, as the stylesheets mean it. */
 const isPhone = (page) => {
@@ -18,10 +19,53 @@ const isPhone = (page) => {
   return Boolean(size && (size.width <= 700 || size.height <= 500));
 };
 
-/** Open the tray the way the shell's Pages button does. */
+/**
+ * Open the tray the way the shell's Pages button does, and wait for it to stop
+ * moving.
+ *
+ * The tray slides in (0.18 s, src/ui/mobile-pages.css), and `data-open` turns
+ * "true" at the start of that slide, while the tray is still off its own edge
+ * of the screen. A check that measures the tray on the same beat measures the
+ * box it is sliding away from: on a slow run the page's clear space looks far
+ * wider than it is, and a tap aimed at it lands on the tray once the tray
+ * arrives. That is what a child sees as "the tap did nothing", so the tray is
+ * only measured once its own animation has finished.
+ *
+ * "Finished" cannot be "there is no animation running": the slide is a CSS
+ * transition, and `getAnimations()` is empty until the browser has recalculated
+ * style after `data-open` flips. A check that asked it once, at that moment,
+ * was told there was nothing to wait for and measured the tray in its closed
+ * place. So the tray counts as settled when an animation was *seen running* and
+ * is no longer running, or -- for an engine that never lists a transition --
+ * when its own box is fully on the screen and has not moved between two polls.
+ */
 const openTray = async (page) => {
-  await page.evaluate(() => window.dispatchEvent(new CustomEvent('comic:open-pages')));
+  await page.evaluate(() => {
+    /** @type {any} */ (window).traySettling = { seenRunning: false, last: null };
+    window.dispatchEvent(new CustomEvent('comic:open-pages'));
+  });
   await expect(page.locator('#pages')).toHaveAttribute('data-open', 'true');
+  await expect.poll(() => page.evaluate(() => {
+    const el = document.getElementById('pages');
+    const state = /** @type {any} */ (window).traySettling
+      || (/** @type {any} */ (window).traySettling = { seenRunning: false, last: null });
+    const animations = typeof el.getAnimations === 'function' ? el.getAnimations() : [];
+    if (animations.some((animation) => animation.playState === 'running')) {
+      state.seenRunning = true;
+      state.last = null;
+      return false;
+    }
+    if (state.seenRunning) return true;
+    const rect = el.getBoundingClientRect();
+    const onScreen = rect.left >= -1 && rect.top >= -1
+      && rect.right <= window.innerWidth + 1 && rect.bottom <= window.innerHeight + 1;
+    const before = state.last;
+    state.last = { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom };
+    const still = Boolean(before)
+      && Math.abs(before.left - rect.left) < 0.5 && Math.abs(before.top - rect.top) < 0.5
+      && Math.abs(before.right - rect.right) < 0.5 && Math.abs(before.bottom - rect.bottom) < 0.5;
+    return still && onScreen;
+  }), { timeout: 5000 }).toBe(true);
 };
 
 /**
@@ -171,7 +215,12 @@ test('a tap on the page puts the tray away, and so does Done', async ({ page }) 
     return null;
   });
   expect(spot, 'a clear spot on the page').not.toBeNull();
-  await page.touchscreen.tap(spot.x, spot.y);
+  // The spot is only as good as the tray it was measured against, so it is
+  // checked again as the finger lands: the page must still be what is there.
+  expect(await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.closest('#stage') != null, spot), 'the spot is still clear of the tray').toBe(true);
+  // A real finger tap, and the one place WebKit's lost taps are allowed a
+  // second tap (e2e-mobile/joined.js, tapToClose).
+  await tapToClose(page, spot);
   await expect(page.locator('#pages')).toHaveAttribute('data-open', 'false');
   await openTray(page);
   await page.locator('#pages').getByRole('button', { name: /Done/ }).click();

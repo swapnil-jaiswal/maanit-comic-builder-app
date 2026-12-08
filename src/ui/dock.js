@@ -76,6 +76,19 @@ export const DRAWER_WIDTH = 280;
  */
 const SHEET_PRESS_MS = 250;
 
+/**
+ * A monotonic clock reading in milliseconds.
+ *
+ * The press window is judged on this and never on Date.now(): the wall clock
+ * can be corrected mid-press (an NTP step, a laptop waking) and a jump forwards
+ * would end a press that is still going, or one backwards would hold a sheet
+ * shut long after the child's own pick.
+ */
+function nowMs() {
+  if (typeof performance !== 'undefined' && typeof performance.now === 'function') return performance.now();
+  return Date.now();
+}
+
 /** True when a media query matches; a browser without matchMedia says no. */
 function mediaMatches(query) {
   if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
@@ -437,18 +450,31 @@ export function setupDock(editor) {
    */
   let suppressedFor = '';
   /**
-   * When that press stops being allowed to move the selection (Date.now() ms).
+   * When that press stops being allowed to move the selection (performance.now()
+   * ms).
    *
    * A sheet can move the selection itself in the very press that opened it:
    * the tray clears what the page being left had selected, and a captions
    * sheet selects the caption it just added. That selection is the sheet's own
    * doing, not the child picking something, but it lands after `suppressedFor`
    * was recorded -- and reading it as news took the screen back from the sheet
-   * a frame after it opened. A press is a moment, not one pass: until this
-   * deadline every pass adopts the selection instead of counting it, and only
-   * a pick after the deadline brings the dock back.
+   * a frame after it opened. A press is a moment, not one pass: a selection
+   * change inside this window belongs to the sheet, and only a pick after it
+   * brings the dock back.
    */
   let suppressedUntil = 0;
+  /**
+   * The selection the dock's own sheet made inside that window, or ''.
+   *
+   * Which side of the deadline a selection fell on is decided when the
+   * selection changes (onSelection below), never when a layout pass runs: a
+   * busy machine can run its first look 300 ms late, and a pick the sheet made
+   * inside the press must still be the sheet's, however late the dock sees it.
+   * This holds the answer, so a late pass only has to read it.
+   */
+  let sheetPicked = '';
+  /** The timer that takes `data-sheet-press` off when the press window ends. */
+  let pressTimer = 0;
   /** True while this dock is on screen as a phone sheet. */
   let shownAsSheet = false;
   /** True once destroy() has run: a queued pass must do nothing more. */
@@ -654,11 +680,11 @@ export function setupDock(editor) {
     // screen back from the sheet the child just asked for.
     const turn = phoneTurn();
     const selectionKey = (editor.selection || []).join('+');
-    if (turn && suppressedBy && Date.now() < suppressedUntil) {
-      // The sheet's own press moved the selection: adopt it, so the sheet keeps
-      // the screen instead of the dock leaping back over it. Every pass inside
-      // the press's short window does this, not just the first: a slow machine
-      // draws its next frame late, and one pass was not a press.
+    if (turn && suppressedBy && (selectionKey === suppressedFor || selectionKey === sheetPicked)) {
+      // Either the selection the sheet opened over, or the one the sheet's own
+      // press made: both are the sheet's moment, and the sheet keeps the
+      // screen. Which of the two it is was decided when the selection changed
+      // (onSelection), so a pass that runs late cannot change its mind.
       suppressedFor = selectionKey;
       lastSelection = selectionKey;
     } else if (selectionKey !== lastSelection) {
@@ -838,10 +864,64 @@ export function setupDock(editor) {
     // pass runs; only something picked after this moment brings the dock back.
     suppressedFor = (editor.selection || []).join('+');
     // ...except that this press may itself move the selection a moment later
-    // (a sheet's own handler picks the thing it just made): the passes inside
-    // the press's short window keep the sheet's screen, whatever the selection
-    // has become by then.
-    suppressedUntil = Date.now() + SHEET_PRESS_MS;
+    // (a sheet's own handler picks the thing it just made): the changes made
+    // inside the press's short window keep the sheet's screen, whatever the
+    // selection has become by then. onSelection decides that when it happens.
+    sheetPicked = '';
+    suppressedUntil = nowMs() + SHEET_PRESS_MS;
+    // A phone dock says so on itself, for the page's checks; the laptop has no
+    // sheets and gets no new attribute.
+    if (phoneTurn()) beginSheetPress();
+    schedule();
+  }
+
+  /**
+   * The window after another sheet announced itself is open: say so on this
+   * element, and take the word off when it ends.
+   *
+   * The page cannot otherwise tell a test (or anything else outside) that the
+   * press is still running: a check that tapped a quarter of a second early
+   * would be tapping inside the moment the sheet owns. `data-sheet-press` is
+   * that moment, on the dock itself.
+   */
+  function beginSheetPress() {
+    element.dataset.sheetPress = '1';
+    if (pressTimer) clearTimeout(pressTimer);
+    pressTimer = setTimeout(endSheetPress, SHEET_PRESS_MS);
+  }
+
+  /** The press's window is over, or its sheet went: take the word off. */
+  function endSheetPress() {
+    if (pressTimer) clearTimeout(pressTimer);
+    pressTimer = 0;
+    delete element.dataset.sheetPress;
+  }
+
+  /**
+   * A selection changed, judged now, at the moment it changed.
+   *
+   * This is the clock the press's window has to be read against: on a slow
+   * machine the dock's next layout can run well after the window closed, and a
+   * pick the sheet made inside the press would then look like the child's own
+   * -- the dock reopening over the sheet the child just asked for. So the
+   * decision is taken here, where both times are the same instant, and layout
+   * only reads it. On a laptop screen there is no window and no sheet: nothing
+   * here runs, and the dock behaves exactly as it always did.
+   */
+  function onSelection() {
+    if (!suppressedBy || !phoneTurn()) return;
+    const key = (editor.selection || []).join('+');
+    if (nowMs() < suppressedUntil) {
+      // Inside the press: the sheet's own doing. Keep the screen for the sheet.
+      sheetPicked = key;
+      return;
+    }
+    // After it: this is the child picking something, so the dock may come back.
+    sheetPicked = '';
+    suppressedUntil = 0;
+    suppressedBy = '';
+    suppressedFor = '';
+    endSheetPress();
     schedule();
   }
 
@@ -852,6 +932,8 @@ export function setupDock(editor) {
     suppressedBy = '';
     suppressedFor = '';
     suppressedUntil = 0;
+    sheetPicked = '';
+    endSheetPress();
     schedule();
   }
 
@@ -946,6 +1028,7 @@ export function setupDock(editor) {
   }
 
   const offs = [
+    editor.on('selection', onSelection),
     editor.on('selection', schedule),
     editor.on('change', schedule),
     editor.on('page', schedule),
@@ -1034,6 +1117,7 @@ export function setupDock(editor) {
       watched = null;
       if (queued) cancelFrame(queued);
       queued = 0;
+      endSheetPress();
       for (const section of [...sections.values()]) section.handle.remove();
       element.remove();
       if (liveDock === api) liveDock = null;

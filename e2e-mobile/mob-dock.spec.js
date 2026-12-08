@@ -249,10 +249,16 @@ test.describe('a phone held upright', () => {
     await expect(page.locator('.dock')).toBeVisible();
     const open = await expectSheetClearOfPage(page);
 
-    // The pages tray (piece "mob-pages") says it opened.
-    await page.evaluate(() => {
+    // The pages tray (piece "mob-pages") says it opened. The dock answers by
+    // putting `data-sheet-press="1"` on itself, and the answer is read in the
+    // same evaluate as the announce: the word is only up for the press's
+    // quarter second, and a second round trip can outlast it -- which would
+    // make the wait below pass on a dock that never said anything at all.
+    const pressed = await page.evaluate(() => {
       document.dispatchEvent(new CustomEvent('comic:sheet-open', { bubbles: true, detail: { id: 'pages' } }));
+      return /** @type {HTMLElement | null} */ (document.querySelector('.dock'))?.dataset.sheetPress;
     });
+    expect(pressed, 'the dock says the press is still running').toBe('1');
     await expect(page.locator('.dock')).toBeHidden();
     // The stage got its full height back, so the page is as big as it can be.
     const alone = await settled(page);
@@ -260,9 +266,11 @@ test.describe('a phone held upright', () => {
 
     // A sheet's own press may move the selection itself (the tray clears what
     // the page being left had selected), so the dock gives that press a quarter
-    // of a second before a new selection is taken as the child's own. A child's
-    // next tap comes after that; wait it out, and then a tap is news again.
-    await page.waitForTimeout(400);
+    // of a second before a new selection is taken as the child's own. The dock
+    // says when that moment is over: `data-sheet-press` is on it for exactly
+    // that window. Wait for the word to go, not for a guessed number of
+    // milliseconds, and a tap after it is news again.
+    await expect(page.locator('.dock')).not.toHaveAttribute('data-sheet-press');
 
     // Picking another thing opens the dock again.
     await page.keyboard.press('b');
