@@ -995,8 +995,8 @@ let deleteDialogEl = null;
  * The question asked before any comic goes in the bin, in the app's own words
  * and its own small box (never the browser's window.confirm): the comic's name,
  * and that it can be got back from the bin for a while yet. "🗑️ Delete" is the
- * answer that changes something; Cancel, Escape and a click outside all mean
- * no, so a stray press can never lose a comic.
+ * answer that changes something; Cancel and Escape mean no, so a stray press
+ * can never lose a comic.
  *
  * It is made once and used again for the next comic. If something took it out
  * of the page it is put back: a question that cannot be asked would otherwise
@@ -1063,6 +1063,69 @@ function closePhoneSheets() {
     const close = /** @type {HTMLButtonElement | null} */ (sheet.querySelector('.sheet-close'));
     if (close) close.click();
   });
+}
+
+/**
+ * Put the focus on the first of these that can take it: one that is on the page,
+ * not inside something folded away (a closed sheet, a hidden block), and not
+ * disabled. Answers true when one of them has the focus, so a caller can fall
+ * back to another set of controls.
+ *
+ * A row that goes takes the button that was pressed with it, and the browser
+ * then leaves the focus on the page itself: a keyboard or screen-reader child
+ * is put back at the top of a page they never left, and the next Tab starts
+ * again from the beginning. Every way out of My comics ends here, on the
+ * nearest control that is still there (review fix 5).
+ * @param {...(HTMLElement | null | undefined)} candidates
+ * @returns {boolean}
+ */
+function focusFirst(...candidates) {
+  for (const candidate of candidates) {
+    if (!candidate || !candidate.isConnected || candidate.disabled) continue;
+    if (candidate.closest && candidate.closest('[hidden]')) continue;
+    if (typeof candidate.focus !== 'function') continue;
+    try {
+      candidate.focus({ preventScroll: true });
+    } catch {
+      candidate.focus();
+    }
+    return true;
+  }
+  return false;
+}
+
+/**
+ * The controls that stay on the page when a comic's own row, and the editor
+ * with it, has moved: 📚 My comics on a laptop, and on a phone the ⋯ More and
+ * ➕ Add buttons, whose sheets hold that button (one inside a closed sheet
+ * cannot take the focus). Read when it is needed, because the page has no phone
+ * bars at all until src/ui/mobileShell.js has run, and a phone can change its
+ * mind about being one when it is turned on its side.
+ * @returns {(HTMLElement | null)[]}
+ */
+function stableControls() {
+  const doc = globalThis.document;
+  if (!doc || typeof doc.getElementById !== 'function') return [];
+  const more = doc.getElementById('mob-more') || doc.getElementById('top-more');
+  const add = doc.getElementById('mob-add');
+  const myComics = doc.getElementById('my-comics');
+  const root = doc.documentElement;
+  const phone = Boolean(root && root.dataset && root.dataset.phone);
+  return phone ? [more, add, myComics] : [myComics, more, add];
+}
+
+/**
+ * The line's own button — the bin's ↩️ Undo — while it is up: the words say a
+ * comic can be had back, and the button that does it must be where the next
+ * press lands, or a keyboard child has to hunt for it along the page. A line
+ * said through a stand-in (a test, or a page with no status line) has no button
+ * to find, and answers false.
+ * @returns {boolean}
+ */
+function focusStatusAction() {
+  const doc = globalThis.document;
+  if (!doc || typeof doc.querySelector !== 'function') return false;
+  return focusFirst(doc.querySelector('#status .status-action'));
 }
 
 /**
@@ -1239,6 +1302,15 @@ function setupMyComics(editor, store, saver, say, openComics) {
   addRowStyle();
   const bin = makeBinSection(list);
 
+  /**
+   * True from the moment a bin button is pressed until its comic is really in
+   * the bin (or the child cancels). A second press in that time does nothing:
+   * a double tap must not ask the question twice, and must never bin twice
+   * (review fix 4). The question and the bin are both asynchronous, so without
+   * this the second press would run its own copy of the whole way through.
+   */
+  let binning = false;
+
   /** Save the current comic, then show another one. */
   async function switchTo(comic, message) {
     try {
@@ -1307,7 +1379,7 @@ function setupMyComics(editor, store, saver, say, openComics) {
     }
     return new Promise((resolve) => {
       // The answer is the dialog's own: 'delete' for Delete, and anything else
-      // (Cancel, Escape, a click outside) changes nothing.
+      // (Cancel, Escape) changes nothing.
       dialogBox.addEventListener('close', () => {
         live = false;
         const yes = dialogBox.returnValue === 'delete';
@@ -1319,29 +1391,66 @@ function setupMyComics(editor, store, saver, say, openComics) {
   }
 
   /**
-   * The comic is in the bin: move its Drive copy to the Drive Trash too, when
-   * the child ticked the box. Drive is never asked anything it cannot answer:
-   * the call is made only when the Drive block has this one.
+   * Move the comic's Drive copy to the Drive Trash too, when the child ticked
+   * the box, and answer how it went. Nothing is said here: the answer belongs in
+   * the same line as the bin's own news, because a sticky line said first would
+   * take the comic's news down with it — and, for the comic that was open, the
+   * Undo that was the whole point of the line (review fix 2).
+   *
+   * Drive is never asked anything it cannot answer: the call is made only when
+   * the Drive block has this one.
    * @param {string} id
-   * @returns {Promise<boolean>} false when the copy could not be moved, and the
-   *   child has been told so, in words that stay on screen
+   * @returns {Promise<'moved' | 'failed' | ''>} '' when there was nothing to ask
    */
-  async function trashDriveCopy(id) {
-    if (typeof drive.trashCopy !== 'function') return true;
+  async function moveDriveCopy(id) {
+    if (typeof drive.trashCopy !== 'function') return '';
     let answer;
     try {
       answer = await drive.trashCopy(id);
     } catch {
       answer = null;
     }
-    if (answer && answer.ok) {
-      say('Its copy on Google Drive is in the Drive Trash too.');
-      return true;
+    return answer && answer.ok ? 'moved' : 'failed';
+  }
+
+  /**
+   * Where the focus goes once a row has left My comics: the next row's own 🗑️
+   * bin button (or its 📖 open button), then the folded bin's line, and only
+   * then 📚 My comics itself. The rows are built again from the store, so the
+   * row that was pressed is gone by now and the browser would leave the focus
+   * on the page (review fix 5).
+   * @param {number} index the place the row held in the list before it went
+   */
+  function focusAfterBin(index) {
+    const rows = [...list.querySelectorAll('.comic-row')];
+    const next = rows[Math.min(Math.max(index, 0), rows.length - 1)];
+    const inNext = next ? next.querySelector('.comic-bin, .comic-open') : null;
+    focusFirst(
+      inNext,
+      bin.section.hidden ? null : bin.toggle,
+      ...stableControls(),
+    );
+  }
+
+  /**
+   * Take away the blank "My comic" that was made only to hold the editor while
+   * the child's own comic went in the bin, once Undo has brought that comic
+   * back. It is not the child's work: it was never drawn on, renamed or put in
+   * the bin. Anything of the sort changes what is stored, and then it is left
+   * alone — a row the child has touched is theirs (review fix 8).
+   * @param {string} id
+   * @param {string} asStored the blank's own words, exactly as they were stored
+   */
+  async function removeBlank(id, asStored) {
+    try {
+      if (id === editor.comic.id) return;
+      const now = await store.load(id);
+      if (!now || JSON.stringify(now) !== asStored) return;
+      await store.delete(id);
+    } catch (e) {
+      // A blank left behind is one empty row in My comics, nothing more.
+      console.error(e);
     }
-    say(answer && answer.message
-      ? answer.message
-      : 'The copy on Google Drive could not be put in the Trash.', { sticky: true });
-    return false;
   }
 
   /** @type {HTMLButtonElement} */ (dialog.querySelector('[data-new]')).addEventListener('click', () => {
@@ -1400,21 +1509,34 @@ function setupMyComics(editor, store, saver, say, openComics) {
    * Put one saved comic in the bin: after asking, in the app's own small box.
    * The comic on screen is never offered this button (its own auto-save would
    * write it straight back); that one has its own button and its own way in
-   * (binOpenSaved below). A comic another window has open is refused too, in
-   * plain words: that window's auto-save would put it straight back (review fix
-   * 3). The rows are built again from the store, so the list and the bin's
-   * count can never drift apart.
+   * (binOpenSaved below). A comic another window has open is refused BEFORE the
+   * child is asked (review fix 1): being asked and then refused spends a press
+   * on a question whose answer could not have changed anything. It is refused
+   * again right before the bin, because that window may have opened the comic
+   * while the question was up. The rows are built again from the store, so the
+   * list and the bin's count can never drift apart.
    * @param {{ id: string, title: string }} entry
+   * @param {HTMLElement | null} [row] the row the button belongs to, for the focus
    */
-  async function binSaved(entry) {
-    const title = entry.title || 'Untitled comic';
-    const answer = await askToDelete(entry);
-    // Cancel changes nothing at all.
-    if (!answer.yes) return;
+  async function binSaved(entry, row) {
+    // A second press while the first is still on its way does nothing at all.
+    if (binning) return;
+    binning = true;
     try {
+      const title = entry.title || 'Untitled comic';
       if (await openComics.ask(entry.id)) {
         // Not sticky: the comic is exactly where it was, the list still shows
         // it, and a sticky line would hide every message after it (main.js).
+        say('That comic is open in another window.');
+        return;
+      }
+      const answer = await askToDelete(entry);
+      // Cancel changes nothing at all.
+      if (!answer.yes) return;
+      // Where the row was, so the focus can go to the row that takes its place.
+      const before = [...list.querySelectorAll('.comic-row')];
+      const index = row ? before.indexOf(row) : 0;
+      if (await openComics.ask(entry.id)) {
         say('That comic is open in another window.');
         return;
       }
@@ -1424,21 +1546,36 @@ function setupMyComics(editor, store, saver, say, openComics) {
       // Say so and show the list as it really is, instead of doing nothing.
       if (!binnedAt) {
         await refreshLists();
+        focusAfterBin(index);
         say(entry.id === editor.comic.id
           ? 'That comic is open now, so it cannot go in the bin.'
           : 'That comic is not here any more.', { sticky: true });
         return;
       }
       await refreshLists();
-      say(`"${title}" is in the bin. You can take it back for ${BIN_DAYS} days.`);
       // The Drive copy is moved only after the comic is in the bin, and only
       // when the child ticked the box (their work here is gone either way).
-      if (answer.driveToo) await trashDriveCopy(entry.id);
+      const moved = answer.driveToo ? await moveDriveCopy(entry.id) : '';
+      const again = `You can take it back for ${BIN_DAYS} days.`;
+      if (moved === 'moved') {
+        say(`"${title}" is in the bin, and its Drive copy is in the Drive Trash too. ${again}`);
+      } else if (moved === 'failed') {
+        // The bin's own news first, in words a routine line can carry, then the
+        // problem in words that stay: a sticky line said first would leave the
+        // child unsure the comic had gone at all.
+        say(`"${title}" is in the bin. ${again}`);
+        say('The Drive copy could not be moved.', { sticky: true });
+      } else {
+        say(`"${title}" is in the bin. ${again}`);
+      }
+      focusAfterBin(index);
     } catch (e) {
       console.error(e);
       // Sticky: the comic is still there, and a message that faded would leave
       // the child thinking it had gone.
       say('That comic could not be put in the bin. Please try again.', { sticky: true });
+    } finally {
+      binning = false;
     }
   }
 
@@ -1448,37 +1585,67 @@ function setupMyComics(editor, store, saver, say, openComics) {
    * comics, so the child would see it reappear. So, after asking: the editor
    * moves to the newest other saved comic (or a new blank one) first, and only
    * once it really is showing that other comic does the old one go in the bin.
-   * If the move failed, nothing is binned. The line then offers Undo, which
-   * takes the comic back out of the bin and opens it again.
+   * If the move failed, nothing is binned. A comic another window has open is
+   * refused before the editor moves at all, and asked again right before the
+   * bin (review fix 1). The line then offers Undo, which takes the comic back
+   * out of the bin and opens it again.
    * @param {{ id: string, title: string }} entry
    */
   async function binOpenSaved(entry) {
     const id = entry.id;
-    const answer = await askToDelete(entry);
-    if (!answer.yes) return;
+    // A second press while the first is still on its way does nothing at all.
+    if (binning) return;
+    binning = true;
     try {
+      const answer = await askToDelete(entry);
+      if (!answer.yes) return;
+      // Refused BEFORE the editor moves: another window's auto-save would put
+      // this comic straight back, and the child would have been moved away from
+      // their comic for nothing (review fix 1).
+      if (await openComics.ask(id)) {
+        say('That comic is open in another window.');
+        return;
+      }
       // The newest other comic in the list, as the child sees them; a blank
       // "My comic" when this was the only one, so there is always something to
       // work on and the editor never shows a binned comic.
       const saved = await store.list();
       const other = saved.find((row) => row.id !== id);
       let next = other ? await store.load(other.id) : null;
+      const madeBlank = !next;
       if (!next) next = createComic('My comic');
       const moved = await switchTo(next, '');
       if (!moved) return;
       // The menu the list was opened from goes with the comic: the child is in
       // the editor now, and the line below is the one to read.
       closePhoneSheets();
+      // Asked again, right before the bin: the other window may have opened
+      // this comic while the question was up.
+      if (await openComics.ask(id)) {
+        say('That comic is open in another window.');
+        return;
+      }
       const binnedAt = await store.bin(id, { openId: editor.comic.id });
       if (!binnedAt) {
         say('That comic could not be put in the bin. Please try again.', { sticky: true });
         return;
       }
       await refreshLists();
-      // Said before the Undo line, so the line the child ends up with is the
-      // one that offers the comic back.
-      if (answer.driveToo) await trashDriveCopy(id);
-      say('Moved to the bin. Undo?', {
+      // The blank kept only to hold the editor, as it was stored: Undo takes it
+      // away again while it is still exactly that, so the child is not left with
+      // a stray empty comic they never made (review fix 8).
+      const blank = madeBlank ? await store.load(next.id) : null;
+      const blankJson = blank ? JSON.stringify(blank) : null;
+      // Drive is asked after the comic is in the bin, and its answer goes in the
+      // SAME line as the Undo offer: a sticky problem said over the line would
+      // take the Undo button off the screen with it (review fix 2).
+      const driveMoved = answer.driveToo ? await moveDriveCopy(id) : '';
+      const line = driveMoved === 'moved'
+        ? "Moved to the bin, and the Drive copy to Drive's Trash. Undo?"
+        : driveMoved === 'failed'
+          ? 'Moved to the bin. The Drive copy could not be moved. Undo?'
+          : 'Moved to the bin. Undo?';
+      say(line, {
         action: {
           label: '↩️ Undo',
           run: async () => {
@@ -1492,9 +1659,18 @@ function setupMyComics(editor, store, saver, say, openComics) {
               // Out of the bin, and open again: the id, the title and every
               // page are the ones it had, so this is the same comic, not a copy.
               const comic = await store.load(id);
-              if (!comic) return;
+              // Said, not done in silence: Undo was pressed to get the comic
+              // back, and a press that changed nothing is the one thing the
+              // child must not be left with (review fix 3).
+              if (!comic) {
+                await refreshLists();
+                say('That comic could not be opened.', { sticky: true });
+                return;
+              }
               await switchTo(comic, '');
+              if (blankJson) await removeBlank(next.id, blankJson);
               await refreshLists();
+              focusFirst(...stableControls());
             } catch (e) {
               console.error(e);
               say('That comic could not come back. Please try again.', { sticky: true });
@@ -1502,9 +1678,14 @@ function setupMyComics(editor, store, saver, say, openComics) {
           },
         },
       });
+      // The line is the only way back to the comic, so the next press lands on
+      // it — on a phone too, where the sheet that held the list is gone.
+      if (!focusStatusAction()) focusFirst(...stableControls());
     } catch (e) {
       console.error(e);
       say('That comic could not be put in the bin. Please try again.', { sticky: true });
+    } finally {
+      binning = false;
     }
   }
 
@@ -1617,7 +1798,7 @@ function setupMyComics(editor, store, saver, say, openComics) {
       binButton.addEventListener('click', () => binOpenSaved(entry));
     } else {
       binButton.textContent = '🗑️ Put in the bin';
-      binButton.addEventListener('click', () => binSaved(entry));
+      binButton.addEventListener('click', () => binSaved(entry, row));
     }
     row.append(binButton);
 
