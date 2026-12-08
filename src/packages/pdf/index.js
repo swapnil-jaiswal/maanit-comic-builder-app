@@ -316,7 +316,9 @@ function openPdfDialog(editor) {
     if (!handOver) focusSaveTile();
   };
   closeOpenDialog = close;
-  closeBtn.addEventListener('click', close);
+  // An arrow, not `close` itself: close() reads its first argument as options,
+  // and a listener passed straight in would hand it the click event.
+  closeBtn.addEventListener('click', () => close());
   dialog.addEventListener('cancel', (e) => {
     e.preventDefault();
     close();
@@ -360,7 +362,12 @@ function openPdfDialog(editor) {
       // gone, so the child is told on the app's own message line instead of a
       // dialog that has no line of its own left to show it on.
       console.error(e);
-      say('The Word box could not open. Please try again.');
+      // Sticky: the box that could have shown it has gone, so the line stays
+      // until the child presses ✖ rather than fading over an empty page.
+      say('The Word box could not open. Please try again.', { sticky: true });
+      // Nothing opened in its place, so the keyboard goes back where it came
+      // from: the tile that opened the PDF box (or the phone's Add button).
+      focusSaveTile();
     }
   });
 

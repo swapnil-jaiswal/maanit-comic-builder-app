@@ -247,6 +247,16 @@ describe('the door in the PDF box', () => {
     expect(tickBox()).toBeTruthy();
     expect(dialog().querySelector('.pdf-dialog-title').textContent).toBe('📝 Save as Word');
   });
+
+  it('leaves the rail’s tile alone when the Word box opens in its place', async () => {
+    const tile = railTile();
+    const focus = vi.spyOn(tile, 'focus');
+    await openWord(makeEditor());
+    // The Word box puts the focus on its own first button: the tile must not be
+    // focused first only to have the focus taken off it again.
+    expect(focus).not.toHaveBeenCalled();
+    expect(dialog().querySelector('.pdf-dialog-title').textContent).toBe('📝 Save as Word');
+  });
 });
 
 describe('the door while the Word box is on its way', () => {
@@ -282,10 +292,14 @@ describe('the door while the Word box is on its way', () => {
 
   it('says so on the app’s message line when the Word box cannot be built', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
+    const tile = railTile();
     /** What the app's own line was told. @type {Array<string>} */
     const said = [];
+    /** The raw detail, so a test can see the flags the line was handed. */
+    const details = [];
     const listen = (event) => {
       const detail = event.detail;
+      details.push(detail);
       said.push(typeof detail === 'string' ? detail : detail && detail.message);
     };
     document.addEventListener('app-message', listen);
@@ -300,6 +314,15 @@ describe('the door while the Word box is on its way', () => {
       // say anything: the child is told on the app's main message line.
       expect(said).toContain('The Word box could not open. Please try again.');
       expect(dialog()).toBeNull();
+      // Nothing was drawn: the focus goes back to the tile that opened the box,
+      // not to the top of the page.
+      expect(document.activeElement).toBe(tile);
+      // The box that could have said this has gone, so the line holds until ✖
+      // rather than fading after six seconds over an empty dialog.
+      const word = details.find(
+        (detail) => detail && detail.message === 'The Word box could not open. Please try again.',
+      );
+      expect(word && word.sticky).toBe(true);
     } finally {
       document.removeEventListener('app-message', listen);
     }
@@ -412,6 +435,31 @@ describe('where the focus goes when the box closes', () => {
     // The box was opened from that tile, so the keyboard starts there again
     // rather than at the top of the page.
     expect(document.activeElement).toBe(tile);
+  });
+
+  it('goes back to the tile when the box is cancelled with Esc', () => {
+    const tile = railTile();
+    openPdf(makeEditor());
+    const esc = new Event('cancel', { cancelable: true });
+    dialog().dispatchEvent(esc);
+    // Esc is the keyboard's own way out of a dialog: it shuts the box the same
+    // way its Close button does, and the focus follows it back to the tile.
+    expect(esc.defaultPrevented).toBe(true);
+    expect(dialog()).toBeNull();
+    expect(document.activeElement).toBe(tile);
+  });
+
+  it('never hands the click event to close, where it would be read as options', () => {
+    const source = readFileSync(join(process.cwd(), 'src/packages/pdf/index.js'), 'utf8');
+    // close({ handOver }) reads its first argument as options, so a listener
+    // passed straight in hands it a MouseEvent instead.
+    expect(source).toContain("closeBtn.addEventListener('click', () => close());");
+    const cancel = source.slice(
+      source.indexOf("dialog.addEventListener('cancel'"),
+      source.indexOf('// "📝 Save as Word"'),
+    );
+    expect(cancel).toMatch(/close\(\)/);
+    expect(cancel).not.toMatch(/close\(\s*e\s*\)/);
   });
 
   it('goes to the Add button on a phone, where the rail is the Add grid', async () => {
