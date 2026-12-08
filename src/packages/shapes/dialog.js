@@ -418,6 +418,15 @@ export function createShapeDialog(editor) {
       // A shown picture is taller than the empty box it replaced: the warnings
       // below it have just moved down, possibly under the footer (fix 4).
       scrollWarningsIntoView();
+      // The box grows again once the browser has decoded the picture and knows
+      // its real height, which can take a moment after `src` is set, so the
+      // warnings are scrolled clear again then (review fix 5). A window whose
+      // images have no decode() keeps the call above and nothing else.
+      if (typeof picture.decode === 'function') {
+        picture.decode()
+          .then(() => { if (token === previewToken) scrollWarningsIntoView(); })
+          .catch(() => {});
+      }
     } catch (error) {
       if (token !== previewToken) return;
       console.error(error);

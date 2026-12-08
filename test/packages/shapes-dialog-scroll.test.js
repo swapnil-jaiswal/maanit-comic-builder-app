@@ -84,6 +84,10 @@ describe('Change shape: the warnings stay clear of the footer', () => {
     const area = dialog.querySelector('.shapes-warnings-area');
     const picture = dialog.querySelector('.shapes-preview-image');
     const note = dialog.querySelector('.shapes-preview-note');
+    // The warnings are the dialog's own scrolling content, not part of the
+    // sticky footer: their box moves with scrollTop and the footer's does not
+    // (fix 5). A footer that contained them would make every scroll below lie.
+    expect(footer.contains(area)).toBe(false);
 
     // Content coordinates: what the boxes would be at scrollTop 0.
     const layout = { footerTop: 300, areaTop: 280, areaBottom: 340 };
@@ -142,6 +146,36 @@ describe('Change shape: the warnings stay clear of the footer', () => {
     });
     await settle();
     expect(h.scrolled(), 'the warnings were scrolled clear again when the picture arrived').toBe(160);
+  });
+
+  it('scrolls them clear again when the browser has decoded the picture', async () => {
+    const h = start();
+    // A decode that settles later, the way a phone decodes a big picture after
+    // `src` is set: the box only grows to its real height then.
+    let decoded = null;
+    let grown = false;
+    h.picture.decode = () => new Promise((resolve) => { decoded = resolve; });
+    h.area.getBoundingClientRect = () => {
+      const shift = grown ? 200 : (h.picture.hidden ? 0 : 120);
+      return {
+        top: h.layout.areaTop + shift - h.scrolled(),
+        bottom: h.layout.areaBottom + shift - h.scrolled(),
+        height: h.layout.areaBottom - h.layout.areaTop,
+      };
+    };
+    h.dialog.querySelector('.shape-card[data-shape="wide"]').click();
+    expect(h.dialog.querySelectorAll('.shapes-warning').length).toBeGreaterThan(0);
+    await vi.waitFor(() => {
+      expect(h.picture.hidden, 'the preview picture is shown').toBe(false);
+    });
+    await settle();
+    expect(h.scrolled(), 'clear of the footer while the box is still short').toBe(160);
+    expect(typeof decoded, 'the dialog asked the picture to decode').toBe('function');
+    // The height arrives: 200 px instead of 120, and the warnings move down.
+    grown = true;
+    decoded();
+    await settle();
+    expect(h.scrolled(), 'the warnings were scrolled clear again after the decode').toBe(240);
   });
 
   it('scrolls them clear again when the preview fails', async () => {
