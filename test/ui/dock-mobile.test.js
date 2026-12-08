@@ -337,6 +337,32 @@ describe('the dock as a phone sheet', () => {
     expect(dock.element.hidden).toBe(false);
   });
 
+  it('says a sheet press is running while it is, and stops saying it when the sheet closes', async () => {
+    // The word is the page's clock for the press's quarter second: a check that
+    // tapped early would be tapping inside the moment the other sheet owns.
+    // The dock wears it from the announce to the close, and no longer.
+    lookLikePhone();
+    const { editor } = harness();
+    const dock = setupDock(editor);
+    stops.push(dock.destroy);
+
+    editor.selection = ['object-1'];
+    dock.add({ id: 'objects', title: '🧰 This thing', order: 10, element: panelFor() });
+    dock.refresh();
+    await settle();
+    expect(dock.element.dataset.sheetPress).toBeUndefined();
+
+    document.dispatchEvent(new CustomEvent('comic:sheet-open', { detail: { id: 'pages' } }));
+    dock.refresh();
+    expect(dock.element.hidden).toBe(true);
+    expect(dock.element.dataset.sheetPress, 'the dock says the press is still running').toBe('1');
+
+    document.dispatchEvent(new CustomEvent('comic:sheet-close', { detail: { id: 'pages' } }));
+    await settle();
+    expect(dock.element.dataset.sheetPress, 'and takes the word off when the sheet goes').toBeUndefined();
+    expect(dock.element.hidden).toBe(false);
+  });
+
   it('does not leap back over a sheet for a selection made before it opened', async () => {
     // The child picks a thing in the same moment she presses Pages. If the
     // dock's pass has not caught up yet, that older selection must not count as
@@ -483,5 +509,21 @@ describe('the dock on a laptop screen', () => {
     expect(dock.element.querySelector('.dock-grab')).toBeNull();
     expect(stage.style.marginBottom).toBe('');
     expect(stage.style.marginRight).toBe('');
+  });
+
+  it('never says a sheet press is running: the laptop gets no new word', () => {
+    // `data-sheet-press` is a phone thing: it tells a phone check when the
+    // quarter-second a sheet owns is over. The laptop has no sheets, and a new
+    // attribute on its dock is a change the laptop must not have.
+    lookLikeLaptop();
+    const { editor } = harness();
+    const dock = setupDock(editor);
+    stops.push(dock.destroy);
+    editor.selection = ['object-1'];
+    dock.add({ id: 'objects', title: '🧰 This thing', order: 10, element: panelFor() });
+    dock.refresh();
+
+    document.dispatchEvent(new CustomEvent('comic:sheet-open', { detail: { id: 'pages' } }));
+    expect(dock.element.dataset.sheetPress).toBeUndefined();
   });
 });

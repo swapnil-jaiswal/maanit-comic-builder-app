@@ -869,7 +869,9 @@ export function setupDock(editor) {
     // selection has become by then. onSelection decides that when it happens.
     sheetPicked = '';
     suppressedUntil = nowMs() + SHEET_PRESS_MS;
-    beginSheetPress();
+    // A phone dock says so on itself, for the page's checks; the laptop has no
+    // sheets and gets no new attribute.
+    if (phoneTurn()) beginSheetPress();
     schedule();
   }
 
