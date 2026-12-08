@@ -41,6 +41,19 @@ export function shapeDialogDidNotStart() {
 }
 
 /**
+ * True when the dialog is built and the app's start-up is over. From then on a
+ * `false` from `openShapeDialog` does not mean "not built yet": the opener is
+ * there and refused, because the dialog is already on screen (its `open()` will
+ * not reopen itself while it is busy or holding a finished copy). The 🔲 Layout
+ * pop-up says "Close the Change shape box first." instead of asking the child
+ * to try again (review round 3, fix 3).
+ * @returns {boolean}
+ */
+export function shapeDialogAlreadyOpen() {
+  return started && Boolean(opener);
+}
+
+/**
  * Fill the slot with the dialog's own opener, or empty it with `null` when the
  * dialog is torn down. A window that never ran the shapes package's setup has
  * nothing to open, which is exactly what `openShapeDialog` below then reports.

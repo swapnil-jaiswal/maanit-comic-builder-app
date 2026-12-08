@@ -21,6 +21,9 @@ const STILL_LOADING = 'The page shape box is still loading. Try again.';
 /** The words it gets once start-up is over and no dialog ever came. */
 const DID_NOT_START = 'The page shape box did not start. Reload the page.';
 
+/** The words it gets when the box is built but already on screen. */
+const ALREADY_OPEN = 'Close the Change shape box first.';
+
 /** Every module again from scratch, as a window that has just loaded them. */
 async function freshWindow() {
   vi.resetModules();
@@ -100,6 +103,32 @@ describe('the panels package on its own', () => {
     document.querySelector('.panels-shapes button[data-shape="wide"]').click();
     expect(document.querySelector('.panels-popover')).not.toBeNull();
     expect(said).toEqual([DID_NOT_START]);
+    registry.get('layout').deactivate();
+  });
+
+  it('says the box is already open when the built opener refuses it', async () => {
+    // The third reason a tap opens nothing: the slot is filled (the dialog is
+    // built) and the start-up is over, so `openShapeDialog` returning false
+    // means the dialog refused - it is on screen already, busy or holding a
+    // copy. "Still loading" would be untrue and a reload would cost the child
+    // their page (review round 3, fix 3).
+    const registry = await freshWindow();
+    const api = await import('../../src/packages/shapes/api.js');
+    const { Editor } = await import('../../src/core/editor.js');
+    const { createComic } = await import('../../src/format/comic.js');
+    await import('../../src/packages/panels/index.js');
+    const said = listen();
+    api.setShapeDialogOpener(() => false);
+    api.shapeDialogStartupDone();
+    expect(api.shapeDialogDidNotStart(), 'the dialog is built').toBe(false);
+    expect(api.shapeDialogAlreadyOpen(), 'built and start-up over').toBe(true);
+
+    const editor = new Editor({ comic: createComic('Twice') });
+    registry.get('layout').activate(editor);
+    document.querySelector('.panels-shapes button[data-shape="wide"]').click();
+
+    expect(document.querySelector('.panels-popover')).not.toBeNull();
+    expect(said).toEqual([ALREADY_OPEN]);
     registry.get('layout').deactivate();
   });
 

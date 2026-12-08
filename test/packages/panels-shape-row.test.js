@@ -29,14 +29,22 @@ import { LAYOUTS_BY_SHAPE } from '../../src/packages/panels/layouts.js';
 // opens the pop-up in the first place.
 import '../../src/packages/panels/index.js';
 
-const { openShapeDialog, shapeDialogDidNotStart } = vi.hoisted(() => ({
+const { openShapeDialog, shapeDialogAlreadyOpen, shapeDialogDidNotStart } = vi.hoisted(() => ({
   openShapeDialog: vi.fn(() => true),
+  shapeDialogAlreadyOpen: vi.fn(() => false),
   shapeDialogDidNotStart: vi.fn(() => false),
 }));
-vi.mock('../../src/packages/shapes/api.js', () => ({ openShapeDialog, shapeDialogDidNotStart }));
+vi.mock('../../src/packages/shapes/api.js', () => ({
+  openShapeDialog,
+  shapeDialogAlreadyOpen,
+  shapeDialogDidNotStart,
+}));
 
 /** The words a window that has not built the dialog yet gets (review fix 2). */
 const STILL_LOADING = 'The page shape box is still loading. Try again.';
+
+/** The words a window gets when the box is built but already on screen. */
+const ALREADY_OPEN = 'Close the Change shape box first.';
 
 /** Everything the pop-up said on the app's message line, in order. */
 const said = [];
@@ -70,6 +78,16 @@ function railTile() {
   return document.querySelector('#tools button[data-tool="layout"]');
 }
 
+/** The ✅ Done button at the bottom of the pop-up. */
+function doneButton() {
+  return [...popover().querySelectorAll('button')].find((button) => button.textContent === '✅ Done');
+}
+
+/** Press Escape, as a keyboard child does. */
+function pressEscape() {
+  document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+}
+
 describe('the Page shape row in the Layout pop-up', () => {
   /** @type {Editor} */
   let editor = null;
@@ -90,6 +108,8 @@ describe('the Page shape row in the Layout pop-up', () => {
     openShapeDialog.mockImplementation(() => true);
     shapeDialogDidNotStart.mockClear();
     shapeDialogDidNotStart.mockImplementation(() => false);
+    shapeDialogAlreadyOpen.mockClear();
+    shapeDialogAlreadyOpen.mockImplementation(() => false);
     editor = makeEditor();
     registry.get('layout').activate(editor);
     close = () => registry.get('layout').deactivate();
@@ -206,6 +226,63 @@ describe('the Page shape row in the Layout pop-up', () => {
     expect(popover()).toBeNull();
     expect(document.activeElement).toBe(railTile());
     expect(document.activeElement).not.toBe(document.body);
+  });
+
+  it('moves the focus to the phone\'s ➕ Add before it closes on a shape change', () => {
+    // The same close, on a phone: the 🔲 Layout tile lives inside the Add
+    // sheet, so the button that survives is ➕ Add (review round 3, fix 2).
+    document.documentElement.dataset.phone = 'portrait';
+    expect(popover().contains(document.activeElement), 'the focus starts in the pop-up').toBe(true);
+    editor.comic.page.width = 1760;
+    editor.comic.page.height = 990;
+    editor.emit('change', 'shape');
+    expect(popover()).toBeNull();
+    expect(document.activeElement).toBe(document.getElementById('mob-add'));
+  });
+
+  it('leaves the focus on the rail tile when Esc closes it', () => {
+    // Every way out has to take the focus with it: the pop-up autofocuses its
+    // own shape button, and removing a focused element drops the focus on the
+    // body (review round 3, fix 1).
+    expect(popover().contains(document.activeElement), 'the focus starts in the pop-up').toBe(true);
+    pressEscape();
+    expect(popover()).toBeNull();
+    expect(document.activeElement).toBe(railTile());
+  });
+
+  it('leaves the focus on the rail tile when ✅ Done closes it', () => {
+    expect(popover().contains(document.activeElement), 'the focus starts in the pop-up').toBe(true);
+    doneButton().click();
+    expect(popover()).toBeNull();
+    expect(document.activeElement).toBe(railTile());
+  });
+
+  it('leaves the focus on the phone\'s ➕ Add when Esc closes it', () => {
+    document.documentElement.dataset.phone = 'portrait';
+    expect(popover().contains(document.activeElement), 'the focus starts in the pop-up').toBe(true);
+    pressEscape();
+    expect(popover()).toBeNull();
+    expect(document.activeElement).toBe(document.getElementById('mob-add'));
+  });
+
+  it('leaves the focus on the phone\'s ➕ Add when ✅ Done closes it', () => {
+    document.documentElement.dataset.phone = 'portrait';
+    expect(popover().contains(document.activeElement), 'the focus starts in the pop-up').toBe(true);
+    doneButton().click();
+    expect(popover()).toBeNull();
+    expect(document.activeElement).toBe(document.getElementById('mob-add'));
+  });
+
+  it('asks the child to close the box when the dialog is already open', () => {
+    // Built and on screen: its own opener refuses a second one, so "try again"
+    // would send the child round the same loop, and a reload would lose their
+    // page for nothing (review round 3, fix 3).
+    openShapeDialog.mockImplementation(() => false);
+    shapeDialogAlreadyOpen.mockImplementation(() => true);
+    shapeTile('wide').click();
+    expect(said).toEqual([ALREADY_OPEN]);
+    expect(popover()).not.toBeNull();
+    expect(document.activeElement).toBe(shapeTile('wide'));
   });
 
   it('names the row with words a screen reader does not read twice', () => {

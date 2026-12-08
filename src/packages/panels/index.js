@@ -20,7 +20,7 @@ import { registry } from '../../core/registry.js';
 // 📐 Change shape dialog: the shapes package hands one function over for that,
 // through a module that registers no tool and loads no stylesheet, so asking
 // for the dialog does not put the 📐 tile on the rail (review fix 4).
-import { openShapeDialog, shapeDialogDidNotStart } from '../shapes/api.js';
+import { openShapeDialog, shapeDialogAlreadyOpen, shapeDialogDidNotStart } from '../shapes/api.js';
 import { SHAPE_ICONS, SHAPE_LABELS } from '../shapes/labels.js';
 import { LAYOUT_ICON, LAYOUT_LABEL } from './labels.js';
 import { applyLayout, defaultTitleText } from './apply.js';
@@ -45,6 +45,13 @@ const SHAPE_NOT_READY = 'The page shape box is still loading. Try again.';
  * the only way out (review round 2, fix 7).
  */
 const SHAPE_DID_NOT_START = 'The page shape box did not start. Reload the page.';
+
+/**
+ * What the same tap says when the dialog is built but already on screen: its
+ * own opener refuses a second one while it is busy or still holding a finished
+ * copy, so the child has to close the box they left open (review round 3).
+ */
+const SHAPE_ALREADY_OPEN = 'Close the Change shape box first.';
 
 /**
  * The short label and icon of each layout, so the buttons a page is offered
@@ -442,10 +449,13 @@ function showPopover(editor) {
     focusAfterClose();
     if (!openShapeDialog(name)) {
       // Nothing opened: the pop-up stays, the words say why, and the focus goes
-      // back to the shape that was pressed. "Still loading" only while the
-      // start-up is running; after it, the slot stays empty for good and the
-      // words say the box did not start at all (review round 2, fix 7).
-      const message = shapeDialogDidNotStart() ? SHAPE_DID_NOT_START : SHAPE_NOT_READY;
+      // back to the shape that was pressed. Three reasons, three sets of words:
+      // still starting up ("try again" is fair), never built ("reload"), and
+      // built but already open on screen - its own opener refuses a second one
+      // (review round 3, fix 3).
+      const message = shapeDialogDidNotStart()
+        ? SHAPE_DID_NOT_START
+        : shapeDialogAlreadyOpen() ? SHAPE_ALREADY_OPEN : SHAPE_NOT_READY;
       document.dispatchEvent(new CustomEvent('app-message', { detail: { message } }));
       const pressed = shapeButtons.get(name);
       if (pressed && typeof pressed.focus === 'function') pressed.focus({ preventScroll: true });
@@ -496,11 +506,6 @@ function showPopover(editor) {
     // wrong ones for this page, so the pop-up steps aside rather than list
     // layouts that no longer fit (review fix 5).
     if (pageShape !== builtFor) {
-      // The focus may be on a control of this pop-up, which is about to go:
-      // move it to the button that survives first, or a browser drops it on the
-      // body and a screen reader starts again from the top of the page
-      // (review round 2, fix 1).
-      if (popover.contains(document.activeElement)) focusAfterClose();
       close();
       return;
     }
@@ -532,6 +537,13 @@ function showPopover(editor) {
   function close() {
     if (closed) return;
     closed = true;
+    // Every way out - Esc, ✅ Done, a shape change under the pop-up, the next
+    // tool - removes the element the focus is on (the pop-up autofocuses its
+    // own control), and a removed element leaves a browser's focus on the body,
+    // where a screen reader starts again from the top of the page. So the focus
+    // leaves first, for the button that survives: the 🔲 Layout tile, or the
+    // phone's ➕ Add (review round 3, fix 1).
+    if (popover.contains(document.activeElement)) focusAfterClose();
     document.removeEventListener('keydown', onKey, true);
     offChange();
     offPage();
