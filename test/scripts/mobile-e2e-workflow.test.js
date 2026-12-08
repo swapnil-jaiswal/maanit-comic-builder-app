@@ -76,6 +76,12 @@ const FLAGS = jobLines(WORKFLOW, 'mobile-e2e-tests').join('\n');
  * next step's, so a condition on that step is visible and a later step's is
  * not.
  *
+ * A step starts with any of `- name:`, `- run:` or `- uses:`, not only a named
+ * one: a step's text that ran on into the next step let a deleted `if:` stay
+ * green, because the following step's own `if:` was read as this one's. The
+ * boundary is the step's own indent, so a `- name:` nested inside a run block
+ * or a string is still part of the step it belongs to.
+ *
  * @param {string} name
  * @returns {string}
  */
@@ -83,9 +89,10 @@ function stepText(name) {
   const lines = FLAGS.split('\n');
   const at = lines.findIndex((line) => line.trim() === `- name: ${name}`);
   expect(at, `no ${name} step`).toBeGreaterThan(-1);
+  const stepIndent = indentOf(lines[at]);
   const out = [];
   for (const line of lines.slice(at + 1)) {
-    if (/^\s*-\s+name:/.test(line)) break;
+    if (indentOf(line) <= stepIndent && /^\s*-\s+(name|run|uses):/.test(line)) break;
     out.push(line);
   }
   return out.join('\n');
@@ -312,9 +319,14 @@ describe('the phone suite workflow', () => {
     // leg stops before it spends a second build on the wrong commit.
     const step = stepText('The worktree holds the commit main is today');
     expect(step).toMatch(/^\s*if: matrix\.main-build$/m);
-    expect(step).toContain('git -C "$RUNNER_TEMP/main-build" rev-parse HEAD');
-    expect(step).toContain('git rev-parse origin/main');
+    expect(step).toContain('git -C "$RUNNER_TEMP/main-build" rev-parse HEAD 2>/dev/null');
+    expect(step).toContain("git rev-parse --verify --quiet 'origin/main^{commit}'");
     expect(step).toMatch(/exit 1/);
+    // Both questions the check asks say themselves in the run log: no
+    // origin/main to compare with, and no worktree to compare -- each its own
+    // ::error:: line, so a red leg says which one it hit without a trace.
+    expect(step).toContain('::error::this checkout has no origin/main to check main\'s worktree against');
+    expect(step).toContain('::error::no worktree at $RUNNER_TEMP/main-build');
     // It reads the ref where the worktree was made, and it runs between the
     // worktree and main's build: after `git worktree add`, before `npm ci` in
     // that directory.
@@ -324,6 +336,21 @@ describe('the phone suite workflow', () => {
     expect(made).toBeGreaterThan(-1);
     expect(checks).toBeGreaterThan(made);
     expect(built).toBeGreaterThan(checks);
+  });
+
+  it('reads one step only, even when the next step is a bare `- run:`', () => {
+    // The check step is followed by main's `- run: npm ci`, which carries its
+    // own `if:` and `working-directory:`. Reading past the step's end pulled
+    // that `if:` in, so deleting the check step's own `if:` left every test
+    // green: the step appeared to be guarded by the next step's guard.
+    const check = stepText('The worktree holds the commit main is today');
+    expect(check).not.toMatch(/^\s*-\s+run:/m);
+    expect(check).not.toContain('npm ci');
+    expect(check).not.toContain('working-directory');
+    // A step whose neighbour is named is bounded the same way.
+    const build = stepText('A build of main, to compare the laptop against');
+    expect(build).not.toMatch(/^\s*-\s+name:/m);
+    expect(build).not.toContain('git -C "$RUNNER_TEMP/main-build"');
   });
 
   it('keeps the engines between runs, and installs them only on a cache miss', () => {
