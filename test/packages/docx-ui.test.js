@@ -1,5 +1,5 @@
 /**
- * The Word box, and the door that opens it (src/packages/docx/index.js,
+ * The Word box, and the door that opens it (src/packages/docx/box.js,
  * src/packages/pdf/index.js).
  *
  * What a child sees and touches: no Word tile in the rail at all, one line
@@ -8,7 +8,8 @@
  * "📝 Save Word" / "Cancel". Then what the dialog hands the writer: the comic,
  * the chosen paper, one page at a time, the tick box's overlay or null, a
  * signal Cancel can stop, and finally a .docx Blob offered under the comic's
- * safe name.
+ * safe name. And the door itself: what it shuts while the Word box is on its
+ * way, and what it leaves alone.
  *
  * Why this file brings its own window instead of using vitest's jsdom
  * environment (named by a pragma at the top of the other dialog tests):
@@ -19,7 +20,7 @@
  * about. So a jsdom window is made here and put on the globals first, and the
  * package is imported after it exists.
  */
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { JSDOM } from 'jsdom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -75,7 +76,7 @@ const { registry } = await import('../../src/core/registry.js');
 const { Editor } = await import('../../src/core/editor.js');
 const { createComic, createPage } = await import('../../src/format/comic.js');
 await import('../../src/packages/pdf/index.js');
-await import('../../src/packages/docx/index.js');
+await import('../../src/packages/docx/box.js');
 
 const PDF_TOOL = 'export-pdf';
 const TICK_TEXT = 'Words you can change inside the bubbles — best in Word on a computer';
@@ -174,6 +175,25 @@ describe('the door in the PDF box', () => {
     expect(buttons.indexOf(button(DOOR))).toBeGreaterThan(buttons.indexOf(button('Close')));
   });
 
+  it('is named as both files in the dialog’s own label', () => {
+    openPdf(makeEditor());
+    // One box, two files: a screen reader that reads the name first hears the
+    // Word line too, rather than a name that leaves it out.
+    expect(dialog().getAttribute('aria-label')).toBe('Save as PDF or Word');
+  });
+
+  it('puts the status line under "📄 Make PDF", before the Word door', () => {
+    openPdf(makeEditor());
+    const nodes = [...dialog().children];
+    const make = nodes.indexOf(button('📄 Make PDF'));
+    const status = nodes.findIndex((node) => node.classList.contains('pdf-status'));
+    const divider = nodes.indexOf(dialog().querySelector('.pdf-divider'));
+    // "Making page 3 of 15…" belongs to the button that was pressed, not to the
+    // line offering a different kind of file.
+    expect(status).toBeGreaterThan(make);
+    expect(status).toBeLessThan(divider);
+  });
+
   it('takes no colour, border or shadow of its own beyond the one divider', () => {
     const source = readFileSync(join(process.cwd(), 'src/packages/pdf/index.js'), 'utf8');
     const added = source.slice(source.indexOf('.pdf-divider'), source.indexOf('.pdf-print-frame'));
@@ -188,6 +208,54 @@ describe('the door in the PDF box', () => {
     expect(button('📄 Make PDF')).toBeNull();
     expect(tickBox()).toBeTruthy();
     expect(dialog().querySelector('.pdf-dialog-title').textContent).toBe('📝 Save as Word');
+  });
+});
+
+describe('the door while the Word box is on its way', () => {
+  // The door's press starts a fetch of another module, and on a slow phone that
+  // is a visible wait. Every test here presses the door and then acts BEFORE the
+  // fetch has finished: the click handler is suspended on its own await, so a
+  // press, a second press or a closed box all arrive while it is still pending.
+
+  it('opens nothing when Close is pressed while the Word box is being fetched', async () => {
+    openPdf(makeEditor());
+    button(DOOR).click();
+    // Nothing is running yet, so Close still says what it does.
+    expect(button('Close')).toBeTruthy();
+    expect(button('✖ Stop')).toBeNull();
+    button('Close').click();
+    await settle();
+    // The box was closed before the fetch came back, so the Word box must not
+    // open behind the child's back.
+    expect(document.querySelector('dialog.pdf-dialog')).toBeNull();
+  });
+
+  it('will not start making a PDF while the Word box is being fetched', async () => {
+    openPdf(makeEditor());
+    const make = button('📄 Make PDF');
+    button(DOOR).click();
+    // Both doors are shut for the wait, and the paper cannot change under it.
+    expect(make.disabled).toBe(true);
+    expect(paperBtn('A4').disabled).toBe(true);
+    make.click();
+    await settle();
+    expect(state.renderPageBlob).not.toHaveBeenCalled();
+    expect(state.buildPdfBlob).not.toHaveBeenCalled();
+  });
+
+  it('leaves one dialog on screen when the rail opens the PDF box again', async () => {
+    const editor = makeEditor();
+    openPdf(editor);
+    button(DOOR).click();
+    // The rail's own press: the box closes, and a second press opens a fresh one.
+    openPdf(editor);
+    openPdf(editor);
+    await settle();
+    const shown = document.querySelectorAll('dialog.pdf-dialog');
+    expect(shown).toHaveLength(1);
+    // The fresh PDF box, not a Word box over it, and nothing left to close.
+    expect(button('📄 Make PDF')).toBeTruthy();
+    expect(button(DOOR)).toBeTruthy();
   });
 });
 
@@ -261,6 +329,49 @@ describe('the box it opens', () => {
   });
 });
 
+describe('where the focus goes when the box closes', () => {
+  /** The rail's own tile, as renderToolRail draws it (button.dataset.tool). */
+  function railTile() {
+    const nav = document.createElement('nav');
+    nav.id = 'tools';
+    const tile = document.createElement('button');
+    tile.type = 'button';
+    tile.dataset.tool = 'export-pdf';
+    tile.textContent = '📄 Save PDF';
+    nav.append(tile);
+    document.body.append(nav);
+    return tile;
+  }
+
+  it('goes back to the rail’s Save PDF tile on a laptop', async () => {
+    const tile = railTile();
+    await openWord(makeEditor());
+    cancelBtn().click();
+    // The box was opened from that tile, so the keyboard starts there again
+    // rather than at the top of the page.
+    expect(document.activeElement).toBe(tile);
+  });
+
+  it('goes to the Add button on a phone, where the rail is the Add grid', async () => {
+    document.documentElement.setAttribute('data-phone', 'portrait');
+    try {
+      const tile = railTile();
+      const add = document.createElement('button');
+      add.type = 'button';
+      add.className = 'mob-add';
+      add.textContent = '➕ Add';
+      document.body.append(add);
+
+      await openWord(makeEditor());
+      cancelBtn().click();
+      expect(document.activeElement).toBe(add);
+      expect(document.activeElement).not.toBe(tile);
+    } finally {
+      document.documentElement.removeAttribute('data-phone');
+    }
+  });
+});
+
 describe('the paper choice', () => {
   it('is the PDF dialog\'s own remembered choice', async () => {
     window.localStorage.setItem('comic-studio:paper', 'letter');
@@ -275,7 +386,7 @@ describe('the paper choice', () => {
 
   it('is the same storage key the PDF dialog reads', () => {
     const pdf = readFileSync(join(process.cwd(), 'src/packages/pdf/index.js'), 'utf8');
-    const docx = readFileSync(join(process.cwd(), 'src/packages/docx/index.js'), 'utf8');
+    const docx = readFileSync(join(process.cwd(), 'src/packages/docx/box.js'), 'utf8');
     expect(pdf).toContain("const PAPER_KEY = 'comic-studio:paper';");
     expect(docx).toContain("const PAPER_KEY = 'comic-studio:paper';");
   });
@@ -416,7 +527,7 @@ describe('the Stop button', () => {
 
 describe('what is loaded, and when', () => {
   it('fetches the writer and the overlay inside the click, never at the top', () => {
-    const source = readFileSync(join(process.cwd(), 'src/packages/docx/index.js'), 'utf8');
+    const source = readFileSync(join(process.cwd(), 'src/packages/docx/box.js'), 'utf8');
     // No top-level import of either parallel piece: a static one would put the
     // whole .docx writer on the app's first load.
     expect(source).not.toMatch(/^\s*import\s[^;]*from\s*['"]\.\/writer\.js['"]/m);
@@ -428,13 +539,37 @@ describe('what is loaded, and when', () => {
     expect(source.indexOf("await import('./overlay.js')")).toBeGreaterThan(click);
   });
 
+  it('keeps the Word box out of the packages the app loads at startup', () => {
+    const main = readFileSync(join(process.cwd(), 'src/main.js'), 'utf8');
+    // The one glob that loads the packages at startup names index.js. The Word
+    // box is box.js, so nothing in src/packages/docx is fetched until the door
+    // inside the PDF box is pressed.
+    expect(main).toContain("import.meta.glob('./packages/*/index.js')");
+    const packages = join(process.cwd(), 'src/packages');
+    const withIndex = readdirSync(packages, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => entry.name)
+      .filter((name) => existsSync(join(packages, name, 'index.js')));
+    expect(withIndex).not.toContain('docx');
+    expect(existsSync(join(packages, 'docx', 'index.js'))).toBe(false);
+    expect(existsSync(join(packages, 'docx', 'box.js'))).toBe(true);
+  });
+
   it('fetches the Word box from the PDF box only when its door is pressed', () => {
     const source = readFileSync(join(process.cwd(), 'src/packages/pdf/index.js'), 'utf8');
     // Nothing static from ../docx: a child who saves a PDF downloads no writer.
     expect(source).not.toMatch(/^\s*import\s[^;]*from\s*['"]\.\.\/docx\//m);
     const door = source.indexOf("wordBtn.addEventListener('click'");
     expect(door).toBeGreaterThan(-1);
-    expect(source.indexOf("await import('../docx/index.js')")).toBeGreaterThan(door);
+    expect(source.indexOf("await import('../docx/box.js')")).toBeGreaterThan(door);
+  });
+
+  it('has one way in: the door, and no second-call branch in the box', () => {
+    // Only the door opens the Word box, and it shuts the PDF box first, so the
+    // old "a second call closes the box that is already open" branch could never
+    // run: it is gone rather than kept alive by a test that cannot reach it.
+    const source = readFileSync(join(process.cwd(), 'src/packages/docx/box.js'), 'utf8');
+    expect(source).not.toContain('closeOpenDialog');
   });
 });
 

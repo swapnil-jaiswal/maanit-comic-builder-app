@@ -47,7 +47,7 @@ const { registry } = await import('../../src/core/registry.js');
 const { Editor } = await import('../../src/core/editor.js');
 const { createComic, createPage } = await import('../../src/format/comic.js');
 await import('../../src/packages/pdf/index.js');
-await import('../../src/packages/docx/index.js');
+await import('../../src/packages/docx/box.js');
 
 const DOCX_TYPE = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 

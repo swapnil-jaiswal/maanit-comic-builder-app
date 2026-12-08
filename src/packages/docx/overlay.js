@@ -47,26 +47,53 @@ import {
 import { planLayout } from './writer.js';
 
 /**
- * The font these boxes ask for when the object names no font of its own. Word
- * on a computer has it; nothing is shipped.
+ * The font these boxes ask for when the object's own stack names no font Word
+ * has: Comic Sans MS, which every copy of Word installs, and which is already
+ * the face the app's own fallback stack names after its web font.
  */
 export const OVERLAY_FONT = 'Comic Sans MS';
 
 /**
- * The font a box asks for: the family the page was drawn with, taken from the
- * app's own font registry (`core/fonts.js`), whose stack names the face first
- * and its fallbacks after it — "Comic Neue" first, then "Comic Sans MS". The
- * first name in that stack is the one the page really drew with when the web
- * font loaded, so it is the one the box asks for; an object that names no font
- * gets the same stack the renderer gives it, and a stack that is empty (a font
- * registered with nothing in it) falls back to OVERLAY_FONT.
+ * The families Word itself installs, lower case: the handful of faces both
+ * Office for Windows and Office for Mac bring with them.
+ *
+ * The app draws with web fonts it ships — "Comic Neue" and the look fonts'
+ * first names — and Word has none of them. Writing one of those names in
+ * w:rFonts would not show that face: Word would substitute one of its own
+ * choosing, at a width nobody measured, and the words in the box would no
+ * longer sit where the words in the picture do. So a box asks for the first
+ * family of the object's stack that Word really has, and only that.
+ *
+ * Measuring is untouched by this: the boxes are still fitted with the measure
+ * the page was drawn with (the button's canvas measure per font family), so
+ * each box is the size of the words in the picture whoever ends up drawing
+ * them on the sheet.
+ */
+const WORD_FONTS = new Set([
+  'arial', 'arial black', 'calibri', 'cambria', 'comic sans ms', 'courier new',
+  'georgia', 'impact', 'times new roman', 'trebuchet ms', 'verdana',
+]);
+
+/**
+ * The font a box asks for: the first family of the object's own stack — the
+ * app's registry (`core/fonts.js`), whose stack names the face the page was
+ * drawn with and its fallbacks after it — that Word installs. A stack with no
+ * such family in it (the default comic stack starts with the web font Comic
+ * Neue, and the hand stack with Segoe Print) gives OVERLAY_FONT, as does an
+ * object that names no font at all.
  * @param {object | null | undefined} object
  * @returns {string}
  */
 export function fontOf(object) {
   const stack = typeof object === 'object' && object ? fontFamily(object.font) : fontFamily(undefined);
-  const first = String(stack || '').split(',')[0].trim().replace(/^["']|["']$/g, '').trim();
-  return first || OVERLAY_FONT;
+  const families = String(stack || '')
+    .split(',')
+    .map((family) => family.trim().replace(/^["']|["']$/g, '').trim())
+    .filter(Boolean);
+  for (const family of families) {
+    if (WORD_FONTS.has(family.toLowerCase())) return family;
+  }
+  return OVERLAY_FONT;
 }
 
 /**
@@ -173,6 +200,7 @@ function textOf(value) {
  * @returns {{
  *   paper: string, textWidth: number, textHeight: number,
  *   paperWidth: number, paperHeight: number,
+ *   unitsWide: number, unitsHigh: number,
  *   left: number, top: number, xScale: number, yScale: number,
  * } | null} null when the box says nothing usable
  */
@@ -195,6 +223,10 @@ export function sheetFor(comic, pageBox) {
     textHeight: layout.textHeight,
     paperWidth: layout.pageWidth,
     paperHeight: layout.pageHeight,
+    // The comic page itself, in page units. What is outside it is not drawn at
+    // all, so a box there would sit on blank paper.
+    unitsWide,
+    unitsHigh,
     left: emuOf(box.left, MARGIN_TWIPS + (layout.textWidth - pictureWidth) / 2),
     top: emuOf(box.top, MARGIN_TWIPS),
     xScale: pictureWidth / unitsWide,
@@ -329,10 +361,11 @@ function alignOf(object) {
  * and its tail stay visible; its fill is the bubble's fill, which is what hides
  * the baked words underneath it when an app keeps both.
  *
- * A box that Word could not place is left out altogether: one whose offset or
- * size would not fit WordprocessingML's numbers, and one that would hang off
- * the sheet. Such an object keeps its baked words, which is what the whole mode
- * falls back to anyway.
+ * A box that Word could not place is left out altogether: one whose text area
+ * is not on the comic page (the page is the picture, so the words are not in
+ * the file at all), one whose offset or size would not fit WordprocessingML's
+ * numbers, and one that would hang off the sheet. Such an object keeps its
+ * baked words, which is what the whole mode falls back to anyway.
  *
  * @param {{ pages?: object[], page?: object }} comic
  * @param {number} pageIndex
@@ -370,13 +403,20 @@ export function overlayBoxes(comic, pageIndex, pageBox, options = {}) {
   for (const object of objects) {
     const area = textAreaOf(object);
     if (!area) continue;
+    // Where the words are on the comic page, in page units, before anything is
+    // converted: a text area the page itself does not show gets no box. The
+    // picture is the page, so a box over something off it would land on blank
+    // paper — or on the sheet's margin, which is where Word will not place it.
+    const areaLeft = num(object.x) + area.x;
+    const areaTop = num(object.y) + area.y;
+    if (!onPicture(areaLeft, areaTop, area.width, area.height, sheet)) continue;
     const text = textOf(object.text);
     const size = fontSizeOf(object, area, measureOf(object));
     // A twip is a tenth of a half-point, so the size on the sheet in half-points
     // is the fitted size times the scale, a tenth of it, and 5% off the top.
     const halfPoints = Math.max(2, Math.round(size * sheet.xScale * 0.1 * OVERLAY_SHRINK));
-    const left = emu(sheet.left + (num(object.x) + area.x) * sheet.xScale);
-    const top = emu(sheet.top + (num(object.y) + area.y) * sheet.yScale);
+    const left = emu(sheet.left + areaLeft * sheet.xScale);
+    const top = emu(sheet.top + areaTop * sheet.yScale);
     const width = emu(area.width * sheet.xScale);
     const height = emu(area.height * sheet.yScale);
     if (!onSheet(left, top, width, height, sheet)) continue;
@@ -406,6 +446,21 @@ export function overlayBoxes(comic, pageIndex, pageBox, options = {}) {
     });
   }
   return boxes;
+}
+
+/**
+ * Is this text area on the comic page itself? The picture is the page, so
+ * anything outside it is not drawn anywhere: a box over it would cover blank
+ * paper beside the picture, and the words it holds would be words the picture
+ * does not show.
+ * @param {number} left @param {number} top @param {number} width @param {number} height
+ * @param {{ unitsWide: number, unitsHigh: number }} sheet
+ * @returns {boolean}
+ */
+function onPicture(left, top, width, height, sheet) {
+  return left >= 0 && top >= 0 && width > 0 && height > 0
+    && left + width <= sheet.unitsWide
+    && top + height <= sheet.unitsHigh;
 }
 
 /**

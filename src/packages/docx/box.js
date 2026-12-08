@@ -1,17 +1,22 @@
 /**
- * The Word package: the "📝 Save as Word" box, opened from inside "📄 Save PDF".
+ * The Word box: the "📝 Save as Word" box, opened from inside "📄 Save PDF".
  *
  * One picture per comic page, then a page-numbered, editable words script at
  * the end, in a real .docx a grown-up can open in Word, Google Docs or Pages.
  * The file itself is written by ./writer.js, and the optional words-over-the-
  * bubbles mode by ./overlay.js. Both are other pieces' work: nothing here
- * imports either of them at the top of the file, so the app's first load and
- * its main chunk never carry a .docx writer for a child who only wants to draw.
+ * imports either of them at the top of the file, so opening this box still
+ * leaves the .docx writer and the overlay on the network.
  *
- * It is not a tool of its own: the rail has no Word tile, so the rail a laptop
- * draws is the rail it drew before Save Word existed. The PDF box carries the
- * door — one line under its own buttons, "Want a Word file instead?" — and
- * imports this file only when that line is pressed (../pdf/index.js).
+ * This file is NOT named index.js, and that is what keeps the app's first load
+ * free of a .docx writer: src/main.js loads its packages with an
+ * import.meta.glob of packages/<dir>/index.js, so a directory whose only entry
+ * point is box.js is never imported at startup. Nothing in here has to run
+ * before the box is opened, because it is not a tool of its own: the rail has
+ * no Word tile, so the rail a laptop draws is the rail it drew before Save
+ * Word existed. The PDF box carries the door — one line under its own buttons,
+ * "Want a Word file instead?" — and fetches this file only when that line is
+ * pressed (../pdf/index.js).
  *
  * The box is the PDF box's design, borrowed whole rather than copied: the same
  * classes (.pdf-dialog and friends, from ../pdf/index.js), the same paper
@@ -148,22 +153,30 @@ function measureForFonts() {
 // "📝 Save Word": the paper, the tick box, one download.
 // ---------------------------------------------------------------------------
 
-/** @type {null | (() => void)} */
-let closeOpenDialog = null;
+/**
+ * Put the focus back on the button that opened this box: the rail's own
+ * 📄 Save PDF tile, or on a phone the ➕ Add button (the rail is the Add grid
+ * there). A dialog taken away leaves the focus on the page, and a child who
+ * works from the keyboard would have to tab in from the top again.
+ */
+function focusOpener() {
+  const phone = document.documentElement.getAttribute('data-phone');
+  // The phone's Add button is button.mob-add in the shell's own bar
+  // (src/ui/mobileShell.js); an id of the same name wins if one ever exists.
+  const target = phone
+    ? (document.getElementById('mob-add') || document.querySelector('.mob-add'))
+    : document.querySelector('#tools button[data-tool="export-pdf"]');
+  if (target && typeof target.focus === 'function') target.focus();
+}
 
 /**
  * Open the paper-and-download dialog. It is the PDF box's other door, so it is
- * opened from there (../pdf/index.js imports this file when its "📝 Save as
- * Word" line is pressed). A second call closes the box that is already open,
- * so there is never more than one.
+ * opened from there (../pdf/index.js fetches this file when its "📝 Save as
+ * Word" line is pressed), and only one box is ever made: the door shuts the PDF
+ * box before it opens this one, and stays shut while this file is on its way.
  * @param {import('../../core/editor.js').Editor} editor
  */
 export function openWordDialog(editor) {
-  if (closeOpenDialog) {
-    closeOpenDialog();
-    return;
-  }
-
   const dialog = document.createElement('dialog');
   dialog.className = 'pdf-dialog';
   dialog.setAttribute('aria-label', 'Save as Word');
@@ -234,9 +247,9 @@ export function openWordDialog(editor) {
     if (building) building.abort();
     if (dialog.open) dialog.close();
     dialog.remove();
-    closeOpenDialog = null;
+    // The box came from the rail's Save PDF tile: the focus goes back there.
+    focusOpener();
   };
-  closeOpenDialog = close;
   cancelBtn.addEventListener('click', close);
   dialog.addEventListener('cancel', (e) => {
     e.preventDefault();
@@ -260,8 +273,8 @@ export function openWordDialog(editor) {
       }
 
       // Loaded here, inside the click, and never at the top of the file: a
-      // child who only draws never downloads the .docx writer, and the app's
-      // main chunk never carries it.
+      // child who only draws never downloads the .docx writer, and neither
+      // does a child who opens this box and then presses Cancel.
       const { buildDocx } = await import('./writer.js');
       // The overlay is a second worker's piece, and only when it is wanted:
       // with the tick box off, no box is made and the file is the plain one.

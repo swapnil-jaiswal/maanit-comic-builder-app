@@ -277,12 +277,15 @@ describe('what a box holds and looks like', () => {
     expect(xml).toContain('<wp:wrapNone/>');
   });
 
-  it('asks for the font the page was drawn with, at the app’s alignment', () => {
+  it('asks for a font Word has, in the app’s alignment', () => {
     const xml = overlayXml(boxesFor(comicOf([bubble()])));
-    // The comic-body stack starts with Comic Neue: that is the face the page
-    // really drew with when the web font loaded, and the one the box asks for.
-    expect(xml).toContain('w:ascii="Comic Neue"');
-    expect(xml).toContain('w:hAnsi="Comic Neue"');
+    // The comic-body stack starts with Comic Neue, which is this app's own web
+    // font: Word does not have it, so the box asks for the first family of the
+    // stack Word does have — Comic Sans MS — and Word draws the words in a face
+    // it is sure to have rather than substituting one of its own.
+    expect(xml).toContain('w:ascii="Comic Sans MS"');
+    expect(xml).toContain('w:hAnsi="Comic Sans MS"');
+    expect(xml).not.toContain('Comic Neue');
     expect(xml).toContain('<w:jc w:val="center"/>');
     // The words start at the top of the box, where the renderer starts them
     // (a bubble's Textbox is built with originY: 'top').
@@ -290,16 +293,30 @@ describe('what a box holds and looks like', () => {
     expect(xml).toContain('anchor="t"');
   });
 
-  it('takes the font an object names from the registry, and the stack’s first family', () => {
+  it('takes the font an object names from the registry, when Word has it', () => {
     registerFont('test/fonts', 'Arial Black, sans-serif');
     const comic = comicOf([bubble({ font: 'test/fonts' })]);
     const [box] = boxesFor(comic);
     expect(box.font).toBe('Arial Black');
     expect(overlayXml([box])).toContain('w:ascii="Arial Black"');
-    // An object that names no font is drawn in the app's own fallback stack.
-    expect(fontOf({})).toBe('Comic Neue');
-    expect(fontOf(null)).toBe('Comic Neue');
-    expect(fontOf({ font: 'nobody/registered-this' })).toBe('Comic Neue');
+    // An object that names no font is drawn in the app's own fallback stack,
+    // whose first family Word has is Comic Sans MS.
+    expect(fontOf({})).toBe('Comic Sans MS');
+    expect(fontOf(null)).toBe('Comic Sans MS');
+    expect(fontOf({ font: 'nobody/registered-this' })).toBe('Comic Sans MS');
+  });
+
+  it('never names a font Word does not install', () => {
+    // The look fonts' stacks start with the app's web fonts; a box may not ask
+    // Word for one of those, because Word would substitute a face nobody sized
+    // these boxes against.
+    registerFont('test/web-only', '"Comic Neue", "Chalkboard SE", cursive');
+    registerFont('test/with-a-word-font', '"Segoe Print", "Trebuchet MS", cursive');
+    expect(fontOf({ font: 'test/web-only' })).toBe('Comic Sans MS');
+    expect(fontOf({ font: 'test/with-a-word-font' })).toBe('Trebuchet MS');
+    for (const font of ['test/web-only', 'test/with-a-word-font', 'core/comic-body', '']) {
+      expect(fontOf({ font })).not.toBe('Comic Neue');
+    }
   });
 
   it('names no part and asks for no relationship', () => {
@@ -369,6 +386,27 @@ describe('boxes Word could not place', () => {
     expect(overlayXml(boxesFor(huge))).toBe('');
     // The same page with a bubble of a sensible size is drawn.
     expect(boxesFor(comicOf([bubble({ w: 400, h: 300 })]))).toHaveLength(1);
+  });
+
+  it('leaves out a box over something the page itself does not show', () => {
+    // The page is 1240 wide and the picture is that page, so a bubble starting
+    // one unit past its right edge is not in the file anywhere: no box is made
+    // for it, even though that box would sit comfortably on the paper beside
+    // the picture.
+    const comic = comicOf([
+      bubble({ id: 'obj_off', text: 'Off', x: 1241, y: 100, w: 40 }),
+      bubble({ id: 'obj_on', text: 'On', x: 100, y: 100 }),
+    ]);
+    expect(comic.page.width).toBe(1240);
+    expect(boxesFor(comic).map((box) => box.text)).toEqual(['On']);
+    // The paper, unlike the picture, would have taken it: the picture is what
+    // says no.
+    const sheet = sheetFor(comic, pageBoxFor(comic));
+    expect(sheet.left + 1241 * sheet.xScale).toBeLessThan(sheet.paperWidth);
+    // A bubble that hangs into the page from the left by its own width is out
+    // too, and one that is only just inside it is kept.
+    expect(boxesFor(comicOf([bubble({ text: 'Past', x: 1200, y: 100 })]))).toEqual([]);
+    expect(boxesFor(comicOf([bubble({ text: 'Inside', x: 700, y: 100 })]))).toHaveLength(1);
   });
 
   it('leaves out a box that would hang off the sheet, or start before it', () => {
