@@ -260,7 +260,7 @@ test('the Drive panel of the same dialog still lists comics', async ({ page }) =
   await connectDrive(page);
   const block = page.locator('#comics-dialog [data-drive]');
   await block.getByRole('button', { name: /Open from Drive/ }).click();
-  const entries = block.locator('[data-drive-list] button');
+  const entries = block.locator('[data-drive-list] button.drive-open');
   await expect(entries).toHaveCount(1);
   await expect(entries.first()).toContainText('📖 Zoo Trip');
 
