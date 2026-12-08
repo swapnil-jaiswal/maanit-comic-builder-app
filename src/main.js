@@ -14,6 +14,7 @@ import { setupDock } from './ui/dock.js';
 import './ui/dock.css';
 import { setupMobileShell } from './ui/mobileShell.js';
 import { initInstallNote } from './ui/installNote.js';
+import { initDesktopSiteTip } from './ui/desktopSiteTip.js';
 // Every phone stylesheet in ui/ is loaded here (one file per phone piece), so
 // the laptop's own stylesheet is the only one it ever gets: each of these
 // files keeps its rules inside a phone or touch media query.
@@ -91,6 +92,13 @@ document.addEventListener('app-message', (e) => {
   if (detail && typeof detail === 'object') say(detail.message || '', { sticky: detail.sticky === true });
   else say(detail);
 });
+
+// A phone set to the browser's "Desktop site" is being drawn as a laptop: the
+// phone layout is chosen by width, and that switch makes the page 980 px wide.
+// Nothing is broken, so nothing else would say it. It goes here, at module
+// level, because the status line above is ready this early and the tip is
+// about the page as it is now, before any of the app has started.
+initDesktopSiteTip({ say });
 
 /** The zoom buttons in the top bar; Ctrl and + or - work too. */
 function setupZoom(view) {

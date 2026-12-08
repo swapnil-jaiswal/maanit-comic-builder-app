@@ -1,0 +1,183 @@
+/**
+ * The phone that is being shown the laptop's site.
+ *
+ * The phone layout is chosen by CSS width alone: `(max-width: 700px),
+ * (max-height: 500px)` turns on the phone's own bars and sheets. Android
+ * Chrome's "Desktop site" does not change the screen: it makes the layout
+ * viewport about 980 px wide and draws the page at that width, so a phone that
+ * asked for the desktop site gets the laptop's layout — small words, a top bar
+ * of tiny buttons, and a rail that no finger was ever meant to hit.
+ *
+ * Nothing in the page is broken, so nothing complains; the child just works in
+ * a layout that was not made for them. This says, once, which switch to turn
+ * off.
+ *
+ * The test is the screen, not the user agent: a coarse pointer (a finger, not a
+ * mouse), a physically small screen, and a page that is not being laid out
+ * phone-sized. A laptop is a fine pointer, a tablet's screen is larger than a
+ * phone's, and a phone in the phone layout is already right — all three say
+ * nothing.
+ */
+
+/** The query the phone stylesheets use, and the one this asks about. */
+export const PHONE_LAYOUT_QUERY = '(max-width: 700px), (max-height: 500px)';
+
+/** A finger, as every browser spells it. */
+export const COARSE_POINTER_QUERY = '(pointer: coarse)';
+
+/**
+ * The longest side a phone's screen can be at its shortest, in CSS pixels: a
+ * 412 x 915 Android phone is 412, an 800 x 1280 tablet is 800. Turned sideways,
+ * the shorter side is still the shorter side.
+ */
+export const PHONE_SCREEN_MAX = 500;
+
+/** Where the "this has been closed with ✖" flag is kept. */
+export const DESKTOP_TIP_CLOSED_KEY = 'comic-studio:desktop-tip-closed';
+
+/** What the child reads, naming the browser's own menu and switch. */
+export const DESKTOP_TIP_TEXT = 'Your browser is showing the desktop version. Turn off ⋮ → Desktop site to get the phone layout.';
+
+/**
+ * The answer to one media query: true, false, or null when this window cannot
+ * be asked (an old browser, or a stub without `matchMedia`). Null is always
+ * "say nothing", never a guess.
+ * @param {any} win
+ * @param {string} query
+ * @returns {boolean | null}
+ */
+function matches(win, query) {
+  const ask = win && typeof win.matchMedia === 'function' ? win.matchMedia : null;
+  if (!ask) return null;
+  try {
+    const list = ask.call(win, query);
+    return list && typeof list.matches === 'boolean' ? list.matches : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The short side of the physical screen, in CSS pixels, or null when the window
+ * does not say. A desktop browser with a screen size of 0 (some kiosk and
+ * headless windows) is not a phone.
+ * @param {any} win
+ * @returns {number | null}
+ */
+function shortScreenSide(win) {
+  const screen = win && win.screen ? win.screen : null;
+  const width = screen ? Number(screen.width) : NaN;
+  const height = screen ? Number(screen.height) : NaN;
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return null;
+  return Math.min(width, height);
+}
+
+/**
+ * Is a phone being shown the desktop site?
+ *
+ * Pure, and answered from the window it is given, so it can be tried with a
+ * stand-in window in the tests.
+ * @param {any} [win]
+ * @returns {boolean}
+ */
+export function isDesktopSiteOnPhone(win = globalThis) {
+  // A finger on the glass. A mouse is a laptop, however small its window.
+  if (matches(win, COARSE_POINTER_QUERY) !== true) return false;
+  // A screen a phone could have. A tablet's 800 x 1280 is not one.
+  const side = shortScreenSide(win);
+  if (side === null || side > PHONE_SCREEN_MAX) return false;
+  // And the page is not being laid out as a phone would be: that is the
+  // desktop site, because the phone layout follows the width alone.
+  return matches(win, PHONE_LAYOUT_QUERY) === false;
+}
+
+/**
+ * localStorage, or null when the browser refuses it (private browsing).
+ * @param {any} win
+ * @returns {Storage | null}
+ */
+function storageOf(win) {
+  try {
+    return (win && win.localStorage) || null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Has this browser closed the tip with ✖ before? A storage that refuses to
+ * answer is read as "not closed": the tip is worth showing more than it is
+ * worth hiding, and it is still only once a page.
+ * @param {Storage | null} storage
+ * @returns {boolean}
+ */
+function closedBefore(storage) {
+  if (!storage) return false;
+  try {
+    return Boolean(storage.getItem(DESKTOP_TIP_CLOSED_KEY));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Remember that ✖ was pressed on it.
+ * @param {Storage | null} storage
+ */
+function rememberClosed(storage) {
+  if (!storage) return;
+  try {
+    storage.setItem(DESKTOP_TIP_CLOSED_KEY, '1');
+  } catch {
+    // A full or blocked storage only costs the tip its memory.
+  }
+}
+
+/**
+ * The ✖ is the app's one close button, and it closes every sticky line, so it
+ * is watched only while our own words are the line on screen. The button does
+ * not have to be there (a page without the status markup): then the tip is
+ * simply once a page load.
+ * @param {any} win
+ * @param {Storage | null} storage
+ */
+function watchClose(win, storage) {
+  const doc = win && win.document ? win.document : null;
+  if (!doc || typeof doc.querySelector !== 'function') return;
+  const close = doc.querySelector('[data-status-close]');
+  if (!close || typeof close.addEventListener !== 'function') return;
+  const text = doc.querySelector('[data-status-text]');
+  close.addEventListener('click', () => {
+    if (text && text.textContent !== DESKTOP_TIP_TEXT) return;
+    rememberClosed(storage);
+  });
+}
+
+/** The windows this has already spoken to, so it speaks once a page load. */
+const spokenTo = new WeakSet();
+
+/**
+ * Say it, once, when the phone is being shown the desktop site.
+ *
+ * It is sticky: it stays until ✖, because a child who missed it goes on
+ * tapping tiny buttons for the rest of the morning. It is not said again on
+ * that page, and not said again in a browser where it has been closed with ✖.
+ *
+ * @param {{
+ *   say?: (msg: string, options?: { sticky?: boolean }) => void,
+ *   win?: any,
+ *   storage?: Storage | null,
+ * }} [options]
+ * @returns {boolean} true when the tip was said now
+ */
+export function initDesktopSiteTip({ say, win = globalThis, storage } = {}) {
+  if (typeof say !== 'function') return false;
+  if (!win || spokenTo.has(win)) return false;
+  if (!isDesktopSiteOnPhone(win)) return false;
+  const store = storage === undefined ? storageOf(win) : storage;
+  if (closedBefore(store)) return false;
+  spokenTo.add(win);
+  say(DESKTOP_TIP_TEXT, { sticky: true });
+  watchClose(win, store);
+  return true;
+}
