@@ -54,9 +54,13 @@ const claims = new Map();
  * it makes no record and wakes nothing. A check is a function, never an answer
  * (it asks that sweep's CURRENT used() and holds()), and nothing here outlives
  * the retry that made it.
+ *
+ * `busy` counts the retries in flight: a later sweep can arm another retry for
+ * the same hash while an earlier one is still running, and the record is only
+ * done once the last of them has finished.
  * @type {Map<string, {
  *   run: (() => Promise<string[]>) | null,
- *   busy: boolean,
+ *   busy: number,
  *   drops: Set<(hash: string) => void>,
  *   checks: Set<(read: (ask?: () => unknown) => Promise<any>) => boolean | Promise<boolean>>,
  * }>}
@@ -67,7 +71,7 @@ const waiters = new Map();
 function recordFor(hash) {
   let waiting = waiters.get(hash);
   if (!waiting) {
-    waiting = { run: null, busy: false, drops: new Set(), checks: new Set() };
+    waiting = { run: null, busy: 0, drops: new Set(), checks: new Set() };
     waiters.set(hash, waiting);
   }
   return waiting;
@@ -99,18 +103,19 @@ async function wantedAnywhere(checks, read) {
  * the delete that skipped it has left the lock, never inside it. A record with
  * nothing armed to retry has no one left to serve, so the wake drops it rather
  * than leave a frozen check for ever — but only once that retry is really over.
- * While a retry is running (`busy`), a save letting go of the hash must not
- * drop the record: the retry still answers to it, and the checks every sweep
- * left on it are the veto that keeps an open comic's picture. The run is taken
- * only when it really starts: a newer sweep that arms its own retry meanwhile
- * is the one that runs, and the drops go with whichever retry takes the bytes.
+ * While retries are running (`busy` counts them), a save letting go of the
+ * hash must not drop the record: they still answer to it, and the checks every
+ * sweep left on it are the veto that keeps an open comic's picture. The run is
+ * taken only when it really starts: a newer sweep that arms its own retry
+ * meanwhile is the one that runs, and the drops go with whichever retry takes
+ * the bytes.
  * @param {string} hash
  */
 function wake(hash) {
   const waiting = waiters.get(hash);
   if (!waiting) return;
   /** Nothing is left to serve, and this is still the record for the hash. */
-  const settled = () => !waiting.run && !waiting.busy && waiters.get(hash) === waiting;
+  const settled = () => !waiting.run && waiting.busy === 0 && waiters.get(hash) === waiting;
   if (!waiting.run) {
     if (settled()) waiters.delete(hash);
     return;
@@ -125,12 +130,12 @@ function wake(hash) {
       .then(async () => {
         if (waiting.run !== run) return;
         waiting.run = null;
-        waiting.busy = true;
+        waiting.busy += 1;
         let gone;
         try {
           gone = await run();
         } finally {
-          waiting.busy = false;
+          waiting.busy -= 1;
         }
         const took = Array.isArray(gone) && gone.includes(hash);
         // Every caller that skipped the hash hears about the bytes it really

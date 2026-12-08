@@ -691,6 +691,123 @@ describe('a wake while a retry is still running', () => {
   });
 });
 
+describe('two retries running for one hash', () => {
+  const tick = (ms = 0) => new Promise((resolve) => { setTimeout(resolve, ms); });
+
+  /** A promise a test lets go of when the retry it holds should go on. */
+  function gate() {
+    let open;
+    const promise = new Promise((resolve) => { open = resolve; });
+    return { promise, open };
+  }
+
+  /**
+   * The sequence the three timing regimes below share:
+   *   save1 claims h; sweep1 skips it (its used() is gated, so the retry it
+   *   arms waits there); sweep2 is the same tab with an open comic showing h;
+   *   save1 releases -> retry 1 runs and blocks; save2 claims h; sweep3 skips
+   *   it (a second retry is armed); save2 releases -> retry 2 runs and blocks;
+   *   retry 1 is let go first, then retry 2.
+   *
+   * Retry 1 finishing must not take the record retry 2 still answers to: the
+   * record is where sweep2's live "an open comic shows this" lives, and with it
+   * gone retry 2 would delete a picture the child is looking at.
+   *
+   * `queued` is the same sequence with a lock that hand-outs one retry at a
+   * time: the test holds the lock, so sweep 3 queues ahead of retry 1 and retry
+   * 1 is already in flight (waiting for the lock) when the second retry is
+   * armed. That is the order a real browser sees when the tab is busy.
+   */
+  async function overlappingRetries({ locks = undefined, slowHas = false, queued = false, note }) {
+    useLocks(locks);
+    const blob = new Blob([png({ note })], { type: 'image/png' });
+    const stored = memoryAssets();
+    await stored.put(blob, { width: 1, height: 1 });
+    const hash = await hashBlob(blob);
+    // A store that takes its time answering has() leaves the two retries
+    // further apart, which is where a count matters and a flag does not.
+    const inner = slowHas
+      ? { ...stored, async has(h) { await tick(2); return stored.has(h); } }
+      : stored;
+    setCastSource({ usedHashes: async () => new Set() });
+
+    const firstGate = gate();
+    let firstAsks = 0;
+    const usedFirst = () => {
+      firstAsks += 1;
+      return firstAsks === 1 ? new Set() : firstGate.promise;
+    };
+    const save1 = claimHashes([hash]);
+    // Sweep 1 has only the save's claim in its way, so it leaves a retry, whose
+    // own used() is the gate.
+    expect(await discardHashes(inner, [hash], { used: usedFirst })).toEqual([]);
+    // Sweep 2 is the same tab with a comic open that shows the picture: its
+    // live answer is the veto that has to outlast every retry.
+    expect(await discardHashes(inner, [hash], { holds: (other) => other === hash })).toEqual([]);
+
+    // With a lock that queues, hold it, so the order is sweep 3, retry 1, then
+    // the retry sweep 3 arms.
+    let letGo = null;
+    let holding = null;
+    if (queued) {
+      holding = withPicturesLock(() => new Promise((resolve) => { letGo = resolve; }));
+      await tick();
+    }
+
+    save1();
+    const secondGate = gate();
+    let secondAsks = 0;
+    const usedSecond = () => {
+      secondAsks += 1;
+      return secondAsks === 1 ? new Set() : secondGate.promise;
+    };
+    const save2 = claimHashes([hash]);
+    // Without a queueing lock, let retry 1 start and block on its gate first.
+    if (!queued) await tick(10);
+    // Sweep 3 skips the hash for the second claim, and is owed a retry of its
+    // own: the record now has two retries to run on it.
+    const sweeping = discardHashes(inner, [hash], { used: usedSecond });
+    if (queued) {
+      // Retry 1's timer has fired: it is in flight, queued behind sweep 3.
+      await tick(5);
+      letGo();
+    }
+    expect(await sweeping).toEqual([]);
+    save2();
+    await tick(10);
+
+    // Retry 1 goes on first: it asks again, finds nothing claimed, and keeps
+    // the bytes because the open comic's sweep still says it shows them.
+    firstGate.open(new Set());
+    await tick(40);
+    expect(await inner.has(hash)).toBe(true);
+
+    // Retry 2 is still running and must hear the same answer.
+    secondGate.open(new Set());
+    await tick(60);
+    expect(await inner.has(hash)).toBe(true);
+    if (holding) expect(await holding).toBeUndefined();
+
+    // And no record outlived the retries: with nothing holding the hash now, a
+    // plain sweep really takes the bytes (a leaked record's stale veto would
+    // keep them for ever).
+    expect(await discardHashes(inner, [hash])).toEqual([hash]);
+    expect(await inner.has(hash)).toBe(false);
+  }
+
+  it('keeps the picture an open comic shows when no lock is taken', async () => {
+    await overlappingRetries({ note: 'two retries, no lock' });
+  });
+
+  it('keeps it when a lock queues the retries', async () => {
+    await overlappingRetries({ locks: fakeLocks().locks, queued: true, note: 'two retries, queued' });
+  });
+
+  it('keeps it when the store is slow to answer', async () => {
+    await overlappingRetries({ slowHas: true, note: 'two retries, a slow store' });
+  });
+});
+
 describe('one used() read a run', () => {
   it('asks used() once for a sweep of many hashes, and each new run reads again', async () => {
     useLocks(undefined);
@@ -711,7 +828,7 @@ describe('one used() read a run', () => {
     const before = reads;
     releases.forEach((release) => release());
     // The next sweep asks every one of those questions; used() answers once.
-    expect(await discardHashes(inner, hashes, { used: onlyUsed }));
+    expect(await discardHashes(inner, hashes, { used: onlyUsed })).toEqual(hashes);
     expect(reads - before).toBe(1);
   });
 });
