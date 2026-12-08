@@ -442,5 +442,14 @@ if (insideAnotherPage()) {
   main().catch((e) => {
     console.error(e);
     say('Something went wrong while starting. Please reload the page.', { sticky: true });
+    // The two file buttons are plain HTML, on screen and enabled from the first
+    // moment the page is parsed, so they are turned off here exactly as the
+    // no-assets path does: nothing can make a file when the app did not start,
+    // and a press would wait for a saver that is never coming.
+    for (const id of ['open-file', 'save-file']) {
+      /** @type {HTMLButtonElement | null} */
+      const button = document.getElementById(id);
+      if (button) button.disabled = true;
+    }
   });
 }

@@ -215,25 +215,106 @@ watchSaveLabel();
  * download (30 s, twice in four runs on #30, never on a warm laptop).
  *
  * So a press is never dropped: it waits for the saver and is answered once it
- * is there. One press, one file.
+ * is there. A press is also never queued: while one press is waiting, or is
+ * making its file, the next press joins the press already in hand. Three taps
+ * on a cold page used to make three files, which is three copies of the same
+ * comic.
  */
-const saveButton = /** @type {HTMLButtonElement | null} */ (document.getElementById('save-file'));
-if (saveButton) {
-  saveButton.addEventListener('click', async () => {
-    const ready = await saversReady;
-    try {
-      await ready.saver.flush();
-      const comic = ready.editor.comic;
-      const blob = await writeComicFile(comic, ready.editor.assets);
-      const offer = offerFile(blob, comicFileName(comic), {
-        title: comic.title,
-        say: ready.say,
-      });
-      lastDownload = Date.now();
-      ready.say(offer ? 'Your comic is ready. Tap “Share or save”.' : '');
-    } catch (e) {
-      ready.say(e.message, { sticky: true });
+
+/** How long a press waits for the app to be ready before it is dropped. */
+const SAVE_READY_MS = 20 * 1000;
+const READY_NOTICE = 'Getting your comic ready…';
+const NOT_READY_NOTICE = 'Still starting — try again in a moment.';
+
+/**
+ * Say something on the app's own message line. Before setupSaving has run
+ * there is no `say` to call yet; `app-message` is the channel every package
+ * without one uses, and src/main.js turns it into the very same status line.
+ * @param {string} message
+ */
+function announce(message) {
+  document.dispatchEvent(new CustomEvent('app-message', { detail: { message } }));
+}
+
+/** True once "Getting your comic ready…" has been said: once is enough. */
+let readyNoticeSaid = false;
+
+/**
+ * The saver, once the app has finished starting — or a rejection after
+ * SAVE_READY_MS, because a press that waits on a start-up which never finishes
+ * would wait in silence forever.
+ * @returns {Promise<NonNullable<typeof savers>>}
+ */
+function waitForSavers() {
+  return new Promise((resolve, reject) => {
+    let timer = /** @type {ReturnType<typeof setTimeout> | 0} */ (setTimeout(() => {
+      timer = 0;
+      reject(new Error(NOT_READY_NOTICE));
+    }, SAVE_READY_MS));
+    saversReady.then(
+      (ready) => {
+        if (!timer) return;
+        clearTimeout(timer);
+        timer = 0;
+        resolve(ready);
+      },
+      (e) => {
+        if (!timer) return;
+        clearTimeout(timer);
+        timer = 0;
+        reject(e);
+      },
+    );
+  });
+}
+
+/** One press of Save: wait for the saver, flush, make the file, offer it. */
+async function saveOnce() {
+  try {
+    // Still starting, and the child has had no answer yet: say it is coming, so
+    // the press does not look ignored.
+    if (!savers && !readyNoticeSaid) {
+      readyNoticeSaid = true;
+      announce(READY_NOTICE);
     }
+    const ready = await waitForSavers();
+    await ready.saver.flush();
+    const comic = ready.editor.comic;
+    const blob = await writeComicFile(comic, ready.editor.assets);
+    const offer = offerFile(blob, comicFileName(comic), {
+      title: comic.title,
+      say: ready.say,
+    });
+    lastDownload = Date.now();
+    ready.say(offer ? 'Your comic is ready. Tap “Share or save”.' : '');
+  } catch (e) {
+    // A press the app never got to: there is no `say` to call, so the child
+    // hears it on the message line. A real saving problem stays on screen,
+    // exactly as before.
+    if (savers) savers.say(e.message, { sticky: true });
+    else announce(e.message);
+  }
+}
+
+/**
+ * The press already in hand, if any. Cleared once its file has been offered
+ * (or it has failed), so the next press after that is a fresh one.
+ * @type {Promise<void> | null}
+ */
+let pendingSave = null;
+
+const saveButton = /** @type {HTMLButtonElement | null} */ (document.getElementById('save-file'));
+// A module that is evaluated twice (a stale cached chunk, a re-import in a
+// test) must not put a second listener on the button: two listeners would
+// answer one press with two files. The mark is on the element itself, so it
+// outlives the module.
+if (saveButton && !saveButton.dataset.saveBound) {
+  saveButton.dataset.saveBound = '1';
+  saveButton.addEventListener('click', () => {
+    if (!pendingSave) {
+      pendingSave = saveOnce().finally(() => { pendingSave = null; });
+    }
+    return pendingSave;
   });
 }
 

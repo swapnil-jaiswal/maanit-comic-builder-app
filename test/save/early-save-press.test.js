@@ -18,7 +18,7 @@
  * This test presses the button before setupSaving has run and expects the press
  * to be answered, exactly once, once it has.
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 /** The downloads the app offered, in order (the stand-in for offerFile). */
 const offered = [];
@@ -97,5 +97,191 @@ describe('the Save button before the app has started', () => {
     document.getElementById('save-file').click();
     await vi.waitFor(() => expect(offered).toHaveLength(1));
     expect(offered[0].title).toBe('Later comic');
+  });
+});
+
+/**
+ * A press is a press, not a queue: while one press is waiting for the app to be
+ * ready (or is making its file), the next press joins it instead of starting a
+ * second file. Three taps on the first second of a cold page used to make three
+ * files, and the child got three copies of the same comic.
+ */
+describe('one press of Save at a time', () => {
+  it('three presses before the app is ready make one file', async () => {
+    const ui = await import('../../src/save/ui.js');
+    const editor = fakeEditor({ id: 'comic-3', title: 'Three taps', assets: {}, pages: [] });
+    const store = fakeStore();
+    const button = /** @type {HTMLElement} */ (document.getElementById('save-file'));
+
+    button.click();
+    button.click();
+    button.click();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(offered).toHaveLength(0);
+
+    await ui.setupSaving(editor, store, { say: () => {} });
+    await vi.waitFor(() => expect(offered).toHaveLength(1));
+    // ...and it stays one: no press left over runs a second time.
+    await new Promise((r) => setTimeout(r, 50));
+    expect(offered).toHaveLength(1);
+  });
+
+  it('a double tap after the app is ready makes one file', async () => {
+    const ui = await import('../../src/save/ui.js');
+    const editor = fakeEditor({ id: 'comic-4', title: 'Double tap', assets: {}, pages: [] });
+    await ui.setupSaving(editor, fakeStore(), { say: () => {} });
+
+    const button = /** @type {HTMLElement} */ (document.getElementById('save-file'));
+    button.click();
+    button.click();
+    await vi.waitFor(() => expect(offered).toHaveLength(1));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(offered).toHaveLength(1);
+  });
+
+  it('a tap while the file is being made joins it, and the next tap after it is new', async () => {
+    const ui = await import('../../src/save/ui.js');
+    const editor = fakeEditor({ id: 'comic-5', title: 'Queued once', assets: {}, pages: [] });
+    await ui.setupSaving(editor, fakeStore(), { say: () => {} });
+    const button = /** @type {HTMLElement} */ (document.getElementById('save-file'));
+
+    button.click();
+    button.click();
+    await vi.waitFor(() => expect(offered).toHaveLength(1));
+    // The pending press is cleared once the file has been offered, so a later
+    // press is answered with a new file rather than silence.
+    await new Promise((r) => setTimeout(r, 20));
+    button.click();
+    await vi.waitFor(() => expect(offered).toHaveLength(2));
+  });
+});
+
+/**
+ * A press must never wait in silence and never wait forever: the page can fail
+ * before the saving part exists, and then nothing would ever answer the press.
+ * The child is told it is coming, and told to try again if it is not. The words
+ * go out on the app's own message channel (the one src/main.js turns into
+ * `say`), because there is no `say` yet where this code lives.
+ */
+describe('a press that waits too long', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-01T10:00:00Z'));
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /** The 20 s the saver is given before the press is dropped. */
+  const READY_MS = 20 * 1000;
+
+  /** Watch the messages the app would show, the way src/main.js does. */
+  function watchMessages() {
+    const seen = [];
+    const onMessage = (e) => {
+      const detail = /** @type {CustomEvent} */ (e).detail;
+      seen.push(typeof detail === 'string' ? detail : detail && detail.message);
+    };
+    document.addEventListener('app-message', onMessage);
+    return seen;
+  }
+
+  it('says it is getting the comic ready, once, then gives up after 20 s', async () => {
+    const ui = await import('../../src/save/ui.js');
+    const seen = watchMessages();
+    const editor = fakeEditor({ id: 'comic-6', title: 'Slow start', assets: {}, pages: [] });
+
+    const button = /** @type {HTMLElement} */ (document.getElementById('save-file'));
+    button.click();
+    button.click();
+    button.click();
+    await vi.advanceTimersByTimeAsync(0);
+    // Said once for three taps, and the child can see something is happening.
+    expect(seen).toEqual(['Getting your comic ready…']);
+
+    await vi.advanceTimersByTimeAsync(READY_MS);
+    expect(seen).toEqual(['Getting your comic ready…', 'Still starting — try again in a moment.']);
+    expect(offered).toHaveLength(0);
+
+    // The app finishes starting long after the press was dropped: the press is
+    // gone, so no file appears out of nowhere a minute later.
+    await ui.setupSaving(editor, fakeStore(), { say: (m) => seen.push(m) });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(offered).toHaveLength(0);
+  });
+
+  it('a press after the drop is a new press, and is answered', async () => {
+    const ui = await import('../../src/save/ui.js');
+    const seen = watchMessages();
+    const editor = fakeEditor({ id: 'comic-9', title: 'Tried again', assets: {}, pages: [] });
+
+    document.getElementById('save-file').click();
+    await vi.advanceTimersByTimeAsync(READY_MS);
+    expect(seen).toContain('Still starting — try again in a moment.');
+
+    // Nothing is left stuck in the way of the next press.
+    document.getElementById('save-file').click();
+    await vi.advanceTimersByTimeAsync(0);
+    await ui.setupSaving(editor, fakeStore(), { say: (m) => seen.push(m) });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(offered).toHaveLength(1);
+  });
+});
+
+/**
+ * The reminder that asks for a backup file is measured from the last file the
+ * child saved, so pressing Save has to move that moment: otherwise a child who
+ * saves on purpose is still nagged about it seventeen minutes later.
+ */
+describe('a press moves the backup reminder', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-01T10:00:00Z'));
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('a press at t+5 min keeps the Tip away at t+22 min', async () => {
+    const ui = await import('../../src/save/ui.js');
+    const says = [];
+    const editor = fakeEditor({ id: 'comic-7', title: 'Saved on time', assets: {}, pages: [] });
+    editor.stack.canUndo = true;
+    await ui.setupSaving(editor, fakeStore(), { say: (m) => says.push(m) });
+
+    await vi.advanceTimersByTimeAsync(5 * 60 * 1000);
+    document.getElementById('save-file').click();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(offered).toHaveLength(1);
+
+    // 22 minutes after the page started, but 17 after the child saved.
+    await vi.advanceTimersByTimeAsync(17 * 60 * 1000);
+    expect(says.filter((m) => /^Tip:/.test(m))).toEqual([]);
+
+    // And the reminder is not lost: 20 minutes after the press it does come.
+    await vi.advanceTimersByTimeAsync(5 * 60 * 1000);
+    expect(says.filter((m) => /^Tip:/.test(m)).length).toBeGreaterThan(0);
+  });
+});
+
+/**
+ * The page loads this module once, but a second load (a re-evaluated module in
+ * a test, a stale cached chunk in a browser) must not put a second listener on
+ * the button: two listeners would answer one press with two files.
+ */
+describe('the Save listener is installed once', () => {
+  it('a second load of the module does not add a second listener', async () => {
+    const first = await import('../../src/save/ui.js');
+    const editor = fakeEditor({ id: 'comic-8', title: 'One listener', assets: {}, pages: [] });
+    await first.setupSaving(editor, fakeStore(), { say: () => {} });
+
+    vi.resetModules();
+    const second = await import('../../src/save/ui.js');
+    await second.setupSaving(editor, fakeStore(), { say: () => {} });
+
+    document.getElementById('save-file').click();
+    await vi.waitFor(() => expect(offered).toHaveLength(1));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(offered).toHaveLength(1);
   });
 });
