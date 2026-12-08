@@ -500,15 +500,46 @@ describe('a picture store that cannot answer', () => {
     expect(err.cause).toBe(cause);
     expect(await cast.get(item.castId)).toBeNull();
   });
+
+  it('treats a store that rejects with no reason as a store failure, and reports it first', async () => {
+    const gone = H('gone-first');
+    const broken = H('stumbled-without-a-word');
+    const cast = new CastStore(await openDatabase(new IDBFactory()), {
+      assets: {
+        has: async (hash) => {
+          if (hash === gone) return false;
+          await new Promise((resolve) => { setTimeout(resolve, 10); });
+          // A store that fails without a reason is still a store that failed,
+          // not a picture that is plainly gone: it may pass on the next try.
+          return Promise.reject();
+        },
+      },
+    });
+    const item = {
+      castId: 'silent-stumble', kind: 'object', name: 'Tree', hash: gone,
+      assets: { [broken]: { mime: 'image/png', width: 1, height: 1 } },
+    };
+    const err = await cast.put(item, { bytes: 1 }).catch((e) => e);
+    expect(err).toBeInstanceOf(CastPictureGoneError);
+    // Marked as a store failure, not sniffed from a cause that was never set.
+    expect(err.storeFailed).toBe(true);
+    expect(err.cause).toBeUndefined();
+    expect(err.hash).toBe(broken);
+    expect(await cast.get(item.castId)).toBeNull();
+  });
 });
 
 describe('the row-gone code', () => {
-  it('is exported, and the one row writer is private to put', async () => {
+  it('is exported, and the one row writer is truly private to put', async () => {
     expect(CAST_ROW_GONE).toBe('CAST_ROW_GONE');
     const cast = await CastStore.open(new IDBFactory());
-    // Writing a row is only ever done from inside the locked turn put takes.
-    expect(typeof cast._write).toBe('function');
+    // Writing a row is only ever done from inside the locked turn put takes,
+    // through a private method no caller can reach at all.
+    expect('_write' in cast).toBe(false);
     expect(cast.write).toBeUndefined();
+    expect(Object.getOwnPropertyNames(CastStore.prototype)).not.toContain('_write');
+    // And the save itself still writes the row through it.
+    await expect(cast.put(character('writes-through'), { bytes: 1 })).resolves.toBeTruthy();
   });
 
   it('is what a restore that wrote nothing rejects with', async () => {

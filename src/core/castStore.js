@@ -207,12 +207,15 @@ export class CastStore {
    * Every hash is asked at once, so a row of ten pictures costs one round of
    * questions rather than ten. A store that cannot answer is no better than one
    * that says no: the row is not written either way, and the reason it gave is
-   * kept on the error's `cause`. When some pictures are missing and the store
-   * also stumbled over another, the stumble is reported ahead of the plain "not
-   * there": one is a reason that may pass, the other never will.
+   * kept on the error's `cause`. The failure is marked with `storeFailed` so a
+   * caller — and the complaint below — can tell a stumble (which may pass on
+   * the next try) from a plain "not there" (which never will) without reading
+   * a `cause` that a rejection with no reason never sets. When some pictures
+   * are missing and the store also stumbled over another, the stumble is
+   * reported ahead of the plain "not there".
    * @param {object} row
    * @throws {CastPictureGoneError} when one of the row's pictures is not there,
-   *   or the store could not be asked about it
+   *   or the store could not be asked about it (its `storeFailed` is true)
    */
   async requirePictures(row) {
     if (!this.assets) return;
@@ -221,13 +224,17 @@ export class CastStore {
       try {
         present = await this.assets.has(hash);
       } catch (cause) {
-        throw new CastPictureGoneError(hash, cause);
+        const error = new CastPictureGoneError(hash, cause);
+        // A rejection with no reason is still a failed question, never a
+        // picture that is plainly gone.
+        error.storeFailed = true;
+        throw error;
       }
       if (!present) throw new CastPictureGoneError(hash);
     }));
     const failed = answers.filter((answer) => answer.status === 'rejected').map((answer) => answer.reason);
     if (!failed.length) return;
-    throw failed.find((error) => error && error.cause !== undefined) || failed[0];
+    throw failed.find((error) => error && error.storeFailed === true) || failed[0];
   }
 
   /**
@@ -268,7 +275,7 @@ export class CastStore {
       // writes.
       saved = await withPicturesLock(async () => {
         await this.requirePictures(row);
-        return this._write(row, { bytes, takeOutOfBin, clearRemoved });
+        return this.#write(row, { bytes, takeOutOfBin, clearRemoved });
       });
       return saved;
     } finally {
@@ -284,12 +291,13 @@ export class CastStore {
    * PRIVATE: only put() may call this, and only from inside the pictures lock
    * it takes — the pictures must have been asked about (requirePictures) in the
    * same locked turn, or a sweep in another tab could take a picture this row
-   * is about to name. It is deliberately not part of the store's public API.
+   * is about to name. `#write` is a real private method: no caller outside this
+   * class can reach it, not even through the instance.
    * @param {object} item a checked cast item
    * @param {{ bytes?: number, takeOutOfBin: boolean, clearRemoved: boolean }} options
    * @returns {Promise<object>} the row that was written
    */
-  async _write(item, { bytes, takeOutOfBin, clearRemoved }) {
+  async #write(item, { bytes, takeOutOfBin, clearRemoved }) {
     let written = null;
     await new Promise((resolve, reject) => {
       const t = this.db.transaction(CAST_STORE, 'readwrite');

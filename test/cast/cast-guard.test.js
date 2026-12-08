@@ -615,6 +615,129 @@ describe('a retry asks the sweeps that are still waiting, as things are NOW', ()
   });
 });
 
+describe('a wake while a retry is still running', () => {
+  async function picture(note) {
+    const blob = new Blob([png({ note })], { type: 'image/png' });
+    const inner = memoryAssets();
+    await inner.put(blob, { width: 1, height: 1 });
+    return { inner, hash: await hashBlob(blob) };
+  }
+
+  const tick = (ms = 0) => new Promise((resolve) => { setTimeout(resolve, ms); });
+
+  it('keeps the record an in-flight retry answers to, so an open comic keeps its picture', async () => {
+    const { locks } = fakeLocks();
+    useLocks(locks);
+    const { inner, hash } = await picture('waiting on the lock');
+    setCastSource({ usedHashes: async () => new Set() });
+    // Sweep A has only a save's claim in its way, so it leaves a retry.
+    const first = claimHashes([hash]);
+    expect(await discardHashes(inner, [hash])).toEqual([]);
+    // Sweep B is the same tab with a comic open that shows the picture. It
+    // joins the retry that A left, with its own live question.
+    let phase = 'before';
+    const asked = [];
+    const holds = (other) => { asked.push(phase); return other === hash; };
+    expect(await discardHashes(inner, [hash], { holds })).toEqual([]);
+    // Hold the lock, so the retry really does wait on it.
+    let letGo;
+    const holding = withPicturesLock(() => new Promise((resolve) => { letGo = resolve; }));
+    await tick();
+    first();
+    await tick(10);
+    expect(await inner.has(hash)).toBe(true);
+    // A second save holds the bytes a moment and lets go with no grace, all
+    // while the retry waits on the lock. Deleting the record here would drop
+    // B's veto, and the retry would take a picture an open comic shows.
+    const blink = claimHashes([hash]);
+    blink();
+    phase = 'retry';
+    letGo();
+    await tick(40);
+    expect(await inner.has(hash)).toBe(true);
+    expect(asked).toContain('retry');
+    expect(await holding).toBeUndefined();
+  });
+
+  it('does not take a newer record for the same hash with it when the old retry finishes', async () => {
+    useLocks(undefined);
+    const { inner, hash } = await picture('a newer record');
+    setCastSource({ usedHashes: async () => new Set() });
+    let letGo;
+    const gate = new Promise((resolve) => { letGo = resolve; });
+    let reads = 0;
+    const used = () => {
+      reads += 1;
+      // The sweep's own answer is ready; the retry it arms waits here, which
+      // leaves the moment open in which a newer sweep can take the record.
+      return reads === 1 ? new Set() : gate;
+    };
+    const first = claimHashes([hash]);
+    expect(await discardHashes(inner, [hash], { used })).toEqual([]);
+    first();
+    await tick(10);
+    // A save claims the bytes and lets go while the retry waits on its answer.
+    const blink = claimHashes([hash]);
+    blink();
+    // A newer sweep skips the hash for its own claim, and is owed its drop.
+    const told = [];
+    const mine = claimHashes([hash]);
+    expect(await discardHashes(inner, [hash], { onDeleted: (h) => told.push(h) })).toEqual([]);
+    mine();
+    letGo(new Set());
+    await tick(50);
+    expect(await inner.has(hash)).toBe(false);
+    expect(told).toEqual([hash]);
+  });
+});
+
+describe('one used() read a run', () => {
+  it('asks used() once for a sweep of many hashes, and each new run reads again', async () => {
+    useLocks(undefined);
+    const inner = memoryAssets();
+    const hashes = [];
+    for (let i = 0; i < 3; i += 1) {
+      const blob = new Blob([png({ note: `used-once-${i}` })], { type: 'image/png' });
+      await inner.put(blob, { width: 1, height: 1 });
+      hashes.push(await hashBlob(blob));
+    }
+    setCastSource({ usedHashes: async () => new Set() });
+    let reads = 0;
+    const onlyUsed = () => { reads += 1; return new Set(); };
+    // A first sweep skips all three because a save holds them, and leaves one
+    // live question per hash, all asked through the same used().
+    const releases = hashes.map((hash) => claimHashes([hash]));
+    expect(await discardHashes(inner, hashes, { used: onlyUsed })).toEqual([]);
+    const before = reads;
+    releases.forEach((release) => release());
+    // The next sweep asks every one of those questions; used() answers once.
+    expect(await discardHashes(inner, hashes, { used: onlyUsed }));
+    expect(reads - before).toBe(1);
+  });
+});
+
+describe('a drop that throws', () => {
+  it('does not stop the other sweeps from hearing the bytes are gone', async () => {
+    const blob = new Blob([png({ note: 'one drop falls over' })], { type: 'image/png' });
+    const inner = memoryAssets();
+    await inner.put(blob, { width: 1, height: 1 });
+    const hash = await hashBlob(blob);
+    setCastSource({ usedHashes: async () => new Set() });
+    const release = claimHashes([hash]);
+    const told = [];
+    // Two sweeps skip the same hash while the save holds it. The first drop
+    // throws; the second must still be told when the one retry takes it.
+    expect(await discardHashes(inner, [hash], {
+      onDeleted: () => { throw new Error('this drop fell over'); },
+    })).toEqual([]);
+    expect(await discardHashes(inner, [hash], { onDeleted: (h) => told.push(h) })).toEqual([]);
+    release();
+    await new Promise((resolve) => { setTimeout(resolve, 40); });
+    expect(await inner.has(hash)).toBe(false);
+    expect(told).toEqual([hash]);
+  });
+});
+
 describe('what a skipped sweep is told', () => {
   it('is only TOLD about a hash a save is holding, never about one a comic shows', async () => {
     const blob = new Blob([png({ note: 'told or not' })], { type: 'image/png' });
