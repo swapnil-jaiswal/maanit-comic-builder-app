@@ -8,6 +8,7 @@
  */
 import { registry } from '../../core/registry.js';
 import { createShapeDialog } from './dialog.js';
+import { CHANGE_SHAPE_ICON, CHANGE_SHAPE_LABEL } from './labels.js';
 import './shapes.css';
 
 /** @type {null | { open: () => void, close: () => void, destroy: () => void }} */
@@ -15,8 +16,8 @@ let ui = null;
 
 registry.register({
   id: 'change-shape',
-  label: 'Change shape',
-  icon: '📐',
+  label: CHANGE_SHAPE_LABEL,
+  icon: CHANGE_SHAPE_ICON,
   group: 'page',
   order: 8,
   oneShot: true,

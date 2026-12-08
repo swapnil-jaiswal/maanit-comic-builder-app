@@ -14,6 +14,9 @@ import { offerFile, isPhoneView, PHONE_QUERY } from '../core/shareFile.js';
 // (src/save/labels.js); they are re-exported below, where they have always
 // been imported from.
 import { SAVE_COPY_LABEL, SAVE_SHORT_LABEL } from './labels.js';
+// The Change shape tool's own words, so the one-time tip quotes the button
+// that is really on the rail (src/packages/shapes/labels.js).
+import { CHANGE_SHAPE_WORDS } from '../packages/shapes/labels.js';
 
 export { SAVE_COPY_LABEL, SAVE_SHORT_LABEL };
 
@@ -169,7 +172,7 @@ const importQuestion = createImportQuestion();
  * when setupSaving finishes, so a child who clicks "📂 Open file" on the first
  * second the page is up still gets the file chooser (fix 8). The chosen file is
  * held until setupSaving has the store and the saver.
- * @type {{ editor: import('../core/editor.js').Editor, store: import('./projects.js').ComicStore, saver: { flush: () => Promise<void> }, say: (msg: string, options?: { sticky?: boolean }) => void } | null}
+ * @type {{ editor: import('../core/editor.js').Editor, store: import('./projects.js').ComicStore, saver: { flush: () => Promise<void> }, say: (text: string, opts?: { sticky?: boolean, soft?: boolean }) => boolean | void } | null}
  */
 let savers = null;
 /** @type {(value: NonNullable<typeof savers>) => void} */
@@ -467,7 +470,7 @@ export function createOpenComics(getId, { Channel = globalThis.BroadcastChannel,
 /**
  * @param {import('../core/editor.js').Editor} editor
  * @param {import('./projects.js').ComicStore} store
- * @param {{ say: (msg: string, options?: { sticky?: boolean }) => void }} ui
+ * @param {{ say: (text: string, opts?: { sticky?: boolean, soft?: boolean }) => boolean | void }} ui
  */
 export async function setupSaving(editor, store, { say }) {
   if (navigator.storage && navigator.storage.persist) {
@@ -956,7 +959,63 @@ function askEmptyBin(count) {
   });
 }
 
-/** Ask whether to keep working on the last comic, or another recent one. */
+/**
+ * The tip a child sees once, after the start box has started a new comic: the
+ * start box no longer asks about the page shape, so this says where that
+ * question lives now.
+ */
+export const SHAPE_TIP_TEXT = `Want a wide or square page? Tap ${CHANGE_SHAPE_WORDS}.`;
+
+/** Where the one-time shape tip remembers that it has been said. */
+export const SHAPE_TIP_KEY = 'comic-studio:shape-tip-shown';
+
+/**
+ * Say the shape tip, once in this browser, and never again: the answer is
+ * remembered in localStorage, beside the app's other flags. A browser that
+ * refuses storage cannot remember, so it is treated as having said it already:
+ * a tip that repeats on every new comic is a nag, and one that never appears
+ * costs a child nothing.
+ *
+ * The flag is written only when the words reached the screen. A sticky error
+ * that is still up holds every routine line off the line, so the tip would be
+ * remembered as shown though the child never saw a word of it — and a tip that
+ * was never seen is never said again (review 35). `say` answers false when it
+ * could not show the words; anything else (undefined from a caller that does
+ * not answer) counts as shown.
+ * @param {(text: string, opts?: { sticky?: boolean, soft?: boolean }) => boolean | void} say
+ */
+function sayShapeTipOnce(say) {
+  let storage;
+  try {
+    storage = globalThis.localStorage;
+  } catch {
+    return;
+  }
+  if (!storage) return;
+  try {
+    if (storage.getItem(SHAPE_TIP_KEY)) return;
+  } catch {
+    return;
+  }
+  // Blocked: this browser is asked again on the next new comic.
+  if (say(SHAPE_TIP_TEXT) === false) return;
+  try {
+    storage.setItem(SHAPE_TIP_KEY, '1');
+  } catch {
+    // A full or blocked storage only costs the tip its memory.
+  }
+}
+
+/**
+ * Ask whether to keep working on the last comic, or another recent one.
+ *
+ * This box starts a comic and opens comics, and that is all: the shape cards
+ * ("What shape is your comic?") belong to "📚 My comics", where a child goes on
+ * purpose to start one. Asking here too put three cards between the child and
+ * the two buttons they came for, on the very question they answer most often
+ * (a parent's phone, on the fourth morning of the same comic). A new comic
+ * from here is Tall, the first shape, and the tip below says where to change it.
+ */
 async function offerRecovery(editor, store, say) {
   let saved;
   try {
@@ -978,16 +1037,17 @@ async function offerRecovery(editor, store, say) {
     button.textContent = `📖 ${other.title || 'Untitled comic'}`;
     list.append(button);
   }
-  list.hidden = saved.length < 2;
-  // A new comic is asked about its shape here too, so a child who says "start
-  // a new one" meets the same three cards as from My comics.
-  const chooser = chooserIn(dialog, dialog.querySelector('.dialog-buttons'));
-  chooser.reset();
+  // "Or open another one:" leads into that list, so it is shown only with a
+  // comic under it: with one comic saved there is nothing to open, and the
+  // heading used to sit on its own (a parent's phone showed it with an empty
+  // space below, which reads as a list that failed to load).
+  list.hidden = !list.querySelector('button');
   dialog.showModal();
   const answer = await new Promise((resolve) => dialog.addEventListener('close', () => resolve(dialog.returnValue), { once: true }));
   if (answer === 'new') {
-    editor.loadComic(createComic('My comic', chooser.shape()));
-    chooser.reset();
+    // Tall, the default the format starts a comic with (the first of SHAPES).
+    editor.loadComic(createComic('My comic'));
+    sayShapeTipOnce(say);
     return;
   }
   const id = answer.startsWith('open:') ? answer.slice(5) : last.id;
@@ -1007,7 +1067,7 @@ async function offerRecovery(editor, store, say) {
  * @param {import('../core/editor.js').Editor} editor
  * @param {import('./projects.js').ComicStore} store
  * @param {{ flush: () => Promise<void> }} saver
- * @param {(msg: string, options?: { sticky?: boolean }) => void} say
+ * @param {(text: string, opts?: { sticky?: boolean, soft?: boolean }) => boolean | void} say
  * @param {ReturnType<typeof createOpenComics>} openComics which comic the other windows have open
  */
 function setupMyComics(editor, store, saver, say, openComics) {
