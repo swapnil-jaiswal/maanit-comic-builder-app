@@ -30,14 +30,41 @@ const isPhone = (page) => {
  * wider than it is, and a tap aimed at it lands on the tray once the tray
  * arrives. That is what a child sees as "the tap did nothing", so the tray is
  * only measured once its own animation has finished.
+ *
+ * "Finished" cannot be "there is no animation running": the slide is a CSS
+ * transition, and `getAnimations()` is empty until the browser has recalculated
+ * style after `data-open` flips. A check that asked it once, at that moment,
+ * was told there was nothing to wait for and measured the tray in its closed
+ * place. So the tray counts as settled when an animation was *seen running* and
+ * is no longer running, or -- for an engine that never lists a transition --
+ * when its own box is fully on the screen and has not moved between two polls.
  */
 const openTray = async (page) => {
-  await page.evaluate(() => window.dispatchEvent(new CustomEvent('comic:open-pages')));
+  await page.evaluate(() => {
+    /** @type {any} */ (window).traySettling = { seenRunning: false, last: null };
+    window.dispatchEvent(new CustomEvent('comic:open-pages'));
+  });
   await expect(page.locator('#pages')).toHaveAttribute('data-open', 'true');
   await expect.poll(() => page.evaluate(() => {
     const el = document.getElementById('pages');
-    if (typeof el.getAnimations !== 'function') return true;
-    return !el.getAnimations().some((animation) => animation.playState === 'running');
+    const state = /** @type {any} */ (window).traySettling
+      || (/** @type {any} */ (window).traySettling = { seenRunning: false, last: null });
+    const animations = typeof el.getAnimations === 'function' ? el.getAnimations() : [];
+    if (animations.some((animation) => animation.playState === 'running')) {
+      state.seenRunning = true;
+      state.last = null;
+      return false;
+    }
+    if (state.seenRunning) return true;
+    const rect = el.getBoundingClientRect();
+    const onScreen = rect.left >= -1 && rect.top >= -1
+      && rect.right <= window.innerWidth + 1 && rect.bottom <= window.innerHeight + 1;
+    const before = state.last;
+    state.last = { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom };
+    const still = Boolean(before)
+      && Math.abs(before.left - rect.left) < 0.5 && Math.abs(before.top - rect.top) < 0.5
+      && Math.abs(before.right - rect.right) < 0.5 && Math.abs(before.bottom - rect.bottom) < 0.5;
+    return still && onScreen;
   }), { timeout: 5000 }).toBe(true);
 };
 
