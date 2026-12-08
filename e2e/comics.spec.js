@@ -13,6 +13,19 @@ const saveShot = async (page, name) => {
   await page.screenshot({ path: `${dir.replace(/\/+$/, '')}/${name}` });
 };
 
+/**
+ * Every press of "🗑️ Put in the bin" asks first, in the app's own small
+ * #delete-dialog (piece del-local): the answer that changes something is
+ * "🗑️ Delete", and the question is waited on to close before the test goes on.
+ * @param {import('@playwright/test').Page} page
+ */
+const confirmDelete = async (page) => {
+  const ask = page.locator('#delete-dialog');
+  await expect(ask).toBeVisible();
+  await ask.getByRole('button', { name: /Delete/ }).click();
+  await expect(ask).toBeHidden();
+};
+
 
 test('My comics starts a new comic and opens the old one again', async ({ page }) => {
   const errors = [];
@@ -351,6 +364,7 @@ test('a saved comic can be put in the bin and taken back out', async ({ page }) 
   expect((await binButton.boundingBox()).height).toBeGreaterThanOrEqual(44);
 
   await binButton.click();
+  await confirmDelete(page);
 
   // It left the list, and it says where it went.
   await expect(dialog.locator('[data-list] .comic-row', { hasText: title })).toHaveCount(0);
@@ -403,8 +417,10 @@ test('emptying the bin asks first, then the comics are gone for good', async ({ 
   await expect(savedRows).toHaveCount(2);
 
   await savedRows.first().getByRole('button', { name: /Put in the bin/ }).click();
+  await confirmDelete(page);
   await expect(savedRows).toHaveCount(1);
   await savedRows.first().getByRole('button', { name: /Put in the bin/ }).click();
+  await confirmDelete(page);
   await expect(savedRows).toHaveCount(0);
 
   const binToggle = dialog.locator('.bin-toggle');
@@ -466,6 +482,7 @@ test('a binned comic that was saved to Google Drive says where it still is', asy
   }, id);
 
   await row.getByRole('button', { name: /Put in the bin/ }).click();
+  await confirmDelete(page);
   await dialog.locator('.bin-toggle').click();
   const binRow = dialog.locator('.bin-row', { hasText: title });
   await expect(binRow).toBeVisible();
@@ -494,6 +511,7 @@ test('a comic open in another window is not put in the bin, in plain words', asy
   const row = dialog.locator('[data-list] .comic-row', { hasText: 'Space Cats' });
   await expect(row).toBeVisible();
   await row.getByRole('button', { name: /Put in the bin/ }).click();
+  await confirmDelete(two);
 
   // The other window is still working on it, and its auto-save would put the
   // comic straight back, so it is refused — and the child is told why.
@@ -504,6 +522,7 @@ test('a comic open in another window is not put in the bin, in plain words', asy
   // Once that window is gone, the same comic can go in the bin.
   await one.close();
   await row.getByRole('button', { name: /Put in the bin/ }).click();
+  await confirmDelete(two);
   await expect(two.locator('#status')).toContainText(/is in the bin/);
   await expect(row).toHaveCount(0);
   await expect(dialog.locator('.bin-toggle')).toBeVisible();
@@ -536,6 +555,7 @@ test('a comic thrown away in another window says so, instead of doing nothing', 
   const oneDialog = one.locator('#comics-dialog');
   await oneDialog.locator('[data-list] .comic-row', { hasText: 'JJ and Mikey' })
     .getByRole('button', { name: /Put in the bin/ }).click();
+  await confirmDelete(one);
   await oneDialog.locator('.bin-toggle').click();
   await oneDialog.getByRole('button', { name: /Empty the bin/ }).click();
   await one.locator('#empty-bin-dialog').getByRole('button', { name: /Yes, throw them away/ }).click();
@@ -544,6 +564,7 @@ test('a comic thrown away in another window says so, instead of doing nothing', 
   // The second window's row is out of date. Tapping it says why, in plain
   // words, and the list is brought up to date — it does not do nothing.
   await row.getByRole('button', { name: /Put in the bin/ }).click();
+  await confirmDelete(two);
   await expect(two.locator('#status')).toContainText('That comic is not here any more.');
   await expect(row).toHaveCount(0);
   expect(errors).toEqual([]);
@@ -573,6 +594,7 @@ test('a comic opened from its own .comic file comes out of the bin, so the bin c
   await page.getByRole('button', { name: /My comics/ }).click();
   const row = dialog.locator('[data-list] .comic-row', { hasText: 'Space Cats' });
   await row.getByRole('button', { name: /Put in the bin/ }).click();
+  await confirmDelete(page);
   await expect(dialog.locator('.bin-toggle')).toHaveText(/Bin \(1 comic/);
 
   // The child opens the same comic from its own file.
@@ -607,6 +629,7 @@ test('a comic the clock guard kept is still shown in the bin, waiting, and can b
   const dialog = page.locator('#comics-dialog');
   const row = dialog.locator('[data-list] .comic-row', { hasText: 'JJ and Mikey' });
   await row.getByRole('button', { name: /Put in the bin/ }).click();
+  await confirmDelete(page);
   await expect(dialog.locator('.bin-toggle')).toHaveText(/Bin \(1 comic/);
 
   // The laptop's clock jumped: the comic went in forty days ago, and the last
