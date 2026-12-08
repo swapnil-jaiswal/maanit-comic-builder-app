@@ -10,24 +10,36 @@
  *
  * The rules are plan v2 section 4, rules 1 to 5:
  *
- * 1. Frames are effectivePanels. Saved panels keep their ids, are mapped by
- *    count to the new shape's template, and a set that is not a template keeps
- *    its own arrangement, contain-fitted into the new content area as one
- *    piece (not snapped to a grid). Implicit frames stay implicit: the page
- *    keeps `panels: []` and only its layout changes.
+ * 1. Frames are effectivePanels. Saved panels keep their ids. A set that is
+ *    the shape's own template is mapped by count to the new shape's template;
+ *    a set a child arranged by hand is re-flowed into a grid of equal cells
+ *    that suits the new content area (reflow.js), read row by row. Implicit
+ *    frames stay implicit: the page keeps `panels: []` and only its layout
+ *    changes.
  * 2. An object follows the panel it belongs to (its panelId, or else the frame
  *    that holds it, plan C3), and a background or a picture across the page
  *    follows the page content area. Each move is a uniform, centred
- *    contain-fit, so nothing is stretched.
+ *    contain-fit, so nothing is stretched. The one exception is a hand-arranged
+ *    page that is re-flowed: its panels get new cells, and an object of one is
+ *    scaled by the area ratio of its panel into its cell — cut down only until
+ *    its turned box fits the cell — with its centre keeping its fractional
+ *    place inside the panel (fit.js), so a tall panel's words stay readable in
+ *    a short wide cell.
  * 3. Text is what a child notices: fontSize and the bubble tail are scaled by
  *    the same factor, and the font is clamped to 8..400. `null` (shrink to fit)
- *    stays null.
+ *    stays null. On a re-flowed page a font that was 18 or more before is never
+ *    left below 18; the box keeps its computed size, and the overflow checker
+ *    warns when the bigger words no longer fit.
  * 4. An object bigger than the whole new page is scaled down until it fits,
  *    font and tail by the same extra factor, and every object keeps at least
  *    min(40, w, h) units of its turned box on the page. Turned boxes are
  *    measured about the top-left corner with the bubble tail included.
  * 5. Boxes are rounded to one decimal, never smaller than 0.1, and a rounding
- *    that would spoil the proportions by more than 1% re-derives the height.
+ *    that would spoil the proportions by more than 1% re-derives a side from
+ *    the one the grid can hold: the height from the rounded width on a plain
+ *    page (as it always did), the longer side from the rounded shorter one in
+ *    a cell, where rounding must not grow a box out of its panel -- a side
+ *    under a page unit included.
  *
  * Warnings are piece 5's work (shapes/overflow.js): this file only calls the
  * checker it is given.
@@ -38,15 +50,31 @@ import { PAGE_SIZES, SHAPES, shapeOf } from '../../format/shapes.js';
 import { effectivePanels, frameOf } from '../panels/effective.js';
 import { isPanelColour, panelBox } from '../panels/isColour.js';
 import {
-  contentArea, layoutFor, panelsForLayout, reservesStoryText,
+  contentArea, layoutFor, metricsFor, panelsForLayout, reservesStoryText,
 } from '../panels/layouts.js';
 import { rotatedBounds, roundBox, visibleShift } from './bounds.js';
+import { READABLE_FONT_SIZE, reflowFit } from './fit.js';
+import { reflowPanels } from './reflow.js';
 
 /** The font range a converted text object stays in (format limits). */
 const MIN_FONT_SIZE = 8;
 const MAX_FONT_SIZE = 400;
 /** How far, in page units, saved panels may sit from a template and still be that template. */
 const TEMPLATE_SLACK = 1;
+/** The spared room a last-resort shrink keeps, in page units, so rounding cannot undo it. */
+const ROUND_SLACK = 0.1;
+/**
+ * The smallest side a stored box may have, in page units: the one-decimal grid
+ * cannot go below it, so a box at the minimum cannot be shrunk any further.
+ */
+const MIN_BOX_SIZE = 0.1;
+/**
+ * How many times a too-big box is shrunk before its cell is given up on.
+ * Rounding a shrunk box back onto the tenth grid can leave it a hair too big,
+ * so the shrink is re-measured and repeated; a box that reaches the 0.1
+ * minimum or stops getting smaller ends the loop at once.
+ */
+const SHRINK_ROUNDS = 12;
 
 /** @typedef {{ x: number, y: number, w: number, h: number }} Box */
 /** @typedef {{ id: string | null, x: number, y: number, w: number, h: number }} Frame */
@@ -100,7 +128,14 @@ function convertPage(comic, page, toShape, pageSize) {
   });
   const custom = saved.length > 0 && !matchesTemplate(saved, comic.page, oldLayout, titleBar);
   const panels = custom
-    ? customPanels(saved, contentArea(pageSize, { titleBar, storyText: reservesStoryText(layout) }))
+    // A hand-arranged page is read row by row and put back into a grid of
+    // equal cells that suits the new content area, so the page looks tidy in
+    // the new shape instead of keeping boxes made for the old one.
+    ? reflowPanels(
+      saved,
+      contentArea(pageSize, { titleBar, storyText: reservesStoryText(layout) }),
+      metricsFor(pageSize).gutter,
+    )
     : saved.length
       // A panel the page did not have keeps its place with a fresh id: every
       // layout keeps its panel count today, but a template with one panel more
@@ -124,8 +159,14 @@ function convertPage(comic, page, toShape, pageSize) {
     if (frame && isPanelColour(object)) {
       return { id: object.id, patch: roundBox(panelBox(frame)) };
     }
-    const transform = frame ? containFit(sourceFrames[index], frame) : pageTransform;
-    return { id: object.id, patch: convertObject(object, transform, pageSize) };
+    // A hand-arranged page keeps objects balanced and readable: by area rather
+    // than by the letterbox of the old panel into the new cell, kept inside
+    // the cell, and a font that was readable stays readable (fit.js).
+    const transform = frame
+      ? (custom ? reflowFit(object, sourceFrames[index], frame) : containFit(sourceFrames[index], frame))
+      : pageTransform;
+    const options = frame && custom ? { cell: frame, fontFloor: READABLE_FONT_SIZE } : {};
+    return { id: object.id, patch: convertObject(object, transform, pageSize, options) };
   });
   return { pageId: page.id, layout, panels, objects };
 }
@@ -207,49 +248,11 @@ function matchesTemplate(panels, pageSize, layout, titleBar) {
 }
 
 /**
- * Panels a child arranged by hand keep their arrangement: the whole set is
- * contain-fitted into the new content area as one piece, so a tall panel stays
- * tall and the order the child drew in stays the reading order.
- * @param {Array<Box & { id?: string }>} panels
- * @param {Box} dst  the new content area
- * @returns {Frame[]}
+ * @typedef {{ cell?: Box | null, fontFloor?: number | null }} ConvertOptions
+ *   `cell`: the new cell of a re-flowed panel; the object's turned box is kept
+ *   inside it. `fontFloor`: a font that was at least this big before the change
+ *   is never left below it.
  */
-function customPanels(panels, dst) {
-  const bounds = unionOf(panels);
-  const transform = containFit(bounds, dst);
-  return panels.map((panel) => ({
-    id: typeof panel.id === 'string' ? panel.id : null,
-    ...roundBox({
-      x: transform.ox + panel.x * transform.s,
-      y: transform.oy + panel.y * transform.s,
-      w: panel.w * transform.s,
-      h: panel.h * transform.s,
-    }),
-  }));
-}
-
-/**
- * @param {Array<Box & { id?: string }>} panels
- * @returns {Box} the box that holds every panel
- */
-function unionOf(panels) {
-  let minX = Infinity;
-  let minY = Infinity;
-  let maxX = -Infinity;
-  let maxY = -Infinity;
-  for (const panel of panels) {
-    const x = Number(panel.x) || 0;
-    const y = Number(panel.y) || 0;
-    const w = Number(panel.w) || 0;
-    const h = Number(panel.h) || 0;
-    minX = Math.min(minX, x);
-    minY = Math.min(minY, y);
-    maxX = Math.max(maxX, x + w);
-    maxY = Math.max(maxY, y + h);
-  }
-  if (!Number.isFinite(minX) || !Number.isFinite(minY)) return { x: 0, y: 0, w: 1, h: 1 };
-  return { x: minX, y: minY, w: Math.max(maxX - minX, 1), h: Math.max(maxY - minY, 1) };
-}
 
 /**
  * Where one object goes: its box scaled, fitted to the page if it is bigger
@@ -259,9 +262,10 @@ function unionOf(panels) {
  * @param {object} object
  * @param {{ s: number, ox: number, oy: number }} transform
  * @param {{ width: number, height: number }} pageSize
+ * @param {ConvertOptions} [options] set for an object of a re-flowed panel
  * @returns {object} the fields that change (always x, y, w and h)
  */
-function convertObject(object, transform, pageSize) {
+function convertObject(object, transform, pageSize, options = {}) {
   const rotation = Number(object.rotation) || 0;
   const tail = object.type === 'bubble' && object.tail && typeof object.tail === 'object'
     ? { x: (Number(object.tail.x) || 0) * transform.s, y: (Number(object.tail.y) || 0) * transform.s }
@@ -295,10 +299,23 @@ function convertObject(object, transform, pageSize) {
   }
 
   // Rule 5: rounding, then rule 4b on the rounded box, so rounding can never
-  // shave the last units off the page.
-  const box = roundBox({ x, y, w, h });
+  // shave the last units off the page. An object of a re-flowed panel is
+  // rounded inward, the way fit.js measured it: the longer side from the
+  // rounded shorter one, so rounding can only make it smaller than its cell.
+  const box = roundBox({ x, y, w, h }, { inward: Boolean(options.cell) });
   if (fontSize !== null) fontSize = round1(fontSize);
   const roundedTail = tail ? { x: round1(tail.x), y: round1(tail.y) } : null;
+  // A re-flowed panel's object stays inside its own cell: the fractional place
+  // it kept can leave a box near the panel's edge outside, and a cell is not
+  // the page. Rounding away from the edge keeps the one-decimal box inside.
+  if (options.cell) nudgeInside(box, { rotation, tail: roundedTail }, options.cell);
+  // "Balanced and readable": words that were readable before are not left
+  // small. The box keeps the size computed above, so nothing is stretched; if
+  // the bigger words no longer fit, the overflow checker warns in the preview.
+  if (fontSize !== null && options.fontFloor && Number(object.fontSize) >= options.fontFloor &&
+      fontSize < options.fontFloor) {
+    fontSize = options.fontFloor;
+  }
   const shift = visibleShift({ ...box, rotation, tail: roundedTail }, pageSize);
   if (shift.dx) box.x = inward(box.x + shift.dx, shift.dx);
   if (shift.dy) box.y = inward(box.y + shift.dy, shift.dy);
@@ -310,6 +327,111 @@ function convertObject(object, transform, pageSize) {
     patch.tail = roundedTail;
   }
   return patch;
+}
+
+/**
+ * Keep a rounded box's turned outline (tail included) inside `cell`, rounding
+ * away from the edge it crossed so the one-decimal box never spills.
+ *
+ * When the outline is still bigger than the cell -- fit.js caps the scale but
+ * rounding can regrow a very thin box, and a box the page rule already scaled
+ * can arrive already too big -- the box and its tail are shrunk about the box
+ * centre until they fit, and only then centred. Shrinking is the last resort
+ * (a broken file must still not paint outside its panel); an outline that even
+ * that cannot fit is centred and left as it is.
+ * @param {Box} box  moved in place
+ * @param {{ rotation: number, tail: { x: number, y: number } | null }} shape  its tail is scaled in place too
+ * @param {Box} cell
+ */
+function nudgeInside(box, shape, cell) {
+  let bounds = rotatedBounds({ ...box, rotation: shape.rotation, tail: shape.tail });
+  const over = (span, room) => span > room + 1e-6;
+  // Shrink, re-measure, shrink again: rounding a shrunk box back onto the
+  // tenth grid can leave it a hair too big, and a box that reached the 0.1
+  // minimum cannot shrink at all (then it is centred below and left as it is).
+  for (let round = 0; round < SHRINK_ROUNDS &&
+    (over(bounds.w, Number(cell.w)) || over(bounds.h, Number(cell.h))); round += 1) {
+    const room = Math.min(
+      (Number(cell.w) - ROUND_SLACK) / Math.max(bounds.w, 1e-6),
+      (Number(cell.h) - ROUND_SLACK) / Math.max(bounds.h, 1e-6),
+    );
+    if (!(room < 1)) break; // it already fits, or the cell has no room at all
+    if (!shrinkAboutCentre(box, shape, Math.max(1e-3, room))) break;
+    bounds = rotatedBounds({ ...box, rotation: shape.rotation, tail: shape.tail });
+  }
+  for (const axis of ['x', 'y']) {
+    const size = axis === 'x' ? 'w' : 'h';
+    const start = bounds[axis];
+    const limit = Number(cell[axis]);
+    const room = Number(cell[size]);
+    const span = bounds[size];
+    if (!(room > 0)) continue;
+    if (span > room + 1e-6) {
+      // Centre the outline, not a box that starts at the outline's start: a
+      // turned object or a bubble with a tail starts above/left of its own
+      // origin, so move the box by the measured difference between where its
+      // outline starts now and where the centred outline must start.
+      box[axis] = round1(box[axis] + limit + (room - span) / 2 - start);
+    } else if (start < limit - 1e-6) {
+      box[axis] = inward(box[axis] + (limit - start), 1);
+    } else if (start + span > limit + room + 1e-6) {
+      box[axis] = inward(box[axis] - (start + span - limit - room), -1);
+    }
+  }
+}
+
+/**
+ * Shrink a rounded box and its tail by `k` about the box centre, on the one-
+ * decimal grid every box is stored on, keeping one factor for both sides.
+ *
+ * The factor is taken from the SHORTER side, floored to its tenth, and the
+ * longer side is derived from that factor -- roundBox's inward rule, which is
+ * what a box that has to stay inside a cell needs. A tenth of the short side is
+ * the whole side, so the grid cannot hold it any closer, and keeping it as the
+ * one that is rounded means the long side's own tenth can never be turned into
+ * a size error on the short side. Taking the factor from the width (what this
+ * did before) stretched every flat object: a 1000 x 1.5 drawing came back 2.7%
+ * off its shape (review fix 4).
+ *
+ * When the shorter side is already at the 0.1 minimum the grid cannot hold the
+ * shape, so the longer side takes the factor the shrink asked for and the
+ * minimum is accepted (a 0.1 box is as small as a stored box goes).
+ *
+ * @param {Box} box  changed in place
+ * @param {{ tail: { x: number, y: number } | null }} shape  its tail changed in place
+ * @param {number} k  the factor to shrink by, less than 1
+ * @returns {boolean} whether the box got smaller; false when it is at the minimum
+ */
+function shrinkAboutCentre(box, shape, k) {
+  const had = { w: box.w, h: box.h };
+  const cx = box.x + box.w / 2;
+  const cy = box.y + box.h / 2;
+  const across = had.w <= had.h ? 'w' : 'h';
+  const along = across === 'w' ? 'h' : 'w';
+  let short = floor1(had[across] * k);
+  let s = k;
+  if (short < MIN_BOX_SIZE) {
+    // No tenth of the shorter side is left: it stops at the minimum and the
+    // longer side keeps the factor the shrink asked for, so the shape is lost
+    // only because the grid cannot hold it.
+    short = MIN_BOX_SIZE;
+  } else {
+    // One factor for both sides, and it is the one that can be stored.
+    s = short / had[across];
+  }
+  const long = Math.max(MIN_BOX_SIZE, floor1(had[along] * s));
+  const w = across === 'w' ? short : long;
+  const h = across === 'h' ? short : long;
+  if (!(w < had.w - 1e-9) && !(h < had.h - 1e-9)) return false;
+  box.w = w;
+  box.h = h;
+  box.x = round1(cx - w / 2);
+  box.y = round1(cy - h / 2);
+  if (shape.tail) {
+    shape.tail.x = toward0(shape.tail.x * s);
+    shape.tail.y = toward0(shape.tail.y * s);
+  }
+  return true;
 }
 
 /**
@@ -340,4 +462,20 @@ function inward(value, direction) {
  */
 function round1(v) {
   return Math.round(v * 10) / 10;
+}
+
+/**
+ * @param {number} v
+ * @returns {number} v rounded down to one decimal
+ */
+function floor1(v) {
+  return Math.floor(v * 10 + 1e-9) / 10;
+}
+
+/**
+ * @param {number} v
+ * @returns {number} v rounded to one decimal, towards zero
+ */
+function toward0(v) {
+  return (v < 0 ? Math.ceil(v * 10 - 1e-9) : Math.floor(v * 10 + 1e-9)) / 10;
 }

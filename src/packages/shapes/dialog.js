@@ -32,6 +32,14 @@
  * browser that cannot draw it (a test, an old canvas-less window) loses the
  * picture, not the tool.
  *
+ * The same dialog can also copy the page the child is on into a comic of its
+ * own: "📄 Copy this page as a Wide comic" (change shape F2, PLAN.md D3-D5).
+ * The copy is made by shapes/copyPage.js from the comic as it is now and saved
+ * through `editor.services.saveNewComic`; the open comic and its undo stack are
+ * never touched, so a copy can never be undone into the page. When the copy is
+ * on disk the child may press "📂 Open it" (`editor.services.openComic`), which
+ * closes this dialog because it now belongs to the old comic.
+ *
  * Warnings are measured with the real comic font through a canvas measure, so
  * the dialog agrees with what the renderer will do; a window without a canvas
  * falls back to the plain per-letter estimate of shapes/overflow.js.
@@ -43,6 +51,7 @@ import { DEFAULT_FONT } from '../../format/comic.js';
 import { PAGE_SIZES, SHAPES, shapeOf } from '../../format/shapes.js';
 import { changeShapeCommand } from './command.js';
 import { planConversion } from './convert.js';
+import { makePageCopy } from './copyPage.js';
 import { checkOverflow, estimateTextWidth } from './overflow.js';
 
 /** How the child reads each shape's name. */
@@ -54,6 +63,12 @@ const NO_COPY = "I couldn't keep a copy, so nothing was changed.";
 const TOO_BIG = 'This comic is too big to change. Remove a picture first.';
 /** Anything else that went wrong: still plain words, still nothing changed. */
 const FAILED = 'Something went wrong, so nothing was changed. Try again.';
+/** The copy could not be made or saved: the open comic is untouched either way. */
+const NO_SAVE_COPY = "I couldn't save the copy, so nothing was changed.";
+/** The page is too big to become the picked shape (the command's own refusal). */
+const TOO_BIG_COPY = 'This page is too big to copy. Remove a picture first.';
+/** The copy is saved but could not be opened; it is still in My comics. */
+const OPEN_FAILED = 'That comic could not be opened. It is in My comics.';
 
 /** The warning kinds of piece 5 in a child's words. */
 const WARNING_TEXT = Object.freeze({
@@ -158,6 +173,8 @@ export function createShapeDialog(editor) {
   let plan = null;
   let busy = false;
   let previewToken = 0;
+  /** The id of the last page copy, until the dialog is opened again. */
+  let lastCopyId = null;
 
   const dialog = /** @type {HTMLDialogElement} */ (el('dialog', 'shapes-dialog'));
   dialog.setAttribute('aria-labelledby', 'shapes-title');
@@ -210,6 +227,22 @@ export function createShapeDialog(editor) {
   const message = el('p', 'shapes-message', '');
   message.setAttribute('role', 'status');
 
+  // Copy this page into a comic of its own. The words follow the picked card,
+  // and the copy may be made with the page's own shape (a plain copy, D3).
+  const copyRow = el('div', 'shapes-copy-row');
+  const copyPage = el('button', 'shapes-copy-page');
+  copyPage.setAttribute('type', 'button');
+  copyPage.addEventListener('click', () => {
+    void runCopy();
+  });
+  const openCopy = el('button', 'shapes-open-copy', '📂 Open it');
+  openCopy.setAttribute('type', 'button');
+  openCopy.hidden = true;
+  openCopy.addEventListener('click', () => {
+    void openLastCopy();
+  });
+  copyRow.append(copyPage, openCopy);
+
   const buttons = el('div', 'shapes-buttons');
   const cancel = el('button', 'shapes-cancel', 'Cancel');
   cancel.setAttribute('type', 'button');
@@ -221,7 +254,18 @@ export function createShapeDialog(editor) {
   });
   buttons.append(cancel, change);
 
-  dialog.append(title, tip, cards, keepLabel, preview, warningArea, message, buttons);
+  // Everything the child must reach stays on screen as the dialog scrolls: the
+  // copy row, the message and Cancel/Change sit in a footer that sticks to the
+  // bottom of the dialog, so a 1366x768 laptop with every row filled in never
+  // hides them under the fold (review fix 1). The warnings stay just above
+  // that footer: a footer tall enough to hold them was measured on an 844x390
+  // landscape phone, where it then covered the shape cards themselves (they
+  // could not be tapped), so the warnings are scrolled into view instead when
+  // they appear (review fix 2).
+  const footer = el('div', 'shapes-footer');
+  footer.append(copyRow, message, buttons);
+
+  dialog.append(title, tip, cards, keepLabel, preview, warningArea, footer);
 
   /**
    * Draw the dialog's own state: which card is the page's shape ("now"), which
@@ -234,11 +278,21 @@ export function createShapeDialog(editor) {
       card.classList.toggle('is-now', isNow);
       card.classList.toggle('is-picked', shape === selected && !isNow);
       card.setAttribute('aria-pressed', shape === selected ? 'true' : 'false');
+      // While a copy or a change is being made the picked shape is already
+      // read, so the cards must not look (or be) pressable: `pick` also
+      // ignores the press, but the card has to say so to the child's eyes.
+      card.setAttribute('aria-disabled', busy ? 'true' : 'false');
+      // The card is a button, so it is really disabled too, not only painted
+      // as one: a keyboard or a finger cannot press it mid-copy.
+      card.disabled = busy;
       const now = card.querySelector('.shape-now');
       if (now) now.hidden = !isNow;
     }
     change.disabled = busy || selected === current;
     cancel.disabled = busy;
+    copyPage.textContent = `📄 Copy this page as a ${SHAPE_LABELS[selected]} comic`;
+    copyPage.disabled = busy;
+    openCopy.disabled = busy;
   }
 
   /**
@@ -261,6 +315,53 @@ export function createShapeDialog(editor) {
     warningList.hidden = !any;
     warningClear.hidden = any;
     warningArea.classList.toggle('has-warnings', any);
+    if (any) scrollWarningsIntoView();
+  }
+
+  /**
+   * Bring the warnings where the child can read them. They sit above the
+   * sticky footer, which is opaque: on a short window they can be under it
+   * while Change is still pressable. The footer was measured too tall to hold
+   * them itself on an 844x390 landscape phone (it covered the shape cards), so
+   * a change that brings warnings scrolls them clear of it instead
+   * (review fix 2).
+   *
+   * More than their arrival can put them back under the footer: the preview
+   * finishing (or failing) changes the height of the preview box, and the
+   * copy's message with "Open it" makes the footer itself taller. Every one of
+   * those calls this again, so the last line is never left under the footer
+   * (review fix 4).
+   *
+   * When they are taller than the room above the footer, no scroll can show
+   * them all: their TOP is lined up with the dialog's visible top instead, so
+   * the child reads the first line and scrolls on, rather than seeing the last
+   * lines and having to guess what came before.
+   */
+  function scrollWarningsIntoView() {
+    if (!dialog.open) return;
+    const view = dialog.getBoundingClientRect();
+    const footerTop = footer.getBoundingClientRect().top;
+    const box = warningArea.getBoundingClientRect();
+    const visibleTop = Math.max(view.top, 0);
+    if (box.height > footerTop - visibleTop + 0.5) {
+      dialog.scrollTop += box.top - visibleTop;
+      return;
+    }
+    if (box.bottom > footerTop + 0.5) dialog.scrollTop += box.bottom - footerTop;
+    else if (box.top < visibleTop - 0.5) dialog.scrollTop -= visibleTop - box.top;
+  }
+
+  /**
+   * The warnings check of piece 5, with the real font measure when this window
+   * has a canvas. The copy runs the same check as the preview, so it warns
+   * about exactly what the preview warns about.
+   * @param {import('./convert.js').CheckContext} context
+   * @returns {Warning[]}
+   */
+  function overflowCheck(context) {
+    return checkOverflow(context.comic, context, measure
+      ? { measure: measure.measure, measureBold: measure.bold }
+      : {});
   }
 
   /** Work the picked shape out from the comic as it is now, warnings included. */
@@ -271,11 +372,7 @@ export function createShapeDialog(editor) {
       showWarnings([]);
       return;
     }
-    plan = planConversion(editor.comic, selected, (context) =>
-      checkOverflow(context.comic, context, measure
-        ? { measure: measure.measure, measureBold: measure.bold }
-        : {}),
-    );
+    plan = planConversion(editor.comic, selected, overflowCheck);
     showWarnings(plan ? plan.warnings : []);
   }
 
@@ -290,11 +387,13 @@ export function createShapeDialog(editor) {
     picture.removeAttribute('src');
     if (!plan) {
       previewNote.textContent = 'Pick another shape to see your page.';
+      scrollWarningsIntoView();
       return;
     }
     if (!measure) {
       // No canvas in this window: no picture, but the warnings still work.
       previewNote.textContent = 'This window cannot draw the picture. Change still works.';
+      scrollWarningsIntoView();
       return;
     }
     previewNote.textContent = 'Making the picture…';
@@ -316,19 +415,43 @@ export function createShapeDialog(editor) {
       picture.alt = `Your page as ${SHAPE_LABELS[shape]}`;
       picture.hidden = false;
       previewNote.textContent = '';
+      // A shown picture is taller than the empty box it replaced: the warnings
+      // below it have just moved down, possibly under the footer (fix 4).
+      scrollWarningsIntoView();
+      // The box grows again once the browser has decoded the picture and knows
+      // its real height, which can take a moment after `src` is set, so the
+      // warnings are scrolled clear again then (review fix 5). A window whose
+      // images have no decode() keeps the call above and nothing else.
+      if (typeof picture.decode === 'function') {
+        picture.decode()
+          .then(() => { if (token === previewToken) scrollWarningsIntoView(); })
+          .catch(() => {});
+      }
     } catch (error) {
       if (token !== previewToken) return;
       console.error(error);
       picture.hidden = true;
       previewNote.textContent = 'The picture could not be made, but Change still works.';
+      // The note takes the picture's place and can wrap to two lines on a
+      // phone, which moves the warnings too (fix 4).
+      scrollWarningsIntoView();
     }
   }
 
   /** @param {string} shape */
   function pick(shape) {
     if (busy || !SHAPES.includes(shape)) return;
+    // A tap on the card that is already picked is not a new pick: the copy
+    // that was just made still belongs to it, so its "Open it" stays (review
+    // fix 4).
+    if (shape === selected) return;
     selected = shape;
     message.textContent = '';
+    // The last copy was of the shape that was picked then: picking another one
+    // takes the offer away, so "Open it" can never open a copy the child has
+    // just moved on from (review fix 3).
+    lastCopyId = null;
+    openCopy.hidden = true;
     refreshPlan();
     paint();
     void showPreview();
@@ -342,11 +465,7 @@ export function createShapeDialog(editor) {
    * @returns {ReturnType<typeof changeShapeCommand> | null}
    */
   function prepare(wanted) {
-    const fresh = planConversion(editor.comic, wanted, (context) =>
-      checkOverflow(context.comic, context, measure
-        ? { measure: measure.measure, measureBold: measure.bold }
-        : {}),
-    );
+    const fresh = planConversion(editor.comic, wanted, overflowCheck);
     if (!fresh) return null;
     const command = changeShapeCommand(editor.comic, fresh);
     // The refusal the command would make in do(), made here first: a comic too
@@ -451,11 +570,121 @@ export function createShapeDialog(editor) {
     }
   }
 
+  /**
+   * The element inside the dialog that has the focus right now, if any: the
+   * one to give the focus back to after paint() disabled the row it was on.
+   * @returns {HTMLElement | null}
+   */
+  function focusedInDialog() {
+    const active = document.activeElement;
+    return active && active !== dialog && dialog.contains(active)
+      ? /** @type {HTMLElement} */ (active)
+      : null;
+  }
+
+  /**
+   * Give the focus back to the button that had it before the copy started.
+   * A button that is disabled loses the focus to the document, which leaves a
+   * child on a keyboard with none; once paint() has enabled the row again the
+   * focus goes back where it was, unless the child has moved it somewhere else
+   * inside the dialog in the meantime (review fix 5).
+   * @param {HTMLElement | null} node
+   */
+  function giveFocusBack(node) {
+    if (!node || !dialog.contains(node) || node.disabled) return;
+    const active = document.activeElement;
+    if (active && active !== document.body && active !== dialog) return; // moved elsewhere
+    node.focus({ preventScroll: true });
+  }
+
+  /**
+   * Copy the page the child is on into a comic of the picked shape and save it.
+   *
+   * The copy is made from the comic as it is now, on a clone (copyPage.js), so
+   * this dialog, the open comic and its undo stack are never changed by it; the
+   * page's own shape is allowed and makes a plain copy. Guarded against a double
+   * click: `busy` is set before the first await, so a second click makes no
+   * second copy.
+   */
+  async function runCopy() {
+    if (busy) return;
+    const services = editor.services || {};
+    const save = services.saveNewComic;
+    if (typeof save !== 'function') {
+      message.textContent = NO_SAVE_COPY;
+      openCopy.hidden = true;
+      scrollWarningsIntoView();
+      return;
+    }
+    const shape = selected;
+    const hadFocus = focusedInDialog();
+    busy = true;
+    message.textContent = '';
+    lastCopyId = null;
+    openCopy.hidden = true;
+    paint();
+    try {
+      const copy = makePageCopy(editor.comic, editor.currentPageId, shape, { check: overflowCheck });
+      // Saved before it is offered, so "Open it" can never name a comic that is
+      // not on disk yet.
+      const id = await save(copy.comic);
+      lastCopyId = typeof id === 'string' && id ? id : copy.comic.id;
+      message.textContent = `Made “${copy.comic.title}” in My comics.`;
+      // Only a window that can open comics is offered the button.
+      openCopy.hidden = typeof services.openComic !== 'function';
+    } catch (error) {
+      if (error && error.name === 'ComicFullError') {
+        message.textContent = TOO_BIG_COPY;
+      } else {
+        console.error(error);
+        message.textContent = NO_SAVE_COPY;
+      }
+      lastCopyId = null;
+      openCopy.hidden = true;
+    } finally {
+      busy = false;
+      paint();
+      // The message and "Open it" have just made the footer taller, so the
+      // warnings above it may have ended up under it (fix 4).
+      scrollWarningsIntoView();
+      giveFocusBack(hadFocus);
+    }
+  }
+
+  /**
+   * Open the comic just copied. It is on disk already, so failing here only
+   * costs the child the trip: the dialog stays and says where the copy is.
+   */
+  async function openLastCopy() {
+    if (busy) return;
+    const open = editor.services && editor.services.openComic;
+    if (typeof open !== 'function' || !lastCopyId) return;
+    const id = lastCopyId;
+    busy = true;
+    message.textContent = '';
+    paint();
+    try {
+      await open(id);
+      lastCopyId = null;
+      busy = false;
+      // The open comic is another comic now: this dialog belongs to the old one.
+      close();
+    } catch (error) {
+      console.error(error);
+      message.textContent = OPEN_FAILED;
+      busy = false;
+      paint();
+    }
+  }
+
   function open() {
     selected = shapeOf(editor.comic.page);
     busy = false;
     message.textContent = '';
     keepBox.checked = true;
+    // The last copy belonged to the dialog as it was: forget it.
+    lastCopyId = null;
+    openCopy.hidden = true;
     refreshPlan();
     paint();
     if (!dialog.open) {
