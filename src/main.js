@@ -34,6 +34,38 @@ const status = /** @type {HTMLElement} */ (document.getElementById('status'));
 // Fall back to detached nodes, so a page without the status markup still runs.
 const statusText = /** @type {HTMLElement} */ (status.querySelector('[data-status-text]') || document.createElement('span'));
 const statusClose = /** @type {HTMLButtonElement} */ (status.querySelector('[data-status-close]') || document.createElement('button'));
+
+/**
+ * The button a line may carry (the bin's Undo), and what pressing it does. The
+ * button is made here rather than in index.html: it is part of the message, not
+ * of the page, and a page without the status markup still runs. It takes the
+ * app's ordinary button look — no colours, borders or shadows of its own.
+ */
+const statusAction = document.createElement('button');
+statusAction.type = 'button';
+statusAction.className = 'status-action';
+statusAction.hidden = true;
+if (statusClose.parentNode === status) status.insertBefore(statusAction, statusClose);
+else status.append(statusAction);
+
+/** @type {null | (() => void)} what the line's button does, while it is up. */
+let actionRun = null;
+
+/** Take the line's button away, with the line it belongs to. */
+function clearAction() {
+  actionRun = null;
+  statusAction.hidden = true;
+  statusAction.textContent = '';
+}
+
+// A press hides the line first, so the words it puts up (or the line it clears)
+// are never stood over by the offer it answered.
+statusAction.addEventListener('click', () => {
+  const run = actionRun;
+  hideStatus();
+  if (typeof run === 'function') run();
+});
+
 /** How long a normal message stays before it goes away by itself. */
 const STATUS_MS = 6000;
 /** @type {number | ReturnType<typeof setTimeout>} */
@@ -64,6 +96,7 @@ function hideStatus() {
   statusSticky = false;
   // ✖ on a soft line takes it away for good, not just off the screen.
   statusSoft = '';
+  clearAction();
   writeStatus('', false);
 }
 
@@ -95,12 +128,18 @@ function statusTimedOut() {
  *
  * Nothing hides a message on a click: the page is where the child works, and
  * their clicks must not eat the message (review 3).
+ *
+ * A line may carry one button (`action: { label, run }`), the bin's Undo. With
+ * one, the line waits like a sticky one — six seconds is not long enough to
+ * read that a comic went in the bin and decide to bring it back — and the
+ * button is taken away by the next message, by ✖, or by the press itself,
+ * which hides the line and then runs.
  * @param {string} message empty text clears the line (a soft line comes back)
- * @param {{ sticky?: boolean, soft?: boolean }} [options]
+ * @param {{ sticky?: boolean, soft?: boolean, action?: { label: string, run: () => void } | null }} [options]
  * @returns {boolean} true when these words reached the screen, false when a
  *   sticky line was already up and kept them off it
  */
-function say(message, { sticky = false, soft = false } = {}) {
+function say(message, { sticky = false, soft = false, action = null } = {}) {
   const text = message == null ? '' : String(message);
   // A real sticky line (an error) is never pushed away by anything else, and a
   // soft line does not belong over one either: it would go when the error is
@@ -109,6 +148,8 @@ function say(message, { sticky = false, soft = false } = {}) {
   if (statusSticky && text && !hard) return false;
   clearTimeout(statusTimer);
   statusTimer = 0;
+  // The button belonged to the line that is going: it never outlives it.
+  clearAction();
   if (!text) {
     // Empty words are how a routine caller clears the line, and they are not a
     // ✖: a soft line under them must survive — only ✖ or a real sticky line
@@ -138,8 +179,17 @@ function say(message, { sticky = false, soft = false } = {}) {
     return true;
   }
   // A routine line: six seconds, and then whatever soft line it covered is
-  // back on the screen (or the line goes away).
+  // back on the screen (or the line goes away). A line with a button waits:
+  // the offer is worth more than the room it takes, and it goes when it is
+  // answered, closed with ✖, or replaced.
   statusSticky = false;
+  if (action && action.label && typeof action.run === 'function') {
+    writeStatus(text, true);
+    actionRun = action.run;
+    statusAction.textContent = action.label;
+    statusAction.hidden = false;
+    return true;
+  }
   writeStatus(text, false);
   statusTimer = setTimeout(statusTimedOut, STATUS_MS);
   return true;

@@ -509,7 +509,7 @@ export async function setupSaving(editor, store, { say }) {
     },
   });
 
-  await offerRecovery(editor, store, say);
+  const startAnswer = await offerRecovery(editor, store, say);
 
   // From here on, this window says which comic it has open, so the bin in
   // another window can refuse it (finding 3).
@@ -544,6 +544,16 @@ export async function setupSaving(editor, store, { say }) {
   // the top of this file), so they work from the first moment the page is up.
 
   const drive = setupMyComics(editor, store, saver, say, openComics);
+
+  // "🗑️ Tidy up my comics…" is "Yes, open it" and then the list: the child
+  // said they came to tidy, so My comics opens in front of them, with every
+  // comic's bin button in it. Through the button, so the list is made the
+  // same way a press makes it (the bin is swept of the comics whose 30 days
+  // are up, and the Drive block is refreshed).
+  if (startAnswer === 'tidy') {
+    const myComics = /** @type {HTMLButtonElement | null} */ (document.getElementById('my-comics'));
+    if (myComics) myComics.click();
+  }
 
   // Remind about a backup file before switching laptops (plan B3).
   setInterval(() => {
@@ -595,10 +605,26 @@ function addRowStyle() {
   const style = document.createElement('style');
   style.id = ROW_STYLE_ID;
   style.textContent = `
-.comic-row { display: flex; align-items: stretch; gap: 0.4rem; }
+/* A row holds a name and up to two buttons (✏️ Rename and 🗑️). When they do not
+   fit side by side — a phone, a long comic name — the row wraps instead of
+   squeezing the name into one letter a line: every button keeps its words and
+   its 44 px, and the name gets a line of its own. */
+.comic-row { display: flex; flex-wrap: wrap; align-items: stretch; gap: 0.4rem; }
 .comic-row > .comic-open, .comic-row > .comic-now { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
 .comic-row > .comic-now { align-self: center; font-weight: bold; text-align: left; }
 .comic-row > .comic-rename, .comic-row > .comic-bin { flex: 0 0 auto; min-height: 44px; }
+
+/* My comics on a phone is one long page that scrolls, in the order a child
+   reads it: the shape cards, the name, the list, the Drive block. Squeezed into
+   a flex column, a small phone's screen left the list no room at all (an
+   iPhone's visible page is 390x664, and the cards above it take most of that):
+   the rows fell outside the dialog's box and could not be pressed. With the
+   dialog in its ordinary block form the whole of it scrolls, which is exactly
+   what a laptop does, and every row is where scrolling says it is. */
+@media (max-width: 700px), (max-height: 500px), (pointer: coarse) {
+  #comics-dialog[open] { display: block; }
+  #comics-dialog[open] .dialog-buttons { position: static; }
+}
 
 /* 🗑️ Bin: folded away until the child wants it, so a comic that is gone
    does not sit in the middle of the ones that are still there. */
@@ -959,6 +985,83 @@ function askEmptyBin(count) {
   });
 }
 
+/** @type {HTMLDialogElement | null} */
+let deleteDialogEl = null;
+
+/**
+ * The question asked before any comic goes in the bin, in the app's own words
+ * and its own small box (never the browser's window.confirm): the comic's name,
+ * and that it can be got back from the bin for a while yet. "🗑️ Delete" is the
+ * answer that changes something; Cancel, Escape and a click outside all mean
+ * no, so a stray press can never lose a comic.
+ *
+ * It is made once and used again for the next comic. If something took it out
+ * of the page it is put back: a question that cannot be asked would otherwise
+ * stop the bin for good.
+ * @returns {HTMLDialogElement}
+ */
+function deleteDialog() {
+  if (!deleteDialogEl) {
+    const dialog = document.createElement('dialog');
+    dialog.id = 'delete-dialog';
+    dialog.className = 'words-dialog';
+
+    const form = document.createElement('form');
+    form.method = 'dialog';
+
+    const text = document.createElement('p');
+    text.id = 'delete-text';
+    text.setAttribute('data-delete-text', '');
+
+    // The question itself names the box, so a screen reader reads the comic's
+    // name and the promise about the bin, not "dialog".
+    dialog.setAttribute('aria-labelledby', 'delete-text');
+
+    // The Drive copy's tick box goes in here, a moment after the question opens
+    // (the Drive block answers asynchronously), and never anywhere else: the
+    // question itself is the same with or without Drive.
+    const slot = document.createElement('div');
+    slot.setAttribute('data-drive-slot', '');
+
+    const buttons = document.createElement('div');
+    buttons.className = 'dialog-buttons';
+
+    const cancel = document.createElement('button');
+    cancel.type = 'button';
+    cancel.value = 'cancel';
+    cancel.textContent = 'Cancel';
+    cancel.addEventListener('click', () => dialog.close('cancel'));
+
+    const remove = document.createElement('button');
+    remove.type = 'submit';
+    remove.value = 'delete';
+    remove.className = 'primary';
+    remove.textContent = '🗑️ Delete';
+
+    buttons.append(cancel, remove);
+    form.append(text, slot, buttons);
+    dialog.append(form);
+    deleteDialogEl = dialog;
+  }
+  if (!deleteDialogEl.isConnected) document.body.append(deleteDialogEl);
+  return deleteDialogEl;
+}
+
+/**
+ * Close the phone's menu sheet, by pressing the ✖ it already has
+ * (src/ui/mobileShell.js). A child who has just been moved to another comic
+ * must see that comic, not the menu the list was opened from: the sheet covers
+ * the whole screen (its own dark panel, above the message line), so left open
+ * it would hide both the page they were moved to and the line that offers the
+ * bin's Undo. A laptop has no sheet on screen, so nothing is pressed there.
+ */
+function closePhoneSheets() {
+  document.querySelectorAll('.mobile-sheet:not([hidden])').forEach((sheet) => {
+    const close = /** @type {HTMLButtonElement | null} */ (sheet.querySelector('.sheet-close'));
+    if (close) close.click();
+  });
+}
+
 /**
  * The tip a child sees once, after the start box has started a new comic: the
  * start box no longer asks about the page shape, so this says where that
@@ -1022,9 +1125,9 @@ async function offerRecovery(editor, store, say) {
     saved = await store.list();
   } catch (e) {
     console.error(e);
-    return;
+    return null;
   }
-  if (!saved.length) return;
+  if (!saved.length) return null;
   const last = saved[0];
   const dialog = /** @type {HTMLDialogElement} */ (document.getElementById('recover-dialog'));
   /** @type {HTMLElement} */
@@ -1042,14 +1145,23 @@ async function offerRecovery(editor, store, say) {
   // heading used to sit on its own (a parent's phone showed it with an empty
   // space below, which reads as a list that failed to load).
   list.hidden = !list.querySelector('button');
+  // A value left from the last time this box was answered must not answer for
+  // the child (the same dialog is used every morning).
+  dialog.returnValue = '';
   dialog.showModal();
   const answer = await new Promise((resolve) => dialog.addEventListener('close', () => resolve(dialog.returnValue), { once: true }));
+  // Answered: the box goes, whichever button answered it (a browser closes it
+  // itself on a press; this is what puts it away when the answer came from
+  // somewhere else).
+  if (dialog.open) dialog.close();
   if (answer === 'new') {
     // Tall, the default the format starts a comic with (the first of SHAPES).
     editor.loadComic(createComic('My comic'));
     sayShapeTipOnce(say);
-    return;
+    return answer;
   }
+  // "Yes, open it" and "🗑️ Tidy up my comics…" open the same comic; the tidy
+  // one then opens My comics too (setupSaving), which is where the tidying is.
   const id = answer.startsWith('open:') ? answer.slice(5) : last.id;
   try {
     const comic = await store.load(id);
@@ -1058,6 +1170,7 @@ async function offerRecovery(editor, store, say) {
     console.error(e);
     say('That comic could not be opened. Starting a new one.', { sticky: true });
   }
+  return answer;
 }
 
 /**
@@ -1073,7 +1186,16 @@ async function offerRecovery(editor, store, say) {
 function setupMyComics(editor, store, saver, say, openComics) {
   const button = document.getElementById('my-comics');
   const dialog = /** @type {HTMLDialogElement | null} */ (document.getElementById('comics-dialog'));
-  if (!button || !dialog) return { refresh() {}, connected: () => false };
+  if (!button || !dialog) {
+    // Nothing to press and no list to fill: the shape the rest of the app
+    // expects is still answered, with the comic that is never on Drive.
+    return {
+      refresh() {},
+      connected: () => false,
+      copyOf: async () => null,
+      trashCopy: async () => ({ ok: false, message: '' }),
+    };
+  }
   const nameInput = /** @type {HTMLInputElement} */ (dialog.querySelector('#new-comic-name'));
   const list = /** @type {HTMLElement} */ (dialog.querySelector('[data-list]'));
 
@@ -1102,13 +1224,97 @@ function setupMyComics(editor, store, saver, say, openComics) {
       editor.loadComic(comic);
       dialog.close();
       say(message);
+      return true;
     } catch (e) {
       console.error(e);
       say('That did not work. Please try again.', { sticky: true });
+      // The editor is still on the comic it was on, so a caller that bins a
+      // comic only once the editor has moved on must not bin anything.
+      return false;
     }
   }
 
   const drive = setupDrive({ editor, store, saver, say, dialog, switchTo, saveWords: () => saveLabelNow() });
+
+  /**
+   * Ask before a comic goes in the bin: "Delete “<name>”? You can get it back
+   * from the bin for 30 days.", with Cancel beside Delete. It is the same small
+   * box for every way into the bin (this list's rows, and the comic that is
+   * open now), so a child is asked once, in one place, in the same words.
+   *
+   * When Drive is connected and knows a copy of this comic, the question also
+   * offers, unticked, to move that copy to the Drive Trash. The copy's name is
+   * asked for a moment after the box opens (the Drive block answers
+   * asynchronously), so the tick box appears then, and only then: with no
+   * Drive, or no copy, there is no box and nothing is asked of Drive at all.
+   * @param {{ id: string, title: string }} entry
+   * @returns {Promise<{ yes: boolean, driveToo: boolean }>}
+   */
+  async function askToDelete(entry) {
+    const dialogBox = deleteDialog();
+    const text = /** @type {HTMLElement} */ (dialogBox.querySelector('[data-delete-text]'));
+    const slot = /** @type {HTMLElement} */ (dialogBox.querySelector('[data-drive-slot]'));
+    text.textContent = `Delete “${entry.title || 'Untitled comic'}”? You can get it back from the bin for ${BIN_DAYS} days.`;
+    // Every question starts with no tick box: one left over from the last
+    // comic would move the wrong file.
+    slot.textContent = '';
+    let live = true;
+    dialogBox.returnValue = '';
+    if (!dialogBox.open) dialogBox.showModal();
+    const connected = typeof drive.connected === 'function' && drive.connected();
+    if (connected && typeof drive.copyOf === 'function') {
+      Promise.resolve(drive.copyOf(entry.id)).then((copy) => {
+        // The child may have answered before Drive did: then the box is gone
+        // and nothing is added to it.
+        if (!live || !copy || !dialogBox.open) return;
+        const label = document.createElement('label');
+        const box = document.createElement('input');
+        box.type = 'checkbox';
+        box.setAttribute('data-drive-too', '');
+        label.append(box, "Also move the Drive copy to Drive's Trash");
+        slot.append(label);
+      }, () => {
+        // Drive could not answer: the comic can still go in the bin here.
+      });
+    }
+    return new Promise((resolve) => {
+      // The answer is the dialog's own: 'delete' for Delete, and anything else
+      // (Cancel, Escape, a click outside) changes nothing.
+      dialogBox.addEventListener('close', () => {
+        live = false;
+        const yes = dialogBox.returnValue === 'delete';
+        const box = /** @type {HTMLInputElement | null} */ (slot.querySelector('input[data-drive-too]'));
+        slot.textContent = '';
+        resolve({ yes, driveToo: Boolean(yes && box && box.checked) });
+      }, { once: true });
+    });
+  }
+
+  /**
+   * The comic is in the bin: move its Drive copy to the Drive Trash too, when
+   * the child ticked the box. Drive is never asked anything it cannot answer:
+   * the call is made only when the Drive block has this one.
+   * @param {string} id
+   * @returns {Promise<boolean>} false when the copy could not be moved, and the
+   *   child has been told so, in words that stay on screen
+   */
+  async function trashDriveCopy(id) {
+    if (typeof drive.trashCopy !== 'function') return true;
+    let answer;
+    try {
+      answer = await drive.trashCopy(id);
+    } catch {
+      answer = null;
+    }
+    if (answer && answer.ok) {
+      say('Its copy on Google Drive is in the Drive Trash too.');
+      return true;
+    }
+    say(answer && answer.message
+      ? answer.message
+      : 'The copy on Google Drive could not be put in the Trash.', { sticky: true });
+    return false;
+  }
 
   /** @type {HTMLButtonElement} */ (dialog.querySelector('[data-new]')).addEventListener('click', () => {
     const name = nameInput.value.trim().slice(0, 80) || 'My comic';
@@ -1163,16 +1369,20 @@ function setupMyComics(editor, store, saver, say, openComics) {
   }
 
   /**
-   * Put one saved comic in the bin. The comic on screen is never offered it
-   * (its own auto-save would write it straight back), and the store refuses it
-   * too. A comic another window has open is refused as well, in plain words:
-   * that window's auto-save would put it straight back (review fix 3). The rows
-   * are built again from the store, so the list and the bin's count can never
-   * drift apart.
+   * Put one saved comic in the bin: after asking, in the app's own small box.
+   * The comic on screen is never offered this button (its own auto-save would
+   * write it straight back); that one has its own button and its own way in
+   * (binOpenSaved below). A comic another window has open is refused too, in
+   * plain words: that window's auto-save would put it straight back (review fix
+   * 3). The rows are built again from the store, so the list and the bin's
+   * count can never drift apart.
    * @param {{ id: string, title: string }} entry
    */
   async function binSaved(entry) {
     const title = entry.title || 'Untitled comic';
+    const answer = await askToDelete(entry);
+    // Cancel changes nothing at all.
+    if (!answer.yes) return;
     try {
       if (await openComics.ask(entry.id)) {
         // Not sticky: the comic is exactly where it was, the list still shows
@@ -1193,10 +1403,79 @@ function setupMyComics(editor, store, saver, say, openComics) {
       }
       await refreshLists();
       say(`"${title}" is in the bin. You can take it back for ${BIN_DAYS} days.`);
+      // The Drive copy is moved only after the comic is in the bin, and only
+      // when the child ticked the box (their work here is gone either way).
+      if (answer.driveToo) await trashDriveCopy(entry.id);
     } catch (e) {
       console.error(e);
       // Sticky: the comic is still there, and a message that faded would leave
       // the child thinking it had gone.
+      say('That comic could not be put in the bin. Please try again.', { sticky: true });
+    }
+  }
+
+  /**
+   * 🗑️ for the comic that is OPEN. It cannot simply go: the editor would still
+   * be showing it, and its own auto-save would write it straight back into My
+   * comics, so the child would see it reappear. So, after asking: the editor
+   * moves to the newest other saved comic (or a new blank one) first, and only
+   * once it really is showing that other comic does the old one go in the bin.
+   * If the move failed, nothing is binned. The line then offers Undo, which
+   * takes the comic back out of the bin and opens it again.
+   * @param {{ id: string, title: string }} entry
+   */
+  async function binOpenSaved(entry) {
+    const id = entry.id;
+    const answer = await askToDelete(entry);
+    if (!answer.yes) return;
+    try {
+      // The newest other comic in the list, as the child sees them; a blank
+      // "My comic" when this was the only one, so there is always something to
+      // work on and the editor never shows a binned comic.
+      const saved = await store.list();
+      const other = saved.find((row) => row.id !== id);
+      let next = other ? await store.load(other.id) : null;
+      if (!next) next = createComic('My comic');
+      const moved = await switchTo(next, '');
+      if (!moved) return;
+      // The menu the list was opened from goes with the comic: the child is in
+      // the editor now, and the line below is the one to read.
+      closePhoneSheets();
+      const binnedAt = await store.bin(id, { openId: editor.comic.id });
+      if (!binnedAt) {
+        say('That comic could not be put in the bin. Please try again.', { sticky: true });
+        return;
+      }
+      await refreshLists();
+      // Said before the Undo line, so the line the child ends up with is the
+      // one that offers the comic back.
+      if (answer.driveToo) await trashDriveCopy(id);
+      say('Moved to the bin. Undo?', {
+        action: {
+          label: '↩️ Undo',
+          run: async () => {
+            try {
+              const back = await store.restore(id);
+              if (!back) {
+                await refreshLists();
+                say('That comic is not in the bin any more.', { sticky: true });
+                return;
+              }
+              // Out of the bin, and open again: the id, the title and every
+              // page are the ones it had, so this is the same comic, not a copy.
+              const comic = await store.load(id);
+              if (!comic) return;
+              await switchTo(comic, '');
+              await refreshLists();
+            } catch (e) {
+              console.error(e);
+              say('That comic could not come back. Please try again.', { sticky: true });
+            }
+          },
+        },
+      });
+    } catch (e) {
+      console.error(e);
       say('That comic could not be put in the bin. Please try again.', { sticky: true });
     }
   }
@@ -1298,15 +1577,21 @@ function setupMyComics(editor, store, saver, say, openComics) {
     row.append(rename);
 
     // 🗑️ Put in the bin: gone from this list, but kept whole in the bin below
-    // for 30 days. Never on the comic that is open now (design review 8).
-    if (!isOpen) {
-      const binButton = document.createElement('button');
-      binButton.type = 'button';
-      binButton.className = 'comic-bin';
+    // for 30 days, and it asks first in the app's own small box. The comic that
+    // is open now gets "Put this comic in the bin" instead: it goes the long
+    // way round (the editor moves to another comic first, binOpenSaved), because
+    // a binned comic left on screen would be saved straight back.
+    const binButton = document.createElement('button');
+    binButton.type = 'button';
+    binButton.className = 'comic-bin';
+    if (isOpen) {
+      binButton.textContent = '🗑️ Put this comic in the bin';
+      binButton.addEventListener('click', () => binOpenSaved(entry));
+    } else {
       binButton.textContent = '🗑️ Put in the bin';
       binButton.addEventListener('click', () => binSaved(entry));
-      row.append(binButton);
     }
+    row.append(binButton);
 
     list.append(row);
   }
