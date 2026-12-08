@@ -13,9 +13,11 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import {
   DESKTOP_TIP_CLOSED_KEY,
   DESKTOP_TIP_TEXT,
+  DESKTOP_TIP_TEXT_IPHONE,
   PHONE_LAYOUT_QUERY,
   initDesktopSiteTip,
   isDesktopSiteOnPhone,
+  isIos,
 } from '../../src/ui/desktopSiteTip.js';
 
 /**
@@ -23,12 +25,13 @@ import {
  * screen is what the device is, and the layout is as wide as the page is being
  * drawn (980 px on a phone showing the desktop site).
  */
-function stubWindow({ screen: [screenW, screenH], layout = [screenW, screenH], coarse = false, document: doc = null }) {
+function stubWindow({ screen: [screenW, screenH], layout = [screenW, screenH], coarse = false, document: doc = null, navigator: nav = undefined }) {
   const win = {
     screen: { width: screenW, height: screenH },
     innerWidth: layout[0],
     innerHeight: layout[1],
     document: doc,
+    navigator: nav,
     matchMedia(query) {
       if (query === '(pointer: coarse)') return { media: query, matches: coarse };
       if (query === PHONE_LAYOUT_QUERY) return { media: query, matches: layout[0] <= 700 || layout[1] <= 500 };
@@ -40,6 +43,30 @@ function stubWindow({ screen: [screenW, screenH], layout = [screenW, screenH], c
 
 /** An Android phone held upright, with the desktop site on: 980 px wide. */
 const ANDROID_DESKTOP_SITE = { screen: [412, 915], layout: [980, 1743], coarse: true };
+
+/** Android Chrome, which spells the switch ⋮ → Desktop site. */
+const ANDROID_CHROME = {
+  platform: 'Linux armv8l',
+  userAgent: 'Mozilla/5.0 (Linux; Android 14; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/121.0 Mobile Safari/537.36',
+  maxTouchPoints: 5,
+};
+
+/** An iPhone, where the switch lives behind aA in the address bar. */
+const IPHONE_SAFARI = {
+  platform: 'iPhone',
+  userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1',
+  maxTouchPoints: 5,
+};
+
+/** An iPad on iPadOS 13 or later: it says it is a Mac, with a finger on it. */
+const IPAD_SAFARI = {
+  platform: 'MacIntel',
+  userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15',
+  maxTouchPoints: 5,
+};
+
+/** A real Mac: the same words as the iPad, and no finger on the glass. */
+const MAC_SAFARI = { platform: 'MacIntel', userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Version/17.0 Safari/605.1.15', maxTouchPoints: 0 };
 
 beforeEach(() => {
   document.body.innerHTML = '';
@@ -79,14 +106,15 @@ describe('isDesktopSiteOnPhone', () => {
 });
 
 describe('the tip', () => {
-  it('is said once, sticky, in the words that name the switch', () => {
+  it('is said once, sticky and soft, in the words that name the switch', () => {
     const say = vi.fn();
-    const win = stubWindow(ANDROID_DESKTOP_SITE);
+    const win = stubWindow({ ...ANDROID_DESKTOP_SITE, navigator: ANDROID_CHROME });
 
     expect(initDesktopSiteTip({ say, win, storage: localStorage })).toBe(true);
 
     expect(say).toHaveBeenCalledTimes(1);
-    expect(say).toHaveBeenCalledWith(DESKTOP_TIP_TEXT, { sticky: true });
+    // Sticky, so it waits for ✖; soft, so a routine line may stand over it.
+    expect(say).toHaveBeenCalledWith(DESKTOP_TIP_TEXT, { sticky: true, soft: true });
     expect(DESKTOP_TIP_TEXT).toContain('Desktop site');
   });
 
@@ -109,6 +137,44 @@ describe('the tip', () => {
     const say = vi.fn();
     initDesktopSiteTip({ say, win: stubWindow({ screen: [1366, 768], layout: [1366, 768] }) });
     expect(say).not.toHaveBeenCalled();
+  });
+});
+
+describe('the words name the switch this browser has', () => {
+  /** The tip as it would be said on this window, and nothing else. */
+  function said(win) {
+    const say = vi.fn();
+    initDesktopSiteTip({ say, win: stubWindow({ ...ANDROID_DESKTOP_SITE, ...win }), storage: localStorage });
+    return say.mock.calls[0][0];
+  }
+
+  it('names aA → Request Mobile Website on an iPhone', () => {
+    const text = said({ navigator: IPHONE_SAFARI });
+    expect(text).toBe(DESKTOP_TIP_TEXT_IPHONE);
+    expect(text).toContain('aA');
+    expect(text).toContain('Request Mobile Website');
+    // Android's ⋮ is not on an iPhone.
+    expect(text).not.toContain('⋮');
+  });
+
+  it('names aA on an iPad too (iPadOS says it is a Mac)', () => {
+    expect(said({ navigator: IPAD_SAFARI })).toBe(DESKTOP_TIP_TEXT_IPHONE);
+  });
+
+  it('keeps the Android words on Android Chrome', () => {
+    const text = said({ navigator: ANDROID_CHROME });
+    expect(text).toBe(DESKTOP_TIP_TEXT);
+    expect(text).toContain('⋮');
+    expect(text).not.toContain('aA');
+  });
+
+  it('keeps the Android words on a Mac, which is not an iPad', () => {
+    expect(said({ navigator: MAC_SAFARI })).toBe(DESKTOP_TIP_TEXT);
+  });
+
+  it('is not iOS for a window that says nothing about itself', () => {
+    expect(isIos({})).toBe(false);
+    expect(isIos({ navigator: { platform: 'Win32', userAgent: '' } })).toBe(false);
   });
 });
 
@@ -152,6 +218,21 @@ describe('the ✖ is remembered', () => {
 
     close.click();
     expect(localStorage.getItem(DESKTOP_TIP_CLOSED_KEY)).toBeNull();
+  });
+
+  it('is remembered even when the line is cleared before a later listener runs', () => {
+    const { close, text } = statusLine();
+    text.textContent = DESKTOP_TIP_TEXT;
+    // The app binds its own ✖ to the button first, and closing a soft tip takes
+    // its words off the books: a listener bound after it, on the button, would
+    // look at an empty line and never know our tip was the one that was up.
+    close.addEventListener('click', () => { text.textContent = ''; });
+
+    const say = vi.fn();
+    initDesktopSiteTip({ say, win: stubWindow({ ...ANDROID_DESKTOP_SITE, document }), storage: localStorage });
+
+    close.click();
+    expect(localStorage.getItem(DESKTOP_TIP_CLOSED_KEY)).toBeTruthy();
   });
 
   it('is still said when the page has no status line to watch', () => {

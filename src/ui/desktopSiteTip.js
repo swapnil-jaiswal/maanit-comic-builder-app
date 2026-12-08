@@ -35,8 +35,45 @@ export const PHONE_SCREEN_MAX = 500;
 /** Where the "this has been closed with ✖" flag is kept. */
 export const DESKTOP_TIP_CLOSED_KEY = 'comic-studio:desktop-tip-closed';
 
-/** What the child reads, naming the browser's own menu and switch. */
+/**
+ * What the child reads on Android Chrome, naming its own menu and switch:
+ * ⋮ → Desktop site.
+ */
 export const DESKTOP_TIP_TEXT = 'Your browser is showing the desktop version. Turn off ⋮ → Desktop site to get the phone layout.';
+
+/**
+ * The same on an iPhone or an iPad: Safari's switch is the aA in the address
+ * bar, and it says "Request Mobile Website", not "Desktop site".
+ */
+export const DESKTOP_TIP_TEXT_IPHONE = 'Your browser is showing the desktop version. Tap aA, then Request Mobile Website, to get the phone layout.';
+
+/**
+ * Is this an iPhone or an iPad? Asked of the window it is given, so it can be
+ * tried with a stand-in; a window that says nothing is not one.
+ *
+ * iPadOS 13 and later say they are a Mac — with a finger on the glass
+ * (`maxTouchPoints` above 1), which no real Mac has.
+ * @param {any} [win]
+ * @returns {boolean}
+ */
+export function isIos(win = globalThis) {
+  const nav = win && win.navigator ? win.navigator : null;
+  if (!nav) return false;
+  const platform = String(nav.platform || '');
+  const agent = String(nav.userAgent || '');
+  if (/iPhone|iPad|iPod/.test(platform) || /iPhone|iPad|iPod/.test(agent)) return true;
+  const touches = Number(nav.maxTouchPoints);
+  return platform === 'MacIntel' && Number.isFinite(touches) && touches > 1;
+}
+
+/**
+ * The words that name this browser's own switch.
+ * @param {any} [win]
+ * @returns {string}
+ */
+export function desktopTipText(win = globalThis) {
+  return isIos(win) ? DESKTOP_TIP_TEXT_IPHONE : DESKTOP_TIP_TEXT;
+}
 
 /**
  * The answer to one media query: true, false, or null when this window cannot
@@ -138,19 +175,28 @@ function rememberClosed(storage) {
  * is watched only while our own words are the line on screen. The button does
  * not have to be there (a page without the status markup): then the tip is
  * simply once a page load.
+ *
+ * The click is caught on the way down, at the document, and the words are read
+ * there: the app's own ✖ handler is bound to the button first, and it takes a
+ * soft tip off the books, so by the time a listener bound after it runs there
+ * may be nothing left to compare (review 35).
  * @param {any} win
  * @param {Storage | null} storage
+ * @param {string} tipText the words this tip put on the line
  */
-function watchClose(win, storage) {
+function watchClose(win, storage, tipText) {
   const doc = win && win.document ? win.document : null;
   if (!doc || typeof doc.querySelector !== 'function') return;
+  if (typeof doc.addEventListener !== 'function') return;
   const close = doc.querySelector('[data-status-close]');
-  if (!close || typeof close.addEventListener !== 'function') return;
+  if (!close) return;
   const text = doc.querySelector('[data-status-text]');
-  close.addEventListener('click', () => {
-    if (text && text.textContent !== DESKTOP_TIP_TEXT) return;
+  doc.addEventListener('click', (event) => {
+    const target = /** @type {any} */ (event).target;
+    if (target !== close && !(typeof close.contains === 'function' && close.contains(target))) return;
+    if (text && text.textContent !== tipText) return;
     rememberClosed(storage);
-  });
+  }, { capture: true });
 }
 
 /** The windows this has already spoken to, so it speaks once a page load. */
@@ -160,11 +206,14 @@ const spokenTo = new WeakSet();
  * Say it, once, when the phone is being shown the desktop site.
  *
  * It is sticky: it stays until ✖, because a child who missed it goes on
- * tapping tiny buttons for the rest of the morning. It is not said again on
- * that page, and not said again in a browser where it has been closed with ✖.
+ * tapping tiny buttons for the rest of the morning. It is soft too: a routine
+ * line ("Getting your comic ready…") may stand over it and it comes back after,
+ * so the tip does not hold the app's own answers off the screen (review 35).
+ * It is not said again on that page, and not said again in a browser where it
+ * has been closed with ✖.
  *
  * @param {{
- *   say?: (msg: string, options?: { sticky?: boolean }) => void,
+ *   say?: (msg: string, options?: { sticky?: boolean, soft?: boolean }) => void,
  *   win?: any,
  *   storage?: Storage | null,
  * }} [options]
@@ -177,7 +226,8 @@ export function initDesktopSiteTip({ say, win = globalThis, storage } = {}) {
   const store = storage === undefined ? storageOf(win) : storage;
   if (closedBefore(store)) return false;
   spokenTo.add(win);
-  say(DESKTOP_TIP_TEXT, { sticky: true });
-  watchClose(win, store);
+  const text = desktopTipText(win);
+  say(text, { sticky: true, soft: true });
+  watchClose(win, store, text);
   return true;
 }

@@ -38,15 +38,43 @@ const statusClose = /** @type {HTMLButtonElement} */ (status.querySelector('[dat
 const STATUS_MS = 6000;
 /** @type {number | ReturnType<typeof setTimeout>} */
 let statusTimer = 0;
-/** True while a message that waits for ✖ is on screen. */
+/** True while a message that waits for ✖ is on screen, and cannot be replaced. */
 let statusSticky = false;
+/**
+ * The words of a soft line (the desktop-site tip), or ''. A soft line waits for
+ * ✖ like a sticky one, but a routine line may stand over it on the screen; it
+ * comes back when that line times out.
+ */
+let statusSoft = '';
+
+/**
+ * Write words on the line — with ✖ beside them, or without.
+ * @param {string} text
+ * @param {boolean} close whether ✖ belongs beside these words
+ */
+function writeStatus(text, close) {
+  statusText.textContent = text;
+  status.hidden = !text;
+  statusClose.hidden = !(text && close);
+}
 
 function hideStatus() {
   clearTimeout(statusTimer);
   statusTimer = 0;
   statusSticky = false;
-  status.hidden = true;
-  statusClose.hidden = true;
+  // ✖ on a soft line takes it away for good, not just off the screen.
+  statusSoft = '';
+  writeStatus('', false);
+}
+
+/**
+ * A routine line's six seconds are up. If it was standing over a soft line, the
+ * soft line comes back — that is what makes it soft; otherwise the line goes.
+ */
+function statusTimedOut() {
+  statusTimer = 0;
+  if (statusSoft) writeStatus(statusSoft, true);
+  else hideStatus();
 }
 
 /**
@@ -59,24 +87,59 @@ function hideStatus() {
  * never have seen the error at all. Only ✖, say('') or another sticky message
  * takes a sticky message away (review 20).
  *
+ * A soft line (the desktop-site tip) is sticky in one way only: it stays until
+ * ✖. A routine line may stand over it, and the soft line comes back when that
+ * line times out — the tip is worth showing, but it is not worth dropping
+ * "Getting your comic ready…" or "Your comic is ready." on the floor for the
+ * whole morning (review 35).
+ *
  * Nothing hides a message on a click: the page is where the child works, and
  * their clicks must not eat the message (review 3).
  * @param {string} message empty text hides the message
- * @param {{ sticky?: boolean }} [options]
+ * @param {{ sticky?: boolean, soft?: boolean }} [options]
+ * @returns {boolean} true when these words reached the screen, false when a
+ *   sticky line was already up and kept them off it
  */
-function say(message, { sticky = false } = {}) {
+function say(message, { sticky = false, soft = false } = {}) {
   const text = message == null ? '' : String(message);
-  if (statusSticky && text && !sticky) return;
+  // A real sticky line (an error) is never pushed away by anything else, and a
+  // soft line does not belong over one either: it would go when the error is
+  // closed, leaving a child who never read it.
+  const hard = sticky && !soft;
+  if (statusSticky && text && !hard) return false;
   clearTimeout(statusTimer);
   statusTimer = 0;
-  statusText.textContent = text;
-  status.hidden = !text;
-  statusClose.hidden = !(text && sticky);
-  statusSticky = Boolean(text && sticky);
-  if (!text) return;
-  if (!sticky) statusTimer = setTimeout(hideStatus, STATUS_MS);
+  if (!text) {
+    hideStatus();
+    return false;
+  }
+  if (soft) {
+    // A soft line waits for ✖ like a sticky one, but it is not sticky: a
+    // routine line may replace it on the screen (statusTimedOut puts it back).
+    statusSoft = text;
+    statusSticky = false;
+    writeStatus(text, true);
+    return true;
+  }
+  if (sticky) {
+    // A real sticky line beats everything, a soft one included.
+    statusSoft = '';
+    statusSticky = true;
+    writeStatus(text, true);
+    return true;
+  }
+  // A routine line: six seconds, and then whatever soft line it covered is
+  // back on the screen (or the line goes away).
+  statusSticky = false;
+  writeStatus(text, false);
+  statusTimer = setTimeout(statusTimedOut, STATUS_MS);
+  return true;
 }
 statusClose.addEventListener('click', hideStatus);
+
+// The line is exported so a test can drive the real one: the bug the soft tip
+// fixes hid behind a mocked say().
+export { say };
 
 // A package may add `sticky: true` to keep a problem on screen until ✖.
 //
@@ -89,8 +152,10 @@ statusClose.addEventListener('click', hideStatus);
 // one would show every message twice).
 document.addEventListener('app-message', (e) => {
   const detail = /** @type {CustomEvent} */ (e).detail;
-  if (detail && typeof detail === 'object') say(detail.message || '', { sticky: detail.sticky === true });
-  else say(detail);
+  if (detail && typeof detail === 'object') {
+    // `soft` is passed through too: a sticky line a routine line may stand over.
+    say(detail.message || '', { sticky: detail.sticky === true, soft: detail.soft === true });
+  } else say(detail);
 });
 
 // A phone set to the browser's "Desktop site" is being drawn as a laptop: the

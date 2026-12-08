@@ -975,7 +975,14 @@ export const SHAPE_TIP_KEY = 'comic-studio:shape-tip-shown';
  * refuses storage cannot remember, so it is treated as having said it already:
  * a tip that repeats on every new comic is a nag, and one that never appears
  * costs a child nothing.
- * @param {(msg: string, options?: { sticky?: boolean }) => void} say
+ *
+ * The flag is written only when the words reached the screen. A sticky error
+ * that is still up holds every routine line off the line, so the tip would be
+ * remembered as shown though the child never saw a word of it — and a tip that
+ * was never seen is never said again (review 35). `say` answers false when it
+ * could not show the words; anything else (undefined from a caller that does
+ * not answer) counts as shown.
+ * @param {(msg: string, options?: { sticky?: boolean }) => boolean | void} say
  */
 function sayShapeTipOnce(say) {
   let storage;
@@ -987,11 +994,16 @@ function sayShapeTipOnce(say) {
   if (!storage) return;
   try {
     if (storage.getItem(SHAPE_TIP_KEY)) return;
-    storage.setItem(SHAPE_TIP_KEY, '1');
   } catch {
     return;
   }
-  say(SHAPE_TIP_TEXT);
+  // Blocked: this browser is asked again on the next new comic.
+  if (say(SHAPE_TIP_TEXT) === false) return;
+  try {
+    storage.setItem(SHAPE_TIP_KEY, '1');
+  } catch {
+    // A full or blocked storage only costs the tip its memory.
+  }
 }
 
 /**
