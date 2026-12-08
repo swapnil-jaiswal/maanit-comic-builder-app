@@ -8,10 +8,12 @@
  */
 
 const DB_NAME = 'comic-studio';
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 const STORE = 'assets';
 /** Saved comics (src/save/projects.js). Created here so one upgrade makes both stores. */
 export const COMICS_STORE = 'comics';
+/** My cast (src/core/castStore.js): the saved characters, objects and backgrounds. */
+export const CAST_STORE = 'cast';
 
 /**
  * @param {Blob} blob
@@ -32,6 +34,9 @@ export function openDatabase(idb = globalThis.indexedDB) {
       const db = req.result;
       if (!db.objectStoreNames.contains(STORE)) db.createObjectStore(STORE, { keyPath: 'hash' });
       if (!db.objectStoreNames.contains(COMICS_STORE)) db.createObjectStore(COMICS_STORE, { keyPath: 'id' });
+      // An older database only gains the store it does not have yet, so the
+      // pictures and comics already in this browser are left exactly as they are.
+      if (!db.objectStoreNames.contains(CAST_STORE)) db.createObjectStore(CAST_STORE, { keyPath: 'castId' });
     };
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error);
