@@ -227,6 +227,11 @@ button.primary { background: var(--accent); color: #fff; }
   gap: 0.4rem;
   margin-bottom: 1rem;
 }
+/* `hidden` really hides it. The browser's own `[hidden] { display: none }` is a
+   UA rule, so the `display: flex` above wins over it, and a list that was
+   hidden still showed: the start box drew "Or open another one:" with nothing
+   under it whenever only one comic was saved. */
+.recent-list[hidden] { display: none; }
 .recent-list button {
   text-align: left;
 }
