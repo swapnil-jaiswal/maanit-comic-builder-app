@@ -239,11 +239,13 @@ export function releaseCastPictures(item) {
  * @returns {Promise<string[]>} the hashes that were deleted
  */
 export async function discardCastPicturesWrittenBy(assets, store, item, comic = null) {
+  // The read's own claim would block the sweep it is asking for, and an item
+  // whose pictures were all already in the store has no record — but it took
+  // the claim all the same, so the release must sit above every early return.
+  releaseCastPictures(item);
   const hashes = writtenByRead.get(item);
   if (!hashes || !hashes.length) return [];
   if (!assets || typeof assets.delete !== 'function') return [];
-  // The read's own claim would block the sweep it is asking for.
-  releaseCastPictures(item);
   const gone = await discardHashes(assets, hashes, {
     // Every comic in My comics and in the bin, with no comic skipped: this
     // item is not one of them.
@@ -275,9 +277,14 @@ export async function discardCastPicturesWrittenBy(assets, store, item, comic = 
  * its own tab hold those pictures longer than it needs to.
  * @param {{ size: number, arrayBuffer: () => Promise<ArrayBuffer> }} file
  * @param {{ has?: Function, put: (blob: Blob, size: { width: number, height: number }) => Promise<object> }} assets
+ * @param {{ store?: { list?: Function, load?: Function, binList?: Function } | null,
+ *   comic?: object | null }} [options]
+ *   `store` is My comics and `comic` is the comic that is open, if any: a write
+ *   that fails part-way takes back only the pictures nothing else wants, exactly
+ *   as discardCastPicturesWrittenBy() does for a refused item
  * @returns {Promise<object>} the item, ready for the My cast store
  */
-export async function readCastFile(file, assets) {
+export async function readCastFile(file, assets, { store = null, comic = null } = {}) {
   if (!file || !(Number(file.size) <= MAX_CAST_FILE_BYTES)) throw new Error(TOO_BIG);
   const bytes = new Uint8Array(await file.arrayBuffer());
   /** @type {Map<string, number>} */
@@ -350,7 +357,18 @@ export async function readCastFile(file, assets) {
     // guard, so a comic or My cast that wants one keeps it) and give the error
     // back. The claim goes first, or the sweep it asks for would find it.
     releaseCastPictures(kept);
-    await discardHashes(assets, wrote);
+    try {
+      // A saved or binned comic counts here as well as the comic that is open:
+      // a cast item's pictures are shared with comics exactly like a comic's
+      // own, so the sweep asks the same questions a refused item's does.
+      await discardHashes(assets, wrote, {
+        used: () => picturesStillUsed(store, null),
+        holds: comic ? (hash) => assetInUse(comic, hash) : null,
+      });
+    } catch {
+      // The sweep could not answer, and it is not the reason the read failed:
+      // the write's own error is the one the child is told about.
+    }
     throw e;
   }
   if (wrote.length) writtenByRead.set(kept, wrote);

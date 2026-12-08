@@ -228,9 +228,12 @@ function parseJpeg(bytes) {
       entropy = false;
     }
     if (at >= length) throw new Error('That JPEG stops before its end.');
-    // Padding between segments: not markers, not picture data — step over it.
-    while (at < length && bytes[at] !== 0xff) at++;
+    // Between segments only 0x00 padding is allowed: any other byte that is
+    // not a marker start means the segment before it was read short, and the
+    // rest of that segment would otherwise be walked over as if it were padding.
+    while (at < length && bytes[at] === 0x00) at++;
     if (at >= length) throw new Error('That JPEG stops before its end.');
+    if (bytes[at] !== 0xff) throw new Error('That JPEG has a broken marker.');
     // Fill bytes: a marker may be written as FF FF ... FF <code>.
     let code = at;
     while (code < length && bytes[code] === 0xff) code++;

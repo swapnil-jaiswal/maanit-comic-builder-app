@@ -1,10 +1,14 @@
 import { IDBFactory } from 'fake-indexeddb';
-import { describe, it, expect } from 'vitest';
-import { openDatabase, COMICS_STORE } from '../../src/core/assets.js';
-import { CAST_STORE, CAST_KINDS, CAST_LIMITS, CAST_FULL_MESSAGE, CastFullError, CastStore } from '../../src/core/castStore.js';
-import { isClaimed } from '../../src/core/castGuard.js';
+import { describe, it, expect, afterEach } from 'vitest';
+import { openDatabase, COMICS_STORE, AssetStore } from '../../src/core/assets.js';
+import {
+  CAST_STORE, CAST_KINDS, CAST_LIMITS, CAST_FULL_MESSAGE, CAST_PICTURE_GONE_MESSAGE,
+  CastFullError, CastPictureGoneError, CastStore,
+} from '../../src/core/castStore.js';
+import { isClaimed, withPicturesLock } from '../../src/core/castGuard.js';
 import { MAX_POSES } from '../../src/format/comic.js';
 import { BIN_DAYS } from '../../src/save/projects.js';
+import { png } from './helpers.js';
 
 const DAY = 24 * 60 * 60 * 1000;
 const H = (n) => [...String(n)].map((ch) => ch.charCodeAt(0).toString(16)).join('').padEnd(64, '0').slice(0, 64);
@@ -314,5 +318,82 @@ describe('CastStore', () => {
     expect((await cast.list()).map((r) => r.castId)).toEqual(['a']);
     await cast.delete('b');
     expect(await cast.get('b')).toBeNull();
+  });
+});
+
+/** The browser's own navigator, put back once a test has borrowed it. */
+const REAL_NAVIGATOR = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+
+afterEach(() => {
+  if (REAL_NAVIGATOR) Object.defineProperty(globalThis, 'navigator', REAL_NAVIGATOR);
+  else delete globalThis.navigator;
+});
+
+/** A stand-in for the Web Locks API that hands the lock out one caller at a time. */
+function fakeLocks() {
+  const tails = new Map();
+  return {
+    request(name, options, fn) {
+      const previous = tails.get(name) || Promise.resolve();
+      const run = previous.then(() => fn());
+      tails.set(name, run.then(() => {}, () => {}));
+      return run;
+    },
+  };
+}
+
+describe('a row that names a picture that is gone is never written', () => {
+  /** My cast and the picture store over one database, with one picture in it. */
+  async function ready(note) {
+    const idb = new IDBFactory();
+    const assets = new AssetStore(await openDatabase(idb));
+    const cast = new CastStore(await openDatabase(idb), { assets });
+    const blob = new Blob([png({ note })], { type: 'image/png' });
+    const entry = await assets.put(blob, { width: 1, height: 1 });
+    const item = {
+      castId: note, kind: 'object', name: 'Tree', hash: entry.hash,
+      assets: { [entry.hash]: { mime: 'image/png', width: 1, height: 1 } },
+    };
+    return { assets, cast, blob, entry, item };
+  }
+
+  it('refuses a queued save when a sweep takes the picture while the save waits for the lock', async () => {
+    Object.defineProperty(globalThis, 'navigator', { value: { locks: fakeLocks() }, configurable: true, writable: true });
+    const { assets, cast, blob, entry, item } = await ready('taken before the write');
+    // Another tab has none of this tab's claims: its sweep takes the lock and
+    // the bytes, and only then is the save let in.
+    const sweeping = withPicturesLock(() => assets.delete(entry.hash));
+    const saving = cast.put(item, { bytes: blob.size });
+    await sweeping;
+    const err = await saving.catch((e) => e);
+    // Nothing was written: no row names the picture that is gone.
+    expect(await cast.get(item.castId)).toBeNull();
+    expect(await cast.list()).toEqual([]);
+    expect(await cast.usage()).toBe(0);
+    expect(err).toBeInstanceOf(CastPictureGoneError);
+    expect(err.message).toBe(CAST_PICTURE_GONE_MESSAGE);
+    expect(err.message).toBe('That picture is gone. Please pick it again.');
+    // A code as well as a class, so a caller can tell it apart by either.
+    expect(err.code).toBe('CAST_PICTURE_GONE');
+  });
+
+  it('refuses to bring an item back when its picture is gone, and leaves it in the bin', async () => {
+    const { assets, cast, item } = await ready('binned then swept');
+    await cast.put(item, { bytes: 1 });
+    await cast.bin(item.castId);
+    await assets.delete(item.hash);
+    const err = await cast.restore(item.castId).catch((e) => e);
+    // Still in the bin, exactly as it was: nothing was written.
+    expect((await cast.get(item.castId)).binnedAt).toBeTruthy();
+    expect((await cast.binList()).map((r) => r.castId)).toEqual([item.castId]);
+    expect(err).toBeInstanceOf(CastPictureGoneError);
+  });
+
+  it('asks nothing when it was opened without the picture store, as before', async () => {
+    // A caller with no picture store to give is not held to a question it
+    // cannot answer: the row is written exactly as it was before the check.
+    const cast = await CastStore.open(new IDBFactory());
+    await expect(cast.put(character('no-pictures'), { bytes: 1 })).resolves.toBeTruthy();
+    expect((await cast.get('no-pictures')).name).toBe('Zap no-pictures');
   });
 });

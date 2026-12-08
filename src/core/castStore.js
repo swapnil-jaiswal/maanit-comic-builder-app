@@ -29,11 +29,30 @@ export const CAST_LIMITS = { perKind: 50, maxPoses: MAX_POSES, maxBytes: 50 * 10
 /** What a child is told when there is no room left. */
 export const CAST_FULL_MESSAGE = 'My cast is full. Put something in the bin to make room.';
 
+/** What a child is told when a picture an item names is not on the device any more. */
+export const CAST_PICTURE_GONE_MESSAGE = 'That picture is gone. Please pick it again.';
+
 /** Saving would pass a limit: the item was not saved at all. */
 export class CastFullError extends Error {
   constructor() {
     super(CAST_FULL_MESSAGE);
     this.name = 'CastFullError';
+  }
+}
+
+/**
+ * A row names a picture the picture store does not have any more — another tab
+ * swept it between this save reading My cast and writing it. The row is not
+ * written: an item that points at bytes that are gone can never be shown.
+ */
+export class CastPictureGoneError extends Error {
+  /** @param {string} [hash] the picture that is missing */
+  constructor(hash = '') {
+    super(CAST_PICTURE_GONE_MESSAGE);
+    this.name = 'CastPictureGoneError';
+    /** A code, so a caller can tell this apart without matching the words. */
+    this.code = 'CAST_PICTURE_GONE';
+    if (hash) this.hash = hash;
   }
 }
 
@@ -119,18 +138,46 @@ function hashesOf(row, used) {
 }
 
 export class CastStore {
-  /** @param {IDBDatabase} db */
-  constructor(db) {
+  /**
+   * @param {IDBDatabase} db
+   * @param {{ assets?: { has?: (hash: string) => Promise<boolean> } | null }} [options]
+   *   `assets` is the picture store, so a save can ask whether the pictures its
+   *   row names are really there before it writes the row. Without it (the
+   *   default) nothing is asked and a row is written exactly as it was before
+   *   this check existed: a caller that has no picture store to give cannot be
+   *   held to a question it cannot answer.
+   */
+  constructor(db, { assets = null } = {}) {
     this.db = db;
+    this.assets = assets && typeof assets.has === 'function' ? assets : null;
   }
 
   /**
    * Open My cast in the shared app database.
    * @param {IDBFactory} [idb]
+   * @param {{ assets?: { has?: (hash: string) => Promise<boolean> } | null }} [options] see CastStore
    * @returns {Promise<CastStore>}
    */
-  static async open(idb) {
-    return new CastStore(await openDatabase(idb));
+  static async open(idb, options) {
+    return new CastStore(await openDatabase(idb), options);
+  }
+
+  /**
+   * Is every picture this row names still in the store?
+   *
+   * Asked INSIDE the pictures lock and before the row is written: another tab
+   * (whose claims this one cannot see) may have swept a picture this one is
+   * about to point at, and a row that names bytes that are gone would be an
+   * item the child can never see. A store opened without a picture store does
+   * not ask — see the constructor.
+   * @param {object} row
+   * @throws {CastPictureGoneError} when one of the row's pictures is not there
+   */
+  async requirePictures(row) {
+    if (!this.assets) return;
+    for (const hash of hashesOf(row, new Set())) {
+      if (!(await this.assets.has(hash))) throw new CastPictureGoneError(hash);
+    }
   }
 
   /**
@@ -149,6 +196,7 @@ export class CastStore {
    *   budget; leaving it out keeps the size already charged for the item
    * @returns {Promise<object>} the row that was written
    * @throws {CastFullError} when the kind is full, or the bytes budget would be passed
+   * @throws {CastPictureGoneError} when a picture the row names is not in the store
    * @throws {TypeError} when `bytes` is not a count of bytes
    * @throws {Error} when the kind is not one of CAST_KINDS, or a character has too many poses
    */
@@ -164,8 +212,14 @@ export class CastStore {
     try {
       // The write holds the browser-wide pictures lock from before its
       // transaction until it completes, so another tab's sweep reads a store
-      // that either has this row or does not — never a state in between.
-      saved = await withPicturesLock(() => this.write(row, { bytes, takeOutOfBin, clearRemoved }));
+      // that either has this row or does not — never a state in between. Asked
+      // inside the lock, before the write: a picture another tab swept while
+      // this save was waiting for the lock must not be named by the row it
+      // writes.
+      saved = await withPicturesLock(async () => {
+        await this.requirePictures(row);
+        return this.write(row, { bytes, takeOutOfBin, clearRemoved });
+      });
       return saved;
     } finally {
       // After a success a read of My cast sees the row, so the claim only has
@@ -278,6 +332,7 @@ export class CastStore {
    * stays in the bin, where the child can still see it and let it go.
    * @param {string} castId
    * @throws {CastFullError} when its kind is full, or the bytes budget would be passed
+   * @throws {CastPictureGoneError} when a picture the item names is not in the store
    */
   async restore(castId) {
     /** @type {((options?: { graceMs?: number }) => void) | null} */
@@ -287,40 +342,63 @@ export class CastStore {
       // Taking an item back puts its pictures in use again, so this write holds
       // the browser-wide pictures lock from before its transaction until it
       // completes, exactly as put() does.
-      await withPicturesLock(() => new Promise((resolve, reject) => {
-        const t = this.db.transaction(CAST_STORE, 'readwrite');
-        const store = t.objectStore(CAST_STORE);
-        const rows = store.getAll();
-        let refused = null;
-        rows.onsuccess = () => {
-          const before = rows.result.find((other) => other.castId === castId);
-          if (!before) return;
-          // A stamp this app cannot read is no reason to keep an item out of My
-          // cast: taking it back only removes the stamps.
-          const back = { ...before };
-          delete back.binnedAt;
-          delete back.removedAt;
-          // The pictures are held for as long as this write is in flight, the
-          // same way put() holds them: a sweep that answered "nothing wants
-          // this" a moment ago cannot take them while the stamp is cleared.
-          release = claimHashes(hashesOf(back, new Set()));
-          try {
-            checkRoom(rows.result, before, back);
-          } catch (e) {
-            refused = e;
-            t.abort();
-            return;
-          }
-          store.put(back);
-          landed = true;
-        };
-        t.oncomplete = () => resolve();
-        t.onerror = () => reject(t.error);
-        t.onabort = () => reject(refused || t.error || new Error('Saving was interrupted.'));
-      }));
+      await withPicturesLock(async () => {
+        // The row is read first, inside the lock, so its pictures can be asked
+        // about before anything is written: a readwrite transaction cannot wait
+        // for the picture store without committing, so the read and the write
+        // are two steps of one locked turn and nothing else can land between
+        // them.
+        const before = await this.get(castId);
+        if (!before) return;
+        // The pictures are held for as long as this write is in flight, the
+        // same way put() holds them: a sweep that answered "nothing wants
+        // this" a moment ago cannot take them while the stamp is cleared.
+        release = claimHashes(hashesOf(before, new Set()));
+        // A picture another tab swept while this restore waited for the lock
+        // must not be brought back: the item would have nothing to show.
+        await this.requirePictures(before);
+        await this.unbin(castId);
+        landed = true;
+      });
     } finally {
       if (release) release({ graceMs: landed ? CLAIM_GRACE_MS : 0 });
     }
+  }
+
+  /**
+   * Clear one row's bin stamps, in ONE readwrite transaction that reads the
+   * rows again and checks the room against them, so nothing another window does
+   * can land in between the check and the write.
+   * @param {string} castId
+   * @throws {CastFullError} when its kind is full, or the bytes budget would be passed
+   */
+  async unbin(castId) {
+    let refused = null;
+    await new Promise((resolve, reject) => {
+      const t = this.db.transaction(CAST_STORE, 'readwrite');
+      const store = t.objectStore(CAST_STORE);
+      const rows = store.getAll();
+      rows.onsuccess = () => {
+        const before = rows.result.find((other) => other.castId === castId);
+        if (!before) return;
+        // A stamp this app cannot read is no reason to keep an item out of My
+        // cast: taking it back only removes the stamps.
+        const back = { ...before };
+        delete back.binnedAt;
+        delete back.removedAt;
+        try {
+          checkRoom(rows.result, before, back);
+        } catch (e) {
+          refused = e;
+          t.abort();
+          return;
+        }
+        store.put(back);
+      };
+      t.oncomplete = () => resolve();
+      t.onerror = () => reject(t.error);
+      t.onabort = () => reject(refused || t.error || new Error('Saving was interrupted.'));
+    });
   }
 
   /**

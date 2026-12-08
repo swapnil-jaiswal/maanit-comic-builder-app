@@ -213,7 +213,7 @@ describe('stripLocation: the odd bytes a real camera leaves', () => {
     expect(stripLocation(dirty, 'image/jpeg')).toEqual(clean);
   });
 
-  it('steps over padding bytes between segments, outside the picture data', () => {
+  it('steps over 0x00 padding between segments, and refuses any other byte there', () => {
     const pad = Uint8Array.from([0x00, 0x00, 0x00]);
     const clean = jpeg(JFIF(), pad, DQT(), SCAN());
     expect(hasLocation(clean, 'image/jpeg')).toBe(false);
@@ -221,6 +221,24 @@ describe('stripLocation: the odd bytes a real camera leaves', () => {
     const dirty = jpeg(JFIF(), EXIF(), pad, DQT(), SCAN());
     expect(hasLocation(dirty, 'image/jpeg')).toBe(true);
     expect(stripLocation(dirty, 'image/jpeg')).toEqual(clean);
+    // A byte between segments that is neither padding nor a marker start means
+    // the segment before it was read short: the walk refuses the file rather
+    // than stepping over the rest of that segment as if it were padding.
+    for (const stray of [0x12, 0x45, 0xfe]) {
+      const broken = jpeg(JFIF(), Uint8Array.from([stray]), DQT(), SCAN());
+      expect(() => stripLocation(broken, 'image/jpeg')).toThrow(/broken marker/);
+      expect(() => hasLocation(broken, 'image/jpeg')).toThrow(/broken marker/);
+    }
+  });
+
+  it('refuses an APP1 whose own length leaves its payload between the segments', () => {
+    // An APP1 that says its payload is empty: the Exif bytes that follow are
+    // then walked as if they were between segments, and are not 0x00 padding.
+    const short = jpeg(JFIF(), Uint8Array.from([0xff, 0xe1, 0x00, 0x02]), EXIF().subarray(4), DQT(), SCAN());
+    expect(() => stripLocation(short, 'image/jpeg')).toThrow(/broken marker/);
+    // And one that declares a length shorter than the length field itself.
+    const tooShort = jpeg(JFIF(), Uint8Array.from([0xff, 0xe1, 0x00, 0x01]), DQT(), SCAN());
+    expect(() => stripLocation(tooShort, 'image/jpeg')).toThrow(/broken marker/);
   });
 });
 

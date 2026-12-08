@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { IDBFactory } from 'fake-indexeddb';
 import {
   setCastSource, castHashes, safeToDelete, claimHashes, isClaimed, discardIfUnused,
-  PICTURES_LOCK,
+  discardHashes, withPicturesLock, PICTURES_LOCK,
 } from '../../src/core/castGuard.js';
 import { AssetStore, openDatabase } from '../../src/core/assets.js';
 import { CastStore } from '../../src/core/castStore.js';
@@ -341,6 +341,107 @@ describe('a hash whose bytes are not there', () => {
     setCastSource({ usedHashes: async () => new Set() });
     expect(await discardIfUnused(watching, 'f'.repeat(64))).toBe(false);
     expect(deleted).toEqual([]);
+  });
+
+  it('is not the end of the run when the store cannot say whether it is there', async () => {
+    const inner = memoryAssets();
+    const first = new Blob([png({ note: 'cannot be asked about' })], { type: 'image/png' });
+    const second = new Blob([png({ note: 'the one after it' })], { type: 'image/png' });
+    await inner.put(first, { width: 1, height: 1 });
+    await inner.put(second, { width: 1, height: 1 });
+    const firstHash = await hashBlob(first);
+    const secondHash = await hashBlob(second);
+    // One picture the store stumbles over, and one after it that it can handle.
+    const stumbling = {
+      ...inner,
+      async has(hash) {
+        if (hash === firstHash) throw new Error('the store is busy');
+        return inner.has(hash);
+      },
+    };
+    setCastSource({ usedHashes: async () => new Set() });
+    // Cannot tell = do not delete: the first stays, and the run carries on.
+    expect(await discardHashes(stumbling, [firstHash, secondHash])).toEqual([secondHash]);
+    expect(await inner.has(firstHash)).toBe(true);
+    expect(await inner.has(secondHash)).toBe(false);
+  });
+});
+
+describe('a claim that lands while the store is being asked', () => {
+  /** A picture store that claims a hash the first time it is asked about it. */
+  function claimingAssets(blob) {
+    const inner = memoryAssets();
+    return { inner, add: () => inner.put(blob, { width: 1, height: 1 }) };
+  }
+
+  it('is owed the same once-only retry as a claim seen before the question', async () => {
+    const blob = new Blob([png({ note: 'claimed mid-question' })], { type: 'image/png' });
+    const { inner, add } = claimingAssets(blob);
+    await add();
+    const hash = await hashBlob(blob);
+    /** @type {(() => void) | null} */
+    let release = null;
+    const watching = {
+      ...inner,
+      async has(h) {
+        // The save begins in the moment between the guard's two looks.
+        if (!release && h === hash) release = claimHashes([h]);
+        return inner.has(h);
+      },
+    };
+    setCastSource({ usedHashes: async () => new Set() });
+    expect(await discardIfUnused(watching, hash)).toBe(false);
+    expect(release).toBeTruthy();
+    expect(await inner.has(hash)).toBe(true);
+    // Skipped, not forgotten: when the save lets go, the retry takes the bytes.
+    release();
+    await new Promise((resolve) => { setTimeout(resolve, 25); });
+    expect(await inner.has(hash)).toBe(false);
+  });
+
+  it('tells every sweep that skipped the hash when the one retry takes it', async () => {
+    const blob = new Blob([png({ note: 'two sweeps, one retry' })], { type: 'image/png' });
+    const inner = memoryAssets();
+    await inner.put(blob, { width: 1, height: 1 });
+    const hash = await hashBlob(blob);
+    setCastSource({ usedHashes: async () => new Set() });
+    const release = claimHashes([hash]);
+    const mine = [];
+    const yours = [];
+    const collects = (into) => (h) => into.push(h);
+    // Two sweeps skip the same hash while the save holds it.
+    expect(await discardHashes(inner, [hash], { onDeleted: collects(mine) })).toEqual([]);
+    expect(await discardHashes(inner, [hash], { onDeleted: collects(yours) })).toEqual([]);
+    expect(mine).toEqual([]);
+    expect(yours).toEqual([]);
+    release();
+    await new Promise((resolve) => { setTimeout(resolve, 25); });
+    expect(await inner.has(hash)).toBe(false);
+    // One retry took the bytes, and both owners were told they are gone.
+    expect(mine).toEqual([hash]);
+    expect(yours).toEqual([hash]);
+  });
+});
+
+describe('a browser that will not give the lock', () => {
+  it('still runs the work, with the in-tab claims as its cover', async () => {
+    useLocks({ request: () => Promise.reject(new DOMException('no', 'SecurityError')) });
+    const ran = [];
+    const answer = await withPicturesLock(() => { ran.push('once'); return 'done'; });
+    expect(answer).toBe('done');
+    expect(ran).toEqual(['once']);
+  });
+
+  it('never runs the work twice when the lock fails after it started', async () => {
+    useLocks({
+      request: async (name, options, fn) => {
+        await fn();
+        throw new Error('lost the lock');
+      },
+    });
+    let runs = 0;
+    await expect(withPicturesLock(() => { runs += 1; return 'ran'; })).rejects.toThrow('lost the lock');
+    expect(runs).toBe(1);
   });
 });
 

@@ -414,6 +414,80 @@ describe('a cast item\'s pictures are held by the read that wrote them', () => {
     expect(isClaimed(first)).toBe(false);
     expect(isClaimed(second)).toBe(false);
   });
+
+  it('keeps a picture a saved comic still names when a later one cannot be stored', async () => {
+    const from = memoryAssets();
+    const item = await zap(from);
+    const blob = await writeCastFile(item, from);
+    const [first, second] = Object.keys(item.assets);
+    const to = memoryAssets();
+    let writes = 0;
+    const failing = {
+      ...to,
+      async put(inner, size) {
+        writes += 1;
+        if (writes === 2) throw new Error('This comic is full.');
+        return to.put(inner, size);
+      },
+    };
+    // The first picture is one a saved comic shows: taking it back would leave
+    // that comic with a picture it cannot draw.
+    const store = comicsStore({ saved: [comicShowing(first)] });
+    await expect(readCastFile(blob, failing, { store })).rejects.toThrow('This comic is full.');
+    expect(writes).toBe(2);
+    expect(await to.has(first)).toBe(true);
+    expect(await to.has(second)).toBe(false);
+  });
+
+  it('keeps a picture the open comic shows when a later write fails', async () => {
+    const from = memoryAssets();
+    const item = await zap(from);
+    const blob = await writeCastFile(item, from);
+    const [first, second] = Object.keys(item.assets);
+    const to = memoryAssets();
+    let writes = 0;
+    const failing = {
+      ...to,
+      async put(inner, size) {
+        writes += 1;
+        if (writes === 2) throw new Error('This comic is full.');
+        return to.put(inner, size);
+      },
+    };
+    // The open comic shows the first picture without holding an entry for it.
+    await expect(readCastFile(blob, failing, { comic: comicShowing(first, { entry: false }) }))
+      .rejects.toThrow('This comic is full.');
+    expect(await to.has(first)).toBe(true);
+    expect(await to.has(second)).toBe(false);
+  });
+
+  it('gives back the error that stopped the read even when the sweep rejects', async () => {
+    const from = memoryAssets();
+    const item = await zap(from);
+    const blob = await writeCastFile(item, from);
+    const to = memoryAssets();
+    let writes = 0;
+    let asked = false;
+    const failing = {
+      ...to,
+      async put(inner, size) {
+        writes += 1;
+        if (writes === 2) throw new Error('This comic is full.');
+        return to.put(inner, size);
+      },
+    };
+    // A store that cannot be read makes the sweep ask a question it cannot
+    // answer; the read still fails for the reason it really failed.
+    const store = {
+      list() { asked = true; throw new Error('My comics cannot be read'); },
+      load() { throw new Error('My comics cannot be read'); },
+      binList() { throw new Error('My comics cannot be read'); },
+    };
+    await expect(readCastFile(blob, failing, { store })).rejects.toThrow('This comic is full.');
+    // The sweep really did ask My comics, and its own failure did not replace
+    // the reason the read failed.
+    expect(asked).toBe(true);
+  });
 });
 
 describe('sweeping a refused cast item asks the comics too', () => {
@@ -448,5 +522,25 @@ describe('sweeping a refused cast item asks the comics too', () => {
     const open = comicShowing(kept, { entry: false });
     expect(await discardCastPicturesWrittenBy(to, comicsStore(), back, open)).toEqual([loose]);
     expect(await to.has(kept)).toBe(true);
+  });
+
+  it('lets go of the claim even when every picture was already on the device', async () => {
+    const from = memoryAssets();
+    const item = await zap(from);
+    const blob = await writeCastFile(item, from);
+    const to = memoryAssets();
+    // Every picture is already here, so this read wrote none of them and there
+    // is nothing to sweep — but it took the claim all the same, and a refused
+    // item must not leave this tab holding pictures nobody keeps.
+    const hashes = Object.keys(item.assets);
+    for (const hash of hashes) await to.put(await from.get(hash), { width: 1, height: 1 });
+    const back = await readCastFile(blob, to);
+    expect(castPicturesWrittenBy(back)).toEqual([]);
+    for (const hash of hashes) expect(isClaimed(hash)).toBe(true);
+    expect(await discardCastPicturesWrittenBy(to, null, back)).toEqual([]);
+    for (const hash of hashes) expect(isClaimed(hash)).toBe(false);
+    expect(castPicturesClaim(back)).toBe(null);
+    // And the pictures are still there: a sweep takes back only what it wrote.
+    for (const hash of hashes) expect(await to.has(hash)).toBe(true);
   });
 });

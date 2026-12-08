@@ -47,20 +47,34 @@ export const PICTURES_LOCK = 'comic-studio-pictures';
 /** @type {Map<string, number>} */
 const claims = new Map();
 
-/** Hashes a retry is waiting for, one callback each: it may only run once. */
-/** @type {Map<string, () => void>} */
+/**
+ * Hashes a retry is waiting for: the one run that will take the bytes, and
+ * every caller that skipped the hash and must hear about what it took. A hash
+ * is retried once, however many sweeps skip it meanwhile.
+ * @type {Map<string, { run: () => Promise<string[]>, drops: Set<(hash: string) => void> }>}
+ */
 const waiters = new Map();
 
 /**
  * Let the one retry waiting for this hash go, as a task of its own: it runs
- * after the delete that skipped it has left the lock, never inside it.
+ * after the delete that skipped it has left the lock, never inside it. Every
+ * caller that skipped the hash hears about the bytes it really took, so no one
+ * is left believing it still owns them.
  * @param {string} hash
  */
 function wake(hash) {
-  const fn = waiters.get(hash);
-  if (!fn) return;
+  const waiting = waiters.get(hash);
+  if (!waiting) return;
   waiters.delete(hash);
-  setTimeout(fn, 0);
+  setTimeout(() => {
+    Promise.resolve()
+      .then(waiting.run)
+      .then((gone) => {
+        if (!Array.isArray(gone) || !gone.includes(hash)) return;
+        for (const drop of waiting.drops) drop(hash);
+      })
+      .catch(() => {});
+  }, 0);
 }
 
 /**
@@ -106,18 +120,36 @@ export function claimHashes(hashes) {
 }
 
 /**
- * Run `fn` once, as a task of its own, when nothing holds this hash any more.
- * Used for the one retry a delete that was skipped for a claim is owed.
+ * Ask for the one retry that a delete skipped for a claim is owed.
+ *
+ * Both of a sweep's claim checks come through here: a claim that appears while
+ * the store is being asked whether the bytes are there is the same skip as one
+ * seen before it, and is owed the same single retry. Every caller that skipped
+ * the hash adds the drop it needs, so one retry can tell them all.
  * @param {string} hash
- * @param {() => void} fn
+ * @param {() => Promise<string[]>} run takes the bytes once the claim is gone
+ * @param {((hash: string) => void) | null} drop hears about the bytes when they go
  */
-function onceUnclaimed(hash, fn) {
+function onceUnclaimed(hash, run, drop) {
+  const waiting = waiters.get(hash);
+  if (waiting) {
+    if (drop) waiting.drops.add(drop);
+    return;
+  }
   if (!claims.has(hash)) {
-    setTimeout(fn, 0);
+    // Nothing holds them any more: no retry is owed, the delete is this run's.
+    setTimeout(() => {
+      Promise.resolve()
+        .then(run)
+        .then((gone) => {
+          if (Array.isArray(gone) && gone.includes(hash) && drop) drop(hash);
+        })
+        .catch(() => {});
+    }, 0);
     return;
   }
   // One retry per hash, however many sweeps skip it meanwhile.
-  if (!waiters.has(hash)) waiters.set(hash, fn);
+  waiters.set(hash, { run, drops: new Set(drop ? [drop] : []) });
 }
 
 /**
@@ -165,7 +197,10 @@ export async function castHashes() {
  *
  * A tab that has no Web Locks API (nothing we support) runs `fn` straight
  * away, exactly as the app did before the lock was there: the in-tab claims
- * still cover everything one tab can do to itself.
+ * still cover everything one tab can do to itself. A browser that refuses the
+ * request (a `SecurityError` in a private window, say) is treated the same
+ * way, and so is any other failure that came BEFORE `fn` started. A failure
+ * from inside `fn` is `fn`'s own and is given back: `fn` never runs twice.
  *
  * The lock is not re-entrant: never call this from inside a callback it gave
  * you.
@@ -176,7 +211,19 @@ export async function castHashes() {
 export async function withPicturesLock(fn) {
   const locks = globalThis.navigator && globalThis.navigator.locks;
   if (!locks || typeof locks.request !== 'function') return fn();
-  return locks.request(PICTURES_LOCK, { mode: 'exclusive' }, fn);
+  let started = false;
+  const locked = () => {
+    started = true;
+    return fn();
+  };
+  try {
+    return await locks.request(PICTURES_LOCK, { mode: 'exclusive' }, locked);
+  } catch (e) {
+    // Only a lock that was never taken falls back: one that was taken and then
+    // lost has already run `fn`, and running it again would write twice.
+    if (started) throw e;
+    return fn();
+  }
 }
 
 /**
@@ -207,6 +254,26 @@ export async function discardHashes(assets, hashes, {
   const list = [...new Set(hashes)].filter((hash) => typeof hash === 'string' && hash);
   if (!assets || typeof assets.delete !== 'function' || !list.length) return [];
   const gone = [];
+  /** Hashes already reported skipped, so one skip is told once. */
+  const skipped = new Set();
+  /**
+   * A save is holding this hash: skip it now, and see that it is retried once
+   * when the save lets go. Both claim checks ask for it the same way.
+   * @param {string} hash
+   */
+  const skipForClaim = (hash) => {
+    if (!skipped.has(hash)) {
+      skipped.add(hash);
+      if (onSkipped) onSkipped(hash);
+    }
+    // A retry is the retry itself: no second one is owed.
+    if (!retry) return;
+    onceUnclaimed(
+      hash,
+      () => discardHashes(assets, [hash], { used, holds, retry: false }),
+      onDeleted,
+    );
+  };
   await withPicturesLock(async () => {
     // The comics first, then My cast — the freshest answer is the one that
     // counts, and both are read once for the whole run.
@@ -220,32 +287,33 @@ export async function discardHashes(assets, hashes, {
       // a hash that is only held by a save must be told apart from one My cast
       // holds for good — only the first is worth a retry.
       if (isClaimed(hash)) {
-        if (onSkipped) onSkipped(hash);
-        if (retry) {
-          onceUnclaimed(hash, () => {
-            discardHashes(assets, [hash], { used, holds, onDeleted, retry: false }).catch(() => []);
-          });
-        }
+        skipForClaim(hash);
         continue;
       }
       if (held.has(hash)) continue;
-      // Bytes that are not there are not this run's business (and reporting
-      // them as deleted would let a caller drop the only record of them).
-      const present = typeof assets.has === 'function' ? await assets.has(hash) : true;
-      if (!present) continue;
-      // One last look, in the same tick as the delete: a save that claimed the
-      // hash while the store was being asked keeps its bytes, and the run it
-      // scheduled when it claimed them comes back for them.
-      if (isClaimed(hash)) continue;
       try {
+        // Bytes that are not there are not this run's business (and reporting
+        // them as deleted would let a caller drop the only record of them).
+        const present = typeof assets.has === 'function' ? await assets.has(hash) : true;
+        if (!present) continue;
+        // One last look, in the same tick as the delete: a save that claimed
+        // the hash while the store was being asked keeps its bytes, and the
+        // retry that claim is owed is asked for exactly as the first check
+        // asked for it.
+        if (isClaimed(hash)) {
+          skipForClaim(hash);
+          continue;
+        }
         // No await between the checks above and this call: delete() opens its
         // transaction in this same tick.
         await assets.delete(hash);
         gone.push(hash);
         if (onDeleted) onDeleted(hash);
       } catch {
-        // A store that cannot delete leaves the bytes where they are: an extra
-        // picture is harmless.
+        // A store that cannot say whether the bytes are there, or cannot take
+        // them away, leaves them where they are: an extra picture is harmless.
+        // A hash that cannot be asked about is not deleted, and the run goes on
+        // with the rest.
       }
     }
   });
