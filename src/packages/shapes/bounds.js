@@ -111,21 +111,30 @@ function axisShift(start, size, limit, need) {
 
 /**
  * Round a box the way plan rule 5 asks: one decimal, never smaller than 0.1,
- * and when rounding would distort the shape by more than 1% the shape is kept
- * by taking its factor from a side the grid can hold.
+ * and when rounding would distort the shape by more than 1% a side is
+ * re-derived from the one the grid can hold.
  *
- * The factor comes from the SHORTER side when both sides have a whole page
- * unit: a tenth of a long side is a rounding error, a tenth of a short one is
- * the whole side, so the short side is floored on the grid and the long side is
- * derived from that factor. Taking it from the long side (what this did before)
- * put its own tenth into the short side's whole size: a flat 1000 x 1.5 drawing
- * came back 778.1 x 1.2, 2.74% off its shape, and the shape of anything under a
- * page unit wide cannot be represented at all -- there the height keeps the
- * rounded width, as before (review fix 4).
+ * By default the height is taken from the rounded width, exactly as the
+ * ordinary Change has always done: a plain page keeps the boxes it had, down to
+ * a 1000 x 1.16 drawing coming back 1000 x 1.2.
+ *
+ * `options.inward` is for a box that must stay inside a cell (a re-flowed
+ * panel, fit.js's cap): deriving the height from the width can round a flat
+ * box UP and push it out of its panel. Inward, the longer side is derived from
+ * the rounded shorter one -- a tenth of a long side is a rounding error, a
+ * tenth of a short one is the whole side -- and the shorter side is floored, so
+ * rounding can only make the box smaller. Taking the factor from the long side
+ * (what this did before the flag) put its own tenth into the short side's whole
+ * size: a flat 1000 x 1.5 drawing came back 778.1 x 1.2, 2.74% off its shape.
+ * A side under a page unit gets the same treatment, so a 1000 x 0.54 and a
+ * 0.54 x 1000 become each other's transpose instead of different shapes
+ * (review fixes 4 and 5).
  * @param {Box} box
+ * @param {{ inward?: boolean }} [options]
  * @returns {Box}
  */
-export function roundBox(box) {
+export function roundBox(box, options = {}) {
+  const inward = Boolean(options && options.inward);
   const x = round1(num(box.x));
   const y = round1(num(box.y));
   let w = Math.max(MIN_SIZE, round1(num(box.w)));
@@ -135,18 +144,15 @@ export function roundBox(box) {
   if (rawW > 0 && rawH > 0 && h > 0) {
     const before = rawW / rawH;
     if (Math.abs(w / h / before - 1) > 0.01) {
-      if (Math.min(rawW, rawH) >= 1) {
-        // Floor the shorter side, then derive the longer one from it.
-        if (rawW <= rawH) {
-          w = Math.max(MIN_SIZE, floor1(rawW));
-          h = Math.max(MIN_SIZE, round1((w * rawH) / rawW));
-        } else {
-          h = Math.max(MIN_SIZE, floor1(rawH));
-          w = Math.max(MIN_SIZE, round1((h * rawW) / rawH));
-        }
-      } else {
+      if (!inward) {
         h = round1((w * rawH) / rawW);
         if (!(h >= MIN_SIZE)) h = MIN_SIZE;
+      } else if (rawW <= rawH) {
+        w = Math.max(MIN_SIZE, floor1(rawW));
+        h = Math.max(MIN_SIZE, round1((w * rawH) / rawW));
+      } else {
+        h = Math.max(MIN_SIZE, floor1(rawH));
+        w = Math.max(MIN_SIZE, round1((h * rawW) / rawH));
       }
     }
   }

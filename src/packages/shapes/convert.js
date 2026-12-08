@@ -35,7 +35,11 @@
  *    min(40, w, h) units of its turned box on the page. Turned boxes are
  *    measured about the top-left corner with the bubble tail included.
  * 5. Boxes are rounded to one decimal, never smaller than 0.1, and a rounding
- *    that would spoil the proportions by more than 1% re-derives the height.
+ *    that would spoil the proportions by more than 1% re-derives a side from
+ *    the one the grid can hold: the height from the rounded width on a plain
+ *    page (as it always did), the longer side from the rounded shorter one in
+ *    a cell, where rounding must not grow a box out of its panel -- a side
+ *    under a page unit included.
  *
  * Warnings are piece 5's work (shapes/overflow.js): this file only calls the
  * checker it is given.
@@ -295,8 +299,10 @@ function convertObject(object, transform, pageSize, options = {}) {
   }
 
   // Rule 5: rounding, then rule 4b on the rounded box, so rounding can never
-  // shave the last units off the page.
-  const box = roundBox({ x, y, w, h });
+  // shave the last units off the page. An object of a re-flowed panel is
+  // rounded inward, the way fit.js measured it: the longer side from the
+  // rounded shorter one, so rounding can only make it smaller than its cell.
+  const box = roundBox({ x, y, w, h }, { inward: Boolean(options.cell) });
   if (fontSize !== null) fontSize = round1(fontSize);
   const roundedTail = tail ? { x: round1(tail.x), y: round1(tail.y) } : null;
   // A re-flowed panel's object stays inside its own cell: the fractional place
@@ -379,12 +385,13 @@ function nudgeInside(box, shape, cell) {
  * decimal grid every box is stored on, keeping one factor for both sides.
  *
  * The factor is taken from the SHORTER side, floored to its tenth, and the
- * longer side is derived from that factor. A tenth of the short side is the
- * whole side, so the grid cannot hold it any closer, and keeping it as the one
- * that is rounded means the long side's own tenth can never be turned into a
- * size error on the short side. Taking the factor from the width (what this did
- * before) stretched every flat object: a 1000 x 1.5 drawing came back 2.7% off
- * its shape (review fix 4).
+ * longer side is derived from that factor -- roundBox's inward rule, which is
+ * what a box that has to stay inside a cell needs. A tenth of the short side is
+ * the whole side, so the grid cannot hold it any closer, and keeping it as the
+ * one that is rounded means the long side's own tenth can never be turned into
+ * a size error on the short side. Taking the factor from the width (what this
+ * did before) stretched every flat object: a 1000 x 1.5 drawing came back 2.7%
+ * off its shape (review fix 4).
  *
  * When the shorter side is already at the 0.1 minimum the grid cannot hold the
  * shape, so the longer side takes the factor the shrink asked for and the

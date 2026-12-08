@@ -183,12 +183,14 @@ export function reflowPanels(panels, area, gutter = 0) {
       const panel = list[index];
       frames[index] = {
         id: typeof (panel && panel.id) === 'string' ? panel.id : null,
+        // A cell is a box every object in it has to stay inside, so it is
+        // rounded inward: the longer side from the rounded shorter one.
         ...roundBox({
           x: widths[column].start,
           y: heights[row].start,
           w: widths[column].size,
           h: heights[row].size,
-        }),
+        }, { inward: true }),
       };
     });
   }

@@ -43,8 +43,9 @@ const ROUND_SLACK = 0.1;
 /**
  * How many times the cap is re-measured after rounding has regrown the box.
  * A box is stored to one decimal; a very thin object (a 3 x 1000 drawing) has
- * its height re-derived from its rounded width (roundBox keeps the
- * proportions), so one round can turn a box that fits into one that does not.
+ * the longer side re-derived from the rounded shorter one (roundBox inward,
+ * which keeps the proportions), so one round can turn a box that fits into one
+ * that does not.
  * Three rounds is enough to settle every case the sweep covers.
  */
 const ROUND_TRIES = 3;
@@ -98,8 +99,9 @@ function capMargin(object) {
 
 /**
  * The outline an object really covers once its scaled box is stored to one
- * decimal, the way convert.js will store it: roundBox first (it can re-derive
- * the height from the rounded width), then the turned box with the rounded tail.
+ * decimal, the way convert.js will store it in a cell: roundBox inward first
+ * (it re-derives the longer side from the rounded shorter one), then the turned
+ * box with the rounded tail.
  * Measured at the origin: only the size matters here, not where it lands.
  * @param {Box & { rotation?: number, tail?: { x: number, y: number } }} object
  * @param {number} s
@@ -111,7 +113,7 @@ function roundedOutline(object, s) {
     y: 0,
     w: Math.abs(num(object && object.w)) * s,
     h: Math.abs(num(object && object.h)) * s,
-  });
+  }, { inward: true });
   const rawTail = object && object.tail;
   const tail = rawTail && typeof rawTail === 'object'
     ? { x: round1(num(rawTail.x) * s), y: round1(num(rawTail.y) * s) }
@@ -143,8 +145,8 @@ export function reflowFit(object, panel, cell) {
   );
   if (!(Number.isFinite(s) && s > 0)) s = 1;
   // Rounding can regrow the box: a very thin object (3 x 1000 at -40 degrees)
-  // has its height re-derived from its rounded width, so the box that fitted
-  // before rounding no longer does. Measure the outline as it will be stored
+  // has the longer side re-derived from the rounded shorter one, so the box
+  // that fitted before rounding no longer does. Measure the outline as it will be stored
   // and repeat the cap until it fits (roundBox can only grow a box by a tenth
   // per round, so this settles at once in practice).
   for (let i = 0; i < ROUND_TRIES; i += 1) {
