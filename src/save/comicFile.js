@@ -7,6 +7,7 @@ import { hashBlob } from '../core/assets.js';
 import { LIMITS, migrateComic, validateComic } from '../format/comic.js';
 import { pictureSignature, pictureSize, sizeAllowed } from '../packages/images/files.js';
 import { recount, utf8Length } from '../core/sizeBudget.js';
+import { castHashes } from '../core/castGuard.js';
 
 /** Biggest .comic file we will open (protects the 32-bit laptop). */
 export const MAX_FILE_BYTES = 60 * 1024 * 1024;
@@ -191,8 +192,9 @@ export function picturesWrittenBy(comic) {
 /**
  * Take away the picture bytes this read wrote, for a file the child decided
  * not to open. Bytes are stored once per hash and shared by every comic that
- * shows them, so a hash is deleted only when no other saved comic shows it —
- * and only when this read was the one that put it there (finding 6).
+ * shows them, so a hash is deleted only when no other saved comic shows it and
+ * 🧺 My cast does not hold it — and only when this read was the one that put it
+ * there (finding 6).
  * @param {{ has?: Function, delete?: Function }} assets
  * @param {{ list?: Function, load?: Function, binList?: Function } | null} store
  * @param {object} comic
@@ -203,7 +205,12 @@ export async function discardPicturesWrittenBy(assets, store, comic) {
   if (!hashes || !hashes.length) return [];
   writtenByRead.delete(comic);
   if (!assets || typeof assets.delete !== 'function') return [];
+  // A cast that cannot be read might hold any of these pictures, so none of
+  // them goes. Its hashes count as in use, the same as another comic's.
+  const cast = await castHashes();
+  if (cast === null) return [];
   const used = await picturesStillUsed(store, comic.id);
+  for (const hash of cast) used.add(hash);
   const gone = [];
   for (const hash of hashes) {
     if (used.has(hash)) continue;
