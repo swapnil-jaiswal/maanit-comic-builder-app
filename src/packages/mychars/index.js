@@ -16,7 +16,8 @@ import * as fabric from 'fabric';
 import { registry } from '../../core/registry.js';
 import { addObject, updateObject } from '../../core/edits.js';
 import { hashBlob } from '../../core/assets.js';
-import { discardIfUnused } from '../../core/castGuard.js';
+import { discardIfUnused, setCastSource } from '../../core/castGuard.js';
+import { CastStore } from '../../core/castStore.js';
 import { createObject, MAX_POSES } from '../../format/comic.js';
 import { buildObject, renderContext } from '../../canvas/page.js';
 import { checkPictureBytes, checkPictureFile } from '../images/files.js';
@@ -29,6 +30,8 @@ import {
 import {
   addCharacterPose, addPictureCharacter, addShelfPicture, placeShelfPicture, removeCharacterPose, removeShelfPicture, shelveAsset,
 } from './save.js';
+import { castDiffers, saveToCast, updateSaved, useFromCast } from './cast.js';
+import { renderCastTab } from './castTab.js';
 import {
   MAX_SHELF_LABEL, appendStarterTab, renderStarter, shelfItems, starterTabs,
 } from './shelf.js';
@@ -40,7 +43,15 @@ const SAFETY = 'Use made-up characters, not photos of real children.';
 const PASTE_TIP = 'Or copy the picture in ChatGPT and press Ctrl+V here.';
 const CHATGPT_TIP = 'Need a new picture? Press ✨ Make with ChatGPT on the toolbar.';
 
-/** The three tabs of "🧺 My stuff", in the order they are shown. */
+/**
+ * The tabs of "🧺 My stuff", in the order they are shown.
+ *
+ * 🎭 My cast is NOT one of them: the strip is exactly the three tabs it always
+ * was (a child who learned it finds it unchanged, and the protected browser
+ * tests count three `role="tab"`s), and My cast — the one view of what this
+ * browser keeps rather than what the site ships — is reached from the button
+ * in the dialog's head (see showCastView()).
+ */
 const TABS = Object.freeze([
   Object.freeze({ id: 'characters', label: '🧑‍🎨 Characters' }),
   Object.freeze({ id: 'object', label: '📦 Objects' }),
@@ -73,6 +84,41 @@ async function loadStarterManifest() {
  */
 function tabIds() {
   return [...TABS.map((tab) => tab.id), ...starterTabs(current ? current.starter : null).map((tab) => tab.id)];
+}
+
+// ------------------------------------------------------------------ cast ---
+
+/** The My cast store, opened once per page: every caller shares this promise. */
+let castOpening = null;
+
+/**
+ * The store 🎭 My cast is kept in (the shared "comic-studio" database, next to
+ * the pictures and the comics).
+ *
+ * Opening it once per page also registers it with the delete guard
+ * (src/core/castGuard.js), so a picture a saved item holds is never swept away
+ * along with a comic's own. A refused open is not remembered: the next try may
+ * work, once another tab stops holding the database for an upgrade.
+ *
+ * The picture store goes in with it (`{ assets }`): that is what lets a save
+ * ask whether the pictures its row names are really there before it writes it,
+ * and what makes a restore refuse an item whose pictures another tab swept.
+ * @param {import('../../core/editor.js').Editor} [editor] the editor whose
+ *   picture store My cast must ask before it writes a row
+ * @returns {Promise<import('../../core/castStore.js').CastStore>}
+ */
+function castStoreFor(editor = current && current.editor) {
+  if (!castOpening) {
+    const assets = editor ? editor.assets : null;
+    castOpening = CastStore.open(undefined, { assets }).then((store) => {
+      setCastSource(store);
+      return store;
+    }, (e) => {
+      castOpening = null;
+      throw e;
+    });
+  }
+  return castOpening;
 }
 
 // ------------------------------------------------------------- pictures ---
@@ -259,7 +305,7 @@ function injectStyle() {
 /* A step that is not needed yet is marked hidden, and a class rule like
    .mychars-field would otherwise outrank the browser's own [hidden] rule. */
 .mychars-dialog [hidden] { display: none !important; }
-.mychars-head { display: flex; justify-content: space-between; align-items: center; gap: .5rem;
+.mychars-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: .5rem;
   padding: .5rem .8rem; border-bottom: 2px solid #e6e2d8; }
 .mychars-title { margin: 0; font-size: 1.15rem; }
 .mychars-tabs { display: flex; flex-wrap: wrap; gap: .35rem; padding: .5rem .8rem 0; }
@@ -444,7 +490,11 @@ function openDialog(editor) {
   const title = document.createElement('h2');
   title.className = 'mychars-title';
   const close = button('✖️ Close', () => closeDialog());
-  head.append(title, close);
+  // 🎭 My cast: a button in the head, not a fourth tab — see TABS.
+  const castButton = button('🎭 My cast', () => showCastView());
+  castButton.id = 'mychars-cast-button';
+  castButton.setAttribute('aria-pressed', 'false');
+  head.append(title, castButton, close);
   const message = document.createElement('p');
   message.className = 'mychars-message';
   message.setAttribute('role', 'status');
@@ -478,6 +528,7 @@ function openDialog(editor) {
     message,
     tablist,
     tabButtons,
+    castButton,
     body,
     /** the shelf of the open tab, when it is a shelf tab */
     shelf: '',
@@ -500,7 +551,8 @@ function openDialog(editor) {
     showTab(ids[(at + step) % ids.length]);
     e.preventDefault();
   });
-  showTab(openTab);
+  if (openTab === 'cast') showCastView();
+  else showTab(openTab);
   if (typeof dialog.showModal === 'function') dialog.showModal();
   else dialog.setAttribute('open', '');
   // ⭐ Starter is the one tab that is not known up front: its pictures come
@@ -533,6 +585,9 @@ function releaseStep() {
   current.release = null;
 }
 
+/** Bumped by every tab shown, so work that finishes late cannot draw on a newer tab. */
+let tabGeneration = 0;
+
 /**
  * Show one tab: mark it as open (aria-selected) and build its body.
  * @param {string} tabId 'characters', 'object', 'background' or 'starter'
@@ -547,8 +602,11 @@ function showTab(tabId) {
   // still remembered, and openDialog shows ⭐ Starter when the manifest lands.
   openTab = known || tabId === 'starter' ? tabId : wanted;
   releaseStep();
-  const { body, tabButtons } = current;
+  tabGeneration += 1;
+  const { body, tabButtons, castButton } = current;
   body.setAttribute('aria-labelledby', `mychars-tab-${wanted}`);
+  body.removeAttribute('aria-label');
+  if (castButton) castButton.setAttribute('aria-pressed', 'false');
   for (const [id, b] of tabButtons) {
     b.setAttribute('aria-selected', String(id === wanted));
     b.setAttribute('tabindex', id === wanted ? '0' : '-1');
@@ -566,6 +624,157 @@ function showTab(tabId) {
   }
   current.shelf = wanted;
   showShelf(wanted);
+}
+
+/**
+ * Show 🎭 My cast, the panel the head's button opens.
+ *
+ * It is a view of the dialog's body, not a fourth tab: the three tabs keep
+ * their tablist exactly as it was (the protected browser tests count three
+ * `role="tab"`s), and the button says which view is on with `aria-pressed`.
+ */
+function showCastView() {
+  if (!current) return;
+  openTab = 'cast';
+  // Bumped before the panel is read: work that finishes late must not draw on
+  // whatever is shown by then (showCast() takes this value).
+  tabGeneration += 1;
+  const { body, tabButtons, castButton } = current;
+  // The body is the tabs' tabpanel; while My cast is shown it is a labelled
+  // region of its own instead, so no tab claims a panel that is not its own.
+  body.removeAttribute('aria-labelledby');
+  body.setAttribute('aria-label', 'My cast');
+  if (castButton) castButton.setAttribute('aria-pressed', 'true');
+  for (const [, b] of tabButtons) {
+    b.setAttribute('aria-selected', 'false');
+    b.setAttribute('tabindex', '-1');
+  }
+  showCast();
+}
+
+/**
+ * The 🎭 My cast panel: the saved characters, objects and backgrounds, drawn by
+ * ./castTab.js once the store is open.
+ */
+function showCast() {
+  if (!current) return;
+  const { editor, body, title } = current;
+  const generation = tabGeneration;
+  current.shelf = '';
+  releaseStep();
+  say('');
+  title.textContent = '🧺 My stuff';
+  body.textContent = '';
+  castStoreFor().then((castStore) => {
+    // The child may have left the tab (or closed the dialog) while the store
+    // was opening: the panel is shared by every tab, so it is NOT enough to
+    // check the element — only the newest tab may draw.
+    if (!current || tabGeneration !== generation) return;
+    const tab = renderCastTab(body, {
+      editor,
+      castStore,
+      onUse: (castId) => useCastItem(castStore, castId),
+      say,
+    });
+    current.release = () => tab.destroy();
+  }).catch((e) => {
+    console.error('Could not open My cast:', e);
+    if (!current || tabGeneration !== generation) return;
+    const failed = document.createElement('p');
+    failed.className = 'mychars-empty';
+    failed.textContent = 'My cast cannot be opened in this window. Check that private browsing is off.';
+    body.append(failed);
+  });
+}
+
+/**
+ * "Use" in the My cast tab: copy the item into the comic (one undo step) and
+ * close the dialog, exactly as picking a character from the library does.
+ * @param {import('../../core/castStore.js').CastStore} castStore
+ * @param {string} castId
+ */
+async function useCastItem(castStore, castId) {
+  if (!current) return;
+  await useFromCast(current.editor, castStore, castId);
+  closeDialog();
+}
+
+/**
+ * "🎭 Save to My cast" on a card: keep this comic's item in My cast. A copy that
+ * came from My cast updates the saved one instead of being kept twice.
+ * @param {'character' | 'object' | 'background'} kind
+ * @param {string} id a character id, or the hash of a shelf picture
+ * @param {string} name words for the child
+ */
+async function saveItem(kind, id, name) {
+  if (!current) return;
+  const { editor } = current;
+  const label = name || 'It';
+  try {
+    const castStore = await castStoreFor();
+    const saved = await saveToCast(editor, castStore, { kind, id });
+    say(saved.created ? `${label} is in My cast.` : `The saved ${label} is up to date.`);
+  } catch (e) {
+    // A full My cast says so in plain words, and that is what the child reads.
+    say((e && e.message) || 'That could not be saved in My cast.');
+  }
+}
+
+/**
+ * The My cast buttons of a comic's character card: save it, and — once the saved
+ * item has been read and the copy is found to have poses it lacks — bring it up
+ * to date.
+ * @param {object} character
+ * @returns {HTMLElement}
+ */
+function castButtonsFor(character) {
+  const row = document.createElement('div');
+  row.className = 'mychars-row';
+  row.append(button('🎭 Save to My cast', () => saveItem('character', character.id, character.name)));
+  if (typeof character.castId === 'string' && character.castId) addUpdateButton(row, character);
+  return row;
+}
+
+/**
+ * "🔄 Update the saved one", with how many poses are new, added only when the
+ * comic's copy has poses the saved item has not got yet (./cast.js's
+ * castDiffers) — the saved item has to be read first, so this joins the card a
+ * moment after it is drawn.
+ * @param {HTMLElement} row
+ * @param {object} character
+ */
+function addUpdateButton(row, character) {
+  castStoreFor().then(async (castStore) => {
+    const item = await castStore.get(character.castId);
+    if (!item || !castDiffers(item, character)) return;
+    if (!current || !current.dialog.contains(row)) return;
+    if (row.querySelector('[data-cast-update]')) return;
+    const saved = new Set((Array.isArray(item.poses) ? item.poses : []).map((pose) => pose.hash));
+    const extra = (Array.isArray(character.poses) ? character.poses : []).filter((pose) => pose && !saved.has(pose.hash));
+    const label = extra.length > 1 ? `🔄 Update the saved one (${extra.length})` : '🔄 Update the saved one';
+    const update = button(label, () => updateSavedItem(castStore, character));
+    update.setAttribute('data-cast-update', '');
+    row.append(update);
+  }).catch((e) => console.warn('Could not check the saved character:', e));
+}
+
+/**
+ * "🔄 Update the saved one": add the copy's new poses to the saved item, then
+ * draw the characters again (the button is gone once they agree).
+ * @param {import('../../core/castStore.js').CastStore} castStore
+ * @param {object} character
+ */
+async function updateSavedItem(castStore, character) {
+  if (!current) return;
+  const { editor } = current;
+  try {
+    await updateSaved(editor, castStore, character.castId);
+  } catch (e) {
+    say((e && e.message) || 'That could not be updated.');
+    return;
+  }
+  showLibrary();
+  say(`The saved ${character.name} has the new poses now.`);
 }
 
 /**
@@ -657,7 +866,7 @@ function characterCard(editor, character) {
   remove.disabled = poses.length <= 1;
   if (remove.disabled) remove.title = `${character.name} has only one pose, and a character needs one.`;
   row.append(remove);
-  card.append(pick, row);
+  card.append(pick, row, castButtonsFor(character));
   return card;
 }
 
@@ -740,7 +949,10 @@ function shelfCard(shelf, entry) {
   const remove = button('🗑️', () => askRemove(entry.hash));
   remove.setAttribute('aria-label', 'Remove');
   row.append(remove);
-  card.append(img, name, row);
+  const keep = button('🎭 Save to My cast', () => saveItem(
+    shelf, entry.hash, entry.label || (shelf === 'background' ? 'Background' : 'Object'),
+  ));
+  card.append(img, name, row, keep);
   return card;
 }
 
@@ -1190,6 +1402,10 @@ registry.register({
 
 /** The pose bar: one button per pose while one picture character is selected. */
 export function setup(editor) {
+  // Opening My cast here, at start-up, tells the delete guard (castGuard.js)
+  // what My cast holds before the first picture is ever swept away — a session
+  // that never opens 🧺 My stuff must not lose a saved item's pictures.
+  castStoreFor(editor).catch((e) => console.warn('Could not open My cast:', e));
   let bar = null;
   const removeBar = () => {
     if (bar) bar.remove();
