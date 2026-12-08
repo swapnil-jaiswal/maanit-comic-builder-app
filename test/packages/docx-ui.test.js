@@ -49,8 +49,21 @@ const state = {
   buildPdfBlob: vi.fn(),
   makeOverlay: vi.fn(),
   offerFile: vi.fn(),
+  openWordDialog: vi.fn(),
   renderPageBlob: vi.fn(),
 };
+
+/** The Word box's real open, so the door can be handed a stub that throws. */
+let realOpenWordDialog = () => {};
+
+vi.doMock(new URL('../../src/packages/docx/box.js', import.meta.url).href, async (importOriginal) => {
+  const real = await importOriginal();
+  realOpenWordDialog = real.openWordDialog;
+  // Everything else is the box itself; only the one call the PDF box makes
+  // goes through this file's own stub, so a test can make it throw AFTER the
+  // PDF box has closed (the failure that has no dialog line left to use).
+  return { ...real, openWordDialog: (...args) => state.openWordDialog(...args) };
+});
 
 // A URL, not a relative path: only the resolved module id matches what the
 // package's own `await import('./writer.js')` asks for.
@@ -117,6 +130,29 @@ async function openWord(editor) {
   await settle();
 }
 
+/** The rail's own tile, as renderToolRail draws it (button.dataset.tool). */
+function railTile() {
+  const nav = document.createElement('nav');
+  nav.id = 'tools';
+  const tile = document.createElement('button');
+  tile.type = 'button';
+  tile.dataset.tool = 'export-pdf';
+  tile.textContent = '📄 Save PDF';
+  nav.append(tile);
+  document.body.append(nav);
+  return tile;
+}
+
+/** The phone's Add button, as src/ui/mobileShell.js builds it: id, no class. */
+function phoneAddButton() {
+  const add = document.createElement('button');
+  add.type = 'button';
+  add.id = 'mob-add';
+  add.textContent = '➕ Add';
+  document.body.append(add);
+  return add;
+}
+
 /** Let every pending promise and timeout settle. */
 async function settle(times = 4) {
   for (let i = 0; i < times; i += 1) {
@@ -131,6 +167,8 @@ beforeEach(() => {
   state.buildPdfBlob = vi.fn(() => new Blob(['pdf'], { type: 'application/pdf' }));
   state.makeOverlay = vi.fn(() => () => ({ xml: '' }));
   state.offerFile = vi.fn(() => null);
+  // The real Word box, unless a test says its open throws.
+  state.openWordDialog = vi.fn((...args) => realOpenWordDialog(...args));
   state.renderPageBlob = vi.fn(async () => new Blob(['page'], { type: 'image/jpeg' }));
 });
 
@@ -228,6 +266,43 @@ describe('the door while the Word box is on its way', () => {
     // The box was closed before the fetch came back, so the Word box must not
     // open behind the child's back.
     expect(document.querySelector('dialog.pdf-dialog')).toBeNull();
+  });
+
+  it('leaves the focus on the rail’s Save PDF tile when Close is pressed during the fetch', async () => {
+    const tile = railTile();
+    openPdf(makeEditor());
+    button(DOOR).click();
+    button('Close').click();
+    await settle();
+    // The box was opened from that tile: shutting it while another file is
+    // still on its way leaves the keyboard where it started, not on the page.
+    expect(document.activeElement).toBe(tile);
+    expect(document.activeElement).not.toBe(document.body);
+  });
+
+  it('says so on the app’s message line when the Word box cannot be built', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    /** What the app's own line was told. @type {Array<string>} */
+    const said = [];
+    const listen = (event) => {
+      const detail = event.detail;
+      said.push(typeof detail === 'string' ? detail : detail && detail.message);
+    };
+    document.addEventListener('app-message', listen);
+    try {
+      state.openWordDialog.mockImplementation(() => {
+        throw new Error('no room for a box');
+      });
+      openPdf(makeEditor());
+      button(DOOR).click();
+      await settle();
+      // The PDF box has already gone by then, so its own status line cannot
+      // say anything: the child is told on the app's main message line.
+      expect(said).toContain('The Word box could not open. Please try again.');
+      expect(dialog()).toBeNull();
+    } finally {
+      document.removeEventListener('app-message', listen);
+    }
   });
 
   it('will not start making a PDF while the Word box is being fetched', async () => {
@@ -330,19 +405,6 @@ describe('the box it opens', () => {
 });
 
 describe('where the focus goes when the box closes', () => {
-  /** The rail's own tile, as renderToolRail draws it (button.dataset.tool). */
-  function railTile() {
-    const nav = document.createElement('nav');
-    nav.id = 'tools';
-    const tile = document.createElement('button');
-    tile.type = 'button';
-    tile.dataset.tool = 'export-pdf';
-    tile.textContent = '📄 Save PDF';
-    nav.append(tile);
-    document.body.append(nav);
-    return tile;
-  }
-
   it('goes back to the rail’s Save PDF tile on a laptop', async () => {
     const tile = railTile();
     await openWord(makeEditor());
@@ -356,16 +418,43 @@ describe('where the focus goes when the box closes', () => {
     document.documentElement.setAttribute('data-phone', 'portrait');
     try {
       const tile = railTile();
-      const add = document.createElement('button');
-      add.type = 'button';
-      add.className = 'mob-add';
-      add.textContent = '➕ Add';
-      document.body.append(add);
+      const add = phoneAddButton();
 
       await openWord(makeEditor());
       cancelBtn().click();
       expect(document.activeElement).toBe(add);
       expect(document.activeElement).not.toBe(tile);
+    } finally {
+      document.documentElement.removeAttribute('data-phone');
+    }
+  });
+
+  it('goes to the phone’s Add button when the PDF box is shut during the fetch', async () => {
+    document.documentElement.setAttribute('data-phone', 'portrait');
+    try {
+      const add = phoneAddButton();
+      openPdf(makeEditor());
+      button(DOOR).click();
+      button('Close').click();
+      await settle();
+      expect(document.activeElement).toBe(add);
+    } finally {
+      document.documentElement.removeAttribute('data-phone');
+    }
+  });
+
+  it('asks for the Add button by the id the shell gives it, not by a class', async () => {
+    document.documentElement.setAttribute('data-phone', 'portrait');
+    try {
+      // A class-only button is what a `.mob-add` fallback would have found:
+      // the shell makes #mob-add with no class (src/ui/mobileShell.js), so a
+      // box that only asks by class is looking for something that is not there.
+      const decoy = phoneAddButton();
+      decoy.removeAttribute('id');
+      decoy.className = 'mob-add';
+      await openWord(makeEditor());
+      cancelBtn().click();
+      expect(document.activeElement).not.toBe(decoy);
     } finally {
       document.documentElement.removeAttribute('data-phone');
     }

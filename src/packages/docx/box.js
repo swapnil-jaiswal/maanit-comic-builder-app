@@ -31,6 +31,7 @@ import { canvasMeasure } from '../../core/textFit.js';
 import { renderPageBlob } from '../export/pages.js';
 import { safeName } from '../export/names.js';
 import { offerFile } from '../../core/shareFile.js';
+import { focusSaveTile } from '../../core/focusSaveTile.js';
 import './docx.css';
 
 /** Export scale, exactly Save PDF's: 1.5 x the page, so a Tall page is 1860 x 2631. */
@@ -154,22 +155,6 @@ function measureForFonts() {
 // ---------------------------------------------------------------------------
 
 /**
- * Put the focus back on the button that opened this box: the rail's own
- * 📄 Save PDF tile, or on a phone the ➕ Add button (the rail is the Add grid
- * there). A dialog taken away leaves the focus on the page, and a child who
- * works from the keyboard would have to tab in from the top again.
- */
-function focusOpener() {
-  const phone = document.documentElement.getAttribute('data-phone');
-  // The phone's Add button is button.mob-add in the shell's own bar
-  // (src/ui/mobileShell.js); an id of the same name wins if one ever exists.
-  const target = phone
-    ? (document.getElementById('mob-add') || document.querySelector('.mob-add'))
-    : document.querySelector('#tools button[data-tool="export-pdf"]');
-  if (target && typeof target.focus === 'function') target.focus();
-}
-
-/**
  * Open the paper-and-download dialog. It is the PDF box's other door, so it is
  * opened from there (../pdf/index.js fetches this file when its "📝 Save as
  * Word" line is pressed), and only one box is ever made: the door shuts the PDF
@@ -247,8 +232,9 @@ export function openWordDialog(editor) {
     if (building) building.abort();
     if (dialog.open) dialog.close();
     dialog.remove();
-    // The box came from the rail's Save PDF tile: the focus goes back there.
-    focusOpener();
+    // The box came from the rail's Save PDF tile: the focus goes back there
+    // (or to the phone's Add button), the same helper the PDF box uses.
+    focusSaveTile();
   };
   cancelBtn.addEventListener('click', close);
   dialog.addEventListener('cancel', (e) => {

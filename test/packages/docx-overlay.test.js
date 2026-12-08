@@ -421,6 +421,30 @@ describe('boxes Word could not place', () => {
     expect(boxes[0].left + boxes[0].width).toBeLessThanOrEqual(sheet.paperWidth * EMU_PER_TWIP);
     expect(sheet.paperWidth).toBe(11906);
   });
+
+  it('leaves out a box that is on the picture but would run past the paper', () => {
+    // The writer fits the picture inside the margins, so a box on the picture
+    // is always on the sheet and only onPicture ever says no. A caller's own
+    // box need not fit: here the picture sits at the sheet's own left edge and
+    // is wider than the sheet, so the bubble at its right end is still on the
+    // picture while its words would hang off the paper's right edge.
+    const comic = comicOf([bubble({ id: 'obj_edge', text: 'Edge', x: 880, y: 200 })]);
+    const area = textAreaOf(comic.pages[0].objects[0]);
+    // On the comic page itself: the words are in the picture, so onPicture is
+    // happy with them.
+    expect(880 + area.x + area.width).toBeLessThanOrEqual(1240);
+    // And they do get a box when the writer's own box places the picture.
+    expect(boxesFor(comic)).toHaveLength(1);
+
+    const widePicture = { ...pageBoxFor(comic), left: 0, cx: 12500 * EMU_PER_TWIP };
+    const sheet = sheetFor(comic, widePicture);
+    expect(sheet.paperWidth).toBe(11906);
+    const left = sheet.left + (880 + area.x) * sheet.xScale;
+    expect(left + area.width * sheet.xScale).toBeGreaterThan(sheet.paperWidth);
+    // Only the paper says no: no box, and nothing written for it.
+    expect(overlayBoxes(comic, 0, widePicture)).toEqual([]);
+    expect(overlayXml(overlayBoxes(comic, 0, widePicture))).toBe('');
+  });
 });
 
 describe('which objects get no box', () => {

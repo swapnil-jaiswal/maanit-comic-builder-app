@@ -25,6 +25,7 @@ import { safeName } from '../export/names.js';
 import { printFrameCss } from '../export/printLayout.js';
 import { buildPdfBlob, PAPER } from './writer.js';
 import { offerFile, isPhoneView } from '../../core/shareFile.js';
+import { focusSaveTile } from '../../core/focusSaveTile.js';
 
 /** Export scale: 1.5 x the page's own size, so a Tall page is 1860 x 2631 pixels. */
 const SCALE = 1.5;
@@ -299,11 +300,20 @@ function openPdfDialog(editor) {
   a4Btn.addEventListener('click', () => choose('a4'));
   letterBtn.addEventListener('click', () => choose('letter'));
 
-  const close = () => {
+  /**
+   * Shut the box.
+   * @param {{ handOver?: boolean }} [options] `handOver` when another box (the
+   *   Word one) opens in its place and takes the focus itself.
+   */
+  const close = ({ handOver = false } = {}) => {
     cancelled = true;
     if (dialog.open) dialog.close();
     dialog.remove();
     closeOpenDialog = null;
+    // The box came from the rail's Save PDF tile (or the phone's Add button):
+    // the focus goes back there rather than to the top of the page, unless the
+    // Word box is opening and will put it on its own first button.
+    if (!handOver) focusSaveTile();
   };
   closeOpenDialog = close;
   closeBtn.addEventListener('click', close);
@@ -324,18 +334,33 @@ function openPdfDialog(editor) {
   wordBtn.addEventListener('click', async () => {
     if (wordBtn.disabled) return;
     setBusy(true, false);
+    /** @type {((editor: object) => void) | null} */
+    let openWordDialog;
     try {
-      const { openWordDialog } = await import('../docx/box.js');
-      // The child closed this box (or asked the rail for a fresh one) while the
-      // Word box was still coming: then nothing opens behind their back.
-      if (cancelled || !dialog.isConnected) return;
-      close();
-      openWordDialog(editor);
+      ({ openWordDialog } = await import('../docx/box.js'));
     } catch (e) {
+      // The Word box never arrived (a dropped connection, a stale file): the
+      // box is still here, so it says so in its own line and stays open.
       console.error(e);
       if (cancelled || !dialog.isConnected) return;
       setBusy(false);
       show('Sorry, the Word box did not open. Try again?', 'error');
+      return;
+    }
+    // The child closed this box (or asked the rail for a fresh one) while the
+    // Word box was still coming: then nothing opens behind their back.
+    if (cancelled || !dialog.isConnected) return;
+    // The Word box opens in its place and takes the focus on its own first
+    // button, so this close does not put it back on the rail's tile.
+    close({ handOver: true });
+    try {
+      openWordDialog(editor);
+    } catch (e) {
+      // The file arrived but the box could not be built: this box is already
+      // gone, so the child is told on the app's own message line instead of a
+      // dialog that has no line of its own left to show it on.
+      console.error(e);
+      say('The Word box could not open. Please try again.');
     }
   });
 
