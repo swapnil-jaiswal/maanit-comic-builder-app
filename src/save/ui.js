@@ -963,11 +963,31 @@ function askEmptyBin(count) {
  * The tip a child sees once, after the start box has started a new comic: the
  * start box no longer asks about the page shape, so this says where that
  * question lives now.
+ *
+ * On a laptop the shape has its own 📐 tile on the rail. A phone has no rail
+ * (the tiles live in the ➕ Add sheet) and no 📐 tile at all, so there the way
+ * in is the 🔲 Layout pop-up, whose top row is the same question.
  */
 export const SHAPE_TIP_TEXT = `Want a wide or square page? Tap ${CHANGE_SHAPE_WORDS}.`;
 
+/** The same tip for a window drawn as a phone: ➕ Add holds the rail's tiles. */
+export const SHAPE_TIP_TEXT_PHONE = 'Want a wide or square page? Tap ➕ Add, then 🔲 Layout.';
+
 /** Where the one-time shape tip remembers that it has been said. */
 export const SHAPE_TIP_KEY = 'comic-studio:shape-tip-shown';
+
+/**
+ * The tip's words for the page as it is at this moment: a window marked a phone
+ * by src/ui/mobileShell.js is told the phone's way in, every other window the
+ * laptop's. Read here, not when the module loaded, because the shell marks the
+ * page after the app has started - and a phone turned on its side, or a split
+ * view widened, can change its mind while the start box is open (review fix 1).
+ * @returns {string}
+ */
+function shapeTipText() {
+  const root = globalThis.document && globalThis.document.documentElement;
+  return root && root.dataset.phone ? SHAPE_TIP_TEXT_PHONE : SHAPE_TIP_TEXT;
+}
 
 /**
  * Say the shape tip, once in this browser, and never again: the answer is
@@ -998,7 +1018,7 @@ function sayShapeTipOnce(say) {
     return;
   }
   // Blocked: this browser is asked again on the next new comic.
-  if (say(SHAPE_TIP_TEXT) === false) return;
+  if (say(shapeTipText()) === false) return;
   try {
     storage.setItem(SHAPE_TIP_KEY, '1');
   } catch {

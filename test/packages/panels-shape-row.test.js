@@ -5,13 +5,20 @@
  *
  * The shape of a comic used to be chosen only by the 📐 tile. It is now part of
  * the Layout pop-up, because the shape decides which layouts a page is offered.
- * The row must not change anything itself: a tap on another shape closes the
- * pop-up and opens the Change shape dialog with that shape picked, so the child
- * still sees the preview, the warnings and "📄 Copy this page as a … comic".
+ * The row must not change anything itself: a tap on another shape opens the
+ * Change shape dialog with that shape picked, so the child still sees the
+ * preview, the warnings and "📄 Copy this page as a … comic".
  *
- * The shapes package is stubbed here (it owns the dialog, and its own file
- * tests the preselect); everything below the row - the layouts, the title bar -
+ * The opener is stubbed through the shapes package's side-effect-free api
+ * module (review fix 4); the dialog itself, and its own file, test the
+ * preselected shape. Everything below the row - the layouts, the title bar -
  * must be exactly as it was.
+ *
+ * The review round added the rest: the pop-up opens the dialog *before* it
+ * closes itself and stays put when the dialog is not ready (fix 2), leaves the
+ * focus on a button that survives (fix 3), steps aside when the comic's shape
+ * changes under it (fix 5), and the row a screen reader meets is the row a
+ * child sees (fix 6).
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Editor } from '../../src/core/editor.js';
@@ -23,7 +30,17 @@ import { LAYOUTS_BY_SHAPE } from '../../src/packages/panels/layouts.js';
 import '../../src/packages/panels/index.js';
 
 const { openShapeDialog } = vi.hoisted(() => ({ openShapeDialog: vi.fn(() => true) }));
-vi.mock('../../src/packages/shapes/index.js', () => ({ openShapeDialog }));
+vi.mock('../../src/packages/shapes/api.js', () => ({ openShapeDialog }));
+
+/** The words a window that has not built the dialog yet gets (review fix 2). */
+const STILL_LOADING = 'The page shape box is still loading. Try again.';
+
+/** Everything the pop-up said on the app's message line, in order. */
+const said = [];
+document.addEventListener('app-message', (event) => {
+  const detail = /** @type {CustomEvent} */ (event).detail;
+  said.push(detail && typeof detail === 'object' ? detail.message : detail);
+});
 
 /** An editor on a fresh Tall comic: the pop-up's own case. */
 function makeEditor() {
@@ -45,6 +62,11 @@ function shapeTile(shape) {
   return document.querySelector(`.panels-shapes button[data-shape="${shape}"]`);
 }
 
+/** The 🔲 Layout tile on a laptop's rail: the button the child pressed. */
+function railTile() {
+  return document.querySelector('#tools button[data-tool="layout"]');
+}
+
 describe('the Page shape row in the Layout pop-up', () => {
   /** @type {Editor} */
   let editor = null;
@@ -53,7 +75,16 @@ describe('the Page shape row in the Layout pop-up', () => {
 
   beforeEach(() => {
     while (document.body.firstChild) document.body.removeChild(document.body.firstChild);
+    // The rail the pop-up came from, and the phone's ➕ Add button: one of the
+    // two is where the focus must be left (review fix 3).
+    document.body.innerHTML = `
+      <nav id="tools"><button type="button" data-tool="layout">🔲 Layout</button></nav>
+      <button type="button" id="mob-add">➕ Add</button>
+    `;
+    delete document.documentElement.dataset.phone;
+    said.length = 0;
     openShapeDialog.mockClear();
+    openShapeDialog.mockImplementation(() => true);
     editor = makeEditor();
     registry.get('layout').activate(editor);
     close = () => registry.get('layout').deactivate();
@@ -61,6 +92,7 @@ describe('the Page shape row in the Layout pop-up', () => {
 
   afterEach(() => {
     close();
+    delete document.documentElement.dataset.phone;
     vi.restoreAllMocks();
   });
 
@@ -72,8 +104,11 @@ describe('the Page shape row in the Layout pop-up', () => {
     expect(shapeTile('tall').getAttribute('aria-pressed')).toBe('true');
     expect(shapeTile('wide').getAttribute('aria-pressed')).toBe('false');
     expect(shapeTile('square').getAttribute('aria-pressed')).toBe('false');
-    // It is labelled for a screen reader, and it is a row (not a list of tools).
-    expect(popover().querySelector('.panels-shapes').getAttribute('aria-label')).toBe('Page shape');
+    // It is a row (not a list of tools), named by the words on it.
+    const row = popover().querySelector('.panels-shapes');
+    const name = document.getElementById(row.getAttribute('aria-labelledby'));
+    expect(name).not.toBeNull();
+    expect(name.textContent).toBe('Page shape');
   });
 
   it('sits at the top, above the layouts, and leaves them exactly as they were', () => {
@@ -106,11 +141,72 @@ describe('the Page shape row in the Layout pop-up', () => {
     expect(shapeTile('tall').getAttribute('aria-pressed')).toBe('true');
   });
 
-  it('follows the comic when the shape changes under it', () => {
+  it('keeps the pop-up, and says why, when the dialog is not built yet', () => {
+    openShapeDialog.mockImplementation(() => false);
+    shapeTile('wide').click();
+    // Nothing opened, so the pop-up the child was using is still there, and the
+    // focus is back on the shape they pressed.
+    expect(popover()).not.toBeNull();
+    expect(shapeTile('wide').getAttribute('aria-pressed')).toBe('false');
+    expect(document.activeElement).toBe(shapeTile('wide'));
+    // Plain words, on the app's message line: no error box, nothing changed.
+    expect(said).toEqual([STILL_LOADING]);
+  });
+
+  it('leaves the focus on the laptop rail tile before the dialog opens', () => {
+    // A modal dialog gives the focus back to whatever held it when it opened,
+    // and this pop-up is removed a moment later. So the focus has to have left
+    // it already, before Cancel or Esc can hand it back (review fix 3).
+    let focusedWhenOpened = null;
+    openShapeDialog.mockImplementation(() => {
+      focusedWhenOpened = document.activeElement;
+      return true;
+    });
+    shapeTile('wide').click();
+    expect(focusedWhenOpened).toBe(railTile());
+    expect(document.activeElement).toBe(railTile());
+  });
+
+  it('leaves the focus on the phone\'s ➕ Add button, where the tile lives', () => {
+    document.documentElement.dataset.phone = 'portrait';
+    let focusedWhenOpened = null;
+    openShapeDialog.mockImplementation(() => {
+      focusedWhenOpened = document.activeElement;
+      return true;
+    });
+    shapeTile('wide').click();
+    expect(focusedWhenOpened).toBe(document.getElementById('mob-add'));
+    expect(document.activeElement).toBe(document.getElementById('mob-add'));
+  });
+
+  it('closes itself when the comic\'s shape changes under it', () => {
+    // The layout buttons were built from LAYOUTS_BY_SHAPE for the shape the
+    // page had when the pop-up opened: a page that is Wide now would be offered
+    // Tall's layouts, so the pop-up steps aside (review fix 5).
     editor.comic.page.width = 1760;
     editor.comic.page.height = 990;
     editor.emit('change', 'shape');
-    expect(shapeTile('wide').getAttribute('aria-pressed')).toBe('true');
-    expect(shapeTile('tall').getAttribute('aria-pressed')).toBe('false');
+    expect(popover()).toBeNull();
+  });
+
+  it('keeps the little shape boxes away from a screen reader', () => {
+    // The box is decoration: "▭ Wide" is read as "Wide", not "box wide".
+    const icons = [...popover().querySelectorAll('.panels-shapes button[data-shape] > span')];
+    expect(icons.map((icon) => icon.textContent)).toEqual(['▯', '▭', '◻']);
+    expect(icons.map((icon) => icon.getAttribute('aria-hidden'))).toEqual(['true', 'true', 'true']);
+    // The button's own words are unchanged, exactly as the rail writes them.
+    expect(shapeTile('wide').textContent).toBe('▭ Wide');
+  });
+
+  it('says that only the shapes which open something are dialog buttons', () => {
+    // Tall is the page's shape: pressing it does nothing, so it is not offered
+    // to a screen reader as a button that opens a dialog.
+    expect(shapeTile('tall').getAttribute('aria-haspopup')).toBeNull();
+    expect(shapeTile('wide').getAttribute('aria-haspopup')).toBe('dialog');
+    expect(shapeTile('square').getAttribute('aria-haspopup')).toBe('dialog');
+  });
+
+  it('puts the focus on the page\'s own shape when it opens', () => {
+    expect(document.activeElement).toBe(shapeTile('tall'));
   });
 });

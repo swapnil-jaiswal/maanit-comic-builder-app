@@ -10,11 +10,21 @@
  * Layout pop-up's "Page shape" row calls. A shape belongs to the page (Layout)
  * but changing it is this dialog's job, so Layout asks for the dialog rather
  * than borrowing the tool tile or reaching into the dialog's own module.
+ *
+ * That export is not this file's own function: it lives in ./api.js, a module
+ * with no tool and no stylesheet, and this file fills the slot in there from
+ * `setup()`. Otherwise a package that only wants to ask for the dialog would
+ * register the 📐 tile and load shapes.css just by importing it (review fix 4).
  */
 import { registry } from '../../core/registry.js';
+import { setShapeDialogOpener } from './api.js';
 import { createShapeDialog } from './dialog.js';
 import { CHANGE_SHAPE_ICON, CHANGE_SHAPE_LABEL } from './labels.js';
 import './shapes.css';
+
+// Handed on unchanged, so a window that imports this file keeps the one import
+// it had before, and the side-effect-free half is what other packages use.
+export { openShapeDialog } from './api.js';
 
 /** @type {null | { open: (options?: { shape?: string }) => void, close: () => void, destroy: () => void }} */
 let ui = null;
@@ -32,17 +42,12 @@ registry.register({
 });
 
 /**
- * Open the Change shape dialog with a shape already picked, for a package that
- * offers the shape itself (the 🔲 Layout pop-up's "Page shape" row).
- *
- * The dialog is built by `setup()` for one editor; before that there is nothing
- * to open, and a window with no editor simply gets `false` back. Nothing is
- * changed by this call: the child still sees the preview, the warnings and
- * "📄 Copy this page as a … comic", and presses 📐 Change (or Cancel) as usual.
+ * The opener the slot in ./api.js holds: the same dialog, with a shape already
+ * picked (see `openShapeDialog` there for what a caller gets back).
  * @param {'tall'|'wide'|'square'} shape
  * @returns {boolean} true when the dialog was opened
  */
-export function openShapeDialog(shape) {
+function openDialog(shape) {
   if (!ui) return false;
   ui.open({ shape });
   return true;
@@ -55,7 +60,9 @@ export function openShapeDialog(shape) {
  */
 export function setup(editor) {
   ui = createShapeDialog(editor);
+  setShapeDialogOpener(openDialog);
   return () => {
+    setShapeDialogOpener(null);
     if (ui) {
       ui.destroy();
       ui = null;

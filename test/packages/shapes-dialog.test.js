@@ -291,6 +291,32 @@ describe('Change shape dialog', () => {
     expect(execute).toHaveBeenCalledTimes(1);
   });
 
+  it('leaves a change that is running alone when the tile is pressed again', async () => {
+    start();
+    let release = () => {};
+    const held = new Promise((resolve) => {
+      release = () => resolve('comic_copy');
+    });
+    editor.services = { backup: () => held };
+
+    card('wide').click();
+    changeButton().click();
+    expect(changeButton().disabled).toBe(true); // the change is running
+
+    // The 📐 tile pressed again while it runs: reopening the dialog would clear
+    // `busy` and put the picked shape back to the page's own, so a second
+    // conversion could start on top of the one still writing (review nit).
+    registry.get('change-shape').activate(editor);
+    expect(card('wide').getAttribute('aria-pressed')).toBe('true');
+    expect(shapeDialog().querySelector('.shapes-copy-page').disabled).toBe(true);
+
+    release();
+    await vi.waitFor(() => {
+      expect(shapeOf(editor.comic.page)).toBe('wide');
+    });
+    expect(shapeDialog().open).toBe(false);
+  });
+
   it('refuses a comic that is too big in plain words', async () => {
     start();
     editor.services = { backup: async () => 'comic_copy' };

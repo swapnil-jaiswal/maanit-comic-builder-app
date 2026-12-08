@@ -17,9 +17,10 @@ import { SHAPES, shapeOf } from '../../format/shapes.js';
 import { pageLayers } from '../../core/renderers.js';
 import { registry } from '../../core/registry.js';
 // The page's shape is part of the layout, but changing it belongs to the
-// 📐 Change shape dialog: the package hands one function over for that, so
-// nothing here has to know how the dialog is built.
-import { openShapeDialog } from '../shapes/index.js';
+// 📐 Change shape dialog: the shapes package hands one function over for that,
+// through a module that registers no tool and loads no stylesheet, so asking
+// for the dialog does not put the 📐 tile on the rail (review fix 4).
+import { openShapeDialog } from '../shapes/api.js';
 import { SHAPE_ICONS, SHAPE_LABELS } from '../shapes/labels.js';
 import { applyLayout, defaultTitleText } from './apply.js';
 // The "🎨 Panel colour" tool lives in its own file; importing it registers it.
@@ -29,6 +30,13 @@ import { LAYOUTS_BY_SHAPE, metricsFor, previewFrames } from './layouts.js';
 
 /** The colours a child can pick for the title bar. */
 const TITLE_BAR_COLORS = Object.freeze(['#ffcc00', '#7fd3ff', '#ff8a80', '#b9f6ca']);
+
+/**
+ * What a shape tap says when the Change shape dialog is not built yet (a press
+ * made in the first moments of the page). Nothing was changed and nothing was
+ * closed: the pop-up the child is using stays where it is (review fix 2).
+ */
+const SHAPE_NOT_READY = 'The page shape box is still loading. Try again.';
 
 /**
  * The short label and icon of each layout, so the buttons a page is offered
@@ -278,9 +286,12 @@ function showPopover(editor) {
   const shapeRow = document.createElement('div');
   shapeRow.className = 'panels-row panels-shapes';
   shapeRow.setAttribute('role', 'group');
-  shapeRow.setAttribute('aria-label', 'Page shape');
   const shapeRowName = document.createElement('span');
+  shapeRowName.id = 'panels-shapes-name';
   shapeRowName.textContent = 'Page shape';
+  // The group is named by the words the child can see, not by a second copy of
+  // them: a screen reader then reads "Page shape" once, not twice (review fix 6).
+  shapeRow.setAttribute('aria-labelledby', shapeRowName.id);
   shapeRow.append(shapeRowName);
   /** @type {Map<string, HTMLButtonElement>} */
   const shapeButtons = new Map();
@@ -290,7 +301,13 @@ function showPopover(editor) {
     button.className = 'panels-shape';
     button.dataset.shape = name;
     button.setAttribute('aria-pressed', 'false');
-    button.textContent = `${SHAPE_ICONS[name]} ${SHAPE_LABELS[name]}`;
+    // The little box is a picture of the shape, not a word: it is kept out of
+    // the button's name, so "▭ Wide" is read as "Wide" (review fix 6). The text
+    // between the two stays one run, as the rail writes it.
+    const icon = document.createElement('span');
+    icon.setAttribute('aria-hidden', 'true');
+    icon.textContent = SHAPE_ICONS[name];
+    button.append(icon, ` ${SHAPE_LABELS[name]}`);
     button.addEventListener('click', () => chooseShape(name));
     shapeButtons.set(name, button);
     shapeRow.append(button);
@@ -302,6 +319,9 @@ function showPopover(editor) {
   /** @type {Map<string, HTMLButtonElement>} */
   const buttons = new Map();
   const shape = shapeOf(editor.comic.page);
+  // The layout buttons below are built for this shape and never for another:
+  // refresh() steps the pop-up aside if the comic's shape changes under it.
+  const builtFor = shape;
   // Only the layouts this page's shape has: a Wide page is offered w2, w3 and
   // w3b instead of 2 and 3, so every button fits the page it draws.
   for (const layout of LAYOUTS_BY_SHAPE[shape]) {
@@ -393,14 +413,44 @@ function showPopover(editor) {
   /**
    * Go to the Change shape dialog with this shape picked. The shape the comic
    * already has is not a change, so a tap on it does nothing at all; any other
-   * closes the pop-up and shows the dialog the 📐 tile shows, with the shape
-   * already chosen (preview, warnings and the page copy are all still there).
+   * opens the dialog the 📐 tile shows, with the shape already chosen (preview,
+   * warnings and the page copy are all still there), and only then does the
+   * pop-up close itself.
+   *
+   * The dialog is opened *before* the pop-up is removed (review fix 2): a
+   * window that has not built it yet keeps the pop-up the child is using, and
+   * says why, instead of closing on nothing. The focus is moved first, to a
+   * button that survives this pop-up, because a modal dialog hands the focus
+   * back to whatever held it when it opened - Cancel or Esc then lands on the
+   * 🔲 Layout tile, not on the page (review fix 3).
    * @param {string} name
    */
   function chooseShape(name) {
     if (name === shapeOf(editor.comic.page)) return;
+    focusAfterClose();
+    if (!openShapeDialog(name)) {
+      // Nothing opened: the pop-up stays, the words say why, and the focus goes
+      // back to the shape that was pressed.
+      document.dispatchEvent(new CustomEvent('app-message', { detail: { message: SHAPE_NOT_READY } }));
+      const pressed = shapeButtons.get(name);
+      if (pressed && typeof pressed.focus === 'function') pressed.focus({ preventScroll: true });
+      return;
+    }
     close();
-    openShapeDialog(name);
+  }
+
+  /**
+   * Put the focus on the button that is still there after this pop-up closes,
+   * so the dialog that follows can give it back: the 🔲 Layout tile on a
+   * laptop's rail, and on a phone the ➕ Add button the tile was reached
+   * through (the rail and its tiles live inside the Add sheet there).
+   */
+  function focusAfterClose() {
+    const onPhone = Boolean(document.documentElement.dataset.phone);
+    const node = onPhone
+      ? document.getElementById('mob-add')
+      : document.querySelector('#tools button[data-tool="layout"]');
+    if (node && typeof node.focus === 'function') node.focus({ preventScroll: true });
   }
 
   /**
@@ -424,10 +474,23 @@ function showPopover(editor) {
   /** Update every control from the comic. */
   function refresh() {
     const page = editor.currentPage;
-    for (const [layout, button] of buttons) button.setAttribute('aria-pressed', String(layout === page.layout));
     const pageShape = shapeOf(editor.comic.page);
+    // The layout buttons were built for the shape the pop-up opened on. If the
+    // comic has another shape now - the Change shape dialog in another window,
+    // an undo that turns a converted page back - the tiles offered are the
+    // wrong ones for this page, so the pop-up steps aside rather than list
+    // layouts that no longer fit (review fix 5).
+    if (pageShape !== builtFor) {
+      close();
+      return;
+    }
+    for (const [layout, button] of buttons) button.setAttribute('aria-pressed', String(layout === page.layout));
     for (const [name, button] of shapeButtons) {
       button.setAttribute('aria-pressed', String(name === pageShape));
+      // Only the other shapes open the dialog; the page's own shape is not a
+      // button that leads anywhere, and must not be announced as one.
+      if (name === pageShape) button.removeAttribute('aria-haspopup');
+      else button.setAttribute('aria-haspopup', 'dialog');
     }
     const on = Boolean(page.titleBar);
     toggle.textContent = on ? '🏷️ Title bar: on' : '🏷️ Title bar: off';
@@ -443,7 +506,12 @@ function showPopover(editor) {
   const offChange = editor.on('change', refresh);
   const offPage = editor.on('page', refresh);
 
+  /** True once this pop-up has closed itself: nothing may touch it after that. */
+  let closed = false;
+
   function close() {
+    if (closed) return;
+    closed = true;
     document.removeEventListener('keydown', onKey, true);
     offChange();
     offPage();
@@ -460,6 +528,14 @@ function showPopover(editor) {
   document.addEventListener('keydown', onKey, true);
   document.body.append(popover);
   refresh();
+  // The page's shape is the row's own answer, and the pop-up's first question,
+  // so a child on a keyboard (or a screen reader) starts there instead of at
+  // the top of the box (review fix 6). A refresh that closed the pop-up above
+  // has already taken the buttons away, so that case is skipped.
+  const currentShape = shapeButtons.get(shapeOf(editor.comic.page));
+  if (!closed && currentShape && typeof currentShape.focus === 'function') {
+    currentShape.focus({ preventScroll: true });
+  }
   return handle;
 }
 

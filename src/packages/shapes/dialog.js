@@ -688,6 +688,11 @@ export function createShapeDialog(editor) {
    * @param {{ shape?: string }} [options]
    */
   function open({ shape } = {}) {
+    // A dialog that is already open and busy is not reopened. The reset below
+    // clears `busy` and puts the picked shape back to the page's own, which
+    // would let a second press start a copy or a change on top of the one still
+    // running - and take away the "Open it" button of a copy already made.
+    if (dialog.open && busy) return;
     selected = SHAPES.includes(shape) ? /** @type {string} */ (shape) : shapeOf(editor.comic.page);
     busy = false;
     message.textContent = '';
