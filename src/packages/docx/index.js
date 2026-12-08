@@ -1,5 +1,5 @@
 /**
- * The Word package: the "📝 Save Word" tool and its dialog.
+ * The Word package: the "📝 Save as Word" box, opened from inside "📄 Save PDF".
  *
  * One picture per comic page, then a page-numbered, editable words script at
  * the end, in a real .docx a grown-up can open in Word, Google Docs or Pages.
@@ -7,6 +7,11 @@
  * bubbles mode by ./overlay.js. Both are other pieces' work: nothing here
  * imports either of them at the top of the file, so the app's first load and
  * its main chunk never carry a .docx writer for a child who only wants to draw.
+ *
+ * It is not a tool of its own: the rail has no Word tile, so the rail a laptop
+ * draws is the rail it drew before Save Word existed. The PDF box carries the
+ * door — one line under its own buttons, "Want a Word file instead?" — and
+ * imports this file only when that line is pressed (../pdf/index.js).
  *
  * The box is the PDF box's design, borrowed whole rather than copied: the same
  * classes (.pdf-dialog and friends, from ../pdf/index.js), the same paper
@@ -16,7 +21,8 @@
  *
  * Neither tool edits the comic, so nothing here touches the undo stack.
  */
-import { registry } from '../../core/registry.js';
+import { fontFamily } from '../../core/fonts.js';
+import { canvasMeasure } from '../../core/textFit.js';
 import { renderPageBlob } from '../export/pages.js';
 import { safeName } from '../export/names.js';
 import { offerFile } from '../../core/shareFile.js';
@@ -85,17 +91,18 @@ function savePaper(paper) {
 /**
  * "Making page 3 of 12…", in Save PDF's words.
  *
- * ./writer.js counts its pages the way its renderPage(index) does, from zero:
- * the first page it draws is index 0 and is page 1 to a child. The label is
- * clamped to the comic's own pages, so a writer that says 0 or says the total
- * never shows "page 0" or "page 13 of 12".
- * @param {number} done the page the writer is on, counted from zero
+ * ./writer.js counts its pages the way the child counts them: it says "page 3"
+ * for the third page, just before that page is drawn, exactly as the PNG export
+ * and the PDF box do. The number is clamped to the comic's own pages, so a
+ * writer that says 0 or says the total plus one never shows "page 0" or
+ * "page 13 of 12".
+ * @param {number} page the page the writer is drawing, counted from one
  * @param {number} total how many pages the comic has
  * @returns {string}
  */
-function progressLine(done, total) {
-  const page = Math.min(total, Math.max(1, Math.floor(Number(done)) + 1 || 1));
-  return `Making page ${page} of ${total}…`;
+function progressLine(page, total) {
+  const number = Math.min(total, Math.max(1, Math.floor(Number(page)) || 1));
+  return `Making page ${number} of ${total}…`;
 }
 
 /**
@@ -108,6 +115,35 @@ function renderPageJpeg(comic, page, assets) {
   return renderPageBlob(comic, page, { scale: SCALE, assets, format: 'jpeg', quality: QUALITY });
 }
 
+/**
+ * The measure the page's own words were drawn with, one per font family: the
+ * canvas measure the renderer uses (bubbles' measureFor(), captions'
+ * canvasMeasure(family)), so an overlay box is fitted to exactly the words that
+ * are already in the picture. Null where there is no canvas to measure with;
+ * the overlay then falls back to its own estimate.
+ * @returns {((object: object) => ((text: string, fontSize: number) => number) | null) | null}
+ */
+function measureForFonts() {
+  if (typeof document === 'undefined' || typeof document.createElement !== 'function') return null;
+  /** @type {Map<string, ((text: string, fontSize: number) => number) | null>} */
+  const seen = new Map();
+  return (object) => {
+    const family = fontFamily(object && object.font);
+    if (!seen.has(family)) {
+      try {
+        const measure = canvasMeasure(family);
+        // A browser with a canvas answers at once; one without a canvas gets
+        // null here, and the overlay's own estimate is used instead.
+        seen.set(family, Number.isFinite(measure('Mm', 20)) ? measure : null);
+      } catch {
+        // No canvas on this browser: the estimate is better than nothing.
+        seen.set(family, null);
+      }
+    }
+    return seen.get(family) || null;
+  };
+}
+
 // ---------------------------------------------------------------------------
 // "📝 Save Word": the paper, the tick box, one download.
 // ---------------------------------------------------------------------------
@@ -116,10 +152,13 @@ function renderPageJpeg(comic, page, assets) {
 let closeOpenDialog = null;
 
 /**
- * Open the paper-and-download dialog. Clicking the tool again closes it.
+ * Open the paper-and-download dialog. It is the PDF box's other door, so it is
+ * opened from there (../pdf/index.js imports this file when its "📝 Save as
+ * Word" line is pressed). A second call closes the box that is already open,
+ * so there is never more than one.
  * @param {import('../../core/editor.js').Editor} editor
  */
-function openWordDialog(editor) {
+export function openWordDialog(editor) {
   if (closeOpenDialog) {
     closeOpenDialog();
     return;
@@ -143,7 +182,7 @@ function openWordDialog(editor) {
   tickBox.checked = false;
   tick.append(tickBox, el('span', '', TICK_TEXT));
   const hint = el('p', 'pdf-label', HINT_TEXT);
-  const makeBtn = button('Make the Word file', 'pdf-action');
+  const makeBtn = button('📝 Save Word', 'pdf-action');
   const cancelBtn = button('Cancel', 'pdf-close');
   const status = el('p', 'pdf-status', '');
   status.setAttribute('aria-live', 'polite');
@@ -226,7 +265,9 @@ function openWordDialog(editor) {
       const { buildDocx } = await import('./writer.js');
       // The overlay is a second worker's piece, and only when it is wanted:
       // with the tick box off, no box is made and the file is the plain one.
-      const overlay = tickBox.checked ? (await import('./overlay.js')).makeOverlay(comic) : null;
+      const overlay = tickBox.checked
+        ? (await import('./overlay.js')).makeOverlay(comic, { measureFor: measureForFonts() })
+        : null;
 
       /** One page, at the same size and quality as Save PDF's. */
       const renderPage = async (index) => {
@@ -272,19 +313,3 @@ function openWordDialog(editor) {
   dialog.showModal();
   makeBtn.focus();
 }
-
-// ---------------------------------------------------------------------------
-// The tool
-// ---------------------------------------------------------------------------
-
-// Right after "📄 Save PDF" (order 52) and before "🖨️ Print" (order 54): the
-// two ways of keeping a whole comic sit together, and no other tool moves.
-registry.register({
-  id: 'export-docx',
-  label: 'Save Word',
-  icon: '📝',
-  group: 'page',
-  order: 53,
-  oneShot: true,
-  activate: (editor) => openWordDialog(editor),
-});

@@ -18,11 +18,12 @@
  * they should be.
  *
  * Where the picture sits on the sheet is docx-a's business: writer.js fits the
- * page into the text area and hands the hook the picture's size in EMU plus the
- * comic page's size in page units. The paper and the margins are recovered by
- * asking `planLayout()` for each paper in turn and keeping the one that
- * reproduces that picture exactly, so this file and the writer cannot disagree
- * about the paper, and the hook needed no extra geometry at all.
+ * page into the text area and hands the hook the picture's size in EMU, where
+ * its top-left corner is on the sheet, the paper it used and the comic page's
+ * size in page units. The paper is no longer guessed: if a hand-made box says
+ * nothing about it, `planLayout()` is asked for each paper in turn and the one
+ * that reproduces that picture exactly is kept, so this file and the writer
+ * still cannot disagree.
  *
  * Only upright text is covered. A rotated or flipped object keeps its baked
  * words: its text area is no longer an axis-aligned rectangle on the sheet, and
@@ -36,6 +37,7 @@
  */
 
 import { fontSizeFor } from '../../core/textFit.js';
+import { fontFamily } from '../../core/fonts.js';
 import { bubbleTextRule, textBox } from '../bubbles/shape.js';
 import { captionTextBox, captionTextRule } from '../captions/words.js';
 import { estimateTextWidth } from '../shapes/overflow.js';
@@ -44,8 +46,28 @@ import {
 } from './ooxml.js';
 import { planLayout } from './writer.js';
 
-/** The font these boxes ask for. Word on a computer has it; nothing is shipped. */
+/**
+ * The font these boxes ask for when the object names no font of its own. Word
+ * on a computer has it; nothing is shipped.
+ */
 export const OVERLAY_FONT = 'Comic Sans MS';
+
+/**
+ * The font a box asks for: the family the page was drawn with, taken from the
+ * app's own font registry (`core/fonts.js`), whose stack names the face first
+ * and its fallbacks after it — "Comic Neue" first, then "Comic Sans MS". The
+ * first name in that stack is the one the page really drew with when the web
+ * font loaded, so it is the one the box asks for; an object that names no font
+ * gets the same stack the renderer gives it, and a stack that is empty (a font
+ * registered with nothing in it) falls back to OVERLAY_FONT.
+ * @param {object | null | undefined} object
+ * @returns {string}
+ */
+export function fontOf(object) {
+  const stack = typeof object === 'object' && object ? fontFamily(object.font) : fontFamily(undefined);
+  const first = String(stack || '').split(',')[0].trim().replace(/^["']|["']$/g, '').trim();
+  return first || OVERLAY_FONT;
+}
 
 /**
  * How much smaller the words are set than the renderer draws them: 5% off the
@@ -85,6 +107,18 @@ const HEX_COLOUR = /^#[0-9a-f]{6}$/i;
 /** VML's own point: 12700 EMU, so a fallback can be written in points. */
 const EMU_PER_POINT = 12700;
 
+/** The biggest number WordprocessingML will take for an offset or an extent. */
+export const EMU_MAX = 2147483647;
+
+/**
+ * How the words sit down the box: at its very top, which is where the renderers
+ * start them. A bubble's and a caption's words are a Fabric Textbox built with
+ * originY: 'top' (packages/bubbles/index.js, packages/captions/index.js), so
+ * the box anchors its text at the top too. A renderer that ever centred its
+ * words would say 'ctr' here, and the box would follow it.
+ */
+export const OVERLAY_VALIGN = 't';
+
 /** @param {unknown} value @returns {number} a finite number, or 0 */
 function num(value) {
   const number = Number(value);
@@ -117,25 +151,28 @@ function textOf(value) {
 /**
  * The paper, the margins and the two scales a page's overlay needs.
  *
- * `pageBox` is what writer.js hands the hook: the picture's size in EMU and the
- * comic page's size in page units. Asking planLayout() for A4 and for Letter
- * and keeping the answer that reproduces the picture exactly is how the paper
- * is known without adding a field to the hook; if no paper reproduces it (a
- * writer that changes its fitting, a hand-made box in a test), the closest one
- * is used, which still puts the boxes within a few units of the words.
+ * `pageBox` is what writer.js hands the hook: the picture's size in EMU, the
+ * comic page's size in page units, the paper it used, and the picture's
+ * top-left corner on the sheet in EMU (`left`, `top`). Those four numbers are
+ * used as given, so the two files cannot disagree about the paper or about
+ * where the picture sits.
  *
- * `left` and `top` are the picture's top-left corner on the sheet, in twips.
- * The picture is centred in the text area, and its paragraph starts the sheet
- * (writer.js sets pageBreakBefore on every picture but the first), so its top
- * is the top margin exactly.
+ * A hand-made box (a test, or a caller of an older writer) may carry only the
+ * sizes: then planLayout() is asked for A4 and for Letter and the answer that
+ * reproduces the picture exactly is kept. If no paper reproduces it, the
+ * closest is used, which still puts the boxes within a few units of the words.
  *
  * `xScale` and `yScale` are twips per page unit on the sheet: the picture's
- * size divided by the page it drew.
+ * size divided by the page it drew. `paperWidth` and `paperHeight` are the
+ * sheet's own size in twips, which is what says whether a box is still on the
+ * page.
  *
  * @param {{ page?: { width: number, height: number } }} comic
- * @param {{ cx: number, cy: number, pageWidth: number, pageHeight: number }} pageBox
+ * @param {{ cx: number, cy: number, pageWidth: number, pageHeight: number,
+ *   paper?: string, left?: number, top?: number }} pageBox
  * @returns {{
  *   paper: string, textWidth: number, textHeight: number,
+ *   paperWidth: number, paperHeight: number,
  *   left: number, top: number, xScale: number, yScale: number,
  * } | null} null when the box says nothing usable
  */
@@ -147,15 +184,7 @@ export function sheetFor(comic, pageBox) {
   const cy = num(box.cy);
   if (!(unitsWide > 0) || !(unitsHigh > 0) || !(cx > 0) || !(cy > 0)) return null;
 
-  /** @type {{ distance: number, layout: ReturnType<typeof planLayout> } | null} */
-  let closest = null;
-  for (const paper of PAPERS) {
-    const layout = planLayout(comic, paper);
-    const distance = Math.abs(layout.cx - cx) + Math.abs(layout.cy - cy);
-    if (distance === 0) { closest = { distance, layout }; break; }
-    if (!closest || distance < closest.distance) closest = { distance, layout };
-  }
-  const layout = closest.layout;
+  const layout = layoutFor(comic, box, cx, cy);
   // Twips, because every other length in the writer is twips and the picture's
   // own size in EMU divides cleanly by 635.
   const pictureWidth = cx / EMU_PER_TWIP;
@@ -164,11 +193,49 @@ export function sheetFor(comic, pageBox) {
     paper: layout.paper,
     textWidth: layout.textWidth,
     textHeight: layout.textHeight,
-    left: MARGIN_TWIPS + (layout.textWidth - pictureWidth) / 2,
-    top: MARGIN_TWIPS,
+    paperWidth: layout.pageWidth,
+    paperHeight: layout.pageHeight,
+    left: emuOf(box.left, MARGIN_TWIPS + (layout.textWidth - pictureWidth) / 2),
+    top: emuOf(box.top, MARGIN_TWIPS),
     xScale: pictureWidth / unitsWide,
     yScale: pictureHeight / unitsHigh,
   };
+}
+
+/**
+ * A length the writer handed over, in twips: its own `left` or `top` when it
+ * gave one, else the value worked out from the paper.
+ * @param {unknown} given an EMU offset, or nothing
+ * @param {number} fallback twips
+ * @returns {number}
+ */
+function emuOf(given, fallback) {
+  const emu = Number(given);
+  if (Number.isFinite(emu) && emu >= 0) return emu / EMU_PER_TWIP;
+  return fallback;
+}
+
+/**
+ * The layout the writer used: the paper it named, or, for a box that names
+ * none, the paper whose own picture size matches this one best.
+ * @param {{ page?: { width: number, height: number } }} comic
+ * @param {{ paper?: unknown }} box
+ * @param {number} cx
+ * @param {number} cy
+ * @returns {ReturnType<typeof planLayout>}
+ */
+function layoutFor(comic, box, cx, cy) {
+  const named = typeof box.paper === 'string' ? box.paper.toLowerCase() : '';
+  if (named === 'a4' || named === 'letter') return planLayout(comic, named);
+  /** @type {{ distance: number, layout: ReturnType<typeof planLayout> } | null} */
+  let closest = null;
+  for (const paper of PAPERS) {
+    const layout = planLayout(comic, paper);
+    const distance = Math.abs(layout.cx - cx) + Math.abs(layout.cy - cy);
+    if (distance === 0) return layout;
+    if (!closest || distance < closest.distance) closest = { distance, layout };
+  }
+  return closest.layout;
 }
 
 /**
@@ -227,7 +294,8 @@ export function textAreaOf(object) {
 /**
  * The size a bubble's or a caption's words are drawn at, in page units: the
  * object's own size when it has one, else the biggest that fits its inner
- * rectangle at the limits that object's renderer uses.
+ * rectangle at the limits that object's renderer uses. A bold object is
+ * measured a little wider, so Word's bolder face still fits.
  * @param {object} object
  * @param {{ rule: object }} area from textAreaOf()
  * @param {(text: string, fontSize: number) => number} measure
@@ -261,16 +329,37 @@ function alignOf(object) {
  * and its tail stay visible; its fill is the bubble's fill, which is what hides
  * the baked words underneath it when an app keeps both.
  *
+ * A box that Word could not place is left out altogether: one whose offset or
+ * size would not fit WordprocessingML's numbers, and one that would hang off
+ * the sheet. Such an object keeps its baked words, which is what the whole mode
+ * falls back to anyway.
+ *
  * @param {{ pages?: object[], page?: object }} comic
  * @param {number} pageIndex
- * @param {{ cx: number, cy: number, pageWidth: number, pageHeight: number }} pageBox
- * @param {{ measure?: (text: string, fontSize: number) => number }} [options]
+ * @param {{ cx: number, cy: number, pageWidth: number, pageHeight: number,
+ *   paper?: string, left?: number, top?: number }} pageBox
+ * @param {{
+ *   measure?: (text: string, fontSize: number) => number,
+ *   measureFor?: (object: object) => ((text: string, fontSize: number) => number) | null | undefined,
+ * }} [options]
+ *   `measureFor` is asked per object and answers with the measure its renderer
+ *   used — the button passes a canvas measure per font family, so the boxes are
+ *   fitted exactly as the page pictures were drawn. `measure` (or, failing
+ *   that, the per-letter estimate) is the fallback where no canvas exists.
  * @returns {Array<object>} empty when the page has nothing to cover
  */
 export function overlayBoxes(comic, pageIndex, pageBox, options = {}) {
   const sheet = sheetFor(comic, pageBox);
   if (!sheet) return [];
-  const measure = typeof options.measure === 'function' ? options.measure : estimateTextWidth;
+  const estimate = typeof options.measure === 'function' ? options.measure : estimateTextWidth;
+  /** The measure one object's words were drawn with. */
+  const measureOf = (object) => {
+    if (typeof options.measureFor === 'function') {
+      const found = options.measureFor(object);
+      if (typeof found === 'function') return found;
+    }
+    return estimate;
+  };
   const pages = comic && Array.isArray(comic.pages) ? comic.pages : [];
   const page = pages[pageIndex];
   const objects = page && Array.isArray(page.objects) ? page.objects : [];
@@ -282,24 +371,32 @@ export function overlayBoxes(comic, pageIndex, pageBox, options = {}) {
     const area = textAreaOf(object);
     if (!area) continue;
     const text = textOf(object.text);
-    const size = fontSizeOf(object, area, measure);
+    const size = fontSizeOf(object, area, measureOf(object));
     // A twip is a tenth of a half-point, so the size on the sheet in half-points
     // is the fitted size times the scale, a tenth of it, and 5% off the top.
     const halfPoints = Math.max(2, Math.round(size * sheet.xScale * 0.1 * OVERLAY_SHRINK));
+    const left = emu(sheet.left + (num(object.x) + area.x) * sheet.xScale);
+    const top = emu(sheet.top + (num(object.y) + area.y) * sheet.yScale);
+    const width = emu(area.width * sheet.xScale);
+    const height = emu(area.height * sheet.yScale);
+    if (!onSheet(left, top, width, height, sheet)) continue;
     const order = boxes.length + 1;
     boxes.push({
       id: OVERLAY_ID_BASE + pageIndex * IDS_PER_PAGE + order,
       name: `Page ${pageIndex + 1} words ${order}`,
-      left: emu(sheet.left + (num(object.x) + area.x) * sheet.xScale),
-      top: emu(sheet.top + (num(object.y) + area.y) * sheet.yScale),
-      width: emu(area.width * sheet.xScale),
-      height: emu(area.height * sheet.yScale),
+      left,
+      top,
+      width,
+      height,
       fill: colourOf(object.fill) || 'FFFFFF',
       colour: colourOf(object.color) || '000000',
       size: halfPoints,
       align: alignOf(object),
       bold: object.bold === true,
       italic: object.italic === true,
+      font: fontOf(object),
+      // Where the words start in the box: the renderer's own alignment.
+      valign: OVERLAY_VALIGN,
       rtl: isRtl(text),
       // Above everything that floats, and in page order, so no two boxes tie
       // and a later word covers an earlier one. The page picture is inline, so
@@ -312,6 +409,24 @@ export function overlayBoxes(comic, pageIndex, pageBox, options = {}) {
 }
 
 /**
+ * Would Word take this box? Every offset and size must be a number it can hold
+ * (no negative, nothing past the end of its 32-bit EMU range), and the box must
+ * sit inside the sheet: a box hanging off the page is not a box over a bubble
+ * any more.
+ * @param {number} left @param {number} top @param {number} width @param {number} height
+ * @param {{ paperWidth: number, paperHeight: number }} sheet
+ * @returns {boolean}
+ */
+function onSheet(left, top, width, height, sheet) {
+  for (const value of [left, top, width, height]) {
+    if (!Number.isFinite(value) || value < 0 || value > EMU_MAX) return false;
+  }
+  if (!(width > 0) || !(height > 0)) return false;
+  return left + width <= sheet.paperWidth * EMU_PER_TWIP
+    && top + height <= sheet.paperHeight * EMU_PER_TWIP;
+}
+
+/**
  * One run of words: text nodes with their spacing kept, a line break for each
  * typed line, a tab for each tab. The font, the colour and the size are the
  * bubble's own, so the words in the box look like the words underneath it.
@@ -319,8 +434,9 @@ export function overlayBoxes(comic, pageIndex, pageBox, options = {}) {
  * @returns {string}
  */
 function runXml(box) {
-  const props = `<w:rFonts w:ascii="${OVERLAY_FONT}" w:hAnsi="${OVERLAY_FONT}"`
-    + ` w:cs="${OVERLAY_FONT}" w:eastAsia="${OVERLAY_FONT}"/>`
+  const font = escapeXml(box.font || OVERLAY_FONT);
+  const props = `<w:rFonts w:ascii="${font}" w:hAnsi="${font}"`
+    + ` w:cs="${font}" w:eastAsia="${font}"/>`
     + (box.bold ? '<w:b/><w:bCs/>' : '')
     + (box.italic ? '<w:i/><w:iCs/>' : '')
     + `<w:color w:val="${box.colour}"/>`
@@ -381,15 +497,16 @@ function anchorOf(box, content) {
     + '</wps:spPr>'
     + `<wps:txbx>${content}</wps:txbx>`
     + '<wps:bodyPr rot="0" vert="horz" wrap="square" lIns="0" tIns="0" rIns="0" bIns="0"'
-    + ' anchor="t" anchorCtr="0"><a:noAutofit/></wps:bodyPr>'
+    + ` anchor="${box.valign || OVERLAY_VALIGN}" anchorCtr="0"><a:noAutofit/></wps:bodyPr>`
     + '</wps:wsp>'
     + '</a:graphicData></a:graphic></wp:anchor>';
 }
 
 /**
  * The plain half of the drawing, for an app that does not know the shape
- * language: a VML text box in the same place, with no ink of its own. It names
- * no shape type, so it needs no shapetype declaration to go with it: a bare
+ * language: a VML text box in the same place, painted in the bubble's own fill
+ * so it hides the baked words exactly as the modern half does. It names no
+ * shape type, so it needs no shapetype declaration to go with it: a bare
  * v:shape is a rectangle, and a text frame inside one is a text box. Word
  * itself only reads this half when it cannot read the modern one, which is why
  * the file still opens everywhere.
@@ -406,7 +523,8 @@ function fallbackOf(box, content) {
     + 'mso-position-horizontal-relative:page;mso-position-vertical-relative:page;'
     + 'mso-wrap-style:none;';
   return '<w:pict>'
-    + `<v:shape id="words${box.id}" style="${escapeXml(style)}" stroked="f" filled="f">`
+    + `<v:shape id="words${box.id}" style="${escapeXml(style)}" stroked="f"`
+    + ` filled="t" fillcolor="#${box.fill}">`
     + `<v:textbox inset="0,0,0,0">${content}</v:textbox>`
     + '<w10:wrap type="none"/>'
     + '</v:shape>'
@@ -451,13 +569,19 @@ export function overlayXml(boxes) {
  * `rels` is never returned and the file's relationship list is untouched.
  *
  * @param {{ pages?: object[], page?: object }} comic
- * @param {{ measure?: (text: string, fontSize: number) => number }} [options]
+ * @param {{
+ *   measure?: (text: string, fontSize: number) => number,
+ *   measureFor?: (object: object) => ((text: string, fontSize: number) => number) | null | undefined,
+ * }} [options]
  *   `measure` is text width in page units, the same contract core/textFit.js
- *   uses. The default is a per-letter estimate of the comic font; a caller with
- *   a canvas (the button, which already has one) can pass `canvasMeasure(...)`
- *   so a box is fitted exactly as the page pictures were drawn.
+ *   uses. `measureFor` is the better one: it is asked per object and answers
+ *   with the measure that object's renderer used — the button passes
+ *   `canvasMeasure(fontFamily(object.font))` for each family, so a box is fitted
+ *   exactly as the page pictures were drawn. The per-letter estimate is only the
+ *   fallback, for where no canvas exists.
  * @returns {(pageIndex: number, pageBox: {
  *   cx: number, cy: number, pageWidth: number, pageHeight: number,
+ *   paper?: string, left?: number, top?: number,
  * }) => { xml: string }}
  */
 export function makeOverlay(comic, options = {}) {

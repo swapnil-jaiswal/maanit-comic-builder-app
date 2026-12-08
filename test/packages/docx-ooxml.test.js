@@ -59,6 +59,9 @@ describe('text and escaping', () => {
     // A UTF-16 half on its own is not a character.
     expect(cleanText('a\uD800b')).toBe('ab');
     expect(cleanText('a\uDC00b')).toBe('ab');
+    // U+FFFE and U+FFFF are non-characters, and XML 1.0 forbids them.
+    expect(cleanText('a\uFFFEb\uFFFFc')).toBe('abc');
+    expect(escapeXml('so\uFFFEon')).toBe('soon');
   });
 
   it('keeps an emoji, a Devanagari word and 2000 characters whole', () => {
@@ -200,9 +203,12 @@ describe('sectionPropertiesXml', () => {
     expect(first(parse(sectionPropertiesXml({ paper: 'a5' })), 'w:pgSz').getAttribute('w:w')).toBe('11906');
   });
 
-  it('keeps pgSz before pgMar', () => {
+  it('keeps pgSz before pgMar, and writes no untyped grid', () => {
     const doc = parse(sectionPropertiesXml());
-    expect(childNames(first(doc, 'w:sectPr'))).toEqual(['pgSz', 'pgMar', 'docGrid']);
+    // A sheet size and its margins, and nothing else: w:docGrid carries only
+    // an untyped pitch, which every reader guesses at differently.
+    expect(childNames(first(doc, 'w:sectPr'))).toEqual(['pgSz', 'pgMar']);
+    expect(sectionPropertiesXml()).not.toContain('docGrid');
   });
 });
 
@@ -220,6 +226,14 @@ describe('stylesXml', () => {
     const heading = Array.from(doc.getElementsByTagName('w:style')).find((style) => style.getAttribute('w:styleId') === 'Heading1');
     expect(childNames(heading)).toEqual(['name', 'basedOn', 'next', 'qFormat', 'pPr', 'rPr']);
     expect(childNames(first(doc, 'w:style'))).toEqual(['name', 'qFormat']);
+  });
+
+  it('names English, and no other language for the whole file', () => {
+    // w:bidi="ar-SA" claimed every file's complex script was Arabic: a Hebrew,
+    // Hindi or Greek line then came out in a face chosen for Arabic and was
+    // laid out right to left even when the line was not.
+    expect(stylesXml()).toContain('<w:lang w:val="en-GB"/>');
+    expect(stylesXml()).not.toContain('w:bidi');
   });
 });
 

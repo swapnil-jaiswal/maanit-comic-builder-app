@@ -8,12 +8,17 @@
  *
  * It is written by hand: the XML parts come from ./ooxml.js and the words from
  * ./script.js, and both are zipped with the fflate the app already has. No new
- * library and no network call. This package deliberately has no index.js, so
- * the app never loads it: a page downloads it only when the button is pressed.
+ * library and no network call. This module is not the package's entry point:
+ * nothing imports it at the top of the app, so a page downloads it only when
+ * the button is pressed.
  *
- * Pages are made one at a time and pushed straight into fflate's streaming
- * zip, so a 60-page comic never holds 60 pictures in memory (plan B7). The
- * zip's dates are fixed, so the same comic always makes the same bytes.
+ * Pages are made one at a time and their bytes go straight into fflate's
+ * streaming zip, so a 60-page comic never holds 60 canvases or 60 pictures:
+ * one page is drawn, its bytes are added, and the next is drawn only after
+ * that. What is held is the finished file itself, which fflate hands over in
+ * chunks as they are ready (each chunk kept as its own Blob, so the zip's own
+ * buffer is never the file's storage). The zip's dates are fixed, so the same
+ * comic always makes the same bytes.
  */
 import { Zip, ZipDeflate, ZipPassThrough, strToU8 } from 'fflate';
 import { wordsOfComic, scriptLine } from './script.js';
@@ -87,8 +92,8 @@ function pageUnitsOf(comic) {
  * @returns {{
  *   paper: string, landscape: boolean, pageWidth: number, pageHeight: number,
  *   textWidth: number, textHeight: number, pageUnits: { width: number, height: number },
- *   cx: number, cy: number,
- * }} sizes in twips, except cx and cy, which are EMU for the drawing
+ *   cx: number, cy: number, left: number, top: number,
+ * }} sizes in twips, except cx, cy, left and top, which are EMU for the drawing
  */
 export function planLayout(comic, paper = 'a4') {
   const units = pageUnitsOf(comic);
@@ -102,6 +107,14 @@ export function planLayout(comic, paper = 'a4') {
   // Page units to twips, the same scale on both axes, or the picture's shape
   // would change.
   const scale = Math.min((textWidth * FIT) / units.width, (textHeight * FIT) / units.height);
+  const cx = Math.floor(units.width * scale * EMU_PER_TWIP);
+  const cy = Math.floor(units.height * scale * EMU_PER_TWIP);
+  // The picture is centred across the text area and sits at its top: the
+  // paragraph starts the sheet (every picture but the first carries
+  // pageBreakBefore) and the paragraph's own spacing is set to nothing, so the
+  // picture's top-left corner is known right here. The overlay hook is handed
+  // it, instead of working the paper out again from the picture's size.
+  const pictureWidth = cx / EMU_PER_TWIP;
   return {
     paper: chosen,
     landscape,
@@ -110,8 +123,10 @@ export function planLayout(comic, paper = 'a4') {
     textWidth,
     textHeight,
     pageUnits: units,
-    cx: Math.floor(units.width * scale * EMU_PER_TWIP),
-    cy: Math.floor(units.height * scale * EMU_PER_TWIP),
+    cx,
+    cy,
+    left: Math.round((MARGIN_TWIPS + (textWidth - pictureWidth) / 2) * EMU_PER_TWIP),
+    top: Math.round(MARGIN_TWIPS * EMU_PER_TWIP),
   };
 }
 
@@ -162,11 +177,16 @@ async function bytesOf(blob) {
  *   signal?: AbortSignal,
  *   overlay?: ((pageIndex: number, pageBox: {
  *     cx: number, cy: number, pageWidth: number, pageHeight: number,
+ *     paper: string, left: number, top: number,
  *   }) => ({ xml?: string, rels?: { id: string, type?: string, target: string }[] } | null | undefined)) | null,
  * }} options
  *   `renderPage` returns a Blob (image/jpeg or image/png) of one whole page.
  *   It is injected, so this file never touches a canvas: the UI piece passes
  *   the PDF renderer in.
+ *
+ *   `onProgress` is called before each page is drawn, with that page's own
+ *   1-based number, so the caller can say "Making page 3 of 12…" while page 3
+ *   is on its way.
  *
  *   `overlay`, when it is a function, is asked once per page for extra
  *   run-level XML to put in that page's paragraph, plus any relationships that
@@ -188,7 +208,7 @@ export async function buildDocx(comic, options = {}) {
   const layout = planLayout(comic, paper);
   const words = wordsOfComic(comic);
 
-  /** @type {Uint8Array[]} */
+  /** @type {Blob[]} */
   const parts = [];
   /** @type {null | (() => void)} */
   let onZipped = null;
@@ -203,7 +223,9 @@ export async function buildDocx(comic, options = {}) {
       if (onZipped) onZipped();
       return;
     }
-    if (chunk && chunk.length) parts.push(chunk);
+    // A Blob of its own: fflate hands a chunk over once and may write over its
+    // buffer, so the file's bytes are copied out of it before they are kept.
+    if (chunk && chunk.length) parts.push(new Blob([chunk]));
     if (final && onZipped) onZipped();
   });
 
@@ -249,7 +271,10 @@ export async function buildDocx(comic, options = {}) {
 
     // The first page names the picture type for the whole file (one renderer,
     // one format), which is what lets document.xml be written before the rest
-    // of the pictures are drawn.
+    // of the pictures are drawn. The progress line is told before the first
+    // page starts, so “Making page 1 of 3…” is on screen while page 1 is
+    // being drawn, exactly as Save PDF and the PNG export say it.
+    if (onProgress) onProgress(1, total);
     const first = await draw(0);
     const extension = first.extension;
 
@@ -268,6 +293,11 @@ export async function buildDocx(comic, options = {}) {
           cy: layout.cy,
           pageWidth: layout.pageUnits.width,
           pageHeight: layout.pageUnits.height,
+          // Where the picture is, and on which paper: the overlay reads the
+          // sheet from here instead of guessing A4 from the picture's size.
+          paper: layout.paper,
+          left: layout.left,
+          top: layout.top,
         });
         if (extra) {
           extraXml = typeof extra === 'string' ? extra : (extra.xml || '');
@@ -312,15 +342,15 @@ export async function buildDocx(comic, options = {}) {
     addText('word/_rels/document.xml.rels', documentRelsXml(relationships));
 
     addPicture(mediaName(0, extension), first.bytes);
-    if (onProgress) onProgress(1, total);
 
     for (let i = 1; i < total; i += 1) {
+      // Told before the page is drawn, with the page's own 1-based number.
+      if (onProgress) onProgress(i + 1, total);
       const picture = await draw(i);
       if (picture.extension !== extension) {
         throw new Error('Every page must be drawn as the same kind of picture (JPEG or PNG).');
       }
       addPicture(mediaName(i, extension), picture.bytes);
-      if (onProgress) onProgress(i + 1, total);
     }
 
     stopIfAsked(signal);

@@ -78,11 +78,13 @@ const CS_FONT = 'Arial';
 
 /**
  * The characters Word never draws and the XML parser may refuse: the C0
- * controls except a tab and a line break, and DEL. A regular expression is the
- * only readable way to say this, so the control-character rule is waived here.
+ * controls except a tab and a line break, DEL, and the two non-characters
+ * U+FFFE and U+FFFF, which XML 1.0 forbids outright. A regular expression is
+ * the only readable way to say this, so the control-character rule is waived
+ * here.
  */
 // eslint-disable-next-line no-control-regex
-const BAD_CONTROLS = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g;
+const BAD_CONTROLS = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\uFFFE\uFFFF]/g;
 
 /**
  * A UTF-16 half without its other half: not a character at all. The lookahead
@@ -105,7 +107,8 @@ const LTR_CHAR = /[A-Za-z\u00C0-\u024F\u0370-\u058F\u0900-\u0DFF\u0E00-\u0FFF\u1
 
 /**
  * The words of a field as Word may receive them: typed line breaks kept as
- * line feeds, and nothing Word would refuse.
+ * line feeds, and nothing Word would refuse — no lone surrogate, no C0
+ * control, no DEL, and neither of the two non-characters XML 1.0 forbids.
  * @param {unknown} value
  * @returns {string}
  */
@@ -304,7 +307,6 @@ export function sectionPropertiesXml({ paper = 'a4', landscape = false, margin =
     + `<w:pgSz w:w="${width}" w:h="${height}"${orient}/>`
     + `<w:pgMar w:top="${margin}" w:right="${margin}" w:bottom="${margin}" w:left="${margin}"`
     + ' w:header="0" w:footer="0" w:gutter="0"/>'
-    + '<w:docGrid w:linePitch="360"/>'
     + '</w:sectPr>';
 }
 
@@ -390,7 +392,7 @@ export function stylesXml() {
     + '<w:docDefaults><w:rPrDefault><w:rPr>'
     + `<w:rFonts w:ascii="${FONT}" w:hAnsi="${FONT}" w:cs="${CS_FONT}" w:eastAsia="${FONT}"/>`
     + '<w:sz w:val="22"/><w:szCs w:val="22"/>'
-    + '<w:lang w:val="en-GB" w:bidi="ar-SA"/>'
+    + '<w:lang w:val="en-GB"/>'
     + '</w:rPr></w:rPrDefault>'
     + '<w:pPrDefault><w:pPr><w:spacing w:after="120" w:line="276" w:lineRule="auto"/></w:pPr></w:pPrDefault>'
     + '</w:docDefaults>'

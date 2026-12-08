@@ -17,8 +17,10 @@ import {
 } from '../../src/packages/docx/ooxml.js';
 import { buildDocx, planLayout } from '../../src/packages/docx/writer.js';
 import {
-  makeOverlay, overlayBoxes, overlayXml, sheetFor, textAreaOf,
+  EMU_MAX, OVERLAY_SHRINK, fontOf, makeOverlay, overlayBoxes, overlayXml, sheetFor, textAreaOf,
 } from '../../src/packages/docx/overlay.js';
+import { fontSizeFor } from '../../src/core/textFit.js';
+import { registerFont } from '../../src/core/fonts.js';
 import { textBox } from '../../src/packages/bubbles/shape.js';
 import { captionTextBox } from '../../src/packages/captions/words.js';
 
@@ -89,8 +91,9 @@ function comicOf(objects, size = { width: 1240, height: 1754 }) {
 
 /**
  * What the writer hands the hook for this comic and paper: the picture's size
- * in EMU and the page's size in page units. Taken from planLayout itself, so a
- * change in docx-a's fitting shows up here rather than being hidden.
+ * in EMU, the page's size in page units, the paper, and the picture's own
+ * top-left corner on the sheet. Taken from planLayout itself, so a change in
+ * docx-a's fitting shows up here rather than being hidden.
  * @param {object} comic @param {string} paper
  */
 function pageBoxFor(comic, paper = 'a4') {
@@ -100,7 +103,15 @@ function pageBoxFor(comic, paper = 'a4') {
     cy: layout.cy,
     pageWidth: layout.pageUnits.width,
     pageHeight: layout.pageUnits.height,
+    paper: layout.paper,
+    left: layout.left,
+    top: layout.top,
   };
+}
+
+/** The same box an older writer gave: sizes only, no paper and no corner. */
+function sizesOnly(box) {
+  return { cx: box.cx, cy: box.cy, pageWidth: box.pageWidth, pageHeight: box.pageHeight };
 }
 
 /** A png-ish Blob, as the injected page renderer must return one. */
@@ -138,14 +149,15 @@ describe('where a box lands on the sheet', () => {
     const layout = planLayout(comic, 'a4');
     const picture = layout.cx / EMU_PER_TWIP;
     const scale = picture / 1240;
-    // The writer centres the picture in the text area, so its left edge is
-    // half the slack in from the margin; the box then starts where the
-    // bubble's own text area starts, 160 page units into the page.
-    const expectedLeft = Math.round((MARGIN_TWIPS + (layout.textWidth - picture) / 2 + 160 * scale) * EMU_PER_TWIP);
-    const expectedTop = Math.round((MARGIN_TWIPS + 248 * scale) * EMU_PER_TWIP);
+    // The writer centres the picture in the text area and puts its top at the
+    // margin; the box then starts where the bubble's own text area starts, 160
+    // page units into the page. Its own `left` and `top` are what is used.
+    const expectedLeft = Math.round((layout.left / EMU_PER_TWIP + 160 * scale) * EMU_PER_TWIP);
+    const expectedTop = Math.round((layout.top / EMU_PER_TWIP + 248 * scale) * EMU_PER_TWIP);
     const [box] = boxesFor(comic);
     expect(box.left).toBe(expectedLeft);
     expect(box.top).toBe(expectedTop);
+    expect(layout.top).toBe(MARGIN_TWIPS * EMU_PER_TWIP);
     // The picture is 7 inches wide on A4 and the page 1240 units, so a box of
     // 163 EMU per unit is about 1.65 inches of paper: a real size, not a
     // factor of a thousand out.
@@ -184,13 +196,13 @@ describe('where a box lands on the sheet', () => {
     expect(sheet.textWidth).toBeGreaterThan(sheet.textHeight);
     const [box] = boxesFor(comic);
     const scale = layout.cx / EMU_PER_TWIP / 1760;
-    expect(box.left).toBe(Math.round((MARGIN_TWIPS + (layout.textWidth - layout.cx / EMU_PER_TWIP) / 2
+    expect(box.left).toBe(Math.round((layout.left / EMU_PER_TWIP
       + (200 + textBox('speech', 400, 300).x) * scale) * EMU_PER_TWIP));
     // Still on the sheet: the box is inside the page's own width.
     expect(box.left + box.width).toBeLessThan(16838 * EMU_PER_TWIP);
   });
 
-  it('reads back the paper the writer used, from the picture alone', () => {
+  it('takes the paper the writer names, and works it out for an older box', () => {
     const tall = comicOf([bubble()]);
     const letter = pageBoxFor(tall, 'letter');
     const a4 = pageBoxFor(tall, 'a4');
@@ -199,6 +211,21 @@ describe('where a box lands on the sheet', () => {
     expect(sheetFor(tall, letter).paper).toBe('letter');
     expect(sheetFor(tall, a4).paper).toBe('a4');
     expect(sheetFor(tall, letter).textWidth).toBe(12240 - MARGIN_TWIPS * 2);
+    // A box that names no paper and gives no corner is read back from the
+    // picture's own size, exactly as before the writer said so itself.
+    for (const paper of ['a4', 'letter']) {
+      const full = pageBoxFor(tall, paper);
+      const readBack = sheetFor(tall, sizesOnly(full));
+      expect(readBack.paper).toBe(paper);
+      // Within a 635th of a twip: the writer's corner is a whole EMU.
+      expect(readBack.left).toBeCloseTo(full.left / EMU_PER_TWIP, 2);
+      expect(readBack.top).toBeCloseTo(full.top / EMU_PER_TWIP, 2);
+      const [fromFull] = overlayBoxes(tall, 0, full);
+      const [fromSizes] = overlayBoxes(tall, 0, sizesOnly(full));
+      expect(Math.abs(fromSizes.left - fromFull.left)).toBeLessThanOrEqual(1);
+      expect(Math.abs(fromSizes.top - fromFull.top)).toBeLessThanOrEqual(1);
+      expect(fromSizes.width).toBe(fromFull.width);
+    }
   });
 
   it('covers a caption too, inside its torn paper', () => {
@@ -250,13 +277,29 @@ describe('what a box holds and looks like', () => {
     expect(xml).toContain('<wp:wrapNone/>');
   });
 
-  it('asks for Comic Sans MS at the app’s alignment', () => {
+  it('asks for the font the page was drawn with, at the app’s alignment', () => {
     const xml = overlayXml(boxesFor(comicOf([bubble()])));
-    expect(xml).toContain('w:ascii="Comic Sans MS"');
+    // The comic-body stack starts with Comic Neue: that is the face the page
+    // really drew with when the web font loaded, and the one the box asks for.
+    expect(xml).toContain('w:ascii="Comic Neue"');
+    expect(xml).toContain('w:hAnsi="Comic Neue"');
     expect(xml).toContain('<w:jc w:val="center"/>');
-    // The words start at the top of the box, where the renderer starts them.
+    // The words start at the top of the box, where the renderer starts them
+    // (a bubble's Textbox is built with originY: 'top').
     expect(xml).toContain('w:before="0" w:after="0"');
     expect(xml).toContain('anchor="t"');
+  });
+
+  it('takes the font an object names from the registry, and the stack’s first family', () => {
+    registerFont('test/fonts', 'Arial Black, sans-serif');
+    const comic = comicOf([bubble({ font: 'test/fonts' })]);
+    const [box] = boxesFor(comic);
+    expect(box.font).toBe('Arial Black');
+    expect(overlayXml([box])).toContain('w:ascii="Arial Black"');
+    // An object that names no font is drawn in the app's own fallback stack.
+    expect(fontOf({})).toBe('Comic Neue');
+    expect(fontOf(null)).toBe('Comic Neue');
+    expect(fontOf({ font: 'nobody/registered-this' })).toBe('Comic Neue');
   });
 
   it('names no part and asks for no relationship', () => {
@@ -264,6 +307,81 @@ describe('what a box holds and looks like', () => {
     const answer = makeOverlay(comics)(0, pageBoxFor(comics));
     expect(answer.rels).toBeUndefined();
     expect(overlayXml(boxesFor(comics))).not.toContain('r:embed');
+  });
+
+  it('paints the plain fallback in the bubble’s own fill, not see-through', () => {
+    const xml = overlayXml(boxesFor(comicOf([bubble({ fill: '#FFF6C8' })])));
+    // A reader that falls back to VML kept a see-through box before: the baked
+    // words showed through the live ones and the page was unreadable.
+    expect(xml).toContain('filled="t"');
+    expect(xml).toContain('fillcolor="#FFF6C8"');
+    expect(xml).not.toContain('filled="f"');
+  });
+});
+
+describe('the measure the page was drawn with', () => {
+  /**
+   * A measure with the width a Chinese face really has: a character is one em
+   * wide, not the half em the per-letter estimate assumes.
+   */
+  const wide = (text, size) => [...String(text)].reduce(
+    (sum, ch) => sum + (/[\u2E80-\u9FFF\uFF00-\uFFEF]/.test(ch) ? size : size * 0.53), 0,
+  );
+
+  it('fits a Chinese line by its real width, not by the Latin estimate', () => {
+    const comic = comicOf([bubble({ text: '你好，世界' })]);
+    const object = comic.pages[0].objects[0];
+    const area = textAreaOf(object);
+    const sheet = sheetFor(comic, pageBoxFor(comic));
+    const withCanvas = overlayBoxes(comic, 0, pageBoxFor(comic), { measureFor: () => wide });
+    const fitted = fontSizeFor(object.text, area.rule, object.fontSize, wide);
+    expect(withCanvas[0].size).toBe(Math.max(2, Math.round(fitted * sheet.xScale * 0.1 * OVERLAY_SHRINK)));
+    // The estimate counts a Chinese character as about half an em, so it picks
+    // a size nearly twice too big for this bubble, and Word would clip it.
+    const estimated = overlayBoxes(comic, 0, pageBoxFor(comic));
+    expect(estimated[0].size).toBeGreaterThan(withCanvas[0].size);
+  });
+
+  it('asks the measure for each object, and keeps the estimate where it has none', () => {
+    const comic = comicOf([bubble({ id: 'obj_one', text: '你好，世界' }), caption({ id: 'obj_two' })]);
+    const asked = [];
+    const boxes = overlayBoxes(comic, 0, pageBoxFor(comic), {
+      measureFor: (object) => {
+        asked.push(object.id);
+        return object.type === 'bubble' ? wide : null;
+      },
+    });
+    expect(asked).toEqual(['obj_one', 'obj_two']);
+    // The caption had no canvas measure of its own, so the estimate fitted it.
+    expect(boxes).toHaveLength(2);
+    expect(boxes[1].size).toBe(overlayBoxes(comic, 0, pageBoxFor(comic))[1].size);
+    expect(boxes[0].size).not.toBe(overlayBoxes(comic, 0, pageBoxFor(comic))[0].size);
+  });
+});
+
+describe('boxes Word could not place', () => {
+  it('leaves out a box whose numbers are past the end of Word’s range', () => {
+    const huge = comicOf([bubble({ w: 1000000, h: 1000000 })]);
+    const layout = planLayout(huge, 'a4');
+    // Its width alone on the sheet would be more than an EMU offset may be.
+    expect(Math.round(0.7 * 1000000 * (layout.cx / EMU_PER_TWIP / 1240) * EMU_PER_TWIP)).toBeGreaterThan(EMU_MAX);
+    expect(boxesFor(huge)).toEqual([]);
+    expect(overlayXml(boxesFor(huge))).toBe('');
+    // The same page with a bubble of a sensible size is drawn.
+    expect(boxesFor(comicOf([bubble({ w: 400, h: 300 })]))).toHaveLength(1);
+  });
+
+  it('leaves out a box that would hang off the sheet, or start before it', () => {
+    const comic = comicOf([
+      bubble({ id: 'obj_too_far', text: 'Far', x: 1200, y: 100 }),
+      bubble({ id: 'obj_before', text: 'Before', x: -260, y: 100 }),
+      bubble({ id: 'obj_fine', text: 'Fine', x: 100, y: 100 }),
+    ]);
+    const boxes = boxesFor(comic);
+    expect(boxes.map((box) => box.text)).toEqual(['Fine']);
+    const sheet = sheetFor(comic, pageBoxFor(comic));
+    expect(boxes[0].left + boxes[0].width).toBeLessThanOrEqual(sheet.paperWidth * EMU_PER_TWIP);
+    expect(sheet.paperWidth).toBe(11906);
   });
 });
 

@@ -1,17 +1,18 @@
 /**
- * The "📝 Save Word" tool and its dialog (src/packages/docx/index.js).
+ * The Word box, and the door that opens it (src/packages/docx/index.js,
+ * src/packages/pdf/index.js).
  *
- * What a child sees and touches: the tool right after Save PDF, the paper
- * choice shared with the PDF box, one tick box that starts off, the plain
- * line about the file, and "Make the Word file" / "Cancel". Then what the
- * dialog hands the writer: the comic, the chosen paper, one page at a time,
- * the tick box's overlay or null, a signal Cancel can stop, and finally a
- * .docx Blob offered under the comic's safe name.
+ * What a child sees and touches: no Word tile in the rail at all, one line
+ * under the PDF box's own buttons, and then the paper choice shared with the
+ * PDF box, one tick box that starts off, the plain line about the file, and
+ * "📝 Save Word" / "Cancel". Then what the dialog hands the writer: the comic,
+ * the chosen paper, one page at a time, the tick box's overlay or null, a
+ * signal Cancel can stop, and finally a .docx Blob offered under the comic's
+ * safe name.
  *
  * Why this file brings its own window instead of using vitest's jsdom
  * environment (named by a pragma at the top of the other dialog tests):
- * the package imports ./writer.js inside the click handler, and that file is
- * piece docx-a's, written in parallel and not in this tree yet. The web
+ * the package imports ./writer.js inside the click handler, and the web
  * transform vitest uses for a jsdom test refuses to transform a module whose
  * import it cannot resolve, while the node transform leaves a dynamic import
  * alone until it is called -- which is exactly the laziness these tests are
@@ -41,21 +42,29 @@ for (const name of [
   Object.defineProperty(globalThis, name, { value: win[name], configurable: true, writable: true });
 }
 
-/** What the two parallel pieces hand back; each test sets its own. */
+/** What the other pieces hand back; each test sets its own. */
 const state = {
   buildDocx: vi.fn(),
+  buildPdfBlob: vi.fn(),
   makeOverlay: vi.fn(),
   offerFile: vi.fn(),
+  renderPageBlob: vi.fn(),
 };
 
 // A URL, not a relative path: only the resolved module id matches what the
-// package's own `await import('./writer.js')` asks for, and neither file is in
-// the tree yet, so nothing else can tell vitest where to look.
+// package's own `await import('./writer.js')` asks for.
 vi.doMock(new URL('../../src/packages/docx/writer.js', import.meta.url).href, () => ({
   buildDocx: (...args) => state.buildDocx(...args),
 }));
 vi.doMock(new URL('../../src/packages/docx/overlay.js', import.meta.url).href, () => ({
   makeOverlay: (...args) => state.makeOverlay(...args),
+}));
+vi.doMock(new URL('../../src/packages/pdf/writer.js', import.meta.url).href, async (importOriginal) => ({
+  ...(await importOriginal()),
+  buildPdfBlob: (...args) => state.buildPdfBlob(...args),
+}));
+vi.doMock(new URL('../../src/packages/export/pages.js', import.meta.url).href, () => ({
+  renderPageBlob: (...args) => state.renderPageBlob(...args),
 }));
 vi.doMock(new URL('../../src/core/shareFile.js', import.meta.url).href, async (importOriginal) => ({
   ...(await importOriginal()),
@@ -65,14 +74,13 @@ vi.doMock(new URL('../../src/core/shareFile.js', import.meta.url).href, async (i
 const { registry } = await import('../../src/core/registry.js');
 const { Editor } = await import('../../src/core/editor.js');
 const { createComic, createPage } = await import('../../src/format/comic.js');
-// The PDF package registers "📄 Save PDF" (order 52) and "🖨️ Print" (54), so
-// this box is checked against the tools a child really sees.
 await import('../../src/packages/pdf/index.js');
 await import('../../src/packages/docx/index.js');
 
-const TOOL = 'export-docx';
+const PDF_TOOL = 'export-pdf';
 const TICK_TEXT = 'Words you can change inside the bubbles — best in Word on a computer';
 const DOCX_TYPE = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+const DOOR = '📝 Save as Word';
 
 /** The dialog on the page, or null. */
 const dialog = () => document.querySelector('dialog.pdf-dialog');
@@ -83,7 +91,7 @@ function button(words) {
 }
 
 const paperBtn = (name) => button(name);
-const makeBtn = () => button('Make the Word file');
+const makeBtn = () => button('📝 Save Word');
 /** Cancel is the same button as Stop: it says what it does. */
 const cancelBtn = () => button('Cancel') || button('✖ Stop');
 const tickBox = () => dialog().querySelector('.docx-tick-box');
@@ -96,9 +104,16 @@ function makeEditor({ title = 'My Comic!', pages = 2 } = {}) {
   return new Editor({ comic });
 }
 
-/** Open the box from the tool, as a click on the rail does. */
-function open(editor) {
-  registry.get(TOOL).activate(editor);
+/** Open the PDF box from the rail, as a click does. */
+function openPdf(editor) {
+  registry.get(PDF_TOOL).activate(editor);
+}
+
+/** Open the Word box the way a child does: the PDF box, then its Word door. */
+async function openWord(editor) {
+  openPdf(editor);
+  button(DOOR).click();
+  await settle();
 }
 
 /** Let every pending promise and timeout settle. */
@@ -112,8 +127,10 @@ beforeEach(() => {
   window.localStorage.clear();
   document.body.innerHTML = '';
   state.buildDocx = vi.fn(async () => new Blob(['zip'], { type: DOCX_TYPE }));
+  state.buildPdfBlob = vi.fn(() => new Blob(['pdf'], { type: 'application/pdf' }));
   state.makeOverlay = vi.fn(() => () => ({ xml: '' }));
   state.offerFile = vi.fn(() => null);
+  state.renderPageBlob = vi.fn(async () => new Blob(['page'], { type: 'image/jpeg' }));
 });
 
 afterEach(() => {
@@ -123,31 +140,96 @@ afterEach(() => {
   const shown = dialog();
   if (!shown) return;
   const cancel = [...shown.querySelectorAll('button')]
-    .find((b) => b.textContent === 'Cancel' || b.textContent === '✖ Stop');
+    .find((b) => b.textContent === 'Cancel' || b.textContent === '✖ Stop' || b.textContent === 'Close');
   if (cancel) cancel.click();
 });
 
-describe('the tool', () => {
-  it('is "📝 Save Word", one-shot, in the page group', () => {
-    const tool = registry.get(TOOL);
-    expect(tool).toBeTruthy();
-    expect(tool.label).toBe('Save Word');
-    expect(tool.icon).toBe('📝');
-    expect(tool.group).toBe('page');
-    expect(tool.oneShot).toBe(true);
+describe('the rail', () => {
+  it('has no Word tile of its own', () => {
+    // A rail of exactly 22 tools is what the laptop is held to: the Word box
+    // is a door inside the PDF box, not a tool beside it.
+    expect(registry.get('export-docx')).toBeFalsy();
+    const page = registry.list().filter((t) => t.group === 'page').map((t) => t.id);
+    expect(page).toEqual(['export-pdf', 'print']);
   });
 
-  it('sits right after Save PDF, and moves no other tool', () => {
-    const page = registry.list().filter((t) => t.group === 'page').map((t) => t.id);
-    const pdf = page.indexOf('export-pdf');
-    expect(pdf).toBeGreaterThan(-1);
-    expect(page.slice(pdf, pdf + 3)).toEqual(['export-pdf', 'export-docx', 'print']);
+  it('carries no Word label or icon anywhere in the registry', () => {
+    for (const tool of registry.list()) {
+      expect(tool.id).not.toBe('export-docx');
+      expect(tool.label).not.toBe('Save Word');
+    }
+  });
+});
+
+describe('the door in the PDF box', () => {
+  it('offers the Word file under the PDF’s own buttons', () => {
+    openPdf(makeEditor());
+    expect(dialog()).toBeTruthy();
+    expect(button('📄 Make PDF')).toBeTruthy();
+    // One line, then one button, under the buttons the PDF box has always had.
+    expect(dialog().querySelector('.pdf-divider')).toBeTruthy();
+    expect(dialog().textContent).toContain('Want a Word file instead?');
+    expect(button(DOOR)).toBeTruthy();
+    const buttons = [...dialog().querySelectorAll('button')];
+    expect(buttons.indexOf(button(DOOR))).toBeGreaterThan(buttons.indexOf(button('Close')));
+  });
+
+  it('takes no colour, border or shadow of its own beyond the one divider', () => {
+    const source = readFileSync(join(process.cwd(), 'src/packages/pdf/index.js'), 'utf8');
+    const added = source.slice(source.indexOf('.pdf-divider'), source.indexOf('.pdf-print-frame'));
+    expect(added).toContain('border-top: 2px solid #2f2a3f');
+    expect(added).not.toMatch(/box-shadow|background:/);
+  });
+
+  it('closes the PDF box and opens the Word box when it is pressed', async () => {
+    await openWord(makeEditor());
+    const shown = document.querySelectorAll('dialog.pdf-dialog');
+    expect(shown).toHaveLength(1);
+    expect(button('📄 Make PDF')).toBeNull();
+    expect(tickBox()).toBeTruthy();
+    expect(dialog().querySelector('.pdf-dialog-title').textContent).toBe('📝 Save as Word');
+  });
+});
+
+describe('Save PDF itself', () => {
+  it('still makes its own PDF, with its own paper and its own name', async () => {
+    const pdf = new Blob(['pdf'], { type: 'application/pdf' });
+    state.buildPdfBlob.mockReturnValue(pdf);
+    const editor = makeEditor({ title: 'JJ & Mikey!', pages: 2 });
+    openPdf(editor);
+    paperBtn('Letter').click();
+    button('📄 Make PDF').click();
+    await settle(6);
+
+    expect(state.renderPageBlob).toHaveBeenCalledTimes(2);
+    expect(state.buildPdfBlob).toHaveBeenCalledTimes(1);
+    const [pictures, paper, title] = state.buildPdfBlob.mock.calls[0];
+    expect(pictures).toHaveLength(2);
+    expect(paper).toBe('letter');
+    expect(title).toBe('JJ & Mikey!');
+    expect(state.buildDocx).not.toHaveBeenCalled();
+    const [blob, name] = state.offerFile.mock.calls[0];
+    expect(blob).toBe(pdf);
+    expect(name).toBe('jj-mikey.pdf');
+    expect(statusText()).toContain('Saved ✓');
+  });
+
+  it('says which page it is making, as it always has', async () => {
+    const seen = [];
+    state.renderPageBlob.mockImplementation(async () => {
+      seen.push(statusText());
+      return new Blob(['page'], { type: 'image/jpeg' });
+    });
+    openPdf(makeEditor({ pages: 3 }));
+    button('📄 Make PDF').click();
+    await settle(6);
+    expect(seen).toEqual(['Making page 1 of 3…', 'Making page 2 of 3…', 'Making page 3 of 3…']);
   });
 });
 
 describe('the box it opens', () => {
-  it('shows the paper choice and the tick box, with the tick box off', () => {
-    open(makeEditor());
+  it('shows the paper choice and the tick box, with the tick box off', async () => {
+    await openWord(makeEditor());
     expect(dialog()).toBeTruthy();
     expect(paperBtn('A4')).toBeTruthy();
     expect(paperBtn('Letter')).toBeTruthy();
@@ -156,8 +238,8 @@ describe('the box it opens', () => {
     expect(dialog().textContent).toContain(TICK_TEXT);
   });
 
-  it('says plainly what the file is, and offers Make and Cancel', () => {
-    open(makeEditor());
+  it('says plainly what the file is, and offers Save and Cancel', async () => {
+    await openWord(makeEditor());
     expect(dialog().textContent).toContain('A file a grown-up can open in Word, Google Docs or Pages.');
     expect(dialog().textContent).toContain('all the words are at the end, ready to change');
     expect(makeBtn()).toBeTruthy();
@@ -165,25 +247,24 @@ describe('the box it opens', () => {
     expect(cancelBtn().textContent).toBe('Cancel');
   });
 
-  it('borrows the PDF box\'s own classes, so the two look alike', () => {
-    open(makeEditor());
+  it('borrows the PDF box\'s own classes, so the two look alike', async () => {
+    await openWord(makeEditor());
     for (const className of ['pdf-dialog-title', 'pdf-label', 'pdf-paper-row', 'pdf-action', 'pdf-close', 'pdf-status']) {
       expect(dialog().querySelector(`.${className}`), className).toBeTruthy();
     }
   });
 
-  it('closes when the tool is pressed again', () => {
-    const editor = makeEditor();
-    open(editor);
-    open(editor);
+  it('closes when Cancel is pressed', async () => {
+    await openWord(makeEditor());
+    cancelBtn().click();
     expect(dialog()).toBeNull();
   });
 });
 
 describe('the paper choice', () => {
-  it('is the PDF dialog\'s own remembered choice', () => {
+  it('is the PDF dialog\'s own remembered choice', async () => {
     window.localStorage.setItem('comic-studio:paper', 'letter');
-    open(makeEditor());
+    await openWord(makeEditor());
     expect(paperBtn('Letter').getAttribute('aria-pressed')).toBe('true');
     expect(paperBtn('A4').getAttribute('aria-pressed')).toBe('false');
 
@@ -200,10 +281,10 @@ describe('the paper choice', () => {
   });
 });
 
-describe('"Make the Word file"', () => {
+describe('"📝 Save Word"', () => {
   it('hands the writer the comic, the chosen paper and no overlay', async () => {
     const editor = makeEditor();
-    open(editor);
+    await openWord(editor);
     paperBtn('Letter').click();
     makeBtn().click();
     await settle();
@@ -223,26 +304,31 @@ describe('"Make the Word file"', () => {
     const editor = makeEditor();
     const overlay = vi.fn(() => ({ xml: '' }));
     state.makeOverlay.mockReturnValue(overlay);
-    open(editor);
+    await openWord(editor);
     tickBox().checked = true;
     makeBtn().click();
     await settle();
 
     expect(state.makeOverlay).toHaveBeenCalledTimes(1);
-    expect(state.makeOverlay).toHaveBeenCalledWith(editor.comic);
-    const [, options] = state.buildDocx.mock.calls[0];
-    expect(options.overlay).toBe(overlay);
+    const [comic, options] = state.makeOverlay.mock.calls[0];
+    expect(comic).toBe(editor.comic);
+    // The overlay is fitted with the canvas measure the page was drawn with:
+    // a function that answers with a measure per object, not a fixed guess.
+    expect(typeof options.measureFor).toBe('function');
+    const [, writerOptions] = state.buildDocx.mock.calls[0];
+    expect(writerOptions.overlay).toBe(overlay);
   });
 
-  it('says which page is being made, as Save PDF does', async () => {
+  it('says which page is being made, by the writer\'s own 1-based number', async () => {
     state.buildDocx.mockImplementation(async (comic, { onProgress }) => {
-      onProgress(0, 3);
+      // The writer's contract: "page 1" for the first page, before it is drawn.
+      onProgress(1, 3);
       expect(statusText()).toBe('Making page 1 of 3…');
-      onProgress(2, 3);
+      onProgress(3, 3);
       expect(statusText()).toBe('Making page 3 of 3…');
       return new Blob(['zip'], { type: DOCX_TYPE });
     });
-    open(makeEditor({ pages: 3 }));
+    await openWord(makeEditor({ pages: 3 }));
     makeBtn().click();
     await settle();
 
@@ -254,7 +340,7 @@ describe('"Make the Word file"', () => {
     const file = new Blob(['zip'], { type: DOCX_TYPE });
     const editor = makeEditor({ title: 'JJ & Mikey!' });
     state.buildDocx.mockResolvedValue(file);
-    open(editor);
+    await openWord(editor);
     makeBtn().click();
     await settle();
 
@@ -268,7 +354,7 @@ describe('"Make the Word file"', () => {
   it('says so when the writer fails, and stays open', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     state.buildDocx.mockRejectedValue(new Error('no room'));
-    open(makeEditor());
+    await openWord(makeEditor());
     makeBtn().click();
     await settle();
 
@@ -280,7 +366,7 @@ describe('"Make the Word file"', () => {
     const editor = makeEditor();
     // The editor needs a page to stand on; the comic itself can still be empty.
     editor.comic.pages.length = 0;
-    open(editor);
+    await openWord(editor);
     makeBtn().click();
     await settle();
 
@@ -293,7 +379,7 @@ describe('the Stop button', () => {
   it('turns Cancel into Stop while the file is being made', async () => {
     let finish;
     state.buildDocx.mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
-    open(makeEditor());
+    await openWord(makeEditor());
     makeBtn().click();
     await settle();
 
@@ -315,7 +401,7 @@ describe('the Stop button', () => {
       seen = signal;
       signal.addEventListener('abort', () => reject(new Error('stopped')));
     }));
-    open(makeEditor());
+    await openWord(makeEditor());
     makeBtn().click();
     await settle();
     expect(seen.aborted).toBe(false);
@@ -328,8 +414,8 @@ describe('the Stop button', () => {
   });
 });
 
-describe('the writer stays out of the main chunk', () => {
-  it('is imported inside the click, never at the top of the file', () => {
+describe('what is loaded, and when', () => {
+  it('fetches the writer and the overlay inside the click, never at the top', () => {
     const source = readFileSync(join(process.cwd(), 'src/packages/docx/index.js'), 'utf8');
     // No top-level import of either parallel piece: a static one would put the
     // whole .docx writer on the app's first load.
@@ -341,11 +427,20 @@ describe('the writer stays out of the main chunk', () => {
     expect(source.indexOf("await import('./writer.js')")).toBeGreaterThan(click);
     expect(source.indexOf("await import('./overlay.js')")).toBeGreaterThan(click);
   });
+
+  it('fetches the Word box from the PDF box only when its door is pressed', () => {
+    const source = readFileSync(join(process.cwd(), 'src/packages/pdf/index.js'), 'utf8');
+    // Nothing static from ../docx: a child who saves a PDF downloads no writer.
+    expect(source).not.toMatch(/^\s*import\s[^;]*from\s*['"]\.\.\/docx\//m);
+    const door = source.indexOf("wordBtn.addEventListener('click'");
+    expect(door).toBeGreaterThan(-1);
+    expect(source.indexOf("await import('../docx/index.js')")).toBeGreaterThan(door);
+  });
 });
 
 describe('a 390 x 844 phone', () => {
-  it('fits the box in the screen', () => {
-    open(makeEditor());
+  it('fits the box in the screen', async () => {
+    await openWord(makeEditor());
     // The shell caps and scrolls every dialog on a phone (src/ui/mobile-dialogs.css),
     // which is what this box relies on rather than a size of its own.
     const shell = readFileSync(join(process.cwd(), 'src/ui/mobile-dialogs.css'), 'utf8');
@@ -365,7 +460,7 @@ describe('a 390 x 844 phone', () => {
     for (const word of words) expect(word.length * 9, word).toBeLessThan(room);
   });
 
-  it('gives the tick box a row that wraps under itself, not under the tick', () => {
+  it('gives the tick box a row that wraps under itself, not under the tick', async () => {
     const css = readFileSync(join(process.cwd(), 'src/packages/docx/docx.css'), 'utf8');
     expect(css).toMatch(/\.docx-tick\s*\{[^}]*display:\s*flex/);
     expect(css).toMatch(/\.docx-tick\s*\{[^}]*align-items:\s*flex-start/);

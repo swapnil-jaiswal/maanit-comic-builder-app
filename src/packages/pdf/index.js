@@ -6,6 +6,12 @@
  *   "🖨️ Print"     every page is laid out in a hidden frame and sent to the
  *                  printer, one page per sheet.
  *
+ * The PDF box also carries one line offering the same comic as a .docx
+ * ("Want a Word file instead?"). That door is the Word package's
+ * (../docx/index.js): it is imported when the button is pressed and never at
+ * the top of this file, so neither the PDF box nor the app's first load carries
+ * a .docx writer. The rail keeps exactly the tools it had.
+ *
  * Both draw one page at a time and let the canvas go before the next one, so
  * a 15-page comic keeps a handful of small JPEGs, never 15 canvases (plan B7).
  * Neither tool edits the comic, so nothing here touches the undo stack.
@@ -36,6 +42,14 @@ const STYLE_ID = 'pdf-style';
 /** How long to wait for the printer box before tidying the hidden frame away. */
 const PRINT_CLEANUP_MS = 120000;
 
+/**
+ * The line under the PDF's own buttons that offers the other kind of file. The
+ * Word box is a package of its own (../docx/index.js) and is imported only when
+ * this line's button is pressed, so a child who wants a PDF never downloads the
+ * .docx writer.
+ */
+const WORD_INSTEAD_OF_PDF = 'Want a Word file instead?';
+
 const CSS = `
 .pdf-dialog {
   border: 3px solid #2f2a3f; border-radius: 18px; padding: 20px 22px 22px;
@@ -61,6 +75,9 @@ const CSS = `
 .pdf-paper:disabled, .pdf-action:disabled, .pdf-close:disabled { opacity: 0.5; cursor: progress; }
 .pdf-status { min-height: 1.4em; margin: 10px 0 0; font-size: 17px; }
 .pdf-status[data-kind="error"] { color: #b3261e; font-weight: 700; }
+/* The one line between the PDF's own buttons and the Word door: the box's own
+   ink, and no colour, shadow or second border of its own. */
+.pdf-divider { border: 0; border-top: 2px solid #2f2a3f; margin: 16px 0 12px; }
 .pdf-print-frame {
   /* Off-screen but with a real size, so the browser lays the pictures out
      and loads them. */
@@ -220,10 +237,16 @@ function openPdfDialog(editor) {
   const letterBtn = button('Letter', 'pdf-paper');
   const makeBtn = button('📄 Make PDF', 'pdf-action');
   const closeBtn = button('Close', 'pdf-close');
+  // The Word file is the same comic in the other format: one line under the
+  // PDF's own buttons, then one button. Nothing heavy is loaded for it until
+  // the button is pressed, and the rail carries no Word tile of its own.
+  const divider = el('hr', 'pdf-divider');
+  const otherWords = el('p', 'pdf-label', WORD_INSTEAD_OF_PDF);
+  const wordBtn = button('📝 Save as Word', 'pdf-close');
   const status = el('p', 'pdf-status', '');
   status.setAttribute('aria-live', 'polite');
   row.append(a4Btn, letterBtn);
-  dialog.append(heading, label, row, makeBtn, closeBtn, status);
+  dialog.append(heading, label, row, makeBtn, closeBtn, divider, otherWords, wordBtn, status);
 
   /** @type {'a4' | 'letter'} */
   let paper = readPaper();
@@ -242,6 +265,9 @@ function openPdfDialog(editor) {
     a4Btn.disabled = busy;
     letterBtn.disabled = busy;
     makeBtn.disabled = busy;
+    // The other door stays shut while this one is making a file: closing the
+    // box mid-build would be a stop, and Stop has its own button.
+    wordBtn.disabled = busy;
     // "Close" stays usable: closing stops the job after the page it is on, so
     // on a phone it says what it does while the pages are being drawn.
     closeBtn.textContent = busy ? '✖ Stop' : 'Close';
@@ -272,6 +298,23 @@ function openPdfDialog(editor) {
   dialog.addEventListener('cancel', (e) => {
     e.preventDefault();
     close();
+  });
+
+  // "📝 Save as Word": the same comic, the other kind of file. The Word box is
+  // another package, fetched here and never at the top of this file, and the
+  // PDF box is closed first so only one dialog is ever open.
+  wordBtn.addEventListener('click', async () => {
+    if (wordBtn.disabled) return;
+    wordBtn.disabled = true;
+    try {
+      const { openWordDialog } = await import('../docx/index.js');
+      close();
+      openWordDialog(editor);
+    } catch (e) {
+      console.error(e);
+      wordBtn.disabled = false;
+      show('Sorry, the Word box did not open. Try again?', 'error');
+    }
   });
 
   makeBtn.addEventListener('click', async () => {

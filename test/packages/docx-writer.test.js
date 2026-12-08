@@ -358,6 +358,25 @@ describe('hard words', () => {
     expect(plain.getElementsByTagName('w:bidi')).toHaveLength(0);
   });
 
+  it('takes the two non-characters out of a title, a speaker and a bubble’s words', async () => {
+    const comic = {
+      title: 'The map\uFFFF',
+      page: { width: 1240, height: 1754 },
+      pages: [page({
+        dialogue: [{ speaker: 'Zap\uFFFE', text: 'Look out!' }],
+        objects: [{ id: 'b1', type: 'bubble', style: 'speech', text: 'Hi\uFFFEm\uFFFF!', x: 140, y: 140, w: 300, h: 150 }],
+      })],
+    };
+    const opened = await open(await buildDocx(comic, { renderPage: renderer() }));
+    // U+FFFE and U+FFFF are not characters at all, and XML 1.0 forbids them in
+    // a document: Word says "unreadable content" for a file that holds one.
+    for (const part of ['word/document.xml', 'docProps/core.xml']) {
+      expect(opened.text(part)).not.toMatch(/[\uFFFE\uFFFF]/);
+    }
+    expect(texts(parse(opened.text('word/document.xml')))).toEqual(['Words', 'Page 1', 'Him!', 'Zap: Look out!']);
+    expect(opened.text('docProps/core.xml')).toContain('<dc:title>The map</dc:title>');
+  });
+
   it('writes no creator, no editor and no dates', async () => {
     const opened = await open(await buildDocx(comicOf(1), { renderPage: renderer() }));
     const core = opened.text('docProps/core.xml');
@@ -409,8 +428,22 @@ describe('the overlay hook', () => {
     }));
     expect(seen).toHaveLength(2);
     expect(seen[0].index).toBe(0);
-    expect(seen[0].box).toEqual({ cx: seen[0].box.cx, cy: seen[0].box.cy, pageWidth: 1240, pageHeight: 1754 });
+    // The picture's size, the page's size, the paper and the picture's own
+    // top-left corner on the sheet: everything the overlay needs, and nothing
+    // it has to work out for itself.
+    const layout = planLayout(comicOf(2), 'a4');
+    expect(seen[0].box).toEqual({
+      cx: layout.cx,
+      cy: layout.cy,
+      pageWidth: 1240,
+      pageHeight: 1754,
+      paper: 'a4',
+      left: layout.left,
+      top: layout.top,
+    });
     expect(seen[0].box.cx).toBeGreaterThan(0);
+    expect(seen[0].box.left).toBeGreaterThan(0);
+    expect(seen[0].box.top).toBe(MARGIN_TWIPS * EMU_PER_TWIP);
     const doc = parse(opened.text('word/document.xml'));
     const over = texts(doc).filter((text) => text.startsWith('over'));
     expect(over).toEqual(['over 1', 'over 2']);
@@ -419,6 +452,20 @@ describe('the overlay hook', () => {
       expect(paragraph.getElementsByTagName('wp:inline')).toHaveLength(1);
       expect(paragraph.children.length).toBe(3);
     }
+  });
+
+  it('names the paper it really used, so a Letter file says Letter', async () => {
+    const seen = [];
+    await buildDocx(comicOf(1), {
+      renderPage: renderer(),
+      paper: 'letter',
+      overlay: (index, box) => { seen.push(box); return { xml: '' }; },
+    });
+    expect(seen[0].paper).toBe('letter');
+    const letter = planLayout(comicOf(1), 'letter');
+    const a4 = planLayout(comicOf(1), 'a4');
+    expect(seen[0].left).toBe(letter.left);
+    expect(seen[0].left).not.toBe(a4.left);
   });
 
   it('carries the relationships an overlay needs, and refuses one that is taken', async () => {
@@ -442,10 +489,25 @@ describe('the overlay hook', () => {
 });
 
 describe('progress and stopping', () => {
-  it('says how many pages are done, one at a time', async () => {
+  it('says which page it is drawing, before that page is drawn, counted from one', async () => {
     const seen = [];
-    await buildDocx(comicOf(3), { renderPage: renderer(), onProgress: (done, total) => seen.push([done, total]) });
-    expect(seen).toEqual([[1, 3], [2, 3], [3, 3]]);
+    await buildDocx(comicOf(3), {
+      renderPage: (index) => {
+        // The line for this page is already on screen: nothing is ever
+        // reported one page late, and page 1 is reported before it starts.
+        seen.push(`draw ${index + 1} after ${seen.length ? seen[seen.length - 1] : 'nothing'}`);
+        return pngBlob(index);
+      },
+      onProgress: (page, total) => seen.push(`progress ${page} of ${total}`),
+    });
+    expect(seen).toEqual([
+      'progress 1 of 3',
+      `draw 1 after progress 1 of 3`,
+      'progress 2 of 3',
+      `draw 2 after progress 2 of 3`,
+      'progress 3 of 3',
+      `draw 3 after progress 3 of 3`,
+    ]);
   });
 
   it('stops cleanly when the child presses Stop, and draws no more pages', async () => {
@@ -454,12 +516,13 @@ describe('progress and stopping', () => {
     const building = buildDocx(comicOf(4), {
       renderPage: renderer(calls),
       signal: controller.signal,
-      onProgress: (done) => {
-        if (done === 2) controller.abort();
+      onProgress: (page) => {
+        // Stop is pressed while page 2 is due: page 1 is drawn, page 2 never.
+        if (page === 2) controller.abort();
       },
     });
     await expect(building).rejects.toThrow(/stopped/);
-    expect(calls).toEqual([0, 1]);
+    expect(calls).toEqual([0]);
     await building.catch((error) => expect(error.name).toBe('AbortError'));
   });
 
