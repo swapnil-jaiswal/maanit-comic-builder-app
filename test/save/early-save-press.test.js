@@ -226,6 +226,90 @@ describe('a press that waits too long', () => {
     await vi.advanceTimersByTimeAsync(1000);
     expect(offered).toHaveLength(1);
   });
+
+  it('a press made while still starting says it is getting ready again', async () => {
+    await import('../../src/save/ui.js');
+    const seen = watchMessages();
+
+    document.getElementById('save-file').click();
+    await vi.advanceTimersByTimeAsync(READY_MS);
+    expect(seen).toEqual(['Getting your comic ready…', 'Still starting — try again in a moment.']);
+
+    // The child presses again and the app is still starting: the second press
+    // waits in silence unless it is told what is happening, so it is told.
+    document.getElementById('save-file').click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(seen).toEqual([
+      'Getting your comic ready…',
+      'Still starting — try again in a moment.',
+      'Getting your comic ready…',
+    ]);
+
+    // ...and it is given its own 20 s, then dropped the same way.
+    await vi.advanceTimersByTimeAsync(READY_MS);
+    expect(seen).toHaveLength(4);
+    expect(seen[3]).toBe('Still starting — try again in a moment.');
+    expect(offered).toHaveLength(0);
+  });
+});
+
+/**
+ * A file chosen before the app has started (src/save/ui.js, the Open button).
+ *
+ * The file chooser works from the first moment the page is up, so a file can be
+ * picked while the store and the saver are still being made. That wait has the
+ * same 20 s limit as a press of Save: a start-up that never finishes is said out
+ * loud instead of leaving the pick with nothing happening and nothing said.
+ */
+describe('a file chosen before the app has started', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-01T10:00:00Z'));
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /** The 20 s the saver is given before the wait is dropped. */
+  const READY_MS = 20 * 1000;
+
+  /** Watch the messages the app would show, the way src/main.js does. */
+  function watchMessages() {
+    const seen = [];
+    document.addEventListener('app-message', (e) => {
+      const detail = /** @type {CustomEvent} */ (e).detail;
+      seen.push(typeof detail === 'string' ? detail : detail && detail.message);
+    });
+    return seen;
+  }
+
+  it('is answered after 20 s, and nothing is opened', async () => {
+    await import('../../src/save/ui.js');
+    const seen = watchMessages();
+    const opened = [];
+    const editor = fakeEditor({ id: 'comic-11', title: 'Mine', assets: {}, pages: [] });
+    editor.loadComic = (comic) => { opened.push(comic); };
+    const store = fakeStore();
+    let saves = 0;
+    store.save = async () => { saves += 1; return 'saved'; };
+
+    // The file input the Open button uses is on the page from the first second.
+    const input = /** @type {HTMLInputElement} */ (document.querySelector('input[type="file"]'));
+    expect(input).not.toBeNull();
+    const file = new File(['zip bytes'], 'mine.comic', { type: 'application/zip' });
+    Object.defineProperty(input, 'files', { configurable: true, value: [file] });
+    input.dispatchEvent(new Event('change'));
+
+    // Still starting, so nothing is opened and nothing is said yet.
+    await vi.advanceTimersByTimeAsync(0);
+    expect(opened).toHaveLength(0);
+    expect(saves).toBe(0);
+
+    await vi.advanceTimersByTimeAsync(READY_MS);
+    expect(seen).toEqual(['Still starting — try again in a moment.']);
+    expect(opened).toHaveLength(0);
+    expect(saves).toBe(0);
+  });
 });
 
 /**

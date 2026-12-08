@@ -291,6 +291,11 @@ async function saveOnce() {
     // A press the app never got to: there is no `say` to call, so the child
     // hears it on the message line. A real saving problem stays on screen,
     // exactly as before.
+    //
+    // A press that gave up waiting for the start-up has had its answer: the
+    // next press starts over, so it says "Getting your comic ready…" again
+    // rather than waiting a second time in silence.
+    if (e.message === NOT_READY_NOTICE) readyNoticeSaid = false;
     if (savers) savers.say(e.message, { sticky: true });
     else announce(e.message);
   }
@@ -322,8 +327,12 @@ openInput.addEventListener('change', async () => {
   const file = openInput.files && openInput.files[0];
   openInput.value = '';
   if (!file) return;
-  const ready = await saversReady;
   try {
+    // The same wait, and the same 20 s limit, as a press of Save: a file chosen
+    // on the first second of the page waits for the store and the saver, and a
+    // start-up that never finishes is answered instead of leaving the chooser
+    // hanging with nothing said.
+    const ready = await waitForSavers();
     await ready.saver.flush();
     // A file with the same id and the same contents simply opens. A different
     // version of a comic saved here is a question (finding 3), never a silent
@@ -354,7 +363,10 @@ openInput.addEventListener('change', async () => {
       ready.say(copied ? 'Opened this file as a copy, so the comic already here is kept. Nothing was lost.' : '');
     }
   } catch (e) {
-    ready.say(e.message, { sticky: true });
+    // Nothing to say it on yet (the 20 s wait above gave up before the app
+    // started): the message line hears it, the same way a press of Save says it.
+    if (savers) savers.say(e.message, { sticky: true });
+    else announce(e.message);
   }
 });
 
