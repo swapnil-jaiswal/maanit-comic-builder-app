@@ -14,6 +14,7 @@ import {
   DESKTOP_TIP_CLOSED_KEY,
   DESKTOP_TIP_TEXT,
   DESKTOP_TIP_TEXT_IOS_BROWSER,
+  DESKTOP_TIP_TEXT_IOS_NEUTRAL,
   DESKTOP_TIP_TEXT_IPHONE,
   PHONE_LAYOUT_QUERY,
   initDesktopSiteTip,
@@ -85,6 +86,45 @@ const IPAD_SAFARI = {
 
 /** A real Mac: the same words as the iPad, and no finger on the glass. */
 const MAC_SAFARI = { platform: 'MacIntel', userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Version/17.0 Safari/605.1.15', maxTouchPoints: 0 };
+
+/**
+ * Desktop mode on iOS: the browser was asked for the laptop's version, and it
+ * also tells the site it is the laptop — a Mac, with a finger still on the
+ * glass. Safari's "Request Desktop Website" sends the very string of
+ * IPAD_SAFARI; Firefox, which says FxiOS on a phone, sends a plain Mac Firefox
+ * string with no FxiOS anywhere. Nothing in either is a browser token, so the
+ * words must not promise Safari's aA on its own (review 35).
+ */
+const IOS_DESKTOP_MODE_FIREFOX = {
+  platform: 'MacIntel',
+  userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:121.0) Gecko/20100101 Firefox/121.0',
+  maxTouchPoints: 5,
+};
+
+/** The same in Chrome, which keeps its own token even in desktop mode. */
+const IOS_DESKTOP_MODE_CHROME = {
+  platform: 'MacIntel',
+  userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_6) AppleWebKit/537.36 (KHTML, like Gecko) CriOS/121.0.6167.66 Mobile/15E148 Safari/537.36',
+  maxTouchPoints: 5,
+};
+
+/**
+ * Every iOS browser that has its own menu instead of Safari's aA, with the
+ * token it says on an iPhone and in desktop mode alike.
+ */
+const IOS_BROWSER_TOKENS = [
+  ['Chrome', 'CriOS/121.0.6167.66'],
+  ['Firefox', 'FxiOS/121.0'],
+  ['Edge', 'EdgiOS/121.0'],
+  ['Opera', 'OPiOS/2.2.0'],
+  ['Opera Touch', 'OPT/2.0.5'],
+  ['the Google app', 'GSA/123.0.0'],
+];
+
+/** A Mac's user agent with this iOS browser token in it, as desktop mode sends it. */
+function macAgentWith(token) {
+  return `Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_6) AppleWebKit/605.1.15 (KHTML, like Gecko) ${token} Mobile/15E148 Safari/605.1.15`;
+}
 
 beforeEach(() => {
   document.body.innerHTML = '';
@@ -192,8 +232,38 @@ describe('the words name the switch this browser has', () => {
     expect(text).not.toContain('⋮');
   });
 
-  it('names aA on an iPad too (iPadOS says it is a Mac)', () => {
-    expect(said({ navigator: IPAD_SAFARI })).toBe(DESKTOP_TIP_TEXT_IPHONE);
+  it('names both switches on an iPad, which says it is a Mac with a finger on it', () => {
+    // This is the plain Mac Safari string, and the same one an iPhone set to
+    // "Request Desktop Website" sends: iPadOS 13+ and desktop-mode Safari are
+    // the laptop's user agent, with nothing saying Safari on an iPhone. One
+    // string, so one answer for all three — the aA and the menu both.
+    expect(IPAD_SAFARI.userAgent).not.toContain('iPhone');
+    expect(isIos({ navigator: IPAD_SAFARI })).toBe(true);
+    expect(said({ navigator: IPAD_SAFARI })).toBe(DESKTOP_TIP_TEXT_IOS_NEUTRAL);
+  });
+
+  it('names both switches on iOS Firefox in desktop mode, where the FxiOS is gone', () => {
+    const text = said({ navigator: IOS_DESKTOP_MODE_FIREFOX });
+    // A plain Mac string: no FxiOS, no iPhone, so it cannot be told from Safari.
+    expect(text).toBe(DESKTOP_TIP_TEXT_IOS_NEUTRAL);
+    expect(text).toContain('Tap aA or the browser menu');
+    expect(text).toContain('Request Mobile Website');
+    expect(text).not.toContain('⋮');
+  });
+
+  it('still names Chrome\u2019s menu in desktop mode, where CriOS is all that is left', () => {
+    expect(said({ navigator: IOS_DESKTOP_MODE_CHROME })).toBe(DESKTOP_TIP_TEXT_IOS_BROWSER);
+  });
+
+  it.each(IOS_BROWSER_TOKENS)('names its own menu on %s, on an iPhone and in desktop mode alike', (name, token) => {
+    // On the iPhone, where the token is the only thing telling it from Safari.
+    const onPhone = said({ navigator: { platform: 'iPhone', userAgent: `Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) ${token} Mobile/15E148 Safari/604.1`, maxTouchPoints: 5 } });
+    expect(onPhone, `${name} on an iPhone`).toBe(DESKTOP_TIP_TEXT_IOS_BROWSER);
+    // And in desktop mode, where the phone has turned into a Mac but the token
+    // is still there — so the neutral words are not needed.
+    const onMac = said({ navigator: { platform: 'MacIntel', userAgent: macAgentWith(token), maxTouchPoints: 5 } });
+    expect(onMac, `${name} in desktop mode`).toBe(DESKTOP_TIP_TEXT_IOS_BROWSER);
+    expect(onMac).not.toContain('aA');
   });
 
   it('says "Tap the browser menu" on iPhone Chrome, which has no aA', () => {

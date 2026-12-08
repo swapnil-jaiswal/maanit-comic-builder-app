@@ -15,3 +15,17 @@ export const CHANGE_SHAPE_LABEL = 'Change shape';
 
 /** The tool's words together, the way the rail shows them: "📐 Change shape". */
 export const CHANGE_SHAPE_WORDS = `${CHANGE_SHAPE_ICON} ${CHANGE_SHAPE_LABEL}`;
+
+/**
+ * How a child reads each shape's name. The keys are the shapes of
+ * src/format/shapes.js, in its order, and the words are the ones the dialog's
+ * cards and the chooser's cards show.
+ */
+export const SHAPE_LABELS = Object.freeze({ tall: 'Tall', wide: 'Wide', square: 'Square' });
+
+/**
+ * The one-character box that stands for each shape in a row of words, so a
+ * button as short as "▯ Tall" still says which way up the page goes. Tall is a
+ * standing page, Wide a lying one, Square a square one.
+ */
+export const SHAPE_ICONS = Object.freeze({ tall: '▯', wide: '▭', square: '◻' });

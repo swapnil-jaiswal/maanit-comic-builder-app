@@ -15,8 +15,8 @@
 import * as fabric from 'fabric';
 import { registry } from '../../core/registry.js';
 import { addObject, updateObject } from '../../core/edits.js';
-import { assetInUse } from '../../core/assetEdits.js';
 import { hashBlob } from '../../core/assets.js';
+import { discardIfUnused } from '../../core/castGuard.js';
 import { createObject, MAX_POSES } from '../../format/comic.js';
 import { buildObject, renderContext } from '../../canvas/page.js';
 import { checkPictureBytes, checkPictureFile } from '../images/files.js';
@@ -1085,8 +1085,9 @@ function showPictureStep(mode, character = null, startingBlob = null) {
       // The child may have changed page or opened another comic while saving.
       if (!current || editor.comic !== comic || !comic.pages.some((p) => p.id === pageId)) {
         // Nothing will show this picture: do not leave its bytes behind — but
-        // only the bytes this save just wrote, never a shared older copy.
-        if (fresh && !assetInUse(comic, entry.hash)) editor.assets.delete(entry.hash).catch(() => false);
+        // only the bytes this save just wrote, never a shared older copy, and
+        // never one 🧺 My cast holds or is saving right now.
+        if (fresh) discardIfUnused(editor.assets, entry.hash, comic, editor.comic).catch(() => false);
         return;
       }
       if (onShelf) {
@@ -1106,10 +1107,9 @@ function showPictureStep(mode, character = null, startingBlob = null) {
     } catch (e) {
       console.error('Could not save the character:', e);
       // The transaction did not go through: take the stored bytes back out —
-      // the ones this save wrote, and only while nothing shows them.
-      if (entry && fresh && !assetInUse(comic, entry.hash) && !(editor.comic && assetInUse(editor.comic, entry.hash))) {
-        editor.assets.delete(entry.hash).catch(() => false);
-      }
+      // the ones this save wrote, and only while nothing shows them and 🧺 My
+      // cast does not hold them or is not saving them right now.
+      if (entry && fresh) discardIfUnused(editor.assets, entry.hash, comic, editor.comic).catch(() => false);
       say(e.message || 'The character could not be saved. Please try again.');
       saveButton.disabled = false;
     } finally {

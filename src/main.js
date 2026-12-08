@@ -1,8 +1,12 @@
 import { Editor } from './core/editor.js';
 import { sampleComic } from './sample/sample.js';
-import { AssetStore } from './core/assets.js';
+import { AssetStore, OPEN_BLOCKED_MESSAGE } from './core/assets.js';
 import { registry } from './core/registry.js';
 import { loadPackages } from './core/packages.js';
+// The slot the 📐 Change shape dialog is handed over through: the 🔲 Layout
+// pop-up asks for that dialog, and the difference between "not reached yet"
+// and "never will be" is only known once every package has set up.
+import { shapeDialogStartupDone } from './packages/shapes/api.js';
 import { registerServiceWorker } from './sw/register.js';
 import { CanvasView, ZOOM_LEVELS } from './canvas/view.js';
 import { PageStrip } from './canvas/pageStrip.js';
@@ -137,7 +141,8 @@ function statusTimedOut() {
  * @param {string} message empty text clears the line (a soft line comes back)
  * @param {{ sticky?: boolean, soft?: boolean, action?: { label: string, run: () => void } | null }} [options]
  * @returns {boolean} true when these words reached the screen, false when a
- *   sticky line was already up and kept them off it
+ *   sticky line was already up and kept them off it. An empty say answers true
+ *   only when it put a soft line back; false otherwise.
  */
 function say(message, { sticky = false, soft = false, action = null } = {}) {
   const text = message == null ? '' : String(message);
@@ -256,7 +261,11 @@ async function main() {
     assets = await AssetStore.open();
   } catch (e) {
     console.error(e);
-    say('Pictures cannot be saved in this browser window. Check that private browsing is off.', { sticky: true });
+    // Two different problems: a browser that will not keep pictures at all, and
+    // another Comic Studio tab holding the database open. The child is told the
+    // one that happened, instead of always reading about private browsing.
+    const blocked = e && e.message === OPEN_BLOCKED_MESSAGE;
+    say(blocked ? OPEN_BLOCKED_MESSAGE : 'Pictures cannot be saved in this browser window. Check that private browsing is off.', { sticky: true });
   }
 
   // A first visit opens the ready-made adventure to remix (plan B2). The id is
@@ -490,6 +499,10 @@ async function main() {
 
   // Packages first, so their renderers exist before the page is drawn.
   const { failed } = await loadPackages(import.meta.glob('./packages/*/index.js'), editor);
+  // Every package has had its turn: a Change shape dialog that was never handed
+  // over now never will be, and the 🔲 Layout pop-up says so in words a child
+  // can act on ("did not start. Reload the page.") instead of "still loading".
+  shapeDialogStartupDone();
   renderTools();
   if (failed.length) say(`Some tools could not start: ${failed.map((f) => f.name).join(', ')}.`, { sticky: true });
 

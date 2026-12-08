@@ -25,6 +25,25 @@ async function openTool(page, tool) {
   await page.waitForTimeout(350);
 }
 
+/**
+ * Open Change shape. On a laptop (and on the iPad, which keeps the laptop's
+ * layout) it is still its own 📐 tile; on a phone the tile is gone, and the
+ * shape is picked at the top of 🔲 Layout, which opens the same dialog.
+ * @param {import('@playwright/test').Page} page
+ * @param {string} shape the shape to have picked already on a phone
+ */
+async function openChangeShape(page, shape) {
+  if (!(await page.locator('#mob-add').isVisible())) {
+    await openTool(page, 'change-shape');
+    return;
+  }
+  await openTool(page, 'layout');
+  await expect(page.locator('.panels-popover')).toBeVisible();
+  await page.locator(`.panels-shapes button[data-shape="${shape}"]`).click();
+  await expect(page.locator('dialog.shapes-dialog')).toBeVisible();
+  await page.waitForTimeout(350);
+}
+
 /** Width over height of the drawn page. */
 async function pageAspect(page) {
   const box = await page.locator('#stage canvas.lower-canvas').boundingBox();
@@ -122,7 +141,7 @@ test('Copy this page as a Wide comic, then open it', async ({ page }) => {
   // The sample opens Tall; if this build ever starts Wide, copy as Tall instead.
   const target = before > 1.2 ? 'tall' : 'wide';
   const label = target === 'wide' ? 'Wide' : 'Tall';
-  await openTool(page, 'change-shape');
+  await openChangeShape(page, target);
   const dialog = page.locator('dialog.shapes-dialog');
   await expect(dialog).toBeVisible();
   await dialog.locator(`.shape-card[data-shape="${target}"]`).click();
