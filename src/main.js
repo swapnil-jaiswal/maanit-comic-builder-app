@@ -77,6 +77,21 @@ function say(message, { sticky = false } = {}) {
 }
 statusClose.addEventListener('click', hideStatus);
 
+// A package may add `sticky: true` to keep a problem on screen until ✖.
+//
+// It is listened for here, as the page loads, and not inside main(): the save
+// code says "Getting your comic ready…" and "Still starting — try again in a
+// moment." on this channel, and both are said while main() is still starting up
+// — before the line that used to add this listener had run. Both messages went
+// out to nobody and never reached the screen. One listener, at module level, is
+// there for the first second of the page as well as the rest of it (a second
+// one would show every message twice).
+document.addEventListener('app-message', (e) => {
+  const detail = /** @type {CustomEvent} */ (e).detail;
+  if (detail && typeof detail === 'object') say(detail.message || '', { sticky: detail.sticky === true });
+  else say(detail);
+});
+
 /** The zoom buttons in the top bar; Ctrl and + or - work too. */
 function setupZoom(view) {
   const zoomIn = /** @type {HTMLButtonElement} */ (document.getElementById('zoom-in'));
@@ -378,12 +393,6 @@ async function main() {
   editor.on('change', () => hint && hint.refresh());
   hint.refresh();
 
-  // A package may add `sticky: true` to keep a problem on screen until ✖.
-  document.addEventListener('app-message', (e) => {
-    const detail = /** @type {CustomEvent} */ (e).detail;
-    if (detail && typeof detail === 'object') say(detail.message || '', { sticky: detail.sticky === true });
-    else say(detail);
-  });
   const words = setupEditWords(
     editor,
     /** @type {HTMLButtonElement} */ (document.getElementById('edit-words')),
@@ -442,5 +451,14 @@ if (insideAnotherPage()) {
   main().catch((e) => {
     console.error(e);
     say('Something went wrong while starting. Please reload the page.', { sticky: true });
+    // The two file buttons are plain HTML, on screen and enabled from the first
+    // moment the page is parsed, so they are turned off here exactly as the
+    // no-assets path does: nothing can make a file when the app did not start,
+    // and a press would wait for a saver that is never coming.
+    for (const id of ['open-file', 'save-file']) {
+      /** @type {HTMLButtonElement | null} */
+      const button = document.getElementById(id);
+      if (button) button.disabled = true;
+    }
   });
 }

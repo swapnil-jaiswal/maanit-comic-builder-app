@@ -188,6 +188,11 @@ document.body.append(openInput);
 const openButton = /** @type {HTMLButtonElement | null} */ (document.getElementById('open-file'));
 if (openButton) openButton.addEventListener('click', () => openInput.click());
 
+// The last time a `.comic` file was handed to the browser, for the backup
+// reminder. It lives here, beside the button, because the button works from the
+// first moment the page is up (see below) and the reminder is set up later.
+let lastDownload = Date.now();
+
 // The backup button is renamed as the page loads, before any comic is open, and
 // before the child can press it: the words are part of the page, not of a
 // saved comic. Which words depends on the shape of the screen: the long
@@ -195,12 +200,139 @@ if (openButton) openButton.addEventListener('click', () => openInput.click());
 applySaveLabel();
 watchSaveLabel();
 
+/**
+ * "💾 Save a copy", the backup file — or, on a phone that can share files, the
+ * fresh "Share or save" tap (src/core/shareFile.js).
+ *
+ * The press is taken here, when the module loads, and not once setupSaving has
+ * finished, for the same reason as the Open button above (fix 8): the button is
+ * plain HTML, on screen and enabled from the first moment the page is parsed,
+ * while the code that makes a file needs the packages loaded, the comic store
+ * opened and the recovery question answered. A press in that gap used to do
+ * nothing at all — the child pressed Save and no file came. On a busy CI runner
+ * that gap is wide enough for a real press to land in it: e2e/bw-stickers.spec.js
+ * presses Save the instant the page loads and timed out waiting for the
+ * download (30 s, twice in four runs on #30, never on a warm laptop).
+ *
+ * So a press is never dropped: it waits for the saver and is answered once it
+ * is there. A press is also never queued: while one press is waiting, or is
+ * making its file, the next press joins the press already in hand. Three taps
+ * on a cold page used to make three files, which is three copies of the same
+ * comic.
+ */
+
+/** How long a press waits for the app to be ready before it is dropped. */
+const SAVE_READY_MS = 20 * 1000;
+const READY_NOTICE = 'Getting your comic ready…';
+const NOT_READY_NOTICE = 'Still starting — try again in a moment.';
+
+/**
+ * Say something on the app's own message line. Before setupSaving has run
+ * there is no `say` to call yet; `app-message` is the channel every package
+ * without one uses, and src/main.js turns it into the very same status line.
+ * @param {string} message
+ */
+function announce(message) {
+  document.dispatchEvent(new CustomEvent('app-message', { detail: { message } }));
+}
+
+/** True once "Getting your comic ready…" has been said: once is enough. */
+let readyNoticeSaid = false;
+
+/**
+ * The saver, once the app has finished starting — or a rejection after
+ * SAVE_READY_MS, because a press that waits on a start-up which never finishes
+ * would wait in silence forever.
+ * @returns {Promise<NonNullable<typeof savers>>}
+ */
+function waitForSavers() {
+  return new Promise((resolve, reject) => {
+    let timer = /** @type {ReturnType<typeof setTimeout> | 0} */ (setTimeout(() => {
+      timer = 0;
+      reject(new Error(NOT_READY_NOTICE));
+    }, SAVE_READY_MS));
+    saversReady.then(
+      (ready) => {
+        if (!timer) return;
+        clearTimeout(timer);
+        timer = 0;
+        resolve(ready);
+      },
+      (e) => {
+        if (!timer) return;
+        clearTimeout(timer);
+        timer = 0;
+        reject(e);
+      },
+    );
+  });
+}
+
+/** One press of Save: wait for the saver, flush, make the file, offer it. */
+async function saveOnce() {
+  try {
+    // Still starting, and the child has had no answer yet: say it is coming, so
+    // the press does not look ignored.
+    if (!savers && !readyNoticeSaid) {
+      readyNoticeSaid = true;
+      announce(READY_NOTICE);
+    }
+    const ready = await waitForSavers();
+    await ready.saver.flush();
+    const comic = ready.editor.comic;
+    const blob = await writeComicFile(comic, ready.editor.assets);
+    const offer = offerFile(blob, comicFileName(comic), {
+      title: comic.title,
+      say: ready.say,
+    });
+    lastDownload = Date.now();
+    ready.say(offer ? 'Your comic is ready. Tap “Share or save”.' : '');
+  } catch (e) {
+    // A press the app never got to: there is no `say` to call, so the child
+    // hears it on the message line. A real saving problem stays on screen,
+    // exactly as before.
+    //
+    // A press that gave up waiting for the start-up has had its answer: the
+    // next press starts over, so it says "Getting your comic ready…" again
+    // rather than waiting a second time in silence.
+    if (e.message === NOT_READY_NOTICE) readyNoticeSaid = false;
+    if (savers) savers.say(e.message, { sticky: true });
+    else announce(e.message);
+  }
+}
+
+/**
+ * The press already in hand, if any. Cleared once its file has been offered
+ * (or it has failed), so the next press after that is a fresh one.
+ * @type {Promise<void> | null}
+ */
+let pendingSave = null;
+
+const saveButton = /** @type {HTMLButtonElement | null} */ (document.getElementById('save-file'));
+// A module that is evaluated twice (a stale cached chunk, a re-import in a
+// test) must not put a second listener on the button: two listeners would
+// answer one press with two files. The mark is on the element itself, so it
+// outlives the module.
+if (saveButton && !saveButton.dataset.saveBound) {
+  saveButton.dataset.saveBound = '1';
+  saveButton.addEventListener('click', () => {
+    if (!pendingSave) {
+      pendingSave = saveOnce().finally(() => { pendingSave = null; });
+    }
+    return pendingSave;
+  });
+}
+
 openInput.addEventListener('change', async () => {
   const file = openInput.files && openInput.files[0];
   openInput.value = '';
   if (!file) return;
-  const ready = await saversReady;
   try {
+    // The same wait, and the same 20 s limit, as a press of Save: a file chosen
+    // on the first second of the page waits for the store and the saver, and a
+    // start-up that never finishes is answered instead of leaving the chooser
+    // hanging with nothing said.
+    const ready = await waitForSavers();
     await ready.saver.flush();
     // A file with the same id and the same contents simply opens. A different
     // version of a comic saved here is a question (finding 3), never a silent
@@ -231,7 +363,10 @@ openInput.addEventListener('change', async () => {
       ready.say(copied ? 'Opened this file as a copy, so the comic already here is kept. Nothing was lost.' : '');
     }
   } catch (e) {
-    ready.say(e.message, { sticky: true });
+    // Nothing to say it on yet (the 20 s wait above gave up before the app
+    // started): the message line hears it, the same way a press of Save says it.
+    if (savers) savers.say(e.message, { sticky: true });
+    else announce(e.message);
   }
 });
 
@@ -397,25 +532,10 @@ export async function setupSaving(editor, store, { say }) {
   savers = { editor, store, saver, say };
   announceSavers(savers);
 
-  // Download a .comic file — or, on a phone that can share files, offer the
-  // fresh "Share or save" tap instead (src/core/shareFile.js). Everywhere else
-  // the file is downloaded at once, exactly as before.
-  const saveBtn = /** @type {HTMLButtonElement} */ (document.getElementById('save-file'));
-  let lastDownload = Date.now();
-  saveBtn.addEventListener('click', async () => {
-    try {
-      await saver.flush();
-      const blob = await writeComicFile(editor.comic, editor.assets);
-      const offer = offerFile(blob, comicFileName(editor.comic), {
-        title: editor.comic.title,
-        say,
-      });
-      lastDownload = Date.now();
-      say(offer ? 'Your comic is ready. Tap “Share or save”.' : '');
-    } catch (e) {
-      say(e.message, { sticky: true });
-    }
-  });
+  // The "💾 Save a copy" button's own listener is made when this module loads
+  // (see the top of this file), so a press on the first second the page is up
+  // is answered rather than lost; it waits for `savers` like the Open button
+  // does. Nothing to wire here.
 
   // Open a .comic file. The input and its listeners live at module level (see
   // the top of this file), so they work from the first moment the page is up.
