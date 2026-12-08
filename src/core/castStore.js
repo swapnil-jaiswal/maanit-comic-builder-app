@@ -40,6 +40,13 @@ export const CAST_FULL_MESSAGE = 'My cast is full. Put something in the bin to m
 /** What a child is told when a picture an item names is not on the device any more. */
 export const CAST_PICTURE_GONE_MESSAGE = 'That picture is gone. Please pick it again.';
 
+/**
+ * The code on the error a restore throws when the row it read went before it
+ * could write it back: nothing was written, and a restore that wrote nothing
+ * must never report success.
+ */
+export const CAST_ROW_GONE = 'CAST_ROW_GONE';
+
 /** Saving would pass a limit: the item was not saved at all. */
 export class CastFullError extends Error {
   constructor() {
@@ -72,14 +79,13 @@ export class CastPictureGoneError extends Error {
 /**
  * What a restore throws when the row it read has gone before it could write it
  * back: another tab purged the item, or the child deleted it, while this
- * restore was waiting. Nothing was written, and a restore that wrote nothing
- * must never report success.
+ * restore was waiting.
  * @returns {Error & { code: string }}
  */
 function rowGone() {
   const error = new Error('That item is gone, so it could not be taken back out of the bin.');
   error.name = 'CastRowGoneError';
-  error.code = 'CAST_ROW_GONE';
+  error.code = CAST_ROW_GONE;
   return error;
 }
 
@@ -201,14 +207,16 @@ export class CastStore {
    * Every hash is asked at once, so a row of ten pictures costs one round of
    * questions rather than ten. A store that cannot answer is no better than one
    * that says no: the row is not written either way, and the reason it gave is
-   * kept on the error's `cause`.
+   * kept on the error's `cause`. When some pictures are missing and the store
+   * also stumbled over another, the stumble is reported ahead of the plain "not
+   * there": one is a reason that may pass, the other never will.
    * @param {object} row
    * @throws {CastPictureGoneError} when one of the row's pictures is not there,
    *   or the store could not be asked about it
    */
   async requirePictures(row) {
     if (!this.assets) return;
-    await Promise.all([...hashesOf(row, new Set())].map(async (hash) => {
+    const answers = await Promise.allSettled([...hashesOf(row, new Set())].map(async (hash) => {
       let present;
       try {
         present = await this.assets.has(hash);
@@ -217,6 +225,9 @@ export class CastStore {
       }
       if (!present) throw new CastPictureGoneError(hash);
     }));
+    const failed = answers.filter((answer) => answer.status === 'rejected').map((answer) => answer.reason);
+    if (!failed.length) return;
+    throw failed.find((error) => error && error.cause !== undefined) || failed[0];
   }
 
   /**
@@ -257,7 +268,7 @@ export class CastStore {
       // writes.
       saved = await withPicturesLock(async () => {
         await this.requirePictures(row);
-        return this.write(row, { bytes, takeOutOfBin, clearRemoved });
+        return this._write(row, { bytes, takeOutOfBin, clearRemoved });
       });
       return saved;
     } finally {
@@ -269,11 +280,16 @@ export class CastStore {
 
   /**
    * Write one row, in one transaction that first reads the row it replaces.
+   *
+   * PRIVATE: only put() may call this, and only from inside the pictures lock
+   * it takes — the pictures must have been asked about (requirePictures) in the
+   * same locked turn, or a sweep in another tab could take a picture this row
+   * is about to name. It is deliberately not part of the store's public API.
    * @param {object} item a checked cast item
    * @param {{ bytes?: number, takeOutOfBin: boolean, clearRemoved: boolean }} options
    * @returns {Promise<object>} the row that was written
    */
-  async write(item, { bytes, takeOutOfBin, clearRemoved }) {
+  async _write(item, { bytes, takeOutOfBin, clearRemoved }) {
     let written = null;
     await new Promise((resolve, reject) => {
       const t = this.db.transaction(CAST_STORE, 'readwrite');

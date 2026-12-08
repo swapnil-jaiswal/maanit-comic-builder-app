@@ -542,3 +542,98 @@ describe('the My characters save paths ask the guard first', () => {
     expect(source).toMatch(/if \(entry && fresh\) discardIfUnused\(/);
   });
 });
+
+describe('a retry asks the sweeps that are still waiting, as things are NOW', () => {
+  /** A picture in the store, and the hash that names it. */
+  async function picture(note) {
+    const blob = new Blob([png({ note })], { type: 'image/png' });
+    const inner = memoryAssets();
+    await inner.put(blob, { width: 1, height: 1 });
+    return { inner, hash: await hashBlob(blob) };
+  }
+
+  it('does not let a comic that stopped using a picture block a retry it never armed', async () => {
+    const { inner, hash } = await picture('was shown, then not');
+    setCastSource({ usedHashes: async () => new Set() });
+    let shows = true;
+    // A sweep of a comic that shows the picture. Nothing is owed for it, so
+    // nothing about it may outlive the sweep.
+    expect(await discardHashes(inner, [hash], { used: () => (shows ? new Set([hash]) : new Set()) })).toEqual([]);
+    shows = false;
+    // Later, a save holds the picture and a sweep is owed the one retry. What
+    // the old sweep saw must not still be in the way of it.
+    const mine = [];
+    const release = claimHashes([hash]);
+    expect(await discardHashes(inner, [hash], { onDeleted: (h) => mine.push(h) })).toEqual([]);
+    release();
+    await new Promise((resolve) => { setTimeout(resolve, 25); });
+    expect(await inner.has(hash)).toBe(false);
+    expect(mine).toEqual([hash]);
+  });
+
+  it('lets go of a picture once the comic that used it stops, and tells the sweeps', async () => {
+    const { inner, hash } = await picture('used, then let go');
+    setCastSource({ usedHashes: async () => new Set() });
+    let shows = true;
+    const mine = [];
+    const release = claimHashes([hash]);
+    // Sweep A has only the claim in its way, and asks for the retry.
+    expect(await discardHashes(inner, [hash], { onDeleted: (h) => mine.push(h) })).toEqual([]);
+    // Sweep B is the same tab with another comic that uses the picture. Its
+    // answer is asked again when the retry is about to delete, not remembered.
+    expect(await discardHashes(inner, [hash], { used: () => (shows ? new Set([hash]) : new Set()) })).toEqual([]);
+    shows = false;
+    release();
+    await new Promise((resolve) => { setTimeout(resolve, 25); });
+    expect(await inner.has(hash)).toBe(false);
+    expect(mine).toEqual([hash]);
+  });
+
+  it('takes the open comic\'s sweep first and keeps the picture it shows', async () => {
+    const { locks, stats } = fakeLocks();
+    useLocks(locks);
+    const { inner, hash } = await picture('queued ahead of the retry');
+    setCastSource({ usedHashes: async () => new Set() });
+    const release = claimHashes([hash]);
+    expect(await discardHashes(inner, [hash])).toEqual([]);
+    // Hold the lock, so the next two requests really do queue behind it.
+    let letGo;
+    const holding = withPicturesLock(() => new Promise((resolve) => { letGo = resolve; }));
+    await new Promise((resolve) => { setTimeout(resolve, 0); });
+    // Sweep B is the same tab with the comic open: it asks for the lock first,
+    // A's retry is scheduled second.
+    const sweeping = discardHashes(inner, [hash], { holds: (other) => other === hash });
+    release();
+    await new Promise((resolve) => { setTimeout(resolve, 0); });
+    letGo();
+    expect(await sweeping).toEqual([]);
+    expect(await holding).toBeUndefined();
+    await new Promise((resolve) => { setTimeout(resolve, 25); });
+    // B's live answer was asked inside A's retry, and it kept the bytes.
+    expect(await inner.has(hash)).toBe(true);
+    expect(stats.most).toBe(1);
+  });
+});
+
+describe('what a skipped sweep is told', () => {
+  it('is only TOLD about a hash a save is holding, never about one a comic shows', async () => {
+    const blob = new Blob([png({ note: 'told or not' })], { type: 'image/png' });
+    const inner = memoryAssets();
+    await inner.put(blob, { width: 1, height: 1 });
+    const hash = await hashBlob(blob);
+    setCastSource({ usedHashes: async () => new Set() });
+    const skipped = [];
+    // A picture an open comic shows is not coming back to a sweep later: saying
+    // "skipped, for now" about it would be a promise nothing keeps.
+    expect(await discardHashes(inner, [hash], {
+      holds: (other) => other === hash, onSkipped: (h) => skipped.push(h),
+    })).toEqual([]);
+    expect(skipped).toEqual([]);
+    // A claim is different: the bytes are being kept for a moment, and the
+    // retry really will hear the answer.
+    const release = claimHashes([hash]);
+    expect(await discardHashes(inner, [hash], { onSkipped: (h) => skipped.push(h) })).toEqual([]);
+    expect(skipped).toEqual([hash]);
+    release();
+  });
+});

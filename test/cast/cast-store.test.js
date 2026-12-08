@@ -4,7 +4,7 @@ import { describe, it, expect, afterEach } from 'vitest';
 import { openDatabase, COMICS_STORE, AssetStore } from '../../src/core/assets.js';
 import {
   CAST_STORE, CAST_KINDS, CAST_LIMITS, CAST_FULL_MESSAGE, CAST_PICTURE_GONE_MESSAGE,
-  CastFullError, CastPictureGoneError, CastStore,
+  CAST_ROW_GONE, CastFullError, CastPictureGoneError, CastStore,
 } from '../../src/core/castStore.js';
 import { isClaimed, withPicturesLock, PICTURES_LOCK } from '../../src/core/castGuard.js';
 import { MAX_POSES } from '../../src/format/comic.js';
@@ -472,6 +472,56 @@ describe('a picture store that cannot answer', () => {
     const item = character('two-pictures', { poses: 2 });
     await expect(cast.put(item, { bytes: 1 })).resolves.toBeTruthy();
     expect(asked.sort()).toEqual(item.poses.map((pose) => pose.hash).sort());
+  });
+
+  it('reports a store that stumbled ahead of a picture that is plainly gone', async () => {
+    const cause = new Error('the store is busy');
+    const gone = H('plainly-gone');
+    const broken = H('stumbled-over');
+    const cast = new CastStore(await openDatabase(new IDBFactory()), {
+      assets: {
+        has: async (hash) => {
+          // One answer is ready at once, the other comes late and is a stumble.
+          if (hash === gone) return false;
+          await new Promise((resolve) => { setTimeout(resolve, 10); });
+          throw cause;
+        },
+      },
+    });
+    const item = {
+      castId: 'stumble-and-gone', kind: 'object', name: 'Tree', hash: gone,
+      assets: { [broken]: { mime: 'image/png', width: 1, height: 1 } },
+    };
+    const err = await cast.put(item, { bytes: 1 }).catch((e) => e);
+    // Both failures are real, but only one may pass on the next try: it is the
+    // one the caller is told, with the store's reason kept.
+    expect(err).toBeInstanceOf(CastPictureGoneError);
+    expect(err.hash).toBe(broken);
+    expect(err.cause).toBe(cause);
+    expect(await cast.get(item.castId)).toBeNull();
+  });
+});
+
+describe('the row-gone code', () => {
+  it('is exported, and the one row writer is private to put', async () => {
+    expect(CAST_ROW_GONE).toBe('CAST_ROW_GONE');
+    const cast = await CastStore.open(new IDBFactory());
+    // Writing a row is only ever done from inside the locked turn put takes.
+    expect(typeof cast._write).toBe('function');
+    expect(cast.write).toBeUndefined();
+  });
+
+  it('is what a restore that wrote nothing rejects with', async () => {
+    Object.defineProperty(globalThis, 'navigator', { value: {}, configurable: true, writable: true });
+    const idb = new IDBFactory();
+    const first = new CastStore(await openDatabase(idb));
+    const second = new CastStore(await openDatabase(idb));
+    await first.put(character('row-went'), { bytes: 1 });
+    await first.bin('row-went', { now: LONG_AGO });
+    const restoring = first.restore('row-went');
+    expect(await second.purgeBin(AFTER_THE_BIN)).toEqual(['row-went']);
+    const err = await restoring.catch((e) => e);
+    expect(err.code).toBe(CAST_ROW_GONE);
   });
 });
 
