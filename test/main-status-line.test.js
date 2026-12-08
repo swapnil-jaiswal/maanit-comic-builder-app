@@ -19,6 +19,8 @@
  * The bug these tests cover hid behind a mocked say.
  */
 import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { DESKTOP_TIP_TEXT } from '../src/ui/desktopSiteTip.js';
 import { SHAPE_TIP_KEY, SHAPE_TIP_TEXT, setupSaving } from '../src/save/ui.js';
 
@@ -205,6 +207,34 @@ describe('a soft line: the desktop tip', () => {
 
     vi.advanceTimersByTime(SIX_SECONDS);
     expect(statusText.textContent).toBe(error);
+  });
+});
+
+describe('an empty say', () => {
+  it('answers false, and hides the line, when there is no soft line to put back', () => {
+    // An ordinary line is up (a save with no share offer says '' on this very
+    // line, src/save/ui.js), and there is no tip under it.
+    sayOnChannel('Your comic is ready. Tap “Share or save”.');
+    expect(statusBox.hidden).toBe(false);
+
+    expect(say('')).toBe(false);
+    expect(statusBox.hidden).toBe(true);
+    expect(statusText.textContent).toBe('');
+    expect(statusClose.hidden).toBe(true);
+  });
+
+  it('says in its doc that an empty say is true only when it put a soft line back', () => {
+    // The one promise every caller of say('') reads, pinned as the words it is
+    // written in: the answer is not "the line is clear now" (it always is),
+    // it is "a tip is back on the screen".
+    const source = readFileSync(join(process.cwd(), 'src/main.js'), 'utf8');
+    const at = source.indexOf('function say(');
+    expect(at).toBeGreaterThan(0);
+    const doc = source.slice(source.lastIndexOf('/**', at), at);
+    // The comment's own markers and wrapping are not the point: the words are.
+    const words = doc.replace(/^\s*\/?\*+\/?/gm, ' ').replace(/\s+/g, ' ');
+    expect(words).toContain('@returns {boolean}');
+    expect(words).toContain('An empty say answers true only when it put a soft line back; false otherwise.');
   });
 });
 

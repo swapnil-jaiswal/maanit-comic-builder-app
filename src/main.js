@@ -98,7 +98,8 @@ function statusTimedOut() {
  * @param {string} message empty text clears the line (a soft line comes back)
  * @param {{ sticky?: boolean, soft?: boolean }} [options]
  * @returns {boolean} true when these words reached the screen, false when a
- *   sticky line was already up and kept them off it
+ *   sticky line was already up and kept them off it. An empty say answers true
+ *   only when it put a soft line back; false otherwise.
  */
 function say(message, { sticky = false, soft = false } = {}) {
   const text = message == null ? '' : String(message);
