@@ -243,6 +243,12 @@ async function main() {
    * @type {object | null}
    */
   let heldTool = null;
+  // A different comic on screen is a different page: if one is loaded while the
+  // press is still held (the recovery box was answered, or a file was opened),
+  // the press was made for the comic the child was looking at and is dropped
+  // rather than started on the new one when the view arrives. Before the view
+  // there is no canvas for it to have been about either way (item 2).
+  editor.on('comic', () => { if (!editor.view) heldTool = null; });
   /**
    * The last one-shot tool. It leaves no pressed tile behind, but it may leave
    * something open over the page (Panel colour's colours, the Layout popover),

@@ -402,8 +402,13 @@ export function setupMobileShell(editor, options = {}) {
     pageCount.textContent = label;
     // Without a count to show, the button says what it always said.
     barPages.title = label ? `Pages ${label}` : 'All the pages';
-    barPrev.disabled = !nav.prevId;
-    barNext.disabled = !nav.nextId;
+    // The arrows are read beside the count, so they wait for it too: while the
+    // count is held back (the comic on screen is only the sample, and the
+    // recovery box is asking which comic to open) a live ◂ or ▸ would step
+    // through a comic the child never chose, and the step would be lost the
+    // moment they answered (item 1).
+    barPrev.disabled = !known || !nav.prevId;
+    barNext.disabled = !known || !nav.nextId;
   }
 
   /** A press on our button is a press on the laptop's own button. */
@@ -433,11 +438,19 @@ export function setupMobileShell(editor, options = {}) {
    * press now has nothing to act on. It must not throw, and it must not be lost
    * either: the child pressed it, so it is kept and answered the moment the
    * page is drawn.
+   *
+   * "Drawn" is the canvas and, when the stage can be watched, the page strip as
+   * well. src/main.js makes the strip in the same breath as the view, and the
+   * stage watch can fire on the canvas before that: a press answered then would
+   * step the page with the shell's own count while the tray is still being
+   * made, and the strip's "n/m" (the maths after an add, a delete or an undo)
+   * would take over a moment later. Requiring the strip here means a kept press
+   * is answered against the same page maths the bar shows (item 5).
    * @returns {boolean}
    */
   function pageIsDrawn() {
     const stage = doc.getElementById('stage');
-    return Boolean(stage && stage.querySelector('canvas'));
+    return Boolean(stage && stage.querySelector('canvas') && (!canWatch || strip()));
   }
 
   /** Presses waiting for the page, in the order they were made. */
@@ -570,6 +583,24 @@ export function setupMobileShell(editor, options = {}) {
     }
   }
 
+  /**
+   * The window's own `load`, as a last word for a page that cannot be watched.
+   *
+   * With no #stage, or no MutationObserver, there is no moment the shell can
+   * see the page arrive - onceDrawn() answers at once for that reason. A first
+   * visit has no `comic` event either (nothing was saved to open), so the strip
+   * could be made with nothing left to ask it for "n/m", and the count would
+   * stay blank for the whole visit. The window's `load` is the browser's own
+   * word that the page has everything it is going to get: ask the strip once
+   * more then, and the count is no longer a blank (item 3). It goes after the
+   * editor's listeners so nothing `sync()` reaches is still being set up.
+   */
+  let loadSync = null;
+  if (!canWatch) {
+    loadSync = () => sync();
+    win.addEventListener('load', loadSync, { once: true });
+  }
+
   // ---- the safe-area numbers, as CSS variables ---------------------------
   function setInsets() {
     const insets = safeAreaInsets(doc);
@@ -628,6 +659,7 @@ export function setupMobileShell(editor, options = {}) {
       }
       doc.removeEventListener('keydown', onKey);
       if (drawn) drawn.disconnect();
+      if (loadSync) win.removeEventListener('load', loadSync);
       for (const off of offs) off();
       if (watching) watching.disconnect();
       moveOut();
