@@ -7,6 +7,7 @@ import { hashBlob } from '../core/assets.js';
 import { LIMITS, migrateComic, validateComic } from '../format/comic.js';
 import { pictureSignature, pictureSize, sizeAllowed } from '../packages/images/files.js';
 import { recount, utf8Length } from '../core/sizeBudget.js';
+import { discardHashes } from '../core/castGuard.js';
 
 /** Biggest .comic file we will open (protects the 32-bit laptop). */
 export const MAX_FILE_BYTES = 60 * 1024 * 1024;
@@ -22,7 +23,8 @@ export const MAX_ENTRIES = LIMITS.maxAssets + 100;
 
 const IMAGE_NAME = /^images\/[0-9a-f]{64}\.(png|jpg)$/;
 
-class TooBig extends Error {}
+/** A file or picture that is past a budget, kept apart from a damaged one. */
+export class TooBig extends Error {}
 
 /** Bytes in a zip's end records, within the last 64 KB of any zip. */
 const EOCD_SIGNATURE = 0x06054b50;
@@ -191,8 +193,10 @@ export function picturesWrittenBy(comic) {
 /**
  * Take away the picture bytes this read wrote, for a file the child decided
  * not to open. Bytes are stored once per hash and shared by every comic that
- * shows them, so a hash is deleted only when no other saved comic shows it —
- * and only when this read was the one that put it there (finding 6).
+ * shows them, so a hash is deleted only when no other saved comic shows it and
+ * 🧺 My cast does not hold it — and only when this read was the one that put it
+ * there (finding 6). The whole sweep is one run under the pictures lock, with
+ * the comics read once (src/core/castGuard.js).
  * @param {{ has?: Function, delete?: Function }} assets
  * @param {{ list?: Function, load?: Function, binList?: Function } | null} store
  * @param {object} comic
@@ -201,21 +205,19 @@ export function picturesWrittenBy(comic) {
 export async function discardPicturesWrittenBy(assets, store, comic) {
   const hashes = writtenByRead.get(comic);
   if (!hashes || !hashes.length) return [];
-  writtenByRead.delete(comic);
   if (!assets || typeof assets.delete !== 'function') return [];
-  const used = await picturesStillUsed(store, comic.id);
-  const gone = [];
-  for (const hash of hashes) {
-    if (used.has(hash)) continue;
-    try {
-      if (typeof assets.has === 'function' && !(await assets.has(hash))) continue;
-      await assets.delete(hash);
-      gone.push(hash);
-    } catch {
-      // A store that cannot delete leaves the bytes where they are: an extra
-      // picture is harmless, and nothing else about the open may fail for it.
-    }
-  }
+  const gone = await discardHashes(assets, hashes, {
+    // Every comic is asked first and My cast LAST, so the cast answer is the
+    // freshest one there is when the bytes go.
+    used: () => picturesStillUsed(store, comic.id),
+    // The hashes that were not taken away stay owned by this read: a hash
+    // skipped because a save was holding it is retried, and a hash a comic
+    // shows is not "forgotten" either, so a later sweep still knows about it.
+    onDeleted: (hash) => {
+      const at = hashes.indexOf(hash);
+      if (at >= 0) hashes.splice(at, 1);
+    },
+  });
   return gone;
 }
 
@@ -223,10 +225,11 @@ export async function discardPicturesWrittenBy(assets, store, comic) {
  * Every picture hash any other comic still shows, in My comics and in the bin
  * (a binned comic keeps all of its bytes until its 30 days are up).
  * @param {{ list?: Function, load?: Function, binList?: Function } | null} store
- * @param {string} exceptId the comic being opened, which is not saved yet
+ * @param {string | null} exceptId the comic being opened, which is not saved
+ *   yet; null when the caller has no comic of its own to skip
  * @returns {Promise<Set<string>>}
  */
-async function picturesStillUsed(store, exceptId) {
+export async function picturesStillUsed(store, exceptId = null) {
   const used = new Set();
   if (!store || typeof store.load !== 'function') return used;
   const rows = [];

@@ -1,6 +1,6 @@
 import { Editor } from './core/editor.js';
 import { sampleComic } from './sample/sample.js';
-import { AssetStore } from './core/assets.js';
+import { AssetStore, OPEN_BLOCKED_MESSAGE } from './core/assets.js';
 import { registry } from './core/registry.js';
 import { loadPackages } from './core/packages.js';
 // The slot the 📐 Change shape dialog is handed over through: the 🔲 Layout
@@ -211,7 +211,11 @@ async function main() {
     assets = await AssetStore.open();
   } catch (e) {
     console.error(e);
-    say('Pictures cannot be saved in this browser window. Check that private browsing is off.', { sticky: true });
+    // Two different problems: a browser that will not keep pictures at all, and
+    // another Comic Studio tab holding the database open. The child is told the
+    // one that happened, instead of always reading about private browsing.
+    const blocked = e && e.message === OPEN_BLOCKED_MESSAGE;
+    say(blocked ? OPEN_BLOCKED_MESSAGE : 'Pictures cannot be saved in this browser window. Check that private browsing is off.', { sticky: true });
   }
 
   // A first visit opens the ready-made adventure to remix (plan B2). The id is

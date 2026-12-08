@@ -8,7 +8,9 @@ export default [
   {
     files: ['src/**/*.js'],
     languageOptions: {
-      ecmaVersion: 2020,
+      // 2022 for the class's one real private method (#write), which every
+      // browser in "browserslist" supports (Chrome 112, Firefox 115, Safari 16.4).
+      ecmaVersion: 2022,
       sourceType: 'module',
       globals: { ...globals.browser },
     },
