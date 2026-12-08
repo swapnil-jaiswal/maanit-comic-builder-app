@@ -511,7 +511,6 @@ test('a comic open in another window is not put in the bin, in plain words', asy
   const row = dialog.locator('[data-list] .comic-row', { hasText: 'Space Cats' });
   await expect(row).toBeVisible();
   await row.getByRole('button', { name: /Put in the bin/ }).click();
-  await confirmDelete(two);
 
   // The other window is still working on it, and its auto-save would put the
   // comic straight back, so it is refused — and the child is told why.
