@@ -1,0 +1,30 @@
+/*
+ * The one rule the Word box needs of its own.
+ *
+ * Everything else is the PDF dialog's own look, borrowed through its classes
+ * (.pdf-dialog and friends in ../pdf/index.js): no new colour, border or
+ * shadow anywhere, so the two boxes are one design.
+ *
+ * This is the tick box: an 18 px sentence beside a target a child's finger can
+ * hit, and the words taking the rest of the line and wrapping under
+ * themselves rather than under the tick. At 390 px that is what keeps the box
+ * inside the phone; nothing here has a width of its own.
+ */
+.docx-tick {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin: 2px 0 12px;
+  cursor: pointer;
+}
+
+.docx-tick-box {
+  flex: 0 0 auto;
+  width: 24px;
+  height: 24px;
+  margin: 0;
+}
+
+.docx-tick span {
+  flex: 1 1 auto;
+}
