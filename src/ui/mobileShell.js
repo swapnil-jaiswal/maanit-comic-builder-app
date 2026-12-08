@@ -453,7 +453,17 @@ export function setupMobileShell(editor, options = {}) {
     return Boolean(stage && stage.querySelector('canvas') && (!canWatch || strip()));
   }
 
-  /** Presses waiting for the page, in the order they were made. */
+  /**
+   * Presses waiting for the page, in the order they were made, each with the
+   * comic it was made on (its id).
+   *
+   * A page is a page of one comic: a press made before the view was made for
+   * the comic the child was looking at then. If another comic is loaded while
+   * it waits - the recovery box was answered, or a file was opened - the press
+   * is dropped rather than answered on a comic the child never pressed it for.
+   * The same comic reloaded keeps it (piece phone_boot4, item 1).
+   * @type {{ comicId: string, go: () => void }[]}
+   */
   const waiting = [];
 
   /**
@@ -472,13 +482,13 @@ export function setupMobileShell(editor, options = {}) {
   /** Answer this press now, or keep it for the moment the page is drawn. */
   function onceDrawn(go) {
     if (!canWatch || pageIsDrawn()) go();
-    else waiting.push(go);
+    else waiting.push({ comicId: editor.comic && editor.comic.id, go });
   }
 
   /** The page is there: every kept press is answered, once each. */
   function flushWaiting() {
     if (!waiting.length || !pageIsDrawn()) return;
-    for (const go of waiting.splice(0)) go();
+    for (const { go } of waiting.splice(0)) go();
   }
 
   /**
@@ -569,36 +579,28 @@ export function setupMobileShell(editor, options = {}) {
   const offs = [];
   if (typeof editor.on === 'function') {
     for (const name of ['page', 'change', 'comic', 'selection']) {
-      offs.push(editor.on(name, () => {
+      offs.push(editor.on(name, (value) => {
         // `page` and `comic` are the same news the stage watch brings, a
         // moment later: the page (and with it the strip and the tray) is
         // there. Answering kept presses here too means no press is lost when
         // the stage could not be watched, or when the watch never fired.
         if (name === 'page' || name === 'comic') {
-          if (name === 'comic') comicSeen = true;
+          if (name === 'comic') {
+            comicSeen = true;
+            // A press that waited for the page waited for the comic on screen
+            // when it was made: one loaded since is a different comic, and the
+            // press is dropped rather than answered on it. The same comic back
+            // again keeps every press (piece phone_boot4, item 1).
+            const id = (value && value.id) || (editor.comic && editor.comic.id);
+            for (let i = waiting.length - 1; i >= 0; i -= 1) {
+              if (waiting[i].comicId !== id) waiting.splice(i, 1);
+            }
+          }
           flushWaiting();
         }
         sync();
       }));
     }
-  }
-
-  /**
-   * The window's own `load`, as a last word for a page that cannot be watched.
-   *
-   * With no #stage, or no MutationObserver, there is no moment the shell can
-   * see the page arrive - onceDrawn() answers at once for that reason. A first
-   * visit has no `comic` event either (nothing was saved to open), so the strip
-   * could be made with nothing left to ask it for "n/m", and the count would
-   * stay blank for the whole visit. The window's `load` is the browser's own
-   * word that the page has everything it is going to get: ask the strip once
-   * more then, and the count is no longer a blank (item 3). It goes after the
-   * editor's listeners so nothing `sync()` reaches is still being set up.
-   */
-  let loadSync = null;
-  if (!canWatch) {
-    loadSync = () => sync();
-    win.addEventListener('load', loadSync, { once: true });
   }
 
   // ---- the safe-area numbers, as CSS variables ---------------------------
@@ -659,7 +661,6 @@ export function setupMobileShell(editor, options = {}) {
       }
       doc.removeEventListener('keydown', onKey);
       if (drawn) drawn.disconnect();
-      if (loadSync) win.removeEventListener('load', loadSync);
       for (const off of offs) off();
       if (watching) watching.disconnect();
       moveOut();

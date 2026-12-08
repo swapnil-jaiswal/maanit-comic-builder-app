@@ -243,12 +243,26 @@ async function main() {
    * @type {object | null}
    */
   let heldTool = null;
-  // A different comic on screen is a different page: if one is loaded while the
-  // press is still held (the recovery box was answered, or a file was opened),
-  // the press was made for the comic the child was looking at and is dropped
-  // rather than started on the new one when the view arrives. Before the view
-  // there is no canvas for it to have been about either way (item 2).
-  editor.on('comic', () => { if (!editor.view) heldTool = null; });
+  /**
+   * The comic that press was made on (its id).
+   *
+   * A different comic on screen is a different page: if one is loaded while
+   * the press is still held (the recovery box was answered, or a file was
+   * opened), the press was made for the comic the child was looking at and is
+   * dropped rather than started on the new one when the view arrives. The same
+   * comic loaded again is not a different one - it is the one the child was
+   * looking at - so the press is kept (piece phone_boot4, item 1).
+   * @type {string | null}
+   */
+  let heldFor = null;
+  editor.on('comic', (comic) => {
+    if (!heldTool) return;
+    const id = (comic && comic.id) || editor.comic.id;
+    if (id !== heldFor) {
+      heldTool = null;
+      heldFor = null;
+    }
+  });
   /**
    * The last one-shot tool. It leaves no pressed tile behind, but it may leave
    * something open over the page (Panel colour's colours, the Layout popover),
@@ -273,10 +287,12 @@ async function main() {
     // exactly what the child saw when the press was refused (see heldTool).
     if (tool && tool.needsCanvas && !editor.view) {
       heldTool = tool;
+      heldFor = editor.comic.id;
       return;
     }
     // Any other pick - a tool, or Escape's `null` - answers this one.
     heldTool = null;
+    heldFor = null;
     // A one-shot tool (like "add a bubble") runs each time and never stays pressed.
     if (tool && tool.oneShot) {
       // Leave a mode such as drawing first, so the new bubble or picture can be picked up.

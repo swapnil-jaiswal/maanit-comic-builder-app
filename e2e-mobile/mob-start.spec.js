@@ -281,4 +281,85 @@ test.describe('a slow first visit', () => {
 
     expect(errors).toEqual([]);
   });
+
+  test('answers the bar\'s ✏️ Draw press made before the page, once it is there', async ({ page }) => {
+    // The same press, made on the bar itself rather than in the Add grid, and
+    // on the comic the page started with (a first visit: nothing saved, so
+    // nothing is opened over it). It is kept for the page and started once.
+    const errors = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    await pauseFirstComicRead(page);
+    await page.goto('./');
+
+    await expect(page.locator('#mobile-bar')).toBeVisible({ timeout: 20000 });
+    expect(await page.locator('#stage canvas').count()).toBe(0);
+    await page.locator('#mobile-bar #mob-draw').click();
+    expect(await page.locator('#stage canvas').count(), 'still no canvas when Draw is pressed').toBe(0);
+    await expect(page.locator('#mob-draw')).toHaveAttribute('aria-pressed', 'false');
+
+    await page.waitForFunction(() => window.__bootGate && window.__bootGate.release, null, { timeout: 20000 });
+    await page.evaluate(() => window.__bootGate.release());
+    await expect(page.locator('#stage canvas.lower-canvas')).toBeVisible({ timeout: 20000 });
+    // One press, one start: the press was made on this comic, so it is answered.
+    await expect(page.locator('.draw-bar')).toBeVisible({ timeout: 10000 });
+    await expect(page.locator('#mob-draw')).toHaveAttribute('aria-pressed', 'true');
+
+    expect(errors).toEqual([]);
+  });
+});
+
+/**
+ * The press that was made for another comic (piece phone_boot4, item 1).
+ *
+ * On a phone that has a comic saved, the recovery box asks which comic to open
+ * while there is no page yet: the bar's ✏️ is on the screen and can be
+ * pressed then. Its answer opens a comic that is not the sample the page
+ * started with, so the press was made for a comic the child is no longer
+ * looking at: it is dropped, not started on the new one when the page arrives.
+ */
+test.describe('a slow return, with a comic saved', () => {
+  test.beforeEach(async ({ page }) => {
+    test.skip(!isPhone(page), 'the phone layout is for phones');
+  });
+
+  test('drops the bar\'s ✏️ press when another comic is opened', async ({ page }) => {
+    const errors = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+
+    // Come back to this browser with a comic in it, as the test above does.
+    await ready(page);
+    await addPage(page);
+    await expect(page.locator('#saved')).toHaveText('Saved ✓', { timeout: 15000 });
+
+    await pauseFirstComicRead(page);
+    await page.reload();
+    await expect(page.locator('#mobile-bar')).toBeVisible({ timeout: 20000 });
+    expect(await page.locator('#stage canvas').count()).toBe(0);
+
+    // The bar's ✏️, with no page under it: kept, made for the comic on screen.
+    await page.locator('#mobile-bar #mob-draw').click();
+    await expect(page.locator('#mob-draw')).toHaveAttribute('aria-pressed', 'false');
+
+    // The answer opens the comic that was saved - a different one.
+    await page.waitForFunction(() => window.__bootGate && window.__bootGate.release, null, { timeout: 20000 });
+    await page.evaluate(() => window.__bootGate.release());
+    const dialog = page.locator('#recover-dialog');
+    await expect(dialog).toBeVisible({ timeout: 20000 });
+    await dialog.getByRole('button', { name: 'Yes, open it' }).click();
+    await expect(dialog).toBeHidden();
+    await expect(page.locator('#stage canvas.lower-canvas')).toBeVisible({ timeout: 20000 });
+
+    // The press was made for the comic the child was looking at then, so it is
+    // not started on this one (the bar is made once and stays hidden until
+    // drawing starts).
+    await expect(page.locator('#mob-draw')).toHaveAttribute('aria-pressed', 'false');
+    await expect(page.locator('.draw-bar')).toBeHidden();
+    await expect(page.locator('#tools button[data-tool="draw"]')).toHaveAttribute('aria-pressed', 'false');
+    // And everything else still works: the child presses Draw again, and it starts.
+    await page.locator('#mobile-bar #mob-draw').click();
+    await expect(page.locator('.draw-bar')).toBeVisible({ timeout: 10000 });
+    await expect(page.locator('#mob-draw')).toHaveAttribute('aria-pressed', 'true');
+
+    expect(errors).toEqual([]);
+  });
 });
