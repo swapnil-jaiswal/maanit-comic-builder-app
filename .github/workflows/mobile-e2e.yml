@@ -17,7 +17,8 @@ name: Mobile E2E
 #
 # The downloaded browsers are kept between runs: one store per group of legs and
 # per runner image, keyed on the suite's own lockfile, so a warm leg skips the
-# download and only refreshes the system libraries the engines need.
+# download: it checks the engines it should already hold (a store saved half way
+# heals itself there) and refreshes only the system libraries they need.
 
 on:
   pull_request:
@@ -88,22 +89,23 @@ jobs:
             main-build: false
             timeout: 15
           # The laptop the app was made for, in two shards. Only these legs
-          # photograph main, so only these legs build it -- and only these legs
-          # get the longer cap that build needs.
+          # photograph main, so only these legs build it -- and a laptop leg
+          # still builds main from scratch, so it gets twenty-five minutes
+          # where a leg that builds only the branch gets fifteen.
           - group: laptop
             shard: 1
             shards: 2
             projects: chromium-laptop-1366x768
             browsers: chromium
             main-build: true
-            timeout: 20
+            timeout: 25
           - group: laptop
             shard: 2
             shards: 2
             projects: chromium-laptop-1366x768
             browsers: chromium
             main-build: true
-            timeout: 20
+            timeout: 25
     env:
       BASE_PATH: /${{ github.event.repository.name }}/
       # The projects this leg runs, so the suite starts main's server only where
@@ -132,6 +134,23 @@ jobs:
         run: |
           git fetch --no-tags --depth=1 origin main
           git worktree add --detach "$RUNNER_TEMP/main-build" FETCH_HEAD
+      # The worktree is detached onto FETCH_HEAD; the suite asks the worktree
+      # for its HEAD and compares it with origin/main. If the two ever differ
+      # -- a stale ref, a fetch that landed elsewhere -- the laptop photographs
+      # this branch against itself, every picture matches and the leg proves
+      # nothing. So it stops here, before the second build is paid for.
+      - name: The worktree holds the commit main is today
+        if: matrix.main-build
+        run: |
+          built=$(git -C "$RUNNER_TEMP/main-build" rev-parse HEAD)
+          today=$(git rev-parse origin/main) || {
+            echo "::error::this checkout has no origin/main to check main's worktree against"
+            exit 1
+          }
+          if [ "$built" != "$today" ]; then
+            echo "::error::main's worktree is $built but origin/main is $today"
+            exit 1
+          fi
       - run: npm ci
         if: matrix.main-build
         working-directory: ${{ runner.temp }}/main-build
@@ -169,6 +188,16 @@ jobs:
       - name: Install the engines this leg runs
         if: steps.engines.outputs.cache-hit != 'true'
         run: npx playwright install --with-deps ${{ matrix.browsers }}
+        working-directory: e2e-mobile
+      # A store saved by a leg whose download was cut short restores under the
+      # right key with no completion marker, and Playwright only notices the
+      # missing engine when a project launches it. So the engines are asked for
+      # again first -- no apt, no sudo: on a whole store this reads the marker
+      # and returns in seconds, on a partial one it fetches that engine again.
+      # Then only the system libraries are refreshed.
+      - name: Heal a store an earlier leg saved half way
+        if: steps.engines.outputs.cache-hit == 'true'
+        run: npx playwright install ${{ matrix.browsers }}
         working-directory: e2e-mobile
       - name: Refresh the system libraries the engines need
         if: steps.engines.outputs.cache-hit == 'true'

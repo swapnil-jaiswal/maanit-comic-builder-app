@@ -72,6 +72,26 @@ const shardsOf = (legs) => legs.map((leg) => Number(leg.shard)).sort((a, b) => a
 const FLAGS = jobLines(WORKFLOW, 'mobile-e2e-tests').join('\n');
 
 /**
+ * The text of one step of the leg job, from its own `- name:` line up to the
+ * next step's, so a condition on that step is visible and a later step's is
+ * not.
+ *
+ * @param {string} name
+ * @returns {string}
+ */
+function stepText(name) {
+  const lines = FLAGS.split('\n');
+  const at = lines.findIndex((line) => line.trim() === `- name: ${name}`);
+  expect(at, `no ${name} step`).toBeGreaterThan(-1);
+  const out = [];
+  for (const line of lines.slice(at + 1)) {
+    if (/^\s*-\s+name:/.test(line)) break;
+    out.push(line);
+  }
+  return out.join('\n');
+}
+
+/**
  * The project names a leg runs, split on the commas the workflow joins them
  * with.
  *
@@ -233,15 +253,15 @@ describe('the phone suite workflow', () => {
     expect(configuredProjects(sample)).toEqual(['first', 'second']);
   });
 
-  it('stops a leg after fifteen minutes, twenty when it also builds main', () => {
+  it('stops a leg after fifteen minutes, twenty-five when it also builds main', () => {
     const lines = jobLines(WORKFLOW, 'mobile-e2e-tests').map((line) => line.trim());
-    // The cap is the leg's own, because a laptop leg builds main first and
-    // needs longer than a phone leg that only builds the branch.
+    // The cap is the leg's own, because a laptop leg builds main from scratch
+    // as well as the branch, and that second build is the one that runs long.
     expect(lines).toContain('timeout-minutes: ${{ matrix.timeout }}');
     expect(lines).toContain('fail-fast: false');
     // Every leg says its cap, and the cap follows the work it does.
     expect(LEGS.every((leg) => leg.timeout)).toBe(true);
-    expect(LEGS.filter((leg) => leg['main-build'] === 'true').every((leg) => leg.timeout === '20')).toBe(true);
+    expect(LEGS.filter((leg) => leg['main-build'] === 'true').every((leg) => leg.timeout === '25')).toBe(true);
     expect(LEGS.filter((leg) => leg['main-build'] !== 'true').every((leg) => leg.timeout === '15')).toBe(true);
   });
 
@@ -284,6 +304,28 @@ describe('the phone suite workflow', () => {
     expect(WORKFLOW).toMatch(/env:\n\s+BASE_PATH: \/\$\{\{ github\.event\.repository\.name \}\}\//);
   });
 
+  it('fails the laptop leg early when its worktree is not the commit main is', () => {
+    // `git fetch --depth=1 origin main` writes FETCH_HEAD; the worktree is
+    // detached onto it. If those two ever disagree -- a stale ref, a fetch that
+    // landed on another ref -- the laptop compares this branch against itself,
+    // every screenshot matches, and the leg passes having proved nothing. So the
+    // leg stops before it spends a second build on the wrong commit.
+    const step = stepText('The worktree holds the commit main is today');
+    expect(step).toMatch(/^\s*if: matrix\.main-build$/m);
+    expect(step).toContain('git -C "$RUNNER_TEMP/main-build" rev-parse HEAD');
+    expect(step).toContain('git rev-parse origin/main');
+    expect(step).toMatch(/exit 1/);
+    // It reads the ref where the worktree was made, and it runs between the
+    // worktree and main's build: after `git worktree add`, before `npm ci` in
+    // that directory.
+    const made = FLAGS.indexOf('git worktree add --detach');
+    const checks = FLAGS.indexOf('git -C "$RUNNER_TEMP/main-build" rev-parse HEAD');
+    const built = FLAGS.search(/working-directory: \$\{\{ runner\.temp \}\}\/main-build/);
+    expect(made).toBeGreaterThan(-1);
+    expect(checks).toBeGreaterThan(made);
+    expect(built).toBeGreaterThan(checks);
+  });
+
   it('keeps the engines between runs, and installs them only on a cache miss', () => {
     expect(FLAGS).toContain('path: ~/.cache/ms-playwright');
     // One key per leg's engines, not one key for the whole run: each leg
@@ -307,8 +349,20 @@ describe('the phone suite workflow', () => {
     expect(FLAGS).toContain("if: steps.engines.outputs.cache-hit != 'true'");
     expect(FLAGS).toContain('npx playwright install --with-deps ${{ matrix.browsers }}');
     // A restored cache still needs the system libraries the engines link
-    // against on a bare runner.
+    // against on a bare runner -- and, before that, the engines themselves
+    // asked for again without apt: a download cut short leaves a store with no
+    // completion marker (which Playwright skips only for a whole store), and
+    // nothing notices until a project launches the missing engine.
     expect(FLAGS).toContain("if: steps.engines.outputs.cache-hit == 'true'");
+    const heal = stepText('Heal a store an earlier leg saved half way');
+    expect(heal).toMatch(/^\s*if: steps\.engines\.outputs\.cache-hit == 'true'$/m);
+    expect(heal).toContain('npx playwright install ${{ matrix.browsers }}');
+    expect(heal).not.toContain('--with-deps');
+    // In that order: the engines first, then only the system libraries.
+    const asked = FLAGS.indexOf('npx playwright install ${{ matrix.browsers }}');
+    const deps = FLAGS.indexOf('npx playwright install-deps ${{ matrix.browsers }}');
+    expect(asked).toBeGreaterThan(-1);
+    expect(asked).toBeLessThan(deps);
     expect(FLAGS).toContain('npx playwright install-deps ${{ matrix.browsers }}');
   });
 
@@ -321,6 +375,11 @@ describe('the phone suite workflow', () => {
     expect(FLAGS).toContain('- name: Runner image');
     expect(FLAGS).toContain('id: image');
     expect(FLAGS).toContain('run: echo "os=$ImageOS" >> "$GITHUB_OUTPUT"');
+    // The step that reads the image is unconditional: an `if:` on it would skip
+    // it on some legs, the output it writes would never exist, and the cache
+    // key would silently drop the image for exactly the legs that skipped it.
+    const imageStep = stepText('Runner image');
+    expect(imageStep).not.toMatch(/^\s*if:/m);
     // The step writes the output before the cache step reads it.
     const writes = FLAGS.indexOf('- name: Runner image');
     const reads = FLAGS.indexOf('- name: Keep the engines between runs');
@@ -390,11 +449,17 @@ describe('the laptop screenshots', () => {
     expect(LAPTOP_SPEC).toMatch(/threshold:\s*0\s*\}/);
   });
 
-  // What the save button is called is pinned by the tests of the piece that owns
-  // the button (test/save/save-copy-label.test.js and mob-files.spec.js), never
-  // here: a copy of the words in this file once failed a pull request that
-  // changed nothing about this workflow. This file tests the workflow and the
-  // strictness of the screenshots, not the page.
+  it('name the laptop save label in the state they record', () => {
+    // The short words are the laptop's own; the long sentence belongs to a
+    // phone, where the copy is how a comic reaches the home-screen app. The
+    // words are written once (src/save/labels.js) and imported, so a changed
+    // word cannot drift between the button, this spec and the note's spec.
+    expect(LAPTOP_SPEC).toMatch(/import \{ SAVE_SHORT_LABEL \} from '\.\.\/src\/save\/labels\.js';/);
+    expect(LAPTOP_SPEC).toMatch(/const BRANCH_SAVE_LABEL = SAVE_SHORT_LABEL;/);
+    expect(LAPTOP_SPEC).toMatch(/toHaveText\(BRANCH_SAVE_LABEL\)/);
+    expect(LAPTOP_SPEC).not.toContain('💾 Save an editable copy');
+    expect(read('e2e-mobile/install-note-words.spec.js')).toMatch(/from '\.\.\/src\/save\/labels\.js';/);
+  });
 
   it("prove the second server is main's build, from the build itself", () => {
     // The bytes: the index.html MAIN_URL hands out, against the file main's own

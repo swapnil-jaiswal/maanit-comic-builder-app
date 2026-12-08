@@ -54,7 +54,9 @@ cd e2e-mobile && MOB_PORT=4661 MAIN_PORT=4662 BASE_PATH=/mj-comic-studio/ \
 laptop's legs build and serve main, so a phone shard never waits for it: name its
 port only to keep it off another suite's. A push to a branch that is already
 running cancels the older run rather than queueing behind it, and a laptop leg
-gets twenty minutes instead of fifteen because it builds main as well.
+gets twenty-five minutes instead of fifteen because it still builds main, from
+scratch, as well as the branch. Before it spends that build, the leg checks that
+main's worktree really is the commit `origin/main` is today.
 
 ## Adding a spec
 
