@@ -355,6 +355,13 @@ export function setupMobileShell(editor, options = {}) {
   }
 
   /**
+   * Has the editor said which comic it now holds (its `comic` event)? Until it
+   * has, the comic on screen is the sample the page started with, and its page
+   * count is not the child's (see sync() below).
+   */
+  let comicSeen = false;
+
+  /**
    * Follow the laptop's buttons: a disabled Undo, a pressed Draw tile, an Edit
    * that is hidden because nothing is selected, and the page the child is on.
    */
@@ -378,11 +385,23 @@ export function setupMobileShell(editor, options = {}) {
     watchWords(words);
     // The label comes from the pages strip when it is there, so "n/m" is the
     // same number beside the tray's own "Page n of m" after add, delete, undo.
+    //
+    // Until the editor says which comic it holds - its first `comic` event -
+    // or the strip exists, the comic on screen is only the sample the page
+    // starts with. On a phone that has saved comics the recovery box is up at
+    // that moment, asking which comic to open: "1/3" beside it is a count of a
+    // comic the child never chose, and it is wrong the instant they answer. So
+    // the count stays empty until one of those two says the comic is real
+    // (piece phone_boot2, item 2).
     const pages = strip();
+    const known = comicSeen || Boolean(pages);
     const nav = pageNav(editor.comic, editor.currentPageId);
-    const label = pages && typeof pages.pageLabel === 'function' ? pages.pageLabel() : nav.label;
+    const label = known
+      ? (pages && typeof pages.pageLabel === 'function' ? pages.pageLabel() : nav.label)
+      : '';
     pageCount.textContent = label;
-    barPages.title = `Pages ${label}`;
+    // Without a count to show, the button says what it always said.
+    barPages.title = label ? `Pages ${label}` : 'All the pages';
     barPrev.disabled = !nav.prevId;
     barNext.disabled = !nav.nextId;
   }
@@ -424,9 +443,22 @@ export function setupMobileShell(editor, options = {}) {
   /** Presses waiting for the page, in the order they were made. */
   const waiting = [];
 
+  /**
+   * The stage the view will put its canvas in, and whether the bars can watch
+   * it at all.
+   *
+   * Only a MutationObserver on #stage can tell them that the page has arrived.
+   * A page without a stage, or a browser without a MutationObserver, can never
+   * give them that moment, so a press there is answered at once instead of
+   * being kept for an event that will not come: a kept press that is never
+   * answered is a press silently lost (piece phone_boot2, item 4).
+   */
+  const stageEl = doc.getElementById('stage');
+  const canWatch = Boolean(stageEl && typeof win.MutationObserver === 'function');
+
   /** Answer this press now, or keep it for the moment the page is drawn. */
   function onceDrawn(go) {
-    if (pageIsDrawn()) go();
+    if (!canWatch || pageIsDrawn()) go();
     else waiting.push(go);
   }
 
@@ -440,14 +472,22 @@ export function setupMobileShell(editor, options = {}) {
    * The stage gets its canvas once, when the view is made; the page strip is
    * made in the same breath. Watching the stage is how the bars learn that the
    * page is there without a second event to wire through src/main.js.
+   *
+   * The canvas arrives once, so the watch has one job: the moment it is seen
+   * it is taken off again, or it would go on looking at every stroke the child
+   * draws for the life of the page (piece phone_boot2, item 4). The editor's
+   * own `page` and `comic` say the same thing a moment later, and answer any
+   * press this watch missed (see the handlers below).
    */
   let pageSeen = false;
   let drawn = null;
-  const stageEl = doc.getElementById('stage');
-  if (stageEl && typeof win.MutationObserver === 'function') {
+  if (canWatch) {
     drawn = new win.MutationObserver(() => {
       if (pageSeen || !pageIsDrawn()) return;
       pageSeen = true;
+      // First, before anything else runs: the watch is over.
+      drawn.disconnect();
+      drawn = null;
       flushWaiting();
       // From now on the strip owns the page maths ("n/m"), so the bar asks it
       // rather than counting the pages a second way.
@@ -463,8 +503,11 @@ export function setupMobileShell(editor, options = {}) {
     const tile = doc.querySelector('#tools button[data-tool="draw"]');
     if (tile) tile.click();
   }));
-  barPrev.addEventListener('click', () => step(-1));
-  barNext.addEventListener('click', () => step(1));
+  // ◂ and ▸ step the page, but only once the page is drawn: before that the
+  // maths would be the sample comic's, and a step through it would be lost the
+  // moment the real comic opens (piece phone_boot2, item 3).
+  barPrev.addEventListener('click', () => onceDrawn(() => step(-1)));
+  barNext.addEventListener('click', () => onceDrawn(() => step(1)));
   barPages.addEventListener('click', () => {
     closeSheet();
     // One press, one toggle: the pages tray (piece mob-pages) listens for this
@@ -474,7 +517,6 @@ export function setupMobileShell(editor, options = {}) {
     // built with the page strip, so a press before that is kept, not dropped.
     onceDrawn(() => {
       const detail = { toggle: true, from: 'mobile-bar' };
-      const stageEl = doc.getElementById('stage');
       const target = stageEl || win;
       target.dispatchEvent(new win.CustomEvent('comic:open-pages', { detail, bubbles: true }));
     });
@@ -513,7 +555,19 @@ export function setupMobileShell(editor, options = {}) {
 
   const offs = [];
   if (typeof editor.on === 'function') {
-    for (const name of ['page', 'change', 'comic', 'selection']) offs.push(editor.on(name, () => sync()));
+    for (const name of ['page', 'change', 'comic', 'selection']) {
+      offs.push(editor.on(name, () => {
+        // `page` and `comic` are the same news the stage watch brings, a
+        // moment later: the page (and with it the strip and the tray) is
+        // there. Answering kept presses here too means no press is lost when
+        // the stage could not be watched, or when the watch never fired.
+        if (name === 'page' || name === 'comic') {
+          if (name === 'comic') comicSeen = true;
+          flushWaiting();
+        }
+        sync();
+      }));
+    }
   }
 
   // ---- the safe-area numbers, as CSS variables ---------------------------

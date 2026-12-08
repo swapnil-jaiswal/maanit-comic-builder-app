@@ -101,6 +101,47 @@ function outsideViewport(facts) {
     .map((b) => `${b.name} at ${Math.round(b.x)},${Math.round(b.y)} ${Math.round(b.w)}x${Math.round(b.h)}`);
 }
 
+/**
+ * Pause the app's first read of its saved comics, so a phone's bars are on the
+ * screen with no page under them yet: the moment between the shell being set up
+ * and the canvas being made (src/main.js).
+ *
+ * That read is how the app asks "which comic is open?" (src/save/ui.js,
+ * offerRecovery), and it is an IndexedDB transaction. The transaction itself
+ * completes - nothing is faked - but its `complete` event, which the app waits
+ * for, is held back until the test calls `window.__bootGate.release()`. That
+ * makes the moment as long as the test needs it, with no stopwatch and no app
+ * code that knows about it, so the press below always lands before the canvas.
+ */
+async function pauseFirstComicRead(page) {
+  await page.addInitScript(() => {
+    window.__bootGate = { release: null };
+    const openTransaction = IDBDatabase.prototype.transaction;
+    let done = false;
+    IDBDatabase.prototype.transaction = function transaction(names, mode) {
+      const real = openTransaction.call(this, names, mode);
+      const stores = Array.isArray(names) ? names : [names];
+      if (done || mode !== 'readonly' || !stores.includes('comics')) return real;
+      done = true;
+      // The app sets its own oncomplete on this transaction; hold that answer.
+      return new Proxy(real, {
+        get(target, key) {
+          const value = target[key];
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+        set(target, key, value) {
+          if (key === 'oncomplete') {
+            target.oncomplete = (event) => { window.__bootGate.release = () => value.call(target, event); };
+            return true;
+          }
+          target[key] = value;
+          return true;
+        },
+      });
+    };
+  });
+}
+
 test.describe('a phone that has been here before', () => {
   test.beforeEach(async ({ page }) => {
     test.skip(!isPhone(page), 'the recovery box on a phone is for phones');
@@ -118,6 +159,11 @@ test.describe('a phone that has been here before', () => {
     await page.reload();
     const dialog = page.locator('#recover-dialog');
     await expect(dialog).toBeVisible({ timeout: 20000 });
+
+    // The Pages count belongs to the comic the child opens, not to the sample
+    // the page starts with: the box is asking which comic, so there is no
+    // number to show yet (piece phone_boot2, item 2).
+    await expect(page.locator('#mobile-bar #mob-pages')).toHaveText('Pages');
 
     // While the box is up, the page must already be the phone's own layout.
     const facts = await screen(page);
@@ -183,6 +229,55 @@ test.describe('a clean first visit', () => {
     await expect(page.locator('.pages-head')).toBeVisible();
     await page.locator('#pages').getByRole('button', { name: /Done/ }).click();
     await expect(page.locator('#pages')).toHaveAttribute('data-open', 'false');
+
+    expect(errors).toEqual([]);
+  });
+});
+
+/**
+ * A first visit on a slow phone (piece phone_boot2, item 1).
+ *
+ * The phone shell is set up before the save code runs, so the Add grid - the
+ * laptop's own tool rail - is on the screen for a moment when there is no
+ * canvas under it yet. Draw's tool needs that canvas: picked then, it marked
+ * its own tile pressed and refused to start, and a second press did nothing at
+ * all, because the app saw its own tool already on. The press must be kept
+ * instead, and answered the moment the page is there.
+ *
+ * The startup is held open on purpose (pauseFirstComicRead), so the press is
+ * always made in that moment rather than in a race with the canvas.
+ */
+test.describe('a slow first visit', () => {
+  test.beforeEach(async ({ page }) => {
+    test.skip(!isPhone(page), 'the phone layout is for phones');
+  });
+
+  test('answers Draw picked from the Add grid before the page, once it is there', async ({ page }) => {
+    const errors = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    await pauseFirstComicRead(page);
+    await page.goto('./');
+
+    // The bars are up and the page is not: this is the moment the bug is in.
+    await expect(page.locator('#mobile-bar')).toBeVisible({ timeout: 20000 });
+    expect(await page.locator('#stage canvas').count()).toBe(0);
+
+    // Add -> Draw, the way a phone does it, with nothing to draw on yet.
+    await page.locator('#mobile-bar #mob-add').click();
+    await expect(page.locator('#add-sheet')).toBeVisible();
+    const draw = page.locator('#add-sheet #tools button[data-tool="draw"]');
+    await draw.click();
+    expect(await page.locator('#stage canvas').count(), 'still no canvas when Draw is pressed').toBe(0);
+    // The press is kept, and the tile does not claim a mode that never started.
+    await expect(draw).toHaveAttribute('aria-pressed', 'false');
+
+    // The page arrives and the kept press is answered: drawing mode is on, with
+    // its own bar on the screen, without the child pressing anything again.
+    await page.waitForFunction(() => window.__bootGate && window.__bootGate.release, null, { timeout: 20000 });
+    await page.evaluate(() => window.__bootGate.release());
+    await expect(page.locator('#stage canvas.lower-canvas')).toBeVisible({ timeout: 20000 });
+    await expect(page.locator('.draw-bar')).toBeVisible({ timeout: 10000 });
+    await expect(page.locator('#mob-draw')).toHaveAttribute('aria-pressed', 'true');
 
     expect(errors).toEqual([]);
   });
