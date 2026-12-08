@@ -65,6 +65,11 @@ export function xmpPngChunk() {
   return pngChunk('iTXt', concat(ascii('XML:com.adobe.xmp'), Uint8Array.from([0, 0, 0, 0, 0]), ascii('<x:xmpmeta>GPSLatitude</x:xmpmeta>')));
 }
 
+/** The tEXt chunk ImageMagick writes when it dumps a photo's Exif by hand. */
+export function rawProfileChunk() {
+  return pngChunk('tEXt', concat(ascii('Raw profile type exif'), Uint8Array.from([0]), ascii('exif\n      92\n4578696600004d4d002a')));
+}
+
 /** One JPEG marker segment: FF xx, 2-byte length (including itself), payload. */
 export function jpegSegment(marker, payload) {
   const head = Uint8Array.from([0xff, marker, 0, 0]);
@@ -76,8 +81,16 @@ export const JFIF = () => jpegSegment(0xe0, concat(ascii('JFIF'), Uint8Array.fro
 export const EXIF = () => jpegSegment(0xe1, concat(ascii('Exif'), Uint8Array.from([0, 0]), ascii('MM'), Uint8Array.from([0, 42, 0, 0, 0, 8]), ascii('GPS')));
 export const XMP = () => jpegSegment(0xe1, concat(ascii('http://ns.adobe.com/xap/1.0/'), Uint8Array.from([0]), ascii('<x:xmpmeta>GPSLatitude</x:xmpmeta>')));
 export const DQT = () => jpegSegment(0xdb, new Uint8Array(65));
+/** Photoshop's own APP13, where IPTC and a place can be written. */
+export const APP13 = () => jpegSegment(0xed, concat(ascii('Photoshop 3.0'), Uint8Array.from([0]), ascii('8BIM'), Uint8Array.from([4, 4, 0, 0, 0, 0, 0, 0]), ascii('GPSLatitude')));
+/** An ICC colour profile in APP2: this one must stay. */
+export const ICC = () => jpegSegment(0xe2, concat(ascii('ICC_PROFILE'), Uint8Array.from([0, 1, 1]), new Uint8Array(24)));
+/** The multi-picture (gain map) APP2 PHP writes beside a phone photo. */
+export const MPF = () => jpegSegment(0xe2, concat(ascii('MPF'), Uint8Array.from([0]), ascii('MM'), Uint8Array.from([0, 42, 0, 0, 0, 8, 0, 0])));
+/** A scan header (one component, one table) with the given picture data after it. */
+export const scanOf = (data, component = 1) => concat(jpegSegment(0xda, Uint8Array.from([component, 1, 0, 0, 63, 0])), data);
 /** Start of scan with some entropy-coded bytes (one stuffed FF 00) and the end marker. */
-export const SCAN = () => concat(jpegSegment(0xda, Uint8Array.from([1, 1, 0, 0, 63, 0])), Uint8Array.from([0x12, 0xff, 0x00, 0x34, 0xff, 0xd9]));
+export const SCAN = () => scanOf(Uint8Array.from([0x12, 0xff, 0x00, 0x34, 0xff, 0xd9]));
 
 export function jpeg(...segments) {
   return concat(Uint8Array.from([0xff, 0xd8]), ...segments);

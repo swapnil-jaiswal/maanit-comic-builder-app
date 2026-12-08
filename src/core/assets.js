@@ -15,6 +15,27 @@ export const COMICS_STORE = 'comics';
 /** My cast (src/core/castStore.js): the saved characters, objects and backgrounds. */
 export const CAST_STORE = 'cast';
 
+/** Said when another tab holds the database open, so the upgrade cannot run. */
+export const OPEN_BLOCKED_MESSAGE = 'Please close other Comic Studio tabs and reload.';
+/** Said when another tab upgraded the database under this page. */
+export const OPEN_UPDATED_MESSAGE = 'Comic Studio was updated in another tab. Please reload this page.';
+
+/**
+ * Tell the page when another tab needs this connection closed (it is upgrading
+ * the database). The connection is let go at once — holding it would keep that
+ * other tab blocked — and the child is told why the tools went quiet, on the
+ * app's own message line (src/main.js listens for `app-message`).
+ * @param {IDBDatabase} db
+ */
+function watchVersionChange(db) {
+  db.onversionchange = () => {
+    db.close();
+    if (typeof document === 'undefined' || !document || typeof document.dispatchEvent !== 'function') return;
+    if (typeof CustomEvent !== 'function') return;
+    document.dispatchEvent(new CustomEvent('app-message', { detail: { message: OPEN_UPDATED_MESSAGE, sticky: true } }));
+  };
+}
+
 /**
  * @param {Blob} blob
  * @returns {Promise<string>} lowercase SHA-256 hex
@@ -30,6 +51,11 @@ export async function hashBlob(blob) {
 export function openDatabase(idb = globalThis.indexedDB) {
   return new Promise((resolve, reject) => {
     const req = idb.open(DB_NAME, DB_VERSION);
+    // Another tab held the database open: the upgrade could not run, and this
+    // page went on without a store. The request may still finish later, once
+    // that tab closes — that connection is too late to be the one this call
+    // asked for, and holding it would block the next upgrade, so it is closed.
+    let refused = false;
     req.onupgradeneeded = () => {
       const db = req.result;
       if (!db.objectStoreNames.contains(STORE)) db.createObjectStore(STORE, { keyPath: 'hash' });
@@ -38,9 +64,20 @@ export function openDatabase(idb = globalThis.indexedDB) {
       // pictures and comics already in this browser are left exactly as they are.
       if (!db.objectStoreNames.contains(CAST_STORE)) db.createObjectStore(CAST_STORE, { keyPath: 'castId' });
     };
-    req.onsuccess = () => resolve(req.result);
+    req.onsuccess = () => {
+      const db = req.result;
+      if (refused) {
+        db.close();
+        return;
+      }
+      watchVersionChange(db);
+      resolve(db);
+    };
     req.onerror = () => reject(req.error);
-    req.onblocked = () => reject(new Error('Please close other Comic Studio tabs and reload.'));
+    req.onblocked = () => {
+      refused = true;
+      reject(new Error(OPEN_BLOCKED_MESSAGE));
+    };
   });
 }
 

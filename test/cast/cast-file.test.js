@@ -1,8 +1,11 @@
 import { describe, it, expect } from 'vitest';
-import { unzipSync, zipSync, strToU8 } from 'fflate';
+import { unzipSync, zipSync, strToU8, strFromU8 } from 'fflate';
 import { createCastItem, validateCastItem, CAST_ITEM_VERSION } from '../../src/format/cast.js';
-import { writeCastFile, readCastFile, castFileName, MAX_CAST_FILE_BYTES, CAST_JSON } from '../../src/save/castFile.js';
-import { MAX_FILE_BYTES } from '../../src/save/comicFile.js';
+import {
+  writeCastFile, readCastFile, castFileName, MAX_CAST_FILE_BYTES, CAST_JSON,
+  castPicturesWrittenBy, discardCastPicturesWrittenBy,
+} from '../../src/save/castFile.js';
+import { MAX_FILE_BYTES, MAX_JSON_BYTES } from '../../src/save/comicFile.js';
 import { MAX_POSES } from '../../src/format/comic.js';
 import { hashBlob } from '../../src/core/assets.js';
 import { png, memoryAssets } from './helpers.js';
@@ -20,6 +23,75 @@ async function zap(assets) {
     poses: [{ name: 'standing', hash: a.hash }, { name: 'waving', hash: b.hash }],
     assets: { [a.hash]: { mime: a.mime, width: 1, height: 1 }, [b.hash]: { mime: b.mime, width: 1, height: 1 } },
   });
+}
+
+/** A picture store that also says how it was used. */
+function countingAssets() {
+  const inner = memoryAssets();
+  const calls = [];
+  return {
+    calls,
+    rows: inner.rows,
+    async put(blob, size) {
+      calls.push('put');
+      return inner.put(blob, size);
+    },
+    async get(hash) { return inner.get(hash); },
+    async has(hash) { return inner.has(hash); },
+    async delete(hash) { calls.push('delete'); return inner.delete(hash); },
+    async keys() { return inner.keys(); },
+  };
+}
+
+/**
+ * Write a wrong uncompressed size into a zip's records, so the zip says one
+ * thing and hands over another (as a hostile file would).
+ */
+function lieAboutSize(zipped, name, size) {
+  const view = new DataView(zipped.buffer, zipped.byteOffset, zipped.byteLength);
+  let eocd = -1;
+  for (let i = zipped.length - 22; i >= 0; i -= 1) {
+    if (view.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+  }
+  const entries = view.getUint16(eocd + 10, true);
+  let at = view.getUint32(eocd + 16, true);
+  const text = new TextDecoder();
+  for (let i = 0; i < entries; i += 1) {
+    const nameLen = view.getUint16(at + 28, true);
+    const extra = view.getUint16(at + 30, true);
+    const comment = view.getUint16(at + 32, true);
+    const entryName = text.decode(zipped.subarray(at + 46, at + 46 + nameLen));
+    if (entryName === name) {
+      view.setUint32(at + 24, size, true); // central directory: uncompressed size
+      const local = view.getUint32(at + 42, true);
+      view.setUint32(local + 22, size, true); // local header: uncompressed size
+      return zipped;
+    }
+    at += 46 + nameLen + extra + comment;
+  }
+  throw new Error(`no zip entry called ${name}`);
+}
+
+/** The year a zip entry's own date field holds (DOS dates count from 1980). */
+function zipYear(zipped, name) {
+  const view = new DataView(zipped.buffer, zipped.byteOffset, zipped.byteLength);
+  let eocd = -1;
+  for (let i = zipped.length - 22; i >= 0; i -= 1) {
+    if (view.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+  }
+  const entries = view.getUint16(eocd + 10, true);
+  let at = view.getUint32(eocd + 16, true);
+  const text = new TextDecoder();
+  for (let i = 0; i < entries; i += 1) {
+    const nameLen = view.getUint16(at + 28, true);
+    const entryName = text.decode(zipped.subarray(at + 46, at + 46 + nameLen));
+    if (entryName === name) {
+      const dos = view.getUint16(at + 14, true); // central directory: date
+      return 1980 + (dos >> 9);
+    }
+    at += 46 + nameLen + view.getUint16(at + 30, true) + view.getUint16(at + 32, true);
+  }
+  throw new Error(`no zip entry called ${name}`);
 }
 
 describe('format/cast.js', () => {
@@ -63,9 +135,21 @@ describe('format/cast.js', () => {
 });
 
 describe('save/castFile.js', () => {
-  it('has its own smaller size cap', () => {
+  it('has the same cap as one item may take in the store', () => {
+    expect(MAX_CAST_FILE_BYTES).toBe(50 * 1024 * 1024);
     expect(MAX_CAST_FILE_BYTES).toBeLessThan(MAX_FILE_BYTES);
     expect(CAST_JSON).toBe('cast.json');
+  });
+
+  it('refuses to write a file bigger than the cap', async () => {
+    const assets = memoryAssets();
+    const item = await zap(assets);
+    // The real budget, with the file pushed past it.
+    const size = await (await writeCastFile(item, assets)).size;
+    await expect(writeCastFile(item, assets, { maxBytes: size - 1 }))
+      .rejects.toThrow('This item has too many pictures to save as a file.');
+    // Exactly at the cap is still a file this app can open again.
+    await expect(writeCastFile(item, assets, { maxBytes: size })).resolves.toBeTruthy();
   });
 
   it('writes a zip with cast.json and the pictures named by hash, never comic.json', async () => {
@@ -139,5 +223,105 @@ describe('save/castFile.js', () => {
     const assets = memoryAssets();
     const item = await zap(assets);
     for (const hash of Object.keys(item.assets)) expect(await hashBlob(await assets.get(hash))).toBe(hash);
+  });
+
+  it('writes only the keys a file holds, never the store bookkeeping', async () => {
+    const assets = memoryAssets();
+    const item = await zap(assets);
+    const charged = {
+      ...item,
+      bytes: 4321,
+      binnedAt: '2026-12-08T10:00:00.000Z',
+      removedAt: '2026-12-07T10:00:00.000Z',
+      driveFileId: 'a key from another version',
+    };
+    const blob = await writeCastFile(charged, assets);
+    const json = JSON.parse(strFromU8(unzipSync(new Uint8Array(await blob.arrayBuffer()))[CAST_JSON]));
+    expect(json.bytes).toBeUndefined();
+    expect(json.binnedAt).toBeUndefined();
+    expect(json.removedAt).toBeUndefined();
+    expect(json.driveFileId).toBeUndefined();
+    // The item itself is all there.
+    expect(json).toEqual(item);
+  });
+
+  it('drops the bin stamps a hand-made file carries', async () => {
+    const assets = memoryAssets();
+    const item = await zap(assets);
+    const files = {
+      [CAST_JSON]: strToU8(JSON.stringify({ ...item, binnedAt: '2026-12-08T10:00:00.000Z', bytes: 99 })),
+    };
+    for (const hash of Object.keys(item.assets)) {
+      files[`images/${hash}.png`] = new Uint8Array(await (await assets.get(hash)).arrayBuffer());
+    }
+    const back = await readCastFile(new Blob([zipSync(files)]), memoryAssets());
+    expect(back.binnedAt).toBeUndefined();
+    expect(back.bytes).toBeUndefined();
+    expect(back).toEqual(item);
+  });
+
+  it('checks every picture before it stores any of them', async () => {
+    const assets = memoryAssets();
+    const item = await zap(assets);
+    const hashes = Object.keys(item.assets);
+    const files = { [CAST_JSON]: strToU8(JSON.stringify(item)) };
+    files[`images/${hashes[0]}.png`] = new Uint8Array(await (await assets.get(hashes[0])).arrayBuffer());
+    // The second picture is not the picture it says it is.
+    files[`images/${hashes[1]}.png`] = strToU8('not a picture at all');
+    const to = countingAssets();
+    await expect(readCastFile(new Blob([zipSync(files)]), to)).rejects.toThrow();
+    // Nothing was written: not even the good picture that came first.
+    expect(to.calls).toEqual([]);
+    expect(await to.has(hashes[0])).toBe(false);
+  });
+
+  it('records the pictures it wrote, so an item that is refused can be swept', async () => {
+    const from = memoryAssets();
+    const item = await zap(from);
+    const blob = await writeCastFile(item, from);
+    const to = memoryAssets();
+    // One of the two pictures is already on this device.
+    const shared = Object.keys(item.assets)[0];
+    await to.put(await from.get(shared), { width: 1, height: 1 });
+
+    const back = await readCastFile(blob, to);
+    expect(castPicturesWrittenBy(back)).toEqual([Object.keys(item.assets)[1]]);
+    // The sweep takes back only what this read wrote.
+    expect(await discardCastPicturesWrittenBy(to, back)).toEqual([Object.keys(item.assets)[1]]);
+    expect(await to.has(shared)).toBe(true);
+    expect(await to.has(Object.keys(item.assets)[1])).toBe(false);
+    // Sweeping twice does nothing the second time.
+    expect(await discardCastPicturesWrittenBy(to, back)).toEqual([]);
+  });
+
+  it('clamps a date before 1980, the first day a zip can hold', async () => {
+    const assets = memoryAssets();
+    const item = { ...(await zap(assets)), updatedAt: '1970-01-01T00:00:00.000Z' };
+    const zipped = new Uint8Array(await (await writeCastFile(item, assets)).arrayBuffer());
+    expect(zipYear(zipped, CAST_JSON)).toBeGreaterThanOrEqual(1980);
+    expect(zipYear(zipped, `images/${Object.keys(item.assets)[0]}.png`)).toBeGreaterThanOrEqual(1980);
+  });
+
+  it('refuses a small file that unpacks to something huge', async () => {
+    // Zeros compress about 1000 to 1, so this file is tiny on disk.
+    const bomb = new Blob([zipSync({ [CAST_JSON]: new Uint8Array(MAX_JSON_BYTES + 1) }, { level: 9 })]);
+    expect(bomb.size).toBeLessThan(100 * 1024);
+    await expect(readCastFile(bomb, memoryAssets())).rejects.toThrow(/too big/);
+  });
+
+  it('refuses a zip that lies about how big its entry is', async () => {
+    const assets = memoryAssets();
+    const item = await zap(assets);
+    const big = new Uint8Array(4 * 1024 * 1024).fill(0x20);
+    // Stored, not deflated: the bytes really are all there, and only the sizes
+    // in the zip's own records are small. Trusting them skipped the 8 MB JSON
+    // budget (finding 5).
+    const zipped = lieAboutSize(zipSync({ [CAST_JSON]: [big, { level: 0 }] }, { level: 0 }), CAST_JSON, 396);
+    await expect(readCastFile(new Blob([zipped]), assets)).rejects.toThrow(/too big/);
+
+    // And a zip that says an entry is bigger than it is: the bytes that came
+    // out are not the size it declared, so the file is damaged.
+    const small = lieAboutSize(zipSync({ [CAST_JSON]: strToU8(JSON.stringify(item)) }), CAST_JSON, 4096);
+    await expect(readCastFile(new Blob([small]), assets)).rejects.toThrow(/damaged/);
   });
 });

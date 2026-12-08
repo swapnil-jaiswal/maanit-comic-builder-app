@@ -14,12 +14,14 @@
  */
 import { zipSync, unzipSync, strToU8, strFromU8 } from 'fflate';
 import { hashBlob } from '../core/assets.js';
+import { discardIfUnused } from '../core/castGuard.js';
 import { utf8Length } from '../core/sizeBudget.js';
 import { validateCastItem } from '../format/cast.js';
 import {
   MAX_IMAGE_BYTES,
   MAX_JSON_BYTES,
   MAX_UNPACKED_BYTES,
+  TooBig,
   declaredSizesLied,
   readZipEnd,
 } from './comicFile.js';
@@ -28,15 +30,23 @@ import { pictureSignature, pictureSize, sizeAllowed } from '../packages/images/f
 /** The one JSON entry a `.cast` file holds, in place of comic.json. */
 export const CAST_JSON = 'cast.json';
 /**
- * The biggest `.cast` file we will open. Smaller than a comic's 60 MB: a cast
- * item is one character's pictures, not a whole comic, and the whole of My
- * cast has to fit a 50 MB budget anyway.
+ * The biggest `.cast` file we will write or open: the same 50 MB an item may
+ * take in the store, so a file is never refused that the store would keep, and
+ * the whole of My cast fits the budget it is measured against.
  */
-export const MAX_CAST_FILE_BYTES = 16 * 1024 * 1024;
+export const MAX_CAST_FILE_BYTES = 50 * 1024 * 1024;
 /** Shown for anything that is not one of our files. */
 const NOT_CAST = 'This is not a My cast file.';
 /** Shown for a file whose bytes are past a budget. */
 const TOO_BIG = 'This file is too big to open.';
+/** Shown for an item whose pictures will not fit a file. */
+const TOO_BIG_TO_WRITE = 'This item has too many pictures to save as a file.';
+/**
+ * The keys a `.cast` file holds, and nothing else: the store's own bookkeeping
+ * (`bytes`, `binnedAt`, `removedAt`) belongs to this device, and a file from
+ * another version must not carry a key the reader would act on.
+ */
+const FILE_KEYS = ['version', 'castId', 'kind', 'name', 'poses', 'hash', 'assets', 'createdAt', 'updatedAt'];
 
 const EXT = { 'image/png': 'png', 'image/jpeg': 'jpg' };
 const IMAGE_NAME = /^images\/[0-9a-f]{64}\.(png|jpg)$/;
@@ -47,17 +57,16 @@ class CastTooBig extends Error {}
 /**
  * Read the zip's end record, worded for My cast.
  *
- * readZipEnd() is the comic reader's own guard and says "comic file"; its
- * TooBig class is not exported, so it is recognised by name here rather than
- * by its message. If a build ever renames it, a zip bomb is still refused —
- * only the wording falls back to "not a My cast file".
+ * readZipEnd() is the comic reader's own guard, and its TooBig is recognised
+ * by class (comicFile.js exports it for exactly this) rather than by name, so
+ * a build that renames it still refuses a zip bomb with the right words.
  * @param {Uint8Array} bytes
  */
 function readCastZipEnd(bytes) {
   try {
     readZipEnd(bytes);
   } catch (e) {
-    if (e && e.constructor && e.constructor.name === 'TooBig') throw new CastTooBig();
+    if (e instanceof TooBig) throw new CastTooBig();
     throw new Error(NOT_CAST, { cause: e });
   }
 }
@@ -97,19 +106,29 @@ function castUnpackedTooBig(entries) {
   return false;
 }
 
-/** The item as it may sit in a file: the store's own stamps are taken off. */
+/**
+ * The item as it may sit in a file: built from the keys a file holds, so the
+ * store's own bookkeeping and any unknown key are never written.
+ */
 function fileSafe(item) {
   if (!item || typeof item !== 'object' || Array.isArray(item)) return item;
-  const copy = { ...item };
-  delete copy.binnedAt;
-  delete copy.removedAt;
-  return copy;
+  const out = {};
+  for (const key of FILE_KEYS) {
+    if (item[key] !== undefined && item[key] !== null) out[key] = item[key];
+  }
+  return out;
 }
 
-/** A valid zip mtime from the item's updatedAt, or a fixed fallback for a broken date. */
+/** The first date a zip can hold: 1980-01-01, in this device's own day. */
+const ZIP_EPOCH = new Date(1980, 0, 1);
+
+/** A valid zip mtime from the item's updatedAt, never before 1980. */
 function castDate(iso) {
   const when = new Date(iso);
-  return Number.isFinite(when.getTime()) ? when : new Date(Date.UTC(2026, 0, 1));
+  const time = Number.isFinite(when.getTime()) ? when : new Date(Date.UTC(2026, 0, 1));
+  // A zip counts days from 1980: an earlier date is written as garbage (or
+  // refused by the reader), so a clock that is wrong is clamped, not copied.
+  return time.getTime() < ZIP_EPOCH.getTime() ? new Date(ZIP_EPOCH.getTime()) : time;
 }
 
 /**
@@ -121,9 +140,11 @@ function castDate(iso) {
  * resumed Drive upload safe to compare by size.
  * @param {object} item
  * @param {{ get: (hash: string) => Promise<Blob | null> }} assets
+ * @param {{ maxBytes?: number }} [options] the size the file may reach
  * @returns {Promise<Blob>}
+ * @throws {Error} when the zip comes out past the budget
  */
-export async function writeCastFile(item, assets) {
+export async function writeCastFile(item, assets, { maxBytes = MAX_CAST_FILE_BYTES } = {}) {
   const kept = fileSafe(item);
   const json = JSON.stringify(kept);
   if (utf8Length(json) > MAX_JSON_BYTES) {
@@ -137,11 +158,59 @@ export async function writeCastFile(item, assets) {
     if (!blob) throw new Error('A picture in this cast item is missing, so the file cannot be made.');
     files[`images/${hash}.${EXT[entry.mime]}`] = [new Uint8Array(await blob.arrayBuffer()), { level: 0 }];
   }
-  return new Blob([zipSync(files, { level: 6, mtime })], { type: 'application/zip' });
+  const zipped = zipSync(files, { level: 6, mtime });
+  // The reader's cap and the writer's cap are the same number, so this file
+  // would be one this app could not open again.
+  if (zipped.length > maxBytes) throw new Error(TOO_BIG_TO_WRITE);
+  return new Blob([zipped], { type: 'application/zip' });
+}
+
+/**
+ * Which picture bytes each read put into the store itself, so an item that is
+ * then not kept (the child answers "Not now", or the store is full) can take
+ * them away again without touching bytes that were already there. A WeakMap: an
+ * item that is saved normally leaves nothing behind. The same idea as
+ * picturesWrittenBy() in ./comicFile.js.
+ * @type {WeakMap<object, string[]>}
+ */
+const writtenByRead = new WeakMap();
+
+/**
+ * The picture bytes this read of a file wrote into the store (empty for an
+ * item that was not read from a file).
+ * @param {object} item
+ * @returns {string[]} hashes
+ */
+export function castPicturesWrittenBy(item) {
+  return writtenByRead.get(item) || [];
+}
+
+/**
+ * Take away the picture bytes this read wrote, for an item that is not kept.
+ * Each hash goes through the guard (src/core/castGuard.js), so bytes a comic or
+ * My cast wants, or one a save is taking right now, stay where they are.
+ * @param {{ delete: Function } | null} assets
+ * @param {object} item
+ * @returns {Promise<string[]>} the hashes that were deleted
+ */
+export async function discardCastPicturesWrittenBy(assets, item) {
+  const hashes = writtenByRead.get(item);
+  if (!hashes || !hashes.length) return [];
+  writtenByRead.delete(item);
+  const gone = [];
+  for (const hash of hashes) {
+    if (await discardIfUnused(assets, hash)) gone.push(hash);
+  }
+  return gone;
 }
 
 /**
  * Read a `.cast` file, check it and put its pictures in the store.
+ *
+ * Every picture is checked before the first one is stored: a file whose fourth
+ * picture is damaged, or is not the picture it says it is, must not leave the
+ * first three behind in the store. The hashes it did write are kept so a
+ * caller that then refuses the item can sweep them.
  * @param {{ size: number, arrayBuffer: () => Promise<ArrayBuffer> }} file
  * @param {{ has?: Function, put: (blob: Blob, size: { width: number, height: number }) => Promise<object> }} assets
  * @returns {Promise<object>} the item, ready for the My cast store
@@ -177,6 +246,8 @@ export async function readCastFile(file, assets) {
   const kept = fileSafe(item);
   if (validateCastItem(kept).length) throw new Error('This My cast file is damaged.');
 
+  /** @type {{ hash: string, blob: Blob, size: { width: number, height: number } }[]} */
+  const checked = [];
   for (const [hash, entry] of Object.entries(kept.assets)) {
     const pic = entries[`images/${hash}.${EXT[entry.mime]}`];
     if (!pic) throw new Error('A picture is missing from this My cast file.');
@@ -194,8 +265,19 @@ export async function readCastFile(file, assets) {
     }
     const blob = new Blob([pic], { type: entry.mime });
     if ((await hashBlob(blob)) !== hash) throw new Error('A picture in this My cast file is damaged.');
-    await assets.put(blob, size);
+    checked.push({ hash, blob, size });
   }
+  // Every picture is good: only now is anything written.
+  /** @type {string[]} */
+  const wrote = [];
+  for (const { hash, blob, size } of checked) {
+    // Bytes for this picture were already in the store: this read did not put
+    // them there, so a refused item must leave them alone.
+    const already = typeof assets.has === 'function' ? await assets.has(hash) : false;
+    await assets.put(blob, size);
+    if (!already) wrote.push(hash);
+  }
+  if (wrote.length) writtenByRead.set(kept, wrote);
   return kept;
 }
 

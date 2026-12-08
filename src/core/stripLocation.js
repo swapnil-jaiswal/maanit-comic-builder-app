@@ -7,12 +7,29 @@
  * PNG chunks or the JPEG markers by hand and keeps every other byte exactly as
  * it was, so it runs in node (tests) and in the browser alike - no canvas, no
  * DOM, and no re-encoding of the picture.
+ *
+ * What is taken out is the metadata, never the pixels: a JPEG keeps all of its
+ * scan data (every scan of a progressive file, with their restart markers and
+ * their stuffed bytes), and a PNG keeps every chunk but the ones that name a
+ * place. Everything past the first end marker goes too: a phone may append a
+ * second picture (a depth or gain map) after the one that is shown, and its
+ * own Exif block must not travel with ours.
+ *
+ * Note for callers: strip the CANVAS OUTPUT, never the raw file. The app draws
+ * a picked photo onto a canvas first, so the camera's Orientation tag has
+ * already been honoured while decoding — and the tag itself does not survive
+ * the re-encode either. Stripping the raw file instead would drop that tag
+ * before anything had a chance to read it, and the picture would come out
+ * sideways.
  */
 
 const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 /** The keyword PNG writers use for an XMP packet inside a text chunk. */
 const XMP_KEYWORD = 'XML:com.adobe.xmp';
+/** Text chunks whose keyword says what they hold. */
 const TEXT_CHUNKS = new Set(['tEXt', 'zTXt', 'iTXt']);
+/** Keywords that hold an Exif dump or a location, whatever the case. */
+const LOCATION_KEYWORD = /^(raw profile type)|gps/i;
 const MIMES = new Set(['image/png', 'image/jpeg']);
 
 // JPEG markers we name; everything else is copied as it is.
@@ -20,6 +37,10 @@ const SOI = 0xd8;
 const EOI = 0xd9;
 const SOS = 0xda;
 const APP1 = 0xe1;
+const APP2 = 0xe2;
+const APP13 = 0xed;
+/** The four letters an MPF (multi-picture) APP2 segment starts with. */
+const MPF_HEAD = [0x4d, 0x50, 0x46, 0x00];
 
 const WRONG_TYPE = 'My cast keeps PNG and JPEG pictures only.';
 
@@ -38,20 +59,26 @@ function asBytes(bytes) {
 }
 
 /**
- * Keep the given [start, end) ranges of the input, in order.
+ * The picture with the given [start, end) ranges taken out, and with
+ * everything from `end` onwards gone.
  * @param {Uint8Array} bytes
- * @param {Array<[number, number]>} ranges
+ * @param {Array<[number, number]>} drops the ranges that must not survive
+ * @param {number} end where the picture really finishes
  * @returns {Uint8Array}
  */
-function keep(bytes, ranges) {
-  let total = 0;
-  for (const [start, end] of ranges) total += end - start;
+function cut(bytes, drops, end) {
+  let total = end;
+  for (const [start, stop] of drops) total -= Math.min(stop, end) - Math.min(start, end);
   const out = new Uint8Array(total);
   let at = 0;
-  for (const [start, end] of ranges) {
-    out.set(bytes.subarray(start, end), at);
-    at += end - start;
+  let from = 0;
+  for (const [start, stop] of drops) {
+    if (start >= end) break;
+    out.set(bytes.subarray(from, start), at);
+    at += start - from;
+    from = Math.min(stop, end);
   }
+  out.set(bytes.subarray(from, end), at);
   return out;
 }
 
@@ -83,10 +110,17 @@ function textKeyword(bytes, at, size) {
   return word;
 }
 
+/** Does this text chunk's keyword say it holds Exif or a place? */
+function keywordHasLocation(keyword) {
+  const word = keyword.toLowerCase();
+  return word === XMP_KEYWORD.toLowerCase() || LOCATION_KEYWORD.test(keyword);
+}
+
 /**
- * Walk the PNG chunks and note which ones to drop.
+ * Walk the PNG chunks and note which ones must go. The picture ends at IEND;
+ * bytes after it are dropped as well.
  * @param {Uint8Array} bytes
- * @returns {{ kept: Array<[number, number]>, found: boolean }}
+ * @returns {{ drops: Array<[number, number]>, end: number }}
  */
 function parsePng(bytes) {
   const length = bytes.length;
@@ -95,8 +129,8 @@ function parsePng(bytes) {
     if (bytes[i] !== PNG_SIGNATURE[i]) throw new Error('That picture is not a PNG file.');
   }
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const kept = [[0, 8]]; // the signature always stays
-  let found = false;
+  /** @type {Array<[number, number]>} */
+  const drops = [];
   let first = true;
   let at = 8;
   for (;;) {
@@ -110,33 +144,42 @@ function parsePng(bytes) {
     if (!isChunkType(type)) throw new Error('That PNG has a broken chunk name.');
     if (first && (type !== 'IHDR' || size !== 13)) throw new Error('That PNG does not start with its header.');
     first = false;
-    if (type === 'eXIf') found = true;
-    else if (TEXT_CHUNKS.has(type) && textKeyword(bytes, at + 8, size) === XMP_KEYWORD) found = true;
-    else kept.push([at, end]);
+    if (type === 'eXIf') drops.push([at, end]);
+    else if (TEXT_CHUNKS.has(type) && keywordHasLocation(textKeyword(bytes, at + 8, size))) drops.push([at, end]);
     at = end;
     if (type === 'IEND') {
       if (size !== 0) throw new Error('That PNG has a broken end.');
-      // Anything after the end is left alone, byte for byte.
-      if (at < length) kept.push([at, length]);
-      return { kept, found };
+      return { drops, end: at };
     }
   }
 }
 
+/** Is this APP2 segment the multi-picture one, rather than an ICC profile? */
+function isMultiPicture(bytes, at, end) {
+  if (at + 4 > end) return false;
+  for (let i = 0; i < MPF_HEAD.length; i++) if (bytes[at + i] !== MPF_HEAD[i]) return false;
+  return true;
+}
+
 /**
- * Walk the JPEG markers up to the start of the picture data, noting whether an
- * APP1 segment (Exif or XMP - both live there) was seen. Every segment except
- * APP1 is kept; from SOS onward the rest of the file is copied as it is.
+ * Walk the JPEG markers to the end of the picture, through every scan.
+ *
+ * A file is the start marker, then a run of marker segments, then one or more
+ * scans: each scan header is a segment of its own, and its picture data runs
+ * until a marker that is not a stuffed FF 00 and not a restart (RST0-RST7).
+ * A progressive JPEG has several scans, and an APP segment may sit between any
+ * of them, so the walk only stops at the first EOI. Everything from that EOI
+ * on is dropped.
  * @param {Uint8Array} bytes
- * @returns {{ kept: Array<[number, number]>, found: boolean }}
+ * @returns {{ drops: Array<[number, number]>, end: number }}
  */
 function parseJpeg(bytes) {
   const length = bytes.length;
   if (length < 2 || bytes[0] !== 0xff || bytes[1] !== SOI) {
     throw new Error('That picture is not a JPEG file.');
   }
-  const kept = [[0, 2]]; // SOI always stays
-  let found = false;
+  /** @type {Array<[number, number]>} */
+  const drops = [];
   let at = 2;
   for (;;) {
     if (at >= length) throw new Error('That JPEG stops before its end.');
@@ -146,44 +189,69 @@ function parseJpeg(bytes) {
     while (code < length && bytes[code] === 0xff) code++;
     if (code >= length) throw new Error('That JPEG stops before its end.');
     const marker = bytes[code];
-    // The scan itself: keep everything from here on (SOS header + picture data).
-    if (marker === SOS || marker === EOI) {
-      kept.push([at, length]);
-      break;
-    }
+    // The end of the picture: everything from here on is dropped, including a
+    // second picture a phone appended after the one that is shown.
+    if (marker === EOI) return { drops, end: code + 1 };
     // Markers with no length: TEM and the restart markers RST0-RST7.
     if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
-      kept.push([at, code + 1]);
       at = code + 1;
       continue;
     }
+    if (marker === 0x00) throw new Error('That JPEG has a broken marker.');
     const head = code + 1;
     if (head + 2 > length) throw new Error('That JPEG stops before its end.');
     const size = (bytes[head] << 8) | bytes[head + 1];
     if (size < 2) throw new Error('That JPEG has a broken marker.');
     const end = head + size;
     if (end > length) throw new Error('That JPEG stops before its end.');
-    if (marker === APP1) found = true;
-    else kept.push([at, end]);
+    // Exif and XMP live in APP1, IPTC and Photoshop's own data in APP13, and
+    // the gain map of a phone photo in an APP2 MPF segment: none may survive.
+    if (marker === APP1 || marker === APP13 || (marker === APP2 && isMultiPicture(bytes, head + 2, end))) {
+      drops.push([at, end]);
+    }
     at = end;
+    if (marker !== SOS) continue;
+    // The scan's picture data runs until a marker, with stuffed FF 00 bytes and
+    // restart markers passed over: neither ends the scan.
+    for (;;) {
+      if (at >= length) throw new Error('That JPEG stops before its end.');
+      if (bytes[at] !== 0xff) {
+        at++;
+        continue;
+      }
+      let next = at + 1;
+      while (next < length && bytes[next] === 0xff) next++;
+      if (next >= length) throw new Error('That JPEG stops before its end.');
+      const seen = bytes[next];
+      if (seen === 0x00 || (seen >= 0xd0 && seen <= 0xd7)) {
+        at = next + 1;
+        continue;
+      }
+      // A real marker ends the scan; the outer walk reads it from `at`.
+      break;
+    }
   }
-  return { kept, found };
 }
 
-/** @returns {{ kept: Array<[number, number]>, found: boolean }} */
+/** @returns {{ drops: Array<[number, number]>, end: number }} */
 function parse(bytes, type) {
   return type === 'image/png' ? parsePng(bytes) : parseJpeg(bytes);
 }
 
 /**
  * Does this picture carry location data (EXIF or XMP)?
+ *
+ * True exactly when stripLocation() would change it: a segment or chunk that
+ * names a place, or bytes after the picture's own end.
  * @param {Uint8Array} bytes
  * @param {string} mime
  * @returns {boolean}
  */
 export function hasLocation(bytes, mime) {
   const type = pictureType(mime);
-  return parse(asBytes(bytes), type).found;
+  const data = asBytes(bytes);
+  const { drops, end } = parse(data, type);
+  return drops.length > 0 || end < data.length;
 }
 
 /**
@@ -196,8 +264,8 @@ export function hasLocation(bytes, mime) {
 export function stripLocation(bytes, mime) {
   const type = pictureType(mime);
   const data = asBytes(bytes);
-  const { kept } = parse(data, type);
-  return keep(data, kept);
+  const { drops, end } = parse(data, type);
+  return cut(data, drops, end);
 }
 
 /**
