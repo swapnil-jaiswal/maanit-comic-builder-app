@@ -28,6 +28,16 @@
 
 /* ---------- the phone frame ---------- */
 @media (max-width: 700px), (max-height: 500px) {
+  /* Before the script runs there is no `data-phone` yet, so none of the phone
+     rules below apply and the page is still the laptop's: a wide one, which a
+     phone then scrolls sideways. This one guard keeps the width still for that
+     moment (and for a browser where the script never runs) without changing
+     the laptop, whose window does not match this media query at all. Nothing
+     else is styled here on purpose: no colours, borders or shadows. */
+  html:not([data-phone]) body {
+    overflow-x: hidden;
+  }
+
   html[data-phone] {
     /* dvh follows a phone's moving toolbars; the vh line above it is the
        fallback for a browser that has never heard of dvh. */
