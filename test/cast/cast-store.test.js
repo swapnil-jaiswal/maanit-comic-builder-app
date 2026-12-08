@@ -1,11 +1,12 @@
 import { IDBFactory } from 'fake-indexeddb';
+import { readFileSync } from 'node:fs';
 import { describe, it, expect, afterEach } from 'vitest';
 import { openDatabase, COMICS_STORE, AssetStore } from '../../src/core/assets.js';
 import {
   CAST_STORE, CAST_KINDS, CAST_LIMITS, CAST_FULL_MESSAGE, CAST_PICTURE_GONE_MESSAGE,
   CastFullError, CastPictureGoneError, CastStore,
 } from '../../src/core/castStore.js';
-import { isClaimed, withPicturesLock } from '../../src/core/castGuard.js';
+import { isClaimed, withPicturesLock, PICTURES_LOCK } from '../../src/core/castGuard.js';
 import { MAX_POSES } from '../../src/format/comic.js';
 import { BIN_DAYS } from '../../src/save/projects.js';
 import { png } from './helpers.js';
@@ -342,6 +343,45 @@ function fakeLocks() {
   };
 }
 
+/**
+ * The same, but it also records what it saw: the lock names asked for, and the
+ * most callers that were ever inside one at once (a nested request would show
+ * up here, or hang the test).
+ */
+function countingLocks() {
+  const tails = new Map();
+  const stats = { names: [], events: [], most: 0 };
+  let inside = 0;
+  const locks = {
+    request(name, options, fn) {
+      stats.names.push(name);
+      stats.events.push('request');
+      const previous = tails.get(name) || Promise.resolve();
+      const run = previous.then(async () => {
+        inside += 1;
+        stats.most = Math.max(stats.most, inside);
+        try {
+          return await fn();
+        } finally {
+          inside -= 1;
+        }
+      });
+      tails.set(name, run.then(() => {}, () => {}));
+      return run;
+    },
+  };
+  return { locks, stats };
+}
+
+/** Put a stand-in on the global navigator. */
+function useLocks(locks) {
+  Object.defineProperty(globalThis, 'navigator', { value: { locks }, configurable: true, writable: true });
+}
+
+/** The first day, for a row that is in the bin and long past its 30 days. */
+const LONG_AGO = Date.parse('2026-01-01T00:00:00Z');
+const AFTER_THE_BIN = LONG_AGO + (BIN_DAYS + 1) * DAY;
+
 describe('a row that names a picture that is gone is never written', () => {
   /** My cast and the picture store over one database, with one picture in it. */
   async function ready(note) {
@@ -395,5 +435,141 @@ describe('a row that names a picture that is gone is never written', () => {
     const cast = await CastStore.open(new IDBFactory());
     await expect(cast.put(character('no-pictures'), { bytes: 1 })).resolves.toBeTruthy();
     expect((await cast.get('no-pictures')).name).toBe('Zap no-pictures');
+  });
+});
+
+describe('a picture store that cannot answer', () => {
+  it('is a picture that is gone, with the reason it gave attached', async () => {
+    const cause = new Error('the store is busy');
+    const cast = new CastStore(await openDatabase(new IDBFactory()), {
+      assets: { has: async () => { throw cause; } },
+    });
+    const err = await cast.put(character('cannot-be-asked'), { bytes: 1 }).catch((e) => e);
+    // "Could not tell" is not "it is there": the row is not written, and the
+    // caller is told the same thing it is told about a picture that has gone —
+    // with the store's own reason kept on the error rather than swallowed.
+    expect(err).toBeInstanceOf(CastPictureGoneError);
+    expect(err.code).toBe('CAST_PICTURE_GONE');
+    expect(err.cause).toBe(cause);
+    expect(await cast.get('cannot-be-asked')).toBeNull();
+  });
+
+  it('is asked about every one of a row\'s pictures at once', async () => {
+    const asked = [];
+    const assets = {
+      has: (hash) => new Promise((resolve) => {
+        asked.push(hash);
+        if (asked.length === 2) {
+          resolve(true);
+          return;
+        }
+        // A caller that asks one picture at a time never reaches the second:
+        // answer "no" after a moment, so that failure is a clear one.
+        setTimeout(() => resolve(asked.length === 2), 100);
+      }),
+    };
+    const cast = new CastStore(await openDatabase(new IDBFactory()), { assets });
+    const item = character('two-pictures', { poses: 2 });
+    await expect(cast.put(item, { bytes: 1 })).resolves.toBeTruthy();
+    expect(asked.sort()).toEqual(item.poses.map((pose) => pose.hash).sort());
+  });
+});
+
+describe('a row takes the one pictures lock away between a restore\'s read and its write', () => {
+  /** Two connections to one database: the two tabs that really can race. */
+  async function twoTabs() {
+    const idb = new IDBFactory();
+    return { first: new CastStore(await openDatabase(idb)), second: new CastStore(await openDatabase(idb)) };
+  }
+
+  it('is never reported as brought back when another connection purges it first', async () => {
+    // No Web Locks here on purpose: two connections that are not made to take
+    // turns are the one way left for a purge to land in the gap, and the
+    // restore must notice it wrote nothing rather than say the item is back.
+    Object.defineProperty(globalThis, 'navigator', { value: {}, configurable: true, writable: true });
+    const { first, second } = await twoTabs();
+    await first.put(character('a'), { bytes: 1 });
+    await first.bin('a', { now: LONG_AGO });
+    const restoring = first.restore('a');
+    const purging = second.purgeBin(AFTER_THE_BIN);
+    expect(await purging).toEqual(['a']);
+    const err = await restoring.catch((e) => e);
+    // A code as well as a class, so a caller can tell it apart by either.
+    expect(err).toBeInstanceOf(Error);
+    expect(err.code).toBe('CAST_ROW_GONE');
+    expect(await first.get('a')).toBeNull();
+    expect(await first.list()).toEqual([]);
+    expect(await first.usage()).toBe(0);
+  });
+
+  it('makes a purge wait for a restore that is under way, so the item stays', async () => {
+    const { locks, stats } = countingLocks();
+    useLocks(locks);
+    const { first, second } = await twoTabs();
+    await first.put(character('a'), { bytes: 1 });
+    await first.bin('a', { now: LONG_AGO });
+    const from = stats.events.length;
+    const order = [];
+    const restoring = first.restore('a').then(() => { order.push('restore'); });
+    const purging = second.purgeBin(AFTER_THE_BIN).then((gone) => { order.push('purge'); return gone; });
+    // Both asked for the lock in one turn, and the purge is behind the restore.
+    expect(stats.events.slice(from, from + 2)).toEqual(['request', 'request']);
+    await restoring;
+    // The row was out of the bin by the time the sweep ran, so it was not
+    // expired and nothing was taken: the restore finished first.
+    expect(await purging).toEqual([]);
+    expect(order).toEqual(['restore', 'purge']);
+    expect((await first.get('a')).binnedAt).toBeUndefined();
+    expect(stats.most).toBe(1);
+  });
+
+  it('is taken by a bin, a restore, a delete, a mark-removed and the bin\'s sweep, with none of them nested', async () => {
+    const { locks, stats } = countingLocks();
+    useLocks(locks);
+    const cast = await CastStore.open(new IDBFactory());
+    await cast.put(character('a'), { bytes: 1 });
+    const steps = [
+      ['bin', () => cast.bin('a')],
+      ['restore', () => cast.restore('a')],
+      ['markRemoved', () => cast.markRemoved('a')],
+      ['restore again', () => cast.restore('a')],
+      ['purge', () => cast.purgeBin(AFTER_THE_BIN)],
+      ['delete', () => cast.delete('a')],
+    ];
+    for (const [name, step] of steps) {
+      const before = stats.names.length;
+      await step();
+      // Each one asked for the lock, and every request is the one lock name.
+      expect(stats.names.length, name).toBeGreaterThan(before);
+      expect(stats.names[before], name).toBe(PICTURES_LOCK);
+    }
+    // None of them asked for the lock while holding it: the fake would have
+    // queued that request behind its own holder and never let it in.
+    expect(stats.most).toBe(1);
+  });
+});
+
+describe('the un-bin step is the restore\'s own', () => {
+  it('is not part of the store\'s public API', () => {
+    // Only a caller that already holds the pictures lock may clear a row's bin
+    // stamps: from outside a locked turn a sweep could read My cast between the
+    // row's read and its write.
+    expect(CastStore.prototype.unbin).toBeUndefined();
+    expect(typeof CastStore.prototype._unbin).toBe('function');
+  });
+});
+
+describe('the modules say what a caller has to pass', () => {
+  const head = (path) => {
+    const source = readFileSync(new URL(path, import.meta.url), 'utf8');
+    return source.slice(0, source.indexOf('*/'));
+  };
+
+  it('tells a caller to give My cast its picture store, and a file read its comics and comic', () => {
+    // The protections these two files are described as having only apply when
+    // the caller says what to look in: wave 2 wires them up, and until then the
+    // docstring is the only place that says so.
+    expect(head('../../src/core/castStore.js')).toMatch(/\{ assets \}/);
+    expect(head('../../src/save/castFile.js')).toMatch(/\{ store, comic \}/);
   });
 });

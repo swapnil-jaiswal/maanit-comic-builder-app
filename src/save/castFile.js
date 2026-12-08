@@ -11,6 +11,13 @@
  * picture is checked to be the PNG or JPEG its entry says it is and to hash to
  * the name it was stored under. Only the entry filter differs: this file keeps
  * `cast.json`, never `comic.json`.
+ *
+ * The pictures of a read are held and swept with the same care, and that care
+ * only works when the caller says what to look in: callers must pass
+ * `{ store, comic }` to readCastFile() for the protections it is described as
+ * having — `store` is My comics (saved ones and the bin) and `comic` is the
+ * comic that is open, if any — and `{ assets }` to CastStore, in the core
+ * module of the same name. Wave 2 wires them up in the app.
  */
 import { zipSync, unzipSync, strToU8, strFromU8 } from 'fflate';
 import { hashBlob } from '../core/assets.js';

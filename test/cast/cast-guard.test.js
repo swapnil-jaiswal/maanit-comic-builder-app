@@ -445,6 +445,86 @@ describe('a browser that will not give the lock', () => {
   });
 });
 
+describe('the sweeps that skipped a hash have a say in its retry', () => {
+  it('never takes a picture a sweep with an open comic says is in use, whatever asked for the retry', async () => {
+    const blob = new Blob([png({ note: 'shown by an open comic' })], { type: 'image/png' });
+    const inner = memoryAssets();
+    await inner.put(blob, { width: 1, height: 1 });
+    const hash = await hashBlob(blob);
+    setCastSource({ usedHashes: async () => new Set() });
+    const release = claimHashes([hash]);
+    // Sweep A has nothing but the claim in its way, and asks for the retry.
+    expect(await discardHashes(inner, [hash])).toEqual([]);
+    // Sweep B is the same tab with a comic open that shows the picture: its
+    // own answer must sit next to its drop, or A's retry would take the bytes
+    // out from under the picture the child is looking at.
+    expect(await discardHashes(inner, [hash], { holds: (other) => other === hash })).toEqual([]);
+    release();
+    await new Promise((resolve) => { setTimeout(resolve, 25); });
+    expect(await inner.has(hash)).toBe(true);
+  });
+});
+
+describe('a retry that a save put off by claiming the bytes again', () => {
+  it('still tells the sweeps their drops when it finally runs', async () => {
+    const blob = new Blob([png({ note: 'claimed again as the retry ran' })], { type: 'image/png' });
+    const inner = memoryAssets();
+    await inner.put(blob, { width: 1, height: 1 });
+    const hash = await hashBlob(blob);
+    setCastSource({ usedHashes: async () => new Set() });
+    /** The save that starts in the moment the retry asks about the bytes. */
+    let second = null;
+    const watching = {
+      ...inner,
+      async has(h) {
+        if (!second) second = claimHashes([h]);
+        return inner.has(h);
+      },
+    };
+    const mine = [];
+    const release = claimHashes([hash]);
+    expect(await discardHashes(watching, [hash], { onDeleted: (h) => mine.push(h) })).toEqual([]);
+    release();
+    await new Promise((resolve) => { setTimeout(resolve, 25); });
+    // The retry ran and was put off again: the bytes stay, and the sweep that
+    // skipped them is still owed its drop.
+    expect(second).toBeTruthy();
+    expect(mine).toEqual([]);
+    expect(await inner.has(hash)).toBe(true);
+    second();
+    await new Promise((resolve) => { setTimeout(resolve, 25); });
+    expect(mine).toEqual([hash]);
+    expect(await inner.has(hash)).toBe(false);
+  });
+
+  it('gets one reschedule and no more, so a picture claimed again and again is left alone', async () => {
+    const blob = new Blob([png({ note: 'never lets go' })], { type: 'image/png' });
+    const inner = memoryAssets();
+    await inner.put(blob, { width: 1, height: 1 });
+    const hash = await hashBlob(blob);
+    setCastSource({ usedHashes: async () => new Set() });
+    /** Every ask claims the bytes again, and lets go a moment later. */
+    let asks = 0;
+    const watching = {
+      ...inner,
+      async has(h) {
+        asks += 1;
+        const again = claimHashes([h]);
+        setTimeout(() => again(), 5);
+        return inner.has(h);
+      },
+    };
+    const release = claimHashes([hash]);
+    expect(await discardHashes(watching, [hash])).toEqual([]);
+    release();
+    await new Promise((resolve) => { setTimeout(resolve, 150); });
+    // The run, its retry, and the one reschedule that retry was given: the
+    // fourth attempt would be the first of an endless one.
+    expect(asks).toBe(2);
+    expect(await inner.has(hash)).toBe(true);
+  });
+});
+
 describe('the My characters save paths ask the guard first', () => {
   const source = readFileSync(new URL('../../src/packages/mychars/index.js', import.meta.url), 'utf8');
 

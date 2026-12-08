@@ -205,8 +205,11 @@ function scanDataEnd(bytes, at) {
  *
  * Two things inside a scan are easy to get wrong: a DNL segment (the number of
  * lines) is written IN the picture data, so the scan goes on after it, and some
- * encoders pad between segments with bytes that are not markers at all. Both are
- * stepped over, and neither is dropped: they are bytes of the picture.
+ * encoders pad between segments with 0x00 bytes, which are not markers at all.
+ * Both are stepped over, and neither is dropped: they are bytes of the picture.
+ * Only 0x00 is padding, though — any other byte that is not a marker start is a
+ * broken marker and the walk stops there, rather than stepping over the rest of
+ * a segment that was read short.
  * @param {Uint8Array} bytes
  * @returns {{ drops: Array<[number, number]>, end: number }}
  */

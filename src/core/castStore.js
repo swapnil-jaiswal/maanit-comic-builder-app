@@ -12,6 +12,14 @@
  * (src/save/projects.js): the record stays where it is and gains a stamp, so
  * taking it back is only removing the stamp. The pictures of a binned item are
  * still in use, so nothing sweeps them until the bin really lets the item go.
+ *
+ * Every path that changes a row — a save, a bin, a restore, a delete, the bin's
+ * own sweep — takes the browser-wide pictures lock (src/core/castGuard.js), so
+ * no sweep in any tab can read My cast between the read and the write of one of
+ * them. The checks that need the picture store only work when the store is
+ * given one: callers must pass `{ assets }` to CastStore (and `{ store, comic }`
+ * to readCastFile() in src/save/castFile.js) for the protections they are
+ * described as having; wave 2 wires them up in the app.
  */
 import { CAST_STORE, openDatabase } from './assets.js';
 import { claimHashes, CLAIM_GRACE_MS, withPicturesLock } from './castGuard.js';
@@ -46,14 +54,33 @@ export class CastFullError extends Error {
  * written: an item that points at bytes that are gone can never be shown.
  */
 export class CastPictureGoneError extends Error {
-  /** @param {string} [hash] the picture that is missing */
-  constructor(hash = '') {
+  /**
+   * @param {string} [hash] the picture that is missing
+   * @param {unknown} [cause] what the picture store answered instead of yes or
+   *   no, when it could not be asked at all: the reason is kept, never hidden
+   */
+  constructor(hash = '', cause = undefined) {
     super(CAST_PICTURE_GONE_MESSAGE);
     this.name = 'CastPictureGoneError';
     /** A code, so a caller can tell this apart without matching the words. */
     this.code = 'CAST_PICTURE_GONE';
     if (hash) this.hash = hash;
+    if (cause !== undefined) this.cause = cause;
   }
+}
+
+/**
+ * What a restore throws when the row it read has gone before it could write it
+ * back: another tab purged the item, or the child deleted it, while this
+ * restore was waiting. Nothing was written, and a restore that wrote nothing
+ * must never report success.
+ * @returns {Error & { code: string }}
+ */
+function rowGone() {
+  const error = new Error('That item is gone, so it could not be taken back out of the bin.');
+  error.name = 'CastRowGoneError';
+  error.code = 'CAST_ROW_GONE';
+  return error;
 }
 
 /**
@@ -170,14 +197,26 @@ export class CastStore {
    * about to point at, and a row that names bytes that are gone would be an
    * item the child can never see. A store opened without a picture store does
    * not ask — see the constructor.
+   *
+   * Every hash is asked at once, so a row of ten pictures costs one round of
+   * questions rather than ten. A store that cannot answer is no better than one
+   * that says no: the row is not written either way, and the reason it gave is
+   * kept on the error's `cause`.
    * @param {object} row
-   * @throws {CastPictureGoneError} when one of the row's pictures is not there
+   * @throws {CastPictureGoneError} when one of the row's pictures is not there,
+   *   or the store could not be asked about it
    */
   async requirePictures(row) {
     if (!this.assets) return;
-    for (const hash of hashesOf(row, new Set())) {
-      if (!(await this.assets.has(hash))) throw new CastPictureGoneError(hash);
-    }
+    await Promise.all([...hashesOf(row, new Set())].map(async (hash) => {
+      let present;
+      try {
+        present = await this.assets.has(hash);
+      } catch (cause) {
+        throw new CastPictureGoneError(hash, cause);
+      }
+      if (!present) throw new CastPictureGoneError(hash);
+    }));
   }
 
   /**
@@ -298,28 +337,36 @@ export class CastStore {
    * Forget an item's record. Its pictures are NOT deleted here: the same bytes
    * may be used by a comic or by another item, so the caller sweeps the ones
    * nothing else uses (src/core/castGuard.js).
+   *
+   * The row goes under the pictures lock, like every other change to My cast: a
+   * sweep in another tab cannot be reading My cast while its last reference to
+   * a picture is removed, and this holds nothing the lock's owner would take.
    * @param {string} castId
    */
   async delete(castId) {
-    await this.tx('readwrite', (store) => store.delete(castId));
+    await withPicturesLock(() => this.tx('readwrite', (store) => store.delete(castId)));
   }
 
   /**
    * Put an item in the bin: it leaves My cast but stays in this browser, with
    * its record and its pictures, for BIN_DAYS days.
+   *
+   * The stamp goes on under the pictures lock, like every other change to a
+   * row: a sweep in another tab cannot read My cast between this row's read and
+   * its write.
    * @param {string} castId
    * @param {{ now?: number }} [options]
    * @returns {Promise<string | null>} the `binnedAt` stamp, or null when there
    *   is no such item
    */
   async bin(castId, { now = Date.now() } = {}) {
-    return this.change(castId, (row) => {
+    return withPicturesLock(() => this.change(castId, (row) => {
       // Already binned: keeping the first stamp keeps its 30 days honest.
       if (!row.binnedAt || !Number.isFinite(Date.parse(row.binnedAt))) {
         row.binnedAt = new Date(now).toISOString();
       }
       return row.binnedAt;
-    });
+    }));
   }
 
   /**
@@ -330,9 +377,19 @@ export class CastStore {
    * Taking it back takes a place in its kind again, so the room is checked in
    * the same transaction that clears the stamp: an item that cannot come back
    * stays in the bin, where the child can still see it and let it go.
+   *
+   * The row is read and written inside one turn of the pictures lock, so the
+   * window in which another tab could take it away is only that of its own read
+   * and write. A row that has gone by the time the write runs — purged by the
+   * bin's own sweep, or deleted — is never reported as brought back: the
+   * promise rejects with an error whose `code` is 'CAST_ROW_GONE'. An item that
+   * is not there when it is read is nothing to do, and returns quietly.
    * @param {string} castId
+   * @returns {Promise<void>}
    * @throws {CastFullError} when its kind is full, or the bytes budget would be passed
    * @throws {CastPictureGoneError} when a picture the item names is not in the store
+   * @throws {Error} with code 'CAST_ROW_GONE' when the item went while it was
+   *   being taken back: nothing was written
    */
   async restore(castId) {
     /** @type {((options?: { graceMs?: number }) => void) | null} */
@@ -346,8 +403,8 @@ export class CastStore {
         // The row is read first, inside the lock, so its pictures can be asked
         // about before anything is written: a readwrite transaction cannot wait
         // for the picture store without committing, so the read and the write
-        // are two steps of one locked turn and nothing else can land between
-        // them.
+        // are two steps of one locked turn and nothing else in any tab can land
+        // between them.
         const before = await this.get(castId);
         if (!before) return;
         // The pictures are held for as long as this write is in flight, the
@@ -357,8 +414,10 @@ export class CastStore {
         // A picture another tab swept while this restore waited for the lock
         // must not be brought back: the item would have nothing to show.
         await this.requirePictures(before);
-        await this.unbin(castId);
-        landed = true;
+        // The row was here a moment ago; if the write cannot find it, it went
+        // in between, and saying it is back would be a lie the child acts on.
+        landed = await this._unbin(castId);
+        if (!landed) throw rowGone();
       });
     } finally {
       if (release) release({ graceMs: landed ? CLAIM_GRACE_MS : 0 });
@@ -369,11 +428,20 @@ export class CastStore {
    * Clear one row's bin stamps, in ONE readwrite transaction that reads the
    * rows again and checks the room against them, so nothing another window does
    * can land in between the check and the write.
+   *
+   * PRIVATE, and private for a reason: only a caller that is already HOLDING
+   * the pictures lock may use it (restore() is the only one). Called from
+   * outside a locked turn, a sweep in another tab could read My cast between
+   * this row's read and its write — the very gap the lock exists to close. It
+   * is deliberately not part of the store's public API.
    * @param {string} castId
+   * @returns {Promise<boolean>} true when a row was written, false when there
+   *   was no such row any more (purged or deleted while the lock was held)
    * @throws {CastFullError} when its kind is full, or the bytes budget would be passed
    */
-  async unbin(castId) {
+  async _unbin(castId) {
     let refused = null;
+    let wrote = false;
     await new Promise((resolve, reject) => {
       const t = this.db.transaction(CAST_STORE, 'readwrite');
       const store = t.objectStore(CAST_STORE);
@@ -394,11 +462,13 @@ export class CastStore {
           return;
         }
         store.put(back);
+        wrote = true;
       };
       t.oncomplete = () => resolve();
       t.onerror = () => reject(t.error);
       t.onabort = () => reject(refused || t.error || new Error('Saving was interrupted.'));
     });
+    return wrote;
   }
 
   /**
@@ -423,12 +493,17 @@ export class CastStore {
    * Throw away the records of the items that have been in the bin for BIN_DAYS
    * days. A stamp this app wrote is always ISO, and a damaged or future stamp
    * is never a reason to delete: deleting cannot be undone.
+   *
+   * The sweep runs under the pictures lock: a restore that is reading its row
+   * right now finishes first, so an item is never purged in the moment it is
+   * being taken back (the restore then finds no row and says so, rather than
+   * reporting an item that is gone).
    * @param {number} [now]
    * @returns {Promise<string[]>} the castIds that were deleted (their pictures
    *   are swept by the caller, once it knows nothing else uses them)
    */
   async purgeBin(now = Date.now()) {
-    return new Promise((resolve, reject) => {
+    return withPicturesLock(() => new Promise((resolve, reject) => {
       const t = this.db.transaction(CAST_STORE, 'readwrite');
       const gone = [];
       const rows = t.objectStore(CAST_STORE).openCursor();
@@ -444,7 +519,7 @@ export class CastStore {
       t.oncomplete = () => resolve(gone);
       t.onerror = () => reject(t.error);
       t.onabort = () => reject(t.error || new Error('Cleaning up was interrupted.'));
-    });
+    }));
   }
 
   /**
@@ -472,17 +547,18 @@ export class CastStore {
 
   /**
    * Note that an item was removed on another device (Google Drive sync): it
-   * goes to the bin here too, so it can still be taken back on this one.
+   * goes to the bin here too, so it can still be taken back on this one. The
+   * stamps go on under the pictures lock, as every other change to a row does.
    * @param {string} castId
    * @param {{ at?: string }} [options]
    */
   async markRemoved(castId, { at = new Date().toISOString() } = {}) {
-    await this.change(castId, (row) => {
+    await withPicturesLock(() => this.change(castId, (row) => {
       row.removedAt = at;
       if (!row.binnedAt || !Number.isFinite(Date.parse(row.binnedAt))) {
         row.binnedAt = new Date().toISOString();
       }
-    });
+    }));
   }
 
   /**

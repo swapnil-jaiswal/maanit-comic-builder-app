@@ -48,32 +48,85 @@ export const PICTURES_LOCK = 'comic-studio-pictures';
 const claims = new Map();
 
 /**
- * Hashes a retry is waiting for: the one run that will take the bytes, and
- * every caller that skipped the hash and must hear about what it took. A hash
- * is retried once, however many sweeps skip it meanwhile.
- * @type {Map<string, { run: () => Promise<string[]>, drops: Set<(hash: string) => void> }>}
+ * The sweeps that skipped one hash: the retry a hash a save is holding is owed,
+ * every drop that must hear about what that retry takes, and what EACH of those
+ * sweeps knows about the picture. A picture any of them says is in use is not
+ * taken — one sweep's retry must never take bytes another sweep's open comic is
+ * showing, and that other sweep's answer is the one a retry cannot work out for
+ * itself.
+ * @type {Map<string, {
+ *   run: (() => Promise<string[]>) | null,
+ *   drops: Set<(hash: string) => void>,
+ *   checks: Set<() => boolean>,
+ * }>}
  */
 const waiters = new Map();
+
+/** @param {string} hash @returns {NonNullable<ReturnType<typeof waiters.get>>} */
+function recordFor(hash) {
+  let waiting = waiters.get(hash);
+  if (!waiting) {
+    waiting = { run: null, drops: new Set(), checks: new Set() };
+    waiters.set(hash, waiting);
+  }
+  return waiting;
+}
+
+/**
+ * Does any sweep that skipped this hash say the picture is in use? A check that
+ * cannot answer counts as "in use": an extra picture costs a little room, a
+ * lost one cannot be got back.
+ * @param {{ checks: Set<() => boolean> }} waiting
+ * @returns {boolean}
+ */
+function wantedAnywhere(waiting) {
+  for (const check of waiting.checks) {
+    try {
+      if (check()) return true;
+    } catch {
+      return true;
+    }
+  }
+  return false;
+}
 
 /**
  * Let the one retry waiting for this hash go, as a task of its own: it runs
  * after the delete that skipped it has left the lock, never inside it. Every
  * caller that skipped the hash hears about the bytes it really took, so no one
  * is left believing it still owns them.
+ *
+ * A retry that is skipped again has armed its own reschedule (see
+ * discardHashes): the retry is used up here, so it can never be woken twice.
  * @param {string} hash
  */
 function wake(hash) {
   const waiting = waiters.get(hash);
-  if (!waiting) return;
-  waiters.delete(hash);
+  if (!waiting || !waiting.run) return;
+  const run = waiting.run;
+  waiting.run = null;
   setTimeout(() => {
     Promise.resolve()
-      .then(waiting.run)
-      .then((gone) => {
-        if (!Array.isArray(gone) || !gone.includes(hash)) return;
-        for (const drop of waiting.drops) drop(hash);
+      .then(async () => {
+        // Every sweep that skipped the hash has a say before the bytes go.
+        if (wantedAnywhere(waiting)) {
+          waiters.delete(hash);
+          return;
+        }
+        const gone = await run();
+        if (Array.isArray(gone) && gone.includes(hash)) {
+          waiters.delete(hash);
+          for (const drop of waiting.drops) drop(hash);
+          return;
+        }
+        // Not taken: a save holds the bytes again, and the run has asked for
+        // the one reschedule it was given; with no claim left nothing is owed.
+        if (!waiters.has(hash)) return;
+        if (!claims.has(hash)) waiters.delete(hash);
       })
-      .catch(() => {});
+      .catch(() => {
+        waiters.delete(hash);
+      });
   }, 0);
 }
 
@@ -117,39 +170,6 @@ export function claimHashes(hashes) {
     if (graceMs > 0) setTimeout(() => dropClaims(list), graceMs);
     else dropClaims(list);
   };
-}
-
-/**
- * Ask for the one retry that a delete skipped for a claim is owed.
- *
- * Both of a sweep's claim checks come through here: a claim that appears while
- * the store is being asked whether the bytes are there is the same skip as one
- * seen before it, and is owed the same single retry. Every caller that skipped
- * the hash adds the drop it needs, so one retry can tell them all.
- * @param {string} hash
- * @param {() => Promise<string[]>} run takes the bytes once the claim is gone
- * @param {((hash: string) => void) | null} drop hears about the bytes when they go
- */
-function onceUnclaimed(hash, run, drop) {
-  const waiting = waiters.get(hash);
-  if (waiting) {
-    if (drop) waiting.drops.add(drop);
-    return;
-  }
-  if (!claims.has(hash)) {
-    // Nothing holds them any more: no retry is owed, the delete is this run's.
-    setTimeout(() => {
-      Promise.resolve()
-        .then(run)
-        .then((gone) => {
-          if (Array.isArray(gone) && gone.includes(hash) && drop) drop(hash);
-        })
-        .catch(() => {});
-    }, 0);
-    return;
-  }
-  // One retry per hash, however many sweeps skip it meanwhile.
-  waiters.set(hash, { run, drops: new Set(drop ? [drop] : []) });
 }
 
 /**
@@ -238,10 +258,13 @@ export async function withPicturesLock(fn) {
  * @param {Iterable<string>} hashes
  * @param {{ used?: () => (Set<string> | Promise<Set<string>>),
  *   holds?: (hash: string) => boolean, onDeleted?: (hash: string) => void,
- *   onSkipped?: (hash: string) => void, retry?: boolean }} [options]
+ *   onSkipped?: (hash: string) => void, retry?: number }} [options]
  *   `used` reads the comics this run must respect — called once, under the
  *   lock; `holds` answers the same question for a comic the caller already has;
- *   `retry` is false for the retry itself, so a hash is retried exactly once
+ *   `retry` counts the sweeps a hash may still have: a run starts with two, so
+ *   a hash a save is holding is tried once more and that try may be put off one
+ *   last time by a claim that lands just as it runs; every pass hands on one
+ *   less, so a hash claimed again and again is never retried for ever
  * @returns {Promise<string[]>} the hashes whose bytes were taken away
  */
 export async function discardHashes(assets, hashes, {
@@ -249,31 +272,11 @@ export async function discardHashes(assets, hashes, {
   holds = null,
   onDeleted = null,
   onSkipped = null,
-  retry = true,
+  retry = 2,
 } = {}) {
   const list = [...new Set(hashes)].filter((hash) => typeof hash === 'string' && hash);
   if (!assets || typeof assets.delete !== 'function' || !list.length) return [];
   const gone = [];
-  /** Hashes already reported skipped, so one skip is told once. */
-  const skipped = new Set();
-  /**
-   * A save is holding this hash: skip it now, and see that it is retried once
-   * when the save lets go. Both claim checks ask for it the same way.
-   * @param {string} hash
-   */
-  const skipForClaim = (hash) => {
-    if (!skipped.has(hash)) {
-      skipped.add(hash);
-      if (onSkipped) onSkipped(hash);
-    }
-    // A retry is the retry itself: no second one is owed.
-    if (!retry) return;
-    onceUnclaimed(
-      hash,
-      () => discardHashes(assets, [hash], { used, holds, retry: false }),
-      onDeleted,
-    );
-  };
   await withPicturesLock(async () => {
     // The comics first, then My cast — the freshest answer is the one that
     // counts, and both are read once for the whole run.
@@ -281,13 +284,44 @@ export async function discardHashes(assets, hashes, {
     const held = await castHashes();
     // An unreadable cast might hold any picture: nothing goes.
     if (held === null) return;
+    /** Hashes already reported skipped, so one skip is told once. */
+    const reported = new Set();
+    /** Does this run's own reading say the picture is in use? */
+    const inUse = (hash) => wanted.has(hash) || Boolean(holds && holds(hash));
+    /**
+     * Note that this run skipped one hash. What this run knows stays next to
+     * the drop it needs, so a retry another sweep asked for never takes bytes
+     * this run can see a comic showing — the answer a retry cannot work out
+     * for itself. A hash a save is holding is owed the one retry, and the retry
+     * is handed one less than this run was, so it stops.
+     * @param {string} hash
+     * @param {boolean} claim true when a save is holding the bytes right now
+     */
+    const noteSkip = (hash, claim) => {
+      if (!reported.has(hash)) {
+        reported.add(hash);
+        if (onSkipped) onSkipped(hash);
+      }
+      const waiting = recordFor(hash);
+      waiting.checks.add(() => inUse(hash));
+      if (onDeleted) waiting.drops.add(onDeleted);
+      // Nothing is owed a retry, none is left, or one is already waiting: the
+      // checks and the drop are kept for whoever wakes the hash.
+      if (!claim || retry <= 0 || waiting.run) return;
+      waiting.run = () => discardHashes(assets, [hash], { used, holds, retry: retry - 1 });
+    };
     for (const hash of list) {
-      if (wanted.has(hash) || (holds && holds(hash))) continue;
+      // A comic shows it, or the caller's open comic does: this run has nothing
+      // to do with it, but its own answer is kept for the retries others ask for.
+      if (inUse(hash)) {
+        noteSkip(hash, false);
+        continue;
+      }
       // Asked before My cast's own answer: castHashes() includes the claims, and
       // a hash that is only held by a save must be told apart from one My cast
       // holds for good — only the first is worth a retry.
       if (isClaimed(hash)) {
-        skipForClaim(hash);
+        noteSkip(hash, true);
         continue;
       }
       if (held.has(hash)) continue;
@@ -301,7 +335,7 @@ export async function discardHashes(assets, hashes, {
         // retry that claim is owed is asked for exactly as the first check
         // asked for it.
         if (isClaimed(hash)) {
-          skipForClaim(hash);
+          noteSkip(hash, true);
           continue;
         }
         // No await between the checks above and this call: delete() opens its
