@@ -1,16 +1,66 @@
 import { describe, it, expect, afterEach } from 'vitest';
+import { readFileSync } from 'node:fs';
 import { IDBFactory } from 'fake-indexeddb';
 import {
   setCastSource, castHashes, safeToDelete, claimHashes, isClaimed, discardIfUnused,
+  PICTURES_LOCK,
 } from '../../src/core/castGuard.js';
 import { AssetStore, openDatabase } from '../../src/core/assets.js';
 import { CastStore } from '../../src/core/castStore.js';
-import { writeComicFile, readComicFile, discardPicturesWrittenBy } from '../../src/save/comicFile.js';
+import {
+  writeComicFile, readComicFile, discardPicturesWrittenBy, picturesWrittenBy,
+} from '../../src/save/comicFile.js';
 import { createComic } from '../../src/format/comic.js';
 import { hashBlob } from '../../src/core/assets.js';
 import { png, memoryAssets } from './helpers.js';
 
-afterEach(() => setCastSource(null));
+/** The browser's own navigator, put back once a test has borrowed it. */
+const REAL_NAVIGATOR = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+
+afterEach(() => {
+  setCastSource(null);
+  if (REAL_NAVIGATOR) Object.defineProperty(globalThis, 'navigator', REAL_NAVIGATOR);
+  else delete globalThis.navigator;
+});
+
+/**
+ * A stand-in for the Web Locks API. It queues callers by name, and records what
+ * it saw: how many were ever inside a lock at once, and the order they arrived
+ * in, so a test can tell a lock that queues from one that is never taken.
+ */
+function fakeLocks() {
+  const tails = new Map();
+  const stats = { names: [], events: [], most: 0 };
+  let inside = 0;
+  return {
+    stats,
+    locks: {
+      request(name, options, fn) {
+        stats.names.push(name);
+        stats.events.push('request');
+        const previous = tails.get(name) || Promise.resolve();
+        const run = previous.then(async () => {
+          inside += 1;
+          stats.most = Math.max(stats.most, inside);
+          stats.events.push('enter');
+          try {
+            return await fn();
+          } finally {
+            inside -= 1;
+            stats.events.push('exit');
+          }
+        });
+        tails.set(name, run.then(() => {}, () => {}));
+        return run;
+      },
+    },
+  };
+}
+
+/** Put a stand-in on the global navigator (or nothing at all). */
+function useLocks(locks) {
+  Object.defineProperty(globalThis, 'navigator', { value: { locks }, configurable: true, writable: true });
+}
 
 async function comicWithPicture(note) {
   const blob = new Blob([png({ note })], { type: 'image/png' });
@@ -193,5 +243,121 @@ describe('discarding a file read never takes My cast pictures', () => {
     expect(await discardPicturesWrittenBy(assets, null, comic)).toEqual([]);
     expect(await assets.has(hash)).toBe(true);
     release();
+  });
+});
+
+describe('one lock, held by every tab, around My cast and the pictures', () => {
+  /** A real cast store and picture store, with one picture in the store. */
+  async function ready(note) {
+    const { cast, assets } = await stores();
+    setCastSource(cast);
+    const blob = new Blob([png({ note })], { type: 'image/png' });
+    const entry = await assets.put(blob, { width: 1, height: 1 });
+    const item = {
+      castId: note, kind: 'object', name: 'Tree', hash: entry.hash,
+      assets: { [entry.hash]: { mime: 'image/png', width: 1, height: 1 } },
+    };
+    return { cast, assets, blob, entry, item };
+  }
+
+  it('makes a save and a sweep of the same picture take turns, and keeps the picture', async () => {
+    const { locks, stats } = fakeLocks();
+    useLocks(locks);
+    const { cast, assets, blob, entry, item } = await ready('locked');
+    // A retry left over from another test may take the lock too; from here on,
+    // every event this test caused is its own.
+    const from = stats.events.length;
+    // The save starts first and the sweep second, in the same turn: with no
+    // lock the sweep reads My cast before the row is there.
+    const saving = cast.put(item, { bytes: blob.size });
+    const sweeping = discardIfUnused(assets, entry.hash);
+    // Both asked for the lock before either was let in, in one turn.
+    expect(stats.events.slice(from, from + 2)).toEqual(['request', 'request']);
+    expect(await sweeping).toBe(false);
+    await saving;
+    expect(await assets.has(entry.hash)).toBe(true);
+    // Only one of them was ever inside the lock.
+    expect(stats.most).toBe(1);
+  });
+
+  it('still works with no Web Locks API at all, as one tab did before', async () => {
+    useLocks(undefined);
+    const { cast, assets, blob, entry, item } = await ready('unlocked');
+    const saving = cast.put(item, { bytes: blob.size });
+    const sweeping = discardIfUnused(assets, entry.hash);
+    expect(await sweeping).toBe(false);
+    await saving;
+    expect(await assets.has(entry.hash)).toBe(true);
+  });
+
+  it('takes the lock for a sweep of a whole file read too', async () => {
+    const { locks, stats } = fakeLocks();
+    useLocks(locks);
+    const blob = new Blob([png({ note: 'swept under lock' })], { type: 'image/png' });
+    const hash = await hashBlob(blob);
+    const source = memoryAssets();
+    await source.put(blob, { width: 1, height: 1 });
+    const comic = createComic();
+    comic.assets[hash] = { hash, mime: 'image/png', width: 1, height: 1, shelf: 'object', label: 'Tree' };
+    const file = await writeComicFile(comic, source);
+    const assets = memoryAssets();
+    const read = await readComicFile(file, assets);
+    setCastSource({ usedHashes: async () => new Set() });
+    const from = stats.names.length;
+    expect(await discardPicturesWrittenBy(assets, null, read)).toEqual([hash]);
+    expect(stats.names.slice(from, from + 1)).toEqual([PICTURES_LOCK]);
+    expect(stats.most).toBe(1);
+  });
+});
+
+describe('a delete that was skipped for a claim is not forgotten', () => {
+  it('retries it once the claim lets go, and the read keeps owning it meanwhile', async () => {
+    const { file, hash } = await comicWithPicture('retried later');
+    const assets = memoryAssets();
+    const comic = await readComicFile(file, assets);
+    setCastSource({ usedHashes: async () => new Set() });
+    const release = claimHashes([hash]);
+    expect(await discardPicturesWrittenBy(assets, null, comic)).toEqual([]);
+    expect(await assets.has(hash)).toBe(true);
+    // Skipped, not forgotten: the read still owns the hash, so it can be taken.
+    expect(picturesWrittenBy(comic)).toEqual([hash]);
+    release();
+    // The retry is a sweep of its own, once the claim has gone.
+    await new Promise((resolve) => { setTimeout(resolve, 25); });
+    expect(await assets.has(hash)).toBe(false);
+    expect(picturesWrittenBy(comic)).toEqual([]);
+    expect(await discardPicturesWrittenBy(assets, null, comic)).toEqual([]);
+  });
+});
+
+describe('a hash whose bytes are not there', () => {
+  it('is skipped and reported as nothing, with no call to the store', async () => {
+    const assets = memoryAssets();
+    const deleted = [];
+    const watching = {
+      ...assets,
+      async delete(hash) { deleted.push(hash); return assets.delete(hash); },
+    };
+    setCastSource({ usedHashes: async () => new Set() });
+    expect(await discardIfUnused(watching, 'f'.repeat(64))).toBe(false);
+    expect(deleted).toEqual([]);
+  });
+});
+
+describe('the My characters save paths ask the guard first', () => {
+  const source = readFileSync(new URL('../../src/packages/mychars/index.js', import.meta.url), 'utf8');
+
+  it('never takes a picture out of the store itself', () => {
+    // A raw delete in a save path would take bytes a comic or My cast still
+    // shows; the guard is the only door to assets.delete().
+    expect(source).not.toMatch(/assets\s*\.\s*delete\s*\(/);
+  });
+
+  it('goes through the guard instead', () => {
+    expect(source).toMatch(/import \{[^}]*discardIfUnused[^}]*\} from '\.\.\/\.\.\/core\/castGuard\.js'/);
+    const asks = source.split('\n').filter((line) => line.includes('discardIfUnused('));
+    expect(asks.length).toBeGreaterThan(0);
+    // And one of them is the failed save: the bytes it wrote are taken back.
+    expect(source).toMatch(/if \(entry && fresh\) discardIfUnused\(/);
   });
 });

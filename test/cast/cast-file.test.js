@@ -3,11 +3,13 @@ import { unzipSync, zipSync, strToU8, strFromU8 } from 'fflate';
 import { createCastItem, validateCastItem, CAST_ITEM_VERSION } from '../../src/format/cast.js';
 import {
   writeCastFile, readCastFile, castFileName, MAX_CAST_FILE_BYTES, CAST_JSON,
-  castPicturesWrittenBy, discardCastPicturesWrittenBy,
+  castPicturesWrittenBy, castPicturesClaim, releaseCastPictures, discardCastPicturesWrittenBy,
 } from '../../src/save/castFile.js';
 import { MAX_FILE_BYTES, MAX_JSON_BYTES } from '../../src/save/comicFile.js';
 import { MAX_POSES } from '../../src/format/comic.js';
 import { hashBlob } from '../../src/core/assets.js';
+import { isClaimed } from '../../src/core/castGuard.js';
+import { createComic } from '../../src/format/comic.js';
 import { png, memoryAssets } from './helpers.js';
 
 async function picture(assets, note) {
@@ -135,8 +137,8 @@ describe('format/cast.js', () => {
 });
 
 describe('save/castFile.js', () => {
-  it('has the same cap as one item may take in the store', () => {
-    expect(MAX_CAST_FILE_BYTES).toBe(50 * 1024 * 1024);
+  it('has 2 MB more room than one item may take in the store', () => {
+    expect(MAX_CAST_FILE_BYTES).toBe(52 * 1024 * 1024);
     expect(MAX_CAST_FILE_BYTES).toBeLessThan(MAX_FILE_BYTES);
     expect(CAST_JSON).toBe('cast.json');
   });
@@ -180,6 +182,8 @@ describe('save/castFile.js', () => {
     const back = await readCastFile(blob, to);
     expect(back).toEqual(item);
     for (const hash of Object.keys(item.assets)) expect(await to.has(hash)).toBe(true);
+    // The caller keeps the item, so it lets go of the claim the read took.
+    expect(releaseCastPictures(back)).toBe(true);
   });
 
   it('refuses a missing picture when writing', async () => {
@@ -258,6 +262,7 @@ describe('save/castFile.js', () => {
     expect(back.binnedAt).toBeUndefined();
     expect(back.bytes).toBeUndefined();
     expect(back).toEqual(item);
+    releaseCastPictures(back);
   });
 
   it('checks every picture before it stores any of them', async () => {
@@ -287,11 +292,11 @@ describe('save/castFile.js', () => {
     const back = await readCastFile(blob, to);
     expect(castPicturesWrittenBy(back)).toEqual([Object.keys(item.assets)[1]]);
     // The sweep takes back only what this read wrote.
-    expect(await discardCastPicturesWrittenBy(to, back)).toEqual([Object.keys(item.assets)[1]]);
+    expect(await discardCastPicturesWrittenBy(to, null, back)).toEqual([Object.keys(item.assets)[1]]);
     expect(await to.has(shared)).toBe(true);
     expect(await to.has(Object.keys(item.assets)[1])).toBe(false);
     // Sweeping twice does nothing the second time.
-    expect(await discardCastPicturesWrittenBy(to, back)).toEqual([]);
+    expect(await discardCastPicturesWrittenBy(to, null, back)).toEqual([]);
   });
 
   it('clamps a date before 1980, the first day a zip can hold', async () => {
@@ -323,5 +328,125 @@ describe('save/castFile.js', () => {
     // out are not the size it declared, so the file is damaged.
     const small = lieAboutSize(zipSync({ [CAST_JSON]: strToU8(JSON.stringify(item)) }), CAST_JSON, 4096);
     await expect(readCastFile(new Blob([small]), assets)).rejects.toThrow(/damaged/);
+  });
+});
+
+/** A comic that shows one picture, as a saved comic or the open one does. */
+function comicShowing(hash, { entry = true } = {}) {
+  const comic = createComic();
+  if (entry) comic.assets[hash] = { hash, mime: 'image/png', width: 1, height: 1, shelf: 'object', label: 'Tree' };
+  else comic.characters.push({ id: 'char-1', name: 'Zap', poses: [{ name: 'standing', hash }] });
+  return comic;
+}
+
+/** A .comic store with the given comics saved, and the rest in the bin. */
+function comicsStore({ saved = [], binned = [] } = {}) {
+  const all = [...saved, ...binned];
+  return {
+    async list() { return saved.map((comic) => ({ id: comic.id })); },
+    async binList() { return binned.map((comic) => ({ id: comic.id })); },
+    async load(id) { return all.find((comic) => comic.id === id) || null; },
+  };
+}
+
+/** A picture store that also says whether a hash was held when it was written. */
+function claimWatchingAssets() {
+  const inner = memoryAssets();
+  const held = [];
+  return {
+    rows: inner.rows,
+    held,
+    async put(blob, size) {
+      held.push(isClaimed(await hashBlob(blob)));
+      return inner.put(blob, size);
+    },
+    async get(hash) { return inner.get(hash); },
+    async has(hash) { return inner.has(hash); },
+    async delete(hash) { return inner.delete(hash); },
+    async keys() { return inner.keys(); },
+  };
+}
+
+describe('a cast item\'s pictures are held by the read that wrote them', () => {
+  it('holds every one of them before the first is written, and gives the release back', async () => {
+    const from = memoryAssets();
+    const item = await zap(from);
+    const blob = await writeCastFile(item, from);
+    const to = claimWatchingAssets();
+    const back = await readCastFile(blob, to);
+    // Before the fix the claim came after the writes, so a sweep could take
+    // the bytes out from under the item between them.
+    expect(to.held).toEqual([true, true]);
+    const release = castPicturesClaim(back);
+    expect(typeof release).toBe('function');
+    for (const hash of Object.keys(item.assets)) expect(isClaimed(hash)).toBe(true);
+    releaseCastPictures(back);
+    for (const hash of Object.keys(item.assets)) expect(isClaimed(hash)).toBe(false);
+    // Letting go twice, or for an item nothing was read into, does nothing.
+    expect(releaseCastPictures(back)).toBe(false);
+    expect(releaseCastPictures({})).toBe(false);
+  });
+
+  it('sweeps the pictures it had written when a later one cannot be stored', async () => {
+    const from = memoryAssets();
+    const item = await zap(from);
+    const blob = await writeCastFile(item, from);
+    const [first, second] = Object.keys(item.assets);
+    const to = memoryAssets();
+    let writes = 0;
+    const failing = {
+      rows: to.rows,
+      async put(inner, size) {
+        writes += 1;
+        if (writes === 2) throw new Error('the laptop is full');
+        return to.put(inner, size);
+      },
+      async get(hash) { return to.get(hash); },
+      async has(hash) { return to.has(hash); },
+      async delete(hash) { return to.delete(hash); },
+      async keys() { return to.keys(); },
+    };
+    await expect(readCastFile(blob, failing)).rejects.toThrow('the laptop is full');
+    // Both pictures were attempted: the first was really written, and it is not
+    // left behind; the claim the read took is not left holding it either.
+    expect(writes).toBe(2);
+    expect(await to.keys()).toEqual([]);
+    expect(isClaimed(first)).toBe(false);
+    expect(isClaimed(second)).toBe(false);
+  });
+});
+
+describe('sweeping a refused cast item asks the comics too', () => {
+  /** An item read from a file into a store of its own, with its claim let go. */
+  async function readItem() {
+    const from = memoryAssets();
+    const item = await zap(from);
+    const blob = await writeCastFile(item, from);
+    const to = memoryAssets();
+    const back = await readCastFile(blob, to);
+    const [kept, loose] = Object.keys(item.assets);
+    return { to, back, kept, loose };
+  }
+
+  it('keeps a picture a saved comic shows, and takes the one nothing shows', async () => {
+    const { to, back, kept, loose } = await readItem();
+    const store = comicsStore({ saved: [comicShowing(kept)] });
+    expect(await discardCastPicturesWrittenBy(to, store, back)).toEqual([loose]);
+    expect(await to.has(kept)).toBe(true);
+    expect(await to.has(loose)).toBe(false);
+  });
+
+  it('keeps one a comic in the bin still shows', async () => {
+    const { to, back, kept, loose } = await readItem();
+    const store = comicsStore({ binned: [comicShowing(kept)] });
+    expect(await discardCastPicturesWrittenBy(to, store, back, null)).toEqual([loose]);
+    expect(await to.has(kept)).toBe(true);
+  });
+
+  it('keeps one the comic that is open shows, even without an entry for it', async () => {
+    const { to, back, kept, loose } = await readItem();
+    const open = comicShowing(kept, { entry: false });
+    expect(await discardCastPicturesWrittenBy(to, comicsStore(), back, open)).toEqual([loose]);
+    expect(await to.has(kept)).toBe(true);
   });
 });

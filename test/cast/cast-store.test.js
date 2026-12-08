@@ -178,13 +178,49 @@ describe('CastStore', () => {
 
   it('refuses a size that is not a count of bytes', async () => {
     const cast = await CastStore.open(new IDBFactory());
-    for (const bytes of [-1, Number.NaN, Number.POSITIVE_INFINITY, 'lots']) {
+    // A whole, safe, non-negative count is the only thing that is a size: a
+    // fraction, a number too big to be exact, or something that is not a
+    // number at all is a bug in the caller, and must not be stored as 0.
+    for (const bytes of [-1, Number.NaN, Number.POSITIVE_INFINITY, 'lots', 1.5, 2 ** 53, '12']) {
       const err = await cast.put(character('a'), { bytes }).catch((e) => e);
       expect(err).toBeInstanceOf(TypeError);
     }
     // Nothing was written by a refused save.
     expect(await cast.get('a')).toBeNull();
     expect(await cast.usage()).toBe(0);
+  });
+
+  it('takes null for "the size is not known", and keeps the charge it had', async () => {
+    const cast = await CastStore.open(new IDBFactory());
+    await cast.put(character('a'), { bytes: 1234 });
+    await cast.put({ ...character('a'), name: 'Renamed' }, { bytes: null });
+    expect((await cast.get('a')).bytes).toBe(1234);
+    await cast.put({ ...character('a'), name: 'Renamed again' }, { bytes: undefined });
+    expect((await cast.get('a')).bytes).toBe(1234);
+    expect(await cast.usage()).toBe(1234);
+  });
+
+  it('does not need a place of its kind for a row that sits in the bin', async () => {
+    const cast = await CastStore.open(new IDBFactory());
+    const items = [];
+    for (let i = 0; i < CAST_LIMITS.perKind; i++) {
+      const item = character(`c${i}`);
+      items.push(item);
+      await cast.put(item, { bytes: 1 });
+    }
+    await cast.bin('c0');
+    // The place the binned item gave up is taken by another one: the kind is
+    // full again, and the binned item is still in the bin.
+    await cast.put(character('c50'), { bytes: 1 });
+    // A stale copy of the binned item is written BACK as binned: it takes no
+    // place in its kind, so a full kind is not a reason to refuse it. Its bytes
+    // are still counted, and there is room for them.
+    const stale = { ...items[0], name: 'Renamed while binned' };
+    await expect(cast.put(stale, { bytes: 1 })).resolves.toBeTruthy();
+    const row = await cast.get('c0');
+    expect(row.name).toBe('Renamed while binned');
+    expect(row.binnedAt).toBeTruthy();
+    expect((await cast.list({ kind: 'character' })).length).toBe(CAST_LIMITS.perKind);
   });
 
   it('a stale rename does not take an item out of the bin', async () => {

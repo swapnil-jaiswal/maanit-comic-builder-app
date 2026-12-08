@@ -28,14 +28,17 @@ const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 const XMP_KEYWORD = 'XML:com.adobe.xmp';
 /** Text chunks whose keyword says what they hold. */
 const TEXT_CHUNKS = new Set(['tEXt', 'zTXt', 'iTXt']);
-/** Keywords that hold an Exif dump or a location, whatever the case. */
-const LOCATION_KEYWORD = /^(raw profile type)|gps/i;
+/** Keywords ImageMagick writes when it dumps a photo's Exif by hand. */
+const RAW_PROFILE_KEYWORD = /^raw profile type/i;
+/** Keywords that name a place. Matched anywhere in the keyword, in any case. */
+const GPS_KEYWORD = /gps/i;
 const MIMES = new Set(['image/png', 'image/jpeg']);
 
 // JPEG markers we name; everything else is copied as it is.
 const SOI = 0xd8;
 const EOI = 0xd9;
 const SOS = 0xda;
+const DNL = 0xdc;
 const APP1 = 0xe1;
 const APP2 = 0xe2;
 const APP13 = 0xed;
@@ -112,8 +115,9 @@ function textKeyword(bytes, at, size) {
 
 /** Does this text chunk's keyword say it holds Exif or a place? */
 function keywordHasLocation(keyword) {
-  const word = keyword.toLowerCase();
-  return word === XMP_KEYWORD.toLowerCase() || LOCATION_KEYWORD.test(keyword);
+  return keyword.toLowerCase() === XMP_KEYWORD.toLowerCase()
+    || RAW_PROFILE_KEYWORD.test(keyword)
+    || GPS_KEYWORD.test(keyword);
 }
 
 /**
@@ -162,6 +166,34 @@ function isMultiPicture(bytes, at, end) {
 }
 
 /**
+ * Where the entropy-coded data that starts at `at` ends: the index of the FF
+ * byte that begins the next real marker. Stuffed FF 00 bytes and the restart
+ * markers are passed over, because neither of them ends the scan.
+ * @param {Uint8Array} bytes
+ * @param {number} at
+ * @returns {number}
+ */
+function scanDataEnd(bytes, at) {
+  const length = bytes.length;
+  for (;;) {
+    if (at >= length) throw new Error('That JPEG stops before its end.');
+    if (bytes[at] !== 0xff) {
+      at++;
+      continue;
+    }
+    let next = at + 1;
+    while (next < length && bytes[next] === 0xff) next++;
+    if (next >= length) throw new Error('That JPEG stops before its end.');
+    const seen = bytes[next];
+    if (seen === 0x00 || (seen >= 0xd0 && seen <= 0xd7)) {
+      at = next + 1;
+      continue;
+    }
+    return at;
+  }
+}
+
+/**
  * Walk the JPEG markers to the end of the picture, through every scan.
  *
  * A file is the start marker, then a run of marker segments, then one or more
@@ -170,6 +202,11 @@ function isMultiPicture(bytes, at, end) {
  * A progressive JPEG has several scans, and an APP segment may sit between any
  * of them, so the walk only stops at the first EOI. Everything from that EOI
  * on is dropped.
+ *
+ * Two things inside a scan are easy to get wrong: a DNL segment (the number of
+ * lines) is written IN the picture data, so the scan goes on after it, and some
+ * encoders pad between segments with bytes that are not markers at all. Both are
+ * stepped over, and neither is dropped: they are bytes of the picture.
  * @param {Uint8Array} bytes
  * @returns {{ drops: Array<[number, number]>, end: number }}
  */
@@ -181,9 +218,19 @@ function parseJpeg(bytes) {
   /** @type {Array<[number, number]>} */
   const drops = [];
   let at = 2;
+  /** Inside a scan: its picture data may go on after a DNL segment. */
+  let scanning = false;
+  /** The bytes at `at` are picture data, not a marker. */
+  let entropy = false;
   for (;;) {
+    if (entropy) {
+      at = scanDataEnd(bytes, at);
+      entropy = false;
+    }
     if (at >= length) throw new Error('That JPEG stops before its end.');
-    if (bytes[at] !== 0xff) throw new Error('That JPEG has a broken marker.');
+    // Padding between segments: not markers, not picture data — step over it.
+    while (at < length && bytes[at] !== 0xff) at++;
+    if (at >= length) throw new Error('That JPEG stops before its end.');
     // Fill bytes: a marker may be written as FF FF ... FF <code>.
     let code = at;
     while (code < length && bytes[code] === 0xff) code++;
@@ -210,25 +257,15 @@ function parseJpeg(bytes) {
       drops.push([at, end]);
     }
     at = end;
-    if (marker !== SOS) continue;
-    // The scan's picture data runs until a marker, with stuffed FF 00 bytes and
-    // restart markers passed over: neither ends the scan.
-    for (;;) {
-      if (at >= length) throw new Error('That JPEG stops before its end.');
-      if (bytes[at] !== 0xff) {
-        at++;
-        continue;
-      }
-      let next = at + 1;
-      while (next < length && bytes[next] === 0xff) next++;
-      if (next >= length) throw new Error('That JPEG stops before its end.');
-      const seen = bytes[next];
-      if (seen === 0x00 || (seen >= 0xd0 && seen <= 0xd7)) {
-        at = next + 1;
-        continue;
-      }
-      // A real marker ends the scan; the outer walk reads it from `at`.
-      break;
+    // The number of lines is written in the middle of the picture data: after
+    // reading that segment the scan carries on, so the walk goes back to it.
+    if (marker === DNL && scanning) {
+      entropy = true;
+      continue;
+    }
+    if (marker === SOS) {
+      scanning = true;
+      entropy = true;
     }
   }
 }
@@ -243,6 +280,12 @@ function parse(bytes, type) {
  *
  * True exactly when stripLocation() would change it: a segment or chunk that
  * names a place, or bytes after the picture's own end.
+ *
+ * This THROWS for input it cannot walk — anything that is not a PNG or JPEG,
+ * and a PNG or JPEG that is broken or stops part-way — rather than answering
+ * false. "Could not read it" and "it has nothing to take out" are different
+ * answers, and a caller that treats the first as the second lets broken bytes
+ * through unchecked.
  * @param {Uint8Array} bytes
  * @param {string} mime
  * @returns {boolean}

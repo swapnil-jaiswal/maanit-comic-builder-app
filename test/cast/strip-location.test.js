@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { stripLocation, hasLocation, stripLocationFromBlob } from '../../src/core/stripLocation.js';
 import {
   png, pngChunk, exifChunk, xmpPngChunk, rawProfileChunk, jpeg, JFIF, EXIF, XMP, DQT, SCAN, APP13, ICC, MPF,
-  scanOf, concat, includes,
+  scanOf, jpegSegment, concat, includes,
 } from './helpers.js';
 
 /** The same bytes a tEXt chunk holds, but with a keyword of our choosing. */
@@ -194,5 +194,44 @@ describe('stripLocationFromBlob', () => {
 
   it('refuses a type that is not PNG or JPEG', async () => {
     await expect(stripLocationFromBlob(new Blob(['x'], { type: 'image/gif' }))).rejects.toThrow();
+  });
+});
+
+describe('stripLocation: the odd bytes a real camera leaves', () => {
+  /** The number of lines, written INSIDE the picture data, as a camera may. */
+  const dnl = () => jpegSegment(0xdc, Uint8Array.from([0x00, 0x01]));
+
+  it('goes back into the scan after a DNL segment inside the picture data', () => {
+    const data = concat(Uint8Array.from([0x11, 0x22]), dnl(), Uint8Array.from([0x33, 0xff, 0xd9]));
+    const clean = jpeg(JFIF(), DQT(), scanOf(data));
+    // The segment is bytes of the picture: it is kept, and the scan after it is
+    // walked to the end marker rather than read as a broken marker.
+    expect(hasLocation(clean, 'image/jpeg')).toBe(false);
+    expect(stripLocation(clean, 'image/jpeg')).toEqual(clean);
+    const dirty = jpeg(JFIF(), EXIF(), DQT(), scanOf(data));
+    expect(hasLocation(dirty, 'image/jpeg')).toBe(true);
+    expect(stripLocation(dirty, 'image/jpeg')).toEqual(clean);
+  });
+
+  it('steps over padding bytes between segments, outside the picture data', () => {
+    const pad = Uint8Array.from([0x00, 0x00, 0x00]);
+    const clean = jpeg(JFIF(), pad, DQT(), SCAN());
+    expect(hasLocation(clean, 'image/jpeg')).toBe(false);
+    expect(stripLocation(clean, 'image/jpeg')).toEqual(clean);
+    const dirty = jpeg(JFIF(), EXIF(), pad, DQT(), SCAN());
+    expect(hasLocation(dirty, 'image/jpeg')).toBe(true);
+    expect(stripLocation(dirty, 'image/jpeg')).toEqual(clean);
+  });
+});
+
+describe('stripLocation: the keywords a place hides under', () => {
+  it('drops the ImageMagick dump only when its keyword starts that way, and GPS anywhere', () => {
+    // Either half of the rule is enough on its own.
+    expect(hasLocation(png({ before: [textChunk('Raw profile type iptc')] }), 'image/png')).toBe(true);
+    expect(hasLocation(png({ before: [textChunk('Raw profile type APP1')] }), 'image/png')).toBe(true);
+    expect(hasLocation(png({ before: [textChunk('XMP:GPSLatitude')] }), 'image/png')).toBe(true);
+    expect(hasLocation(png({ before: [textChunk('gps')] }), 'image/png')).toBe(true);
+    // And a comment that merely mentions a raw profile is not one.
+    expect(hasLocation(png({ before: [textChunk('Comment on a raw profile type')] }), 'image/png')).toBe(false);
   });
 });

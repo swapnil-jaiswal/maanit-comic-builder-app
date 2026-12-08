@@ -14,7 +14,7 @@
  * still in use, so nothing sweeps them until the bin really lets the item go.
  */
 import { CAST_STORE, openDatabase } from './assets.js';
-import { claimHashes, CLAIM_GRACE_MS } from './castGuard.js';
+import { claimHashes, CLAIM_GRACE_MS, withPicturesLock } from './castGuard.js';
 import { MAX_POSES } from '../format/comic.js';
 import { binDaysLeft, binExpired } from '../save/projects.js';
 
@@ -69,17 +69,17 @@ function castRow(item) {
 
 /**
  * The size of an item's pictures, as it may be written. A save that does not
- * know the size keeps the one already charged for the item; a size that is not
- * a real count is a bug in the caller, not something to store as 0.
+ * know the size (`null` or `undefined`) keeps the one already charged for the
+ * item; anything else must be a whole count of bytes, because a size that is
+ * not one is a bug in the caller and storing it as 0 would give the budget away.
  * @param {unknown} bytes
  * @returns {number}
  */
 function checkedBytes(bytes) {
-  const size = Number(bytes);
-  if (!Number.isFinite(size) || size < 0) {
-    throw new TypeError('The size of a cast item\'s pictures must be a number of bytes, zero or more.');
+  if (typeof bytes !== 'number' || !Number.isSafeInteger(bytes) || bytes < 0) {
+    throw new TypeError('The size of a cast item\'s pictures must be a whole number of bytes, zero or more.');
   }
-  return size;
+  return bytes;
 }
 
 /**
@@ -97,8 +97,13 @@ function checkedBytes(bytes) {
  * @param {any} row the row being written
  */
 function checkRoom(rows, before, row) {
-  const taken = rows.filter((other) => other.kind === row.kind && !other.binnedAt && (!before || other.castId !== before.castId));
-  if (taken.length >= CAST_LIMITS.perKind) throw new CastFullError();
+  // An item in the bin takes no place in its kind, so a row that is being
+  // written WITH its stamp (a stale copy of a binned item, kept as binned) is
+  // not one more: only its bytes count, below.
+  if (!row.binnedAt) {
+    const taken = rows.filter((other) => other.kind === row.kind && !other.binnedAt && (!before || other.castId !== before.castId));
+    if (taken.length >= CAST_LIMITS.perKind) throw new CastFullError();
+  }
   const total = rows.reduce((sum, other) => sum + rowBytes(other), 0) - (before ? rowBytes(before) : 0) + rowBytes(row);
   if (total > CAST_LIMITS.maxBytes) throw new CastFullError();
 }
@@ -149,14 +154,18 @@ export class CastStore {
    */
   async put(item, { bytes, takeOutOfBin = false, clearRemoved = false } = {}) {
     const row = castRow(item);
-    if (bytes !== undefined) checkedBytes(bytes);
+    // `null` means the same as leaving the size out: keep the charge it has.
+    if (bytes !== undefined && bytes !== null) checkedBytes(bytes);
     // The pictures are taken before anything is read or written: a sweep that
     // answered "nothing wants these" a moment ago must not delete them while
     // this row, which refers to them, goes in.
     const release = claimHashes(hashesOf(row, new Set()));
     let saved = null;
     try {
-      saved = await this.write(row, { bytes, takeOutOfBin, clearRemoved });
+      // The write holds the browser-wide pictures lock from before its
+      // transaction until it completes, so another tab's sweep reads a store
+      // that either has this row or does not — never a state in between.
+      saved = await withPicturesLock(() => this.write(row, { bytes, takeOutOfBin, clearRemoved }));
       return saved;
     } finally {
       // After a success a read of My cast sees the row, so the claim only has
@@ -180,7 +189,7 @@ export class CastStore {
       let refused = null;
       rows.onsuccess = () => {
         const before = rows.result.find((other) => other.castId === item.castId) || null;
-        const row = { ...item, bytes: bytes === undefined ? rowBytes(before) : checkedBytes(bytes) };
+        const row = { ...item, bytes: bytes === undefined || bytes === null ? rowBytes(before) : checkedBytes(bytes) };
         // A stale copy of the item carries stamps the store no longer has (or
         // not the ones it has): the row that is really here wins.
         const keep = (key, cleared) => {
@@ -275,7 +284,10 @@ export class CastStore {
     let release = null;
     let landed = false;
     try {
-      await new Promise((resolve, reject) => {
+      // Taking an item back puts its pictures in use again, so this write holds
+      // the browser-wide pictures lock from before its transaction until it
+      // completes, exactly as put() does.
+      await withPicturesLock(() => new Promise((resolve, reject) => {
         const t = this.db.transaction(CAST_STORE, 'readwrite');
         const store = t.objectStore(CAST_STORE);
         const rows = store.getAll();
@@ -305,7 +317,7 @@ export class CastStore {
         t.oncomplete = () => resolve();
         t.onerror = () => reject(t.error);
         t.onabort = () => reject(refused || t.error || new Error('Saving was interrupted.'));
-      });
+      }));
     } finally {
       if (release) release({ graceMs: landed ? CLAIM_GRACE_MS : 0 });
     }

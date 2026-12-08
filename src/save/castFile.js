@@ -14,7 +14,8 @@
  */
 import { zipSync, unzipSync, strToU8, strFromU8 } from 'fflate';
 import { hashBlob } from '../core/assets.js';
-import { discardIfUnused } from '../core/castGuard.js';
+import { claimHashes, discardHashes } from '../core/castGuard.js';
+import { assetInUse } from '../core/assetEdits.js';
 import { utf8Length } from '../core/sizeBudget.js';
 import { validateCastItem } from '../format/cast.js';
 import {
@@ -23,6 +24,7 @@ import {
   MAX_UNPACKED_BYTES,
   TooBig,
   declaredSizesLied,
+  picturesStillUsed,
   readZipEnd,
 } from './comicFile.js';
 import { pictureSignature, pictureSize, sizeAllowed } from '../packages/images/files.js';
@@ -30,11 +32,12 @@ import { pictureSignature, pictureSize, sizeAllowed } from '../packages/images/f
 /** The one JSON entry a `.cast` file holds, in place of comic.json. */
 export const CAST_JSON = 'cast.json';
 /**
- * The biggest `.cast` file we will write or open: the same 50 MB an item may
- * take in the store, so a file is never refused that the store would keep, and
- * the whole of My cast fits the budget it is measured against.
+ * The biggest `.cast` file we will write or open: the 50 MB an item may take in
+ * the store, plus 2 MB of zip and JSON allowance, so an item the store would
+ * keep is never refused as a file, and the whole of My cast fits the budget it
+ * is measured against.
  */
-export const MAX_CAST_FILE_BYTES = 50 * 1024 * 1024;
+export const MAX_CAST_FILE_BYTES = 52 * 1024 * 1024;
 /** Shown for anything that is not one of our files. */
 const NOT_CAST = 'This is not a My cast file.';
 /** Shown for a file whose bytes are past a budget. */
@@ -176,6 +179,15 @@ export async function writeCastFile(item, assets, { maxBytes = MAX_CAST_FILE_BYT
 const writtenByRead = new WeakMap();
 
 /**
+ * The claim each read took on the item's pictures, held next to the record of
+ * what it wrote: readCastFile() holds the hashes before its first write and
+ * hands the release to this map, so the caller that keeps the item — or the
+ * sweep that takes the bytes back — can let go of it.
+ * @type {WeakMap<object, (options?: { graceMs?: number }) => void>}
+ */
+const claimOfRead = new WeakMap();
+
+/**
  * The picture bytes this read of a file wrote into the store (empty for an
  * item that was not read from a file).
  * @param {object} item
@@ -186,21 +198,64 @@ export function castPicturesWrittenBy(item) {
 }
 
 /**
- * Take away the picture bytes this read wrote, for an item that is not kept.
- * Each hash goes through the guard (src/core/castGuard.js), so bytes a comic or
- * My cast wants, or one a save is taking right now, stay where they are.
- * @param {{ delete: Function } | null} assets
+ * The release of the claim this read took on the item's pictures, or null. The
+ * claim keeps a sweep in another tab (and one in this tab) from taking the
+ * bytes while the caller decides whether it keeps the item.
  * @param {object} item
+ * @returns {((options?: { graceMs?: number }) => void) | null}
+ */
+export function castPicturesClaim(item) {
+  return claimOfRead.get(item) || null;
+}
+
+/**
+ * Let go of the claim a read took on the item's pictures. Call it once the item
+ * is saved in My cast (the stored row now names the pictures, so the sweep sees
+ * them there) or once the item has been refused and swept. Calling it twice, or
+ * for an item that was not read from a file, does nothing.
+ * @param {object} item
+ * @returns {boolean} true when a claim was let go
+ */
+export function releaseCastPictures(item) {
+  const release = claimOfRead.get(item);
+  if (!release) return false;
+  claimOfRead.delete(item);
+  release({ graceMs: 0 });
+  return true;
+}
+
+/**
+ * Take away the picture bytes this read wrote, for an item that is not kept.
+ *
+ * Each hash goes through the guard (src/core/castGuard.js) in one run under the
+ * pictures lock: bytes a comic or My cast wants, or one a save is taking right
+ * now, stay where they are. A saved or binned comic counts here as well as the
+ * comic that is open, which the caller passes in — a cast item's pictures are
+ * shared with comics exactly like a comic's own.
+ * @param {{ has?: Function, delete: Function } | null} assets
+ * @param {{ list?: Function, load?: Function, binList?: Function } | null} store
+ * @param {object} item
+ * @param {object | null} [comic] the comic that is open, if any
  * @returns {Promise<string[]>} the hashes that were deleted
  */
-export async function discardCastPicturesWrittenBy(assets, item) {
+export async function discardCastPicturesWrittenBy(assets, store, item, comic = null) {
   const hashes = writtenByRead.get(item);
   if (!hashes || !hashes.length) return [];
-  writtenByRead.delete(item);
-  const gone = [];
-  for (const hash of hashes) {
-    if (await discardIfUnused(assets, hash)) gone.push(hash);
-  }
+  if (!assets || typeof assets.delete !== 'function') return [];
+  // The read's own claim would block the sweep it is asking for.
+  releaseCastPictures(item);
+  const gone = await discardHashes(assets, hashes, {
+    // Every comic in My comics and in the bin, with no comic skipped: this
+    // item is not one of them.
+    used: () => picturesStillUsed(store, null),
+    // The comic that is open, asked per hash: it may show one without holding
+    // an entry for it (a pose, a picture on a page).
+    holds: comic ? (hash) => assetInUse(comic, hash) : null,
+    onDeleted: (hash) => {
+      const at = hashes.indexOf(hash);
+      if (at >= 0) hashes.splice(at, 1);
+    },
+  });
   return gone;
 }
 
@@ -211,6 +266,13 @@ export async function discardCastPicturesWrittenBy(assets, item) {
  * picture is damaged, or is not the picture it says it is, must not leave the
  * first three behind in the store. The hashes it did write are kept so a
  * caller that then refuses the item can sweep them.
+ *
+ * The item's pictures are CLAIMED before the first one is written, and the
+ * release is held next to that record: read castPicturesClaim(item) and call
+ * releaseCastPictures(item) — or just call discardCastPicturesWrittenBy() for
+ * an item that is refused, which releases it — once the caller has kept the
+ * item in My cast. A caller that keeps the item and never lets go only makes
+ * its own tab hold those pictures longer than it needs to.
  * @param {{ size: number, arrayBuffer: () => Promise<ArrayBuffer> }} file
  * @param {{ has?: Function, put: (blob: Blob, size: { width: number, height: number }) => Promise<object> }} assets
  * @returns {Promise<object>} the item, ready for the My cast store
@@ -267,15 +329,29 @@ export async function readCastFile(file, assets) {
     if ((await hashBlob(blob)) !== hash) throw new Error('A picture in this My cast file is damaged.');
     checked.push({ hash, blob, size });
   }
-  // Every picture is good: only now is anything written.
+  // Every picture is good: only now is anything written. The pictures are held
+  // before the first one goes in, so a sweep that answered "nothing wants this"
+  // a moment ago cannot take them while they are written.
+  const release = claimHashes(Object.keys(kept.assets));
+  claimOfRead.set(kept, release);
   /** @type {string[]} */
   const wrote = [];
-  for (const { hash, blob, size } of checked) {
-    // Bytes for this picture were already in the store: this read did not put
-    // them there, so a refused item must leave them alone.
-    const already = typeof assets.has === 'function' ? await assets.has(hash) : false;
-    await assets.put(blob, size);
-    if (!already) wrote.push(hash);
+  try {
+    for (const { hash, blob, size } of checked) {
+      // Bytes for this picture were already in the store: this read did not put
+      // them there, so a refused item must leave them alone.
+      const already = typeof assets.has === 'function' ? await assets.has(hash) : false;
+      await assets.put(blob, size);
+      if (!already) wrote.push(hash);
+    }
+  } catch (e) {
+    // A write part-way through leaves the pictures before it in the store, and
+    // this item will never be kept: sweep the ones this read wrote (through the
+    // guard, so a comic or My cast that wants one keeps it) and give the error
+    // back. The claim goes first, or the sweep it asks for would find it.
+    releaseCastPictures(kept);
+    await discardHashes(assets, wrote);
+    throw e;
   }
   if (wrote.length) writtenByRead.set(kept, wrote);
   return kept;

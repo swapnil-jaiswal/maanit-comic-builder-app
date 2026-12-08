@@ -7,7 +7,7 @@ import { hashBlob } from '../core/assets.js';
 import { LIMITS, migrateComic, validateComic } from '../format/comic.js';
 import { pictureSignature, pictureSize, sizeAllowed } from '../packages/images/files.js';
 import { recount, utf8Length } from '../core/sizeBudget.js';
-import { discardIfUnused } from '../core/castGuard.js';
+import { discardHashes } from '../core/castGuard.js';
 
 /** Biggest .comic file we will open (protects the 32-bit laptop). */
 export const MAX_FILE_BYTES = 60 * 1024 * 1024;
@@ -195,7 +195,8 @@ export function picturesWrittenBy(comic) {
  * not to open. Bytes are stored once per hash and shared by every comic that
  * shows them, so a hash is deleted only when no other saved comic shows it and
  * 🧺 My cast does not hold it — and only when this read was the one that put it
- * there (finding 6).
+ * there (finding 6). The whole sweep is one run under the pictures lock, with
+ * the comics read once (src/core/castGuard.js).
  * @param {{ has?: Function, delete?: Function }} assets
  * @param {{ list?: Function, load?: Function, binList?: Function } | null} store
  * @param {object} comic
@@ -204,18 +205,19 @@ export function picturesWrittenBy(comic) {
 export async function discardPicturesWrittenBy(assets, store, comic) {
   const hashes = writtenByRead.get(comic);
   if (!hashes || !hashes.length) return [];
-  writtenByRead.delete(comic);
   if (!assets || typeof assets.delete !== 'function') return [];
-  // Every comic is asked first and My cast LAST, so the cast answer is the
-  // freshest one there is when the bytes go.
-  const used = await picturesStillUsed(store, comic.id);
-  const gone = [];
-  for (const hash of hashes) {
-    if (used.has(hash)) continue;
-    // discardIfUnused asks the guard once more, in the same tick as the delete,
-    // so a cast save that started meanwhile keeps its pictures.
-    if (await discardIfUnused(assets, hash)) gone.push(hash);
-  }
+  const gone = await discardHashes(assets, hashes, {
+    // Every comic is asked first and My cast LAST, so the cast answer is the
+    // freshest one there is when the bytes go.
+    used: () => picturesStillUsed(store, comic.id),
+    // The hashes that were not taken away stay owned by this read: a hash
+    // skipped because a save was holding it is retried, and a hash a comic
+    // shows is not "forgotten" either, so a later sweep still knows about it.
+    onDeleted: (hash) => {
+      const at = hashes.indexOf(hash);
+      if (at >= 0) hashes.splice(at, 1);
+    },
+  });
   return gone;
 }
 
@@ -223,10 +225,11 @@ export async function discardPicturesWrittenBy(assets, store, comic) {
  * Every picture hash any other comic still shows, in My comics and in the bin
  * (a binned comic keeps all of its bytes until its 30 days are up).
  * @param {{ list?: Function, load?: Function, binList?: Function } | null} store
- * @param {string} exceptId the comic being opened, which is not saved yet
+ * @param {string | null} exceptId the comic being opened, which is not saved
+ *   yet; null when the caller has no comic of its own to skip
  * @returns {Promise<Set<string>>}
  */
-async function picturesStillUsed(store, exceptId) {
+export async function picturesStillUsed(store, exceptId = null) {
   const used = new Set();
   if (!store || typeof store.load !== 'function') return used;
   const rows = [];
