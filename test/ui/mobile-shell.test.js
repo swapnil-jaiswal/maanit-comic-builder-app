@@ -17,6 +17,8 @@ function fakeEditor(pageCount = 3) {
   return {
     comic: { id: 'c1', pages },
     currentPageId: 'p2',
+    // A real editor's undo stack, as far as a phone's strip asks it.
+    stack: { canUndo: false, undo() {} },
     setCurrentPage(id) {
       if (!this.comic.pages.some((p) => p.id === id)) throw new Error(`no page ${id}`);
       this.currentPageId = id;
@@ -34,6 +36,9 @@ function fakeEditor(pageCount = 3) {
   };
 }
 
+/** The shell the last start() made, so a helper can give it the strip's word. */
+let activeShell = null;
+
 /**
  * The page strip, as src/canvas/pageStrip.js leaves it on the editor: the shell
  * asks it for "n/m" and steps the page through it, rather than counting a
@@ -48,16 +53,26 @@ function fakeStrip(editor) {
   };
 }
 
-/** The view's own canvases, as src/canvas/view.js puts them in the stage. */
-function drawPage(editor) {
+/**
+ * The view's own canvases, as src/canvas/view.js puts them in the stage.
+ * @param {object} [editor]
+ * @param {{ ready?: boolean }} [options] `ready: false` is the strip as the
+ *   editor holds it, with no word yet that it is built.
+ */
+function drawPage(editor, { ready = true } = {}) {
   const stage = /** @type {HTMLElement} */ (document.getElementById('stage'));
   const frame = document.createElement('div');
   frame.className = 'canvas-container';
   frame.append(document.createElement('canvas'), document.createElement('canvas'));
   stage.append(frame);
   // Made in the same breath as the canvas (src/main.js): a page a test calls
-  // drawn has the strip too, unless it says it has not.
-  if (editor) editor.pageStrip = fakeStrip(editor);
+  // drawn has the strip too - built, and saying so through the shell's
+  // stripReady(), which is the strip's own word that it is made (piece
+  // phone_boot5) - unless it says it has not.
+  if (editor) {
+    editor.pageStrip = fakeStrip(editor);
+    if (ready && activeShell) activeShell.stripReady();
+  }
 }
 
 /**
@@ -161,12 +176,14 @@ describe('setupMobileShell', () => {
       viewport: () => ({ ...size }),
       coarse: () => coarse,
     });
+    activeShell = shell;
     return editor;
   }
 
   afterEach(() => {
     if (shell) shell.destroy();
     shell = null;
+    activeShell = null;
     vi.unstubAllGlobals();
   });
 
@@ -256,19 +273,19 @@ describe('setupMobileShell', () => {
     expect(next.disabled).toBe(false);
   });
 
-  it('does not call the page drawn until the strip is there as well (item 5)', () => {
+  it('does not call the page drawn until the strip says it is built (item 5)', () => {
     // The view puts its canvas in the stage, and the page strip is made a
-    // breath later. A press answered on the canvas alone would step with the
-    // shell's own count, not the strip's "n/m".
+    // breath later, then says it is built. A press answered on the canvas
+    // alone would step with the shell's own count, not the strip's "n/m".
     const editor = start();
     const onDraw = vi.fn();
     document.querySelector('#tools button[data-tool="draw"]').addEventListener('click', onDraw);
     document.getElementById('mob-draw').click();
     expect(onDraw, 'the canvas alone is not the drawn page any more').not.toHaveBeenCalled();
-    // The strip arrives, as src/main.js makes it, and the editor's own news
-    // that the page is there answers the kept press.
+    // The strip arrives and says it is built, as src/main.js has it do.
     editor.pageStrip = fakeStrip(editor);
-    editor.emit('page', editor.currentPageId);
+    expect(onDraw, 'the strip on the editor is not its word that it is built').not.toHaveBeenCalled();
+    shell.stripReady();
     expect(onDraw).toHaveBeenCalledTimes(1);
   });
 
@@ -312,11 +329,11 @@ describe('setupMobileShell', () => {
     expect(onDraw).toHaveBeenCalledTimes(1);
   });
 
-  it('counts the pages the moment the strip is made, with no `load` to wait for (item 2)', () => {
+  it('counts the pages the moment the strip says it is built, with no `load` to wait for (item 2)', () => {
     // No MutationObserver, so the shell cannot watch the stage and has no
     // word from it; a first visit has no `comic` event either (nothing was
     // saved to open). The page strip is the one piece that knows the page
-    // maths is real, and it says so as it is made: the count and the arrows
+    // maths is real, and it says so when it is built: the count and the arrows
     // must not stay blank for the whole visit waiting on the window's `load`.
     vi.stubGlobal('MutationObserver', undefined);
     buildPage({ drawn: false });
@@ -326,20 +343,66 @@ describe('setupMobileShell', () => {
     expect(document.getElementById('mob-next').disabled).toBe(true);
 
     // The view puts its canvas in the stage, and src/main.js makes the strip
-    // in the same breath - the real one, which is what says `page`.
+    // in the same breath - the real one - then gives the shell its word.
     const stage = document.getElementById('stage');
     stage.append(document.createElement('canvas'));
     const view = { stage, thumbnail: () => '' };
     new PageStrip(editor, view, document.getElementById('pages'));
+    expect(count.textContent, 'the strip on the editor is not its word').toBe('');
+    shell.stripReady();
 
     expect(count.textContent).toBe('2/3');
     expect(document.getElementById('mob-pages').title).toBe('Pages 2/3');
     expect(document.getElementById('mob-next').disabled).toBe(false);
   });
 
+  it('opens the tray from a Pages press held before the page was drawn (item 1)', () => {
+    // A 📄 Pages press made before the page is there must be kept - and then
+    // answered into a tray that can hear it. The real strip is built here, as
+    // src/main.js builds it: a press flushed into nothing would leave the tray
+    // shut and the child staring at a page that never changed.
+    const phonelike = (query) => ({
+      media: query,
+      matches: true,
+      onchange: null,
+      addListener() {},
+      removeListener() {},
+      addEventListener() {},
+      removeEventListener() {},
+      dispatchEvent() { return false; },
+    });
+    window.matchMedia = phonelike;
+    try {
+      buildPage({ drawn: false });
+      const editor = start();
+      const el = document.getElementById('pages');
+      // The press, made while the view and the strip are still to come.
+      document.getElementById('mob-pages').click();
+      // There is no tray yet, so a press answered now would go nowhere.
+      expect(el.querySelector('.page-thumb')).toBeNull();
+      // The recovery box was answered with the comic already on the screen, so
+      // the press is still the child's (the same comic by its id).
+      editor.emit('comic', editor.comic);
+
+      // src/main.js: the canvas, the real strip, the shell's word that it is built.
+      const stage = document.getElementById('stage');
+      stage.append(document.createElement('canvas'));
+      const strip = new PageStrip(editor, { stage, thumbnail: () => '' }, el);
+      shell.stripReady();
+
+      expect(strip.open, 'the tray the press asked for is open').toBe(true);
+      expect(el.dataset.open).toBe('true');
+      expect(el.querySelector('.pages-count').textContent).toBe('Page 2 of 3');
+      expect(el.querySelectorAll('.page-thumb').length).toBe(3);
+      expect(document.querySelector('#mob-pages .mob-page-count').textContent).toBe('2/3');
+    } finally {
+      delete window.matchMedia;
+    }
+  });
+
   it('calls the laptop buttons rather than copying what they do', () => {
     const editor = start();
-    editor.pageStrip = fakeStrip(editor);
+    drawPage(editor);
     const undo = document.getElementById('undo');
     const draw = document.querySelector('#tools button[data-tool="draw"]');
     const onUndo = vi.fn();
@@ -414,7 +477,7 @@ describe('setupMobileShell', () => {
     expect(onDraw).toHaveBeenCalledTimes(1);
   });
 
-  it('answers a kept press when the editor says the page is there (item 4)', () => {
+  it('answers a kept press on the strip’s word, not on the editor’s news alone (item 4)', () => {
     const made = spyObserver();
     buildPage({ drawn: false });
     const editor = start();
@@ -423,14 +486,19 @@ describe('setupMobileShell', () => {
     document.getElementById('mob-draw').click();
     expect(onDraw).not.toHaveBeenCalled();
 
-    // The page arrives but the stage watch never delivers a record (a stage
-    // made after the shell, or a browser that dropped it): the editor's own
-    // `comic` news answers the press all the same.
-    drawPage(editor);
+    // The page arrives, and the editor says which comic it holds, but the strip
+    // has not said it is built: the canvas and the editor's news are not that
+    // word, and a press answered on them would be answered into nothing. The
+    // stage watch stays armed, waiting for the strip too.
+    drawPage(editor, { ready: false });
     editor.emit('comic', editor.comic);
-    expect(onDraw).toHaveBeenCalledTimes(1);
+    expect(onDraw, 'the strip has not said it is built').not.toHaveBeenCalled();
     const watch = made.find((o) => o.target && o.target.id === 'stage');
-    expect(watch.disconnect, 'the watch is left for the canvas to take off').not.toHaveBeenCalled();
+    expect(watch.disconnect, 'the watch is left for the page to be drawn').not.toHaveBeenCalled();
+
+    // The strip's word: the press is answered, once.
+    shell.stripReady();
+    expect(onDraw).toHaveBeenCalledTimes(1);
   });
 
   it('answers a press at once when there is no stage to watch (item 4)', () => {
@@ -476,7 +544,7 @@ describe('setupMobileShell', () => {
 
   it('steps the page with the arrows, and asks for the tray with the label', () => {
     const editor = start();
-    editor.pageStrip = fakeStrip(editor);
+    drawPage(editor);
     // The comic the editor holds: without its `comic` event the bar counts the
     // sample, and the arrows would be stepping through that one (item 2).
     editor.emit('comic', editor.comic);

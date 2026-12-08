@@ -102,16 +102,6 @@ export class PageStrip {
     // The same handle on the element, so a test (or the shell) can reach the
     // strip from the page without holding the editor.
     /** @type {object} */ (this.el).pageStrip = this;
-    // The strip is the page maths itself, and this is the moment it is really
-    // made: say so, so a phone's bar - set up before the view and the strip -
-    // learns it without waiting on the window's `load`. A first visit has no
-    // `comic` event either (nothing was saved to open), and the bar's "n/m"
-    // and its arrows must not stay blank for the whole visit because of it
-    // (piece phone_boot4, item 2). Nothing listens for `page` yet that would
-    // mind a second word: this strip's own listener is wired just below, and
-    // the editor already said `page` once when it was made. A stand-in editor
-    // in a test may have no events at all.
-    if (typeof editor.emit === 'function') editor.emit('page', editor.currentPageId);
 
     view.stage.addEventListener('page-rendered', (e) => this.refreshCurrent(e.detail.pageId));
     view.stage.addEventListener('page-changed', (e) => { this.thumbs.delete(e.detail.pageId); this.render(); });

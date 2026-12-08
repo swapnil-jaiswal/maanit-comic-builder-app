@@ -509,7 +509,7 @@ async function main() {
   // answered when the page is drawn. A tool picked from the Add grid in that
   // same moment is kept too, by setActive() above: Draw's tool needs the canvas
   // and the tile must not show it pressed before it can start (item 1).
-  setupMobileShell(editor);
+  const shell = setupMobileShell(editor);
 
   if (assets) {
     await setupSaving(editor, new ComicStore(assets.db), { say });
@@ -525,6 +525,12 @@ async function main() {
   if (heldTool) setActive(heldTool);
   new PageStrip(editor, view, /** @type {HTMLElement} */ (document.getElementById('pages')));
   setupZoom(view);
+  // The page is there and the bar's own buttons have something to act on: the
+  // strip is built (listeners wired, first render done) and the phone's ◂ Pages ▸
+  // can step and count with it. The shell counts the pages and answers every
+  // press kept for the page on this word alone - the strip says nothing to the
+  // editor for it, so a start draws the page once (piece phone_boot5).
+  shell.stripReady();
   // The first-run note about the home-screen app and the browser keeping two
   // piles of comics (piece "mob-home"). It draws nothing on a 1366x768 laptop.
   initInstallNote();
