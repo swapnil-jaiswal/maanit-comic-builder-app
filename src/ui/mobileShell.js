@@ -401,13 +401,68 @@ export function setupMobileShell(editor, options = {}) {
     if (moved || !pages) sync();
   }
 
+  // ---- presses made before the page is there -----------------------------
+  /**
+   * Has the page been drawn yet?
+   *
+   * The shell is set up before the save code runs (src/main.js), because the
+   * recovery box it opens asks which comic to open and every phone rule waits
+   * for the attribute the shell writes. The canvas and the page strip come
+   * after that, so there is a moment - on a first visit, with no box to answer
+   * - when the bars are on the screen and there is no page under them yet.
+   * Draw's tool needs the canvas, and the pages tray listens on the stage, so a
+   * press now has nothing to act on. It must not throw, and it must not be lost
+   * either: the child pressed it, so it is kept and answered the moment the
+   * page is drawn.
+   * @returns {boolean}
+   */
+  function pageIsDrawn() {
+    const stage = doc.getElementById('stage');
+    return Boolean(stage && stage.querySelector('canvas'));
+  }
+
+  /** Presses waiting for the page, in the order they were made. */
+  const waiting = [];
+
+  /** Answer this press now, or keep it for the moment the page is drawn. */
+  function onceDrawn(go) {
+    if (pageIsDrawn()) go();
+    else waiting.push(go);
+  }
+
+  /** The page is there: every kept press is answered, once each. */
+  function flushWaiting() {
+    if (!waiting.length || !pageIsDrawn()) return;
+    for (const go of waiting.splice(0)) go();
+  }
+
+  /**
+   * The stage gets its canvas once, when the view is made; the page strip is
+   * made in the same breath. Watching the stage is how the bars learn that the
+   * page is there without a second event to wire through src/main.js.
+   */
+  let pageSeen = false;
+  let drawn = null;
+  const stageEl = doc.getElementById('stage');
+  if (stageEl && typeof win.MutationObserver === 'function') {
+    drawn = new win.MutationObserver(() => {
+      if (pageSeen || !pageIsDrawn()) return;
+      pageSeen = true;
+      flushWaiting();
+      // From now on the strip owns the page maths ("n/m"), so the bar asks it
+      // rather than counting the pages a second way.
+      sync();
+    });
+    drawn.observe(stageEl, { childList: true, subtree: true });
+  }
+
   barUndo.addEventListener('click', () => press('undo'));
   barRedo.addEventListener('click', () => press('redo'));
   barEdit.addEventListener('click', () => press('edit-words'));
-  barDraw.addEventListener('click', () => {
+  barDraw.addEventListener('click', () => onceDrawn(() => {
     const tile = doc.querySelector('#tools button[data-tool="draw"]');
     if (tile) tile.click();
-  });
+  }));
   barPrev.addEventListener('click', () => step(-1));
   barNext.addEventListener('click', () => step(1));
   barPages.addEventListener('click', () => {
@@ -415,11 +470,14 @@ export function setupMobileShell(editor, options = {}) {
     // One press, one toggle: the pages tray (piece mob-pages) listens for this
     // and opens if it is closed, closes if it is open. `toggle` says so, so a
     // second press never opens it twice; the event is the contract the pieces
-    // were written against, so it stays the way the shell asks.
-    const detail = { toggle: true, from: 'mobile-bar' };
-    const stage = doc.getElementById('stage');
-    const target = stage || win;
-    target.dispatchEvent(new win.CustomEvent('comic:open-pages', { detail, bubbles: true }));
+    // were written against, so it stays the way the shell asks. The tray is
+    // built with the page strip, so a press before that is kept, not dropped.
+    onceDrawn(() => {
+      const detail = { toggle: true, from: 'mobile-bar' };
+      const stageEl = doc.getElementById('stage');
+      const target = stageEl || win;
+      target.dispatchEvent(new win.CustomEvent('comic:open-pages', { detail, bubbles: true }));
+    });
   });
 
   // The laptop's buttons change on their own (a press, an undo, a selection);
@@ -515,6 +573,7 @@ export function setupMobileShell(editor, options = {}) {
         win.visualViewport.removeEventListener('resize', onResize);
       }
       doc.removeEventListener('keydown', onKey);
+      if (drawn) drawn.disconnect();
       for (const off of offs) off();
       if (watching) watching.disconnect();
       moveOut();

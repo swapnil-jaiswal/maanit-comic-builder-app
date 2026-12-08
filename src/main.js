@@ -443,6 +443,25 @@ async function main() {
   renderTools();
   if (failed.length) say(`Some tools could not start: ${failed.map((f) => f.name).join(', ')}.`, { sticky: true });
 
+  // The phone's own bars (or nothing at all on a laptop).
+  //
+  // It goes here, straight after the tools are drawn and before the save code
+  // runs: setupSaving can wait for a long time - the recovery box asks which
+  // comic to open, and nothing after it happens until the child answers - and
+  // every phone rule waits for `html[data-phone]`, which only this sets. Set up
+  // after that wait (as it was), a phone with a comic saved in the browser
+  // opened in the LAPTOP layout with the box on top of it: the tool rail down
+  // one side and a page some 805 px wide in a 412 px screen, with the box's own
+  // buttons off the edge. A first visit has nothing saved, so it looked fine.
+  //
+  // The Add grid is the tool rail itself, so renderTools has to have drawn it
+  // first. The canvas and the page strip are made further down, once the save
+  // code is done; the shell follows them (it listens for the editor's own
+  // events and asks the strip for the page count once it is there), and a press
+  // on its Draw or Pages button in the moment before they exist is kept and
+  // answered when the page is drawn.
+  setupMobileShell(editor);
+
   if (assets) {
     await setupSaving(editor, new ComicStore(assets.db), { say });
   } else {
@@ -453,9 +472,6 @@ async function main() {
   const view = new CanvasView(editor, /** @type {HTMLElement} */ (document.getElementById('stage')));
   new PageStrip(editor, view, /** @type {HTMLElement} */ (document.getElementById('pages')));
   setupZoom(view);
-  // The phone's own bars (or nothing at all on a laptop). It runs after the
-  // tools are drawn, because the Add grid is the tool rail itself.
-  setupMobileShell(editor);
   // The first-run note about the home-screen app and the browser keeping two
   // piles of comics (piece "mob-home"). It draws nothing on a 1366x768 laptop.
   initInstallNote();

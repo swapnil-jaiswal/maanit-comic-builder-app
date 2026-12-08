@@ -31,8 +31,21 @@ function fakeEditor() {
   };
 }
 
-/** The parts of the real page the shell works with. */
-function buildPage() {
+/** The view's own canvases, as src/canvas/view.js puts them in the stage. */
+function drawPage() {
+  const stage = /** @type {HTMLElement} */ (document.getElementById('stage'));
+  const frame = document.createElement('div');
+  frame.className = 'canvas-container';
+  frame.append(document.createElement('canvas'), document.createElement('canvas'));
+  stage.append(frame);
+}
+
+/**
+ * The parts of the real page the shell works with.
+ * @param {{ drawn?: boolean }} [options] `drawn: false` is the page as it is in
+ *   the moment between the shell being set up and the view being made.
+ */
+function buildPage({ drawn = true } = {}) {
   document.body.innerHTML = `
     <header class="topbar">
       <h1 class="brand">Comic Studio</h1>
@@ -56,6 +69,7 @@ function buildPage() {
     </div>
     <main class="stage" id="stage"></main>
     <footer class="pages" id="pages"></footer>`;
+  if (drawn) drawPage();
   return document.getElementById('tools').children.length;
 }
 
@@ -186,6 +200,41 @@ describe('setupMobileShell', () => {
     document.getElementById('mob-edit').click();
     expect(onWords).toHaveBeenCalledTimes(1);
     expect(editor.currentPageId).toBe('p2');
+  });
+
+  it('keeps a press made before the page is drawn, and answers it once it is (S8)', async () => {
+    // The shell is set up before the view is made (src/main.js), so on a first
+    // visit the bars are on the screen for a moment before the canvas and the
+    // page strip are. A press then must not throw and must not be lost.
+    buildPage({ drawn: false });
+    start();
+    const onDraw = vi.fn();
+    document.querySelector('#tools button[data-tool="draw"]').addEventListener('click', onDraw);
+    const asked = vi.fn();
+    window.addEventListener('comic:open-pages', asked);
+
+    expect(() => document.getElementById('mob-draw').click()).not.toThrow();
+    expect(() => document.getElementById('mob-pages').click()).not.toThrow();
+    expect(() => document.getElementById('mob-add').click()).not.toThrow();
+    // Nothing to draw on and nothing listening on the stage yet: the tool and
+    // the tray are left alone until the page is there.
+    expect(onDraw).not.toHaveBeenCalled();
+    expect(asked).not.toHaveBeenCalled();
+    // Add's grid is the laptop's own tool rail, drawn before the canvas, so it
+    // opens straight away with every tile in it.
+    expect(document.getElementById('add-sheet').hidden).toBe(false);
+    expect(document.querySelectorAll('#add-sheet #tools button[data-tool]').length).toBe(2);
+
+    // The page is drawn: both kept presses are answered, once each.
+    drawPage();
+    await new Promise((resolve) => { setTimeout(resolve, 0); });
+    expect(onDraw).toHaveBeenCalledTimes(1);
+    expect(asked).toHaveBeenCalledTimes(1);
+    // And a press made now goes straight through, with nothing left waiting.
+    document.getElementById('mob-draw').click();
+    expect(onDraw).toHaveBeenCalledTimes(2);
+    expect(asked).toHaveBeenCalledTimes(1);
+    window.removeEventListener('comic:open-pages', asked);
   });
 
   it('steps the page with the arrows, and asks for the tray with the label', () => {
