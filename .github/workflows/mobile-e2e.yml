@@ -8,10 +8,17 @@ name: Mobile E2E
 # than the Chromium 112 that CI pins for the old laptop.
 #
 # The suite is one long run of 612 checks on six browser projects, and on a cold
-# runner installing the browsers alone can take as long as the checks. So the
-# projects are split into groups that run as separate jobs, side by side, each
-# with the same 25-minute cap: no group can eat the time another group needs,
-# and a slow apt mirror slows one leg instead of cancelling the whole run.
+# runner installing the browsers alone can take as long as the checks. Groups of
+# projects run as separate jobs side by side, and each group is cut into shards
+# as well -- WebKit into three, the two phone engines into two, the laptop into
+# two -- so seven legs share the work instead of one queue of 612 checks. No leg
+# can eat the time another leg needs, and a leg that hits a slow apt mirror
+# costs a third of one group, not the whole run.
+#
+# The downloaded browsers are kept between runs: one store per group of legs and
+# per runner image, keyed on the suite's own lockfile, so a warm leg skips the
+# download: it checks the engines it should already hold (a store saved half way
+# heals itself there) and refreshes only the system libraries they need.
 
 on:
   pull_request:
@@ -20,35 +27,85 @@ on:
 permissions:
   contents: read
 
+# A second push to a pull request cancels the run already in flight, so the
+# answer for the newest commit does not wait behind the answer for the one
+# before it: pull request runs cancel their older run.
+# And a manual run on main is never cancelled -- main is the "before" picture
+# the laptop is compared against, and cancelling it loses that picture entirely.
+concurrency:
+  group: mobile-e2e-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   mobile-e2e-tests:
-    name: mobile-e2e (${{ matrix.group }})
+    name: mobile-e2e (${{ matrix.group }} ${{ matrix.shard }}/${{ matrix.shards }})
     runs-on: ubuntu-latest
-    # A stuck group stops here rather than holding a runner for the hour
-    # GitHub's default allows.
-    timeout-minutes: 25
+    # A stuck shard stops here rather than holding a runner for the hour
+    # GitHub's default allows. The cap is the leg's own: a laptop leg also
+    # builds main, so it needs longer than a leg that only builds the branch.
+    timeout-minutes: ${{ matrix.timeout }}
     strategy:
-      # One broken group must not cancel the others: the run should say which
+      # One broken shard must not cancel the others: the run should say which
       # phones passed and which failed, in one go.
       fail-fast: false
       matrix:
         include:
-          # Safari's engine, on the phone in both orientations and the tablet.
+          # Safari's engine on the phone in both orientations and the tablet,
+          # in three shards: each leg is a third of those 262 checks.
           - group: webkit
+            shard: 1
+            shards: 3
             projects: webkit-iphone-390x844,webkit-iphone-844x390,webkit-ipad-1024x768
             browsers: webkit
             main-build: false
-          # One Android phone in each of the other two engines.
-          - group: chromium-firefox
+            timeout: 15
+          - group: webkit
+            shard: 2
+            shards: 3
+            projects: webkit-iphone-390x844,webkit-iphone-844x390,webkit-ipad-1024x768
+            browsers: webkit
+            main-build: false
+            timeout: 15
+          - group: webkit
+            shard: 3
+            shards: 3
+            projects: webkit-iphone-390x844,webkit-iphone-844x390,webkit-ipad-1024x768
+            browsers: webkit
+            main-build: false
+            timeout: 15
+          # One Android phone in each of the other two engines, in two shards.
+          - group: phones
+            shard: 1
+            shards: 2
             projects: chromium-pixel-412x915,firefox-412x915
             browsers: chromium firefox
             main-build: false
-          # The laptop the app was made for. Only this group photographs main,
-          # so only this group builds it.
-          - group: chromium-laptop
+            timeout: 15
+          - group: phones
+            shard: 2
+            shards: 2
+            projects: chromium-pixel-412x915,firefox-412x915
+            browsers: chromium firefox
+            main-build: false
+            timeout: 15
+          # The laptop the app was made for, in two shards. Only these legs
+          # photograph main, so only these legs build it -- and a laptop leg
+          # still builds main from scratch, so it gets twenty-five minutes
+          # where a leg that builds only the branch gets fifteen.
+          - group: laptop
+            shard: 1
+            shards: 2
             projects: chromium-laptop-1366x768
             browsers: chromium
             main-build: true
+            timeout: 25
+          - group: laptop
+            shard: 2
+            shards: 2
+            projects: chromium-laptop-1366x768
+            browsers: chromium
+            main-build: true
+            timeout: 25
     env:
       BASE_PATH: /${{ github.event.repository.name }}/
       # The projects this leg runs, so the suite starts main's server only where
@@ -77,6 +134,23 @@ jobs:
         run: |
           git fetch --no-tags --depth=1 origin main
           git worktree add --detach "$RUNNER_TEMP/main-build" FETCH_HEAD
+      # The worktree is detached onto FETCH_HEAD; the suite asks the worktree
+      # for its HEAD and compares it with origin/main. If the two ever differ
+      # -- a stale ref, a fetch that landed elsewhere -- the laptop photographs
+      # this branch against itself, every picture matches and the leg proves
+      # nothing. So it stops here, before the second build is paid for.
+      - name: The worktree holds the commit main is today
+        if: matrix.main-build
+        run: |
+          built=$(git -C "$RUNNER_TEMP/main-build" rev-parse HEAD)
+          today=$(git rev-parse origin/main) || {
+            echo "::error::this checkout has no origin/main to check main's worktree against"
+            exit 1
+          }
+          if [ "$built" != "$today" ]; then
+            echo "::error::main's worktree is $built but origin/main is $today"
+            exit 1
+          fi
       - run: npm ci
         if: matrix.main-build
         working-directory: ${{ runner.temp }}/main-build
@@ -86,11 +160,50 @@ jobs:
       # The suite's own Playwright, so its browser versions are its own.
       - run: npm ci
         working-directory: e2e-mobile
+      # The engine the runner image provides (ImageOS, e.g. ubuntu24). A step's
+      # `with:` cannot read it -- ImageOS is the runner's own variable and is
+      # not in the `env` context, so an expression asking that context for it is
+      # always empty and the key silently dropped the image. So it is read into
+      # a step output instead.
+      - name: Runner image
+        id: image
+        run: echo "os=$ImageOS" >> "$GITHUB_OUTPUT"
+      # The engines a cold leg downloads once and every later leg of its own
+      # group reuses. Keyed on the leg's group, because each leg installs only
+      # the browsers its projects launch: one key for the whole run let a WebKit
+      # leg save its store first, every Chromium-only leg restore it, skip the
+      # install, and fail with "Executable doesn't exist". Keyed on the runner
+      # image too (from the step above), so a new image does not inherit
+      # browsers built for the old one's libraries. And on the suite's lockfile,
+      # so a Playwright upgrade is a new key and a full install.
+      - name: Keep the engines between runs
+        id: engines
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ steps.image.outputs.os }}-${{ matrix.group }}-${{ hashFiles('e2e-mobile/package-lock.json') }}
       # WebKit and Firefox need libraries a bare runner does not have. Each leg
-      # installs only the engines its own projects use.
-      - run: npx playwright install --with-deps ${{ matrix.browsers }}
+      # installs only the engines its own projects use, and only when the cache
+      # missed: on a hit, the system libraries still need installing.
+      - name: Install the engines this leg runs
+        if: steps.engines.outputs.cache-hit != 'true'
+        run: npx playwright install --with-deps ${{ matrix.browsers }}
         working-directory: e2e-mobile
-      - name: The suite, one group of projects
+      # A store saved by a leg whose download was cut short restores under the
+      # right key with no completion marker, and Playwright only notices the
+      # missing engine when a project launches it. So the engines are asked for
+      # again first -- no apt, no sudo: on a whole store this reads the marker
+      # and returns in seconds, on a partial one it fetches that engine again.
+      # Then only the system libraries are refreshed.
+      - name: Heal a store an earlier leg saved half way
+        if: steps.engines.outputs.cache-hit == 'true'
+        run: npx playwright install ${{ matrix.browsers }}
+        working-directory: e2e-mobile
+      - name: Refresh the system libraries the engines need
+        if: steps.engines.outputs.cache-hit == 'true'
+        run: npx playwright install-deps ${{ matrix.browsers }}
+        working-directory: e2e-mobile
+      - name: The suite, this group's projects, this leg's shard
         env:
           # The build of main that the laptop is compared against. Outside the
           # checkout on purpose: a second copy of the repository inside it would
@@ -102,24 +215,42 @@ jobs:
           for project in $(echo "$PW_PROJECTS" | tr ',' ' '); do
             projects+=("--project=$project")
           done
-          npx playwright test --reporter=line "${projects[@]}"
+          # Two workers per leg: seven legs already share the fan-out, and two
+          # Chromium/WebKit windows per runner stay inside the runner's memory.
+          npx playwright test --reporter=line --workers=2 \
+            --shard "${{ matrix.shard }}/${{ matrix.shards }}" "${projects[@]}"
         working-directory: e2e-mobile
+      # What a failed shard saw, named for the group and the shard so the right
+      # leg's traces can be found in a run with seven of them.
+      - name: Keep the traces of a failed leg
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: traces-${{ matrix.group }}-${{ matrix.shard }}-of-${{ matrix.shards }}
+          path: e2e-mobile/test-results
+          if-no-files-found: ignore
+          retention-days: 7
 
   # The check name branch protection requires, kept as it was: one job named
-  # "mobile-e2e" that passes only when every group above passed. The groups
-  # themselves are "mobile-e2e (webkit)" and so on, and are not required.
+  # "mobile-e2e" that passes only when every shard of every group passed. The
+  # legs themselves are "mobile-e2e (webkit 1/3)" and so on, and are not
+  # required. A cancelled or skipped leg is not a pass.
   mobile-e2e:
     name: mobile-e2e
     needs: mobile-e2e-tests
-    # Run even when a group failed or was cancelled, or the run would be green
+    # Run even when a leg failed or was cancelled, or the run would be green
     # with no result at all.
     if: always()
     runs-on: ubuntu-latest
+    # It only reads the legs' results, so it needs no token rights of its own.
+    permissions: {}
+    timeout-minutes: 5
     steps:
-      - name: Every group of phones, tablets and the laptop passed
+      - name: Every shard of every group of phones, tablets and the laptop passed
         run: |
-          echo "mobile-e2e-tests: ${{ needs.mobile-e2e-tests.result }}"
-          if [ "${{ needs.mobile-e2e-tests.result }}" != "success" ]; then
-            echo "::error::a group of the phone and tablet checks did not pass"
+          result="${{ needs.mobile-e2e-tests.result }}"
+          echo "mobile-e2e-tests: $result"
+          if [ "$result" != "success" ]; then
+            echo "::error::a shard of the phone and tablet checks did not pass (cancelled and skipped count as failure)"
             exit 1
           fi
