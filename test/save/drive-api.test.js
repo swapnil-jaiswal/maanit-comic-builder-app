@@ -556,6 +556,58 @@ describe('paging through files.list', () => {
     expect(list.map((f) => f.id)).toEqual(['b', 'a']);
   });
 
+  it('names nextPageToken in every files.list fields mask, so Drive can send it', async () => {
+    const server = driveServer();
+    const masks = [];
+    const fetchImpl = (url, init) => {
+      const u = new URL(String(url));
+      if ((init && init.method ? init.method : 'GET') === 'GET' && u.pathname === '/drive/v3/files') masks.push(u.searchParams.get('fields'));
+      return server.fetchImpl(url, init);
+    };
+    const drive = createDriveApi({ getToken: () => 'tok', fetchImpl, chunkBytes: KB256, wait: noWait });
+    const folderId = (await drive.ensureFolder()).id;
+    await drive.list(folderId);
+    await drive.findByComicId(folderId, 'c1');
+    expect(masks.length).toBeGreaterThan(0);
+    for (const mask of masks) {
+      // Drive v3 returns only what the mask names: without nextPageToken here,
+      // listing stops after one page.
+      expect(String(mask)).toContain('nextPageToken');
+      expect(String(mask)).toContain('files(id,name,size,version,modifiedTime,appProperties,trashed)');
+    }
+  });
+
+  it('lists every comic across pages when Drive sends a token only to a mask that asks for it', async () => {
+    const all = [];
+    for (let i = 0; i < 103; i += 1) {
+      all.push({
+        id: `f${i}`,
+        name: `c${i}.comic`,
+        size: '10',
+        version: '1',
+        modifiedTime: new Date(Date.UTC(2026, 11, 6, 10, 0, i)).toISOString(),
+        appProperties: { app: 'comic-studio', comicId: `c${i}` },
+        trashed: false,
+      });
+    }
+    // Real Drive: a page carries nextPageToken only if the fields mask asked
+    // for it. This stub is what the bare stub missed.
+    const fetchImpl = async (url) => {
+      const u = new URL(String(url));
+      const mask = u.searchParams.get('fields') || '';
+      const from = Number(u.searchParams.get('pageToken') || 0);
+      const size = Number(u.searchParams.get('pageSize') || 100);
+      const to = Math.min(from + size, all.length);
+      const body = { files: all.slice(from, to) };
+      if (mask.includes('nextPageToken') && to < all.length) body.nextPageToken = String(to);
+      return page(body);
+    };
+    const drive = createDriveApi({ getToken: () => 'tok', fetchImpl, wait: noWait });
+    const list = await drive.list('folder-1');
+    expect(list).toHaveLength(103);
+    expect(new Set(list.map((f) => f.id))).toEqual(new Set(all.map((f) => f.id)));
+  });
+
   it('follows nextPageToken for findFolder()', async () => {
     let calls = 0;
     const fetchImpl = async (url) => {

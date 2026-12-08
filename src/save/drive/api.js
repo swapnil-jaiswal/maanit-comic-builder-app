@@ -55,7 +55,9 @@ export function uploadUrlAllowed(url) {
 
 const KB256 = 256 * 1024;
 const META_FIELDS = 'id,name,size,version,modifiedTime,appProperties,trashed';
-const LIST_FIELDS = `files(${META_FIELDS})`;
+// Drive v3 answers with only the fields the mask names, so `nextPageToken`
+// has to be asked for by name; without it every listing stops at page one.
+const LIST_FIELDS = `nextPageToken,files(${META_FIELDS})`;
 const MESSAGES = {
   auth: 'Google Drive needs a grown-up to sign in again.',
   offline: 'No internet. Your comic is still safe on this laptop.',
@@ -242,7 +244,8 @@ export function createDriveApi({
 
   /**
    * Run a files.list query and follow `nextPageToken` to the end, so a folder
-   * with more than one page of files is never half-listed.
+   * with more than one page of files is never half-listed. The token is only
+   * sent because LIST_FIELDS names it: Drive answers with just the mask's fields.
    * @param {string} q
    * @param {{ pageSize?: number, orderBy?: string }} [options]
    * @returns {Promise<Array<object>>}
