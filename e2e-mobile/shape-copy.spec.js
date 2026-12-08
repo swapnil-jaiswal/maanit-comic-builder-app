@@ -71,7 +71,8 @@ async function buttonsInView(page, dialog) {
 /**
  * The preview picture must be on screen, whole, above the sticky footer at
  * some scroll position of the dialog: a landscape phone has only about 170 px
- * above the footer, so the picture had to shrink to fit there (review fix 1).
+ * above the footer, so the picture is capped at min(220px, 30vh) there and had
+ * to shrink to fit (review fixes 1 and 4).
  * Waits for the picture to have really loaded first (it is drawn as a canvas
  * render of a throw-away copy, so an empty box proves nothing).
  * @param {import('@playwright/test').Page} page
@@ -92,19 +93,23 @@ async function previewAboveFooter(page, dialog) {
     const max = d.scrollHeight - d.clientHeight;
     const was = d.scrollTop;
     const result = { ok: false, height: 0, at: -1, max };
-    for (let top = 0; top <= max; top += 4) {
-      d.scrollTop = Math.min(top, max);
+    // Stop at `max` itself, not just below it: the very bottom is where a
+    // short phone's picture is clear of the footer, and a step of 4 that never
+    // lands on it would report a picture the child cannot actually see.
+    for (let top = 0; top <= max; top = Math.min(top + 4, max)) {
+      d.scrollTop = top;
       const box = img.getBoundingClientRect();
       const foot = footer.getBoundingClientRect();
       result.height = box.height;
-      const left = box.top >= Math.max(view.top, 0) - 0.5;
-      const right = box.bottom <= Math.min(foot.top, window.innerHeight) + 0.5;
+      const topOk = box.top >= Math.max(view.top, 0) - 0.5;
+      const bottomOk = box.bottom <= Math.min(foot.top, window.innerHeight) + 0.5;
       const wide = box.left >= view.left - 0.5 && box.right <= view.right + 0.5;
-      if (box.height > 0 && left && right && wide) {
+      if (box.height > 0 && topOk && bottomOk && wide) {
         result.ok = true;
         result.at = d.scrollTop;
         break;
       }
+      if (top >= max) break;
     }
     d.scrollTop = was;
     return result;
@@ -154,7 +159,9 @@ test('Copy this page as a Wide comic, then open it', async ({ page }) => {
   expect(scrolled, 'the child reaches every button without scrolling').toEqual([]);
   // The preview the child is deciding on is on screen whole, above the footer
   // and not under it, at some scroll position: with the footer at its tallest
-  // (warnings, copy row, message and Open it all showing).
+  // (copy row, message and Open it all showing) and the warnings — which are
+  // not in the footer but in the scrolling area just above it, below the
+  // picture, and are scrolled clear of it for this very reason — also showing.
   const preview = await previewAboveFooter(page, dialog);
   console.log(`[${test.info().project.name}] preview ${preview.height.toFixed(1)} px tall, fully above the footer at scrollTop ${preview.at} (dialog scrolls to ${preview.max})`);
   expect(preview.height, 'the preview picture has a real height').toBeGreaterThan(0);

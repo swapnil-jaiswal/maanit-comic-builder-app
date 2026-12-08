@@ -515,31 +515,65 @@ describe('an object too big for its cell', () => {
     }
   });
 
-  it('keeps a sweep of thin widths inside the cell at every rotation', () => {
+  it('keeps a sweep of thin boxes inside the cell at every rotation', () => {
     // Widths below one page unit are where one decimal of rounding is the
-    // whole box: 0.5 rounds to 0.5, but 0.04 rounds to 0.1 and doubles.
+    // whole box: 0.5 rounds to 0.5, but 0.04 rounds to 0.1 and doubles. Both
+    // families are swept, `w x 1000` (a thin tower) and `1000 x h` (a flat
+    // strip): the flat one used to be rounded by taking its factor from the
+    // long side, which made 1000 x 1.5 come back 2.7% off its shape.
     for (const rotation of [-40, 5, 25, 45, 275]) {
-      for (let width = 0.5; width <= 5.0001; width += 0.5) {
-        const comic = createComic('Sweep', 'tall');
-        const page = createPage('story', '1');
-        page.panels = [{ id: 'p_one', x: 40, y: 40, w: 600, h: 1100 }];
-        const object = createObject('drawing', {
-          id: 'obj_w', panelId: 'p_one', x: 200, y: 40, w: width, h: 1000, rotation,
-        });
-        page.objects = [object];
-        comic.pages = [page];
-        const plan = planConversion(comic, 'wide');
-        const patch = patchOf(plan, 'obj_w');
-        expectTurnedInside({ ...object, ...patch }, cellOf(plan, 'p_one'),
-          `${width} x 1000 at ${rotation} deg`);
-        // The last-resort shrink must not stretch the box: once the width is
-        // past one page unit the one-decimal grid can hold the shape, so the
-        // proportions are kept to within 2% (review fix 3).
-        if (patch.w >= 1) {
-          expect(aspectError(object, patch), `${width} x 1000 at ${rotation} deg is not stretched`)
-            .toBeLessThanOrEqual(0.02);
+      for (let size = 0.5; size <= 5.0001; size += 0.5) {
+        for (const flat of [false, true]) {
+          const [width, height] = flat ? [1000, size] : [size, 1000];
+          const label = `${width} x ${height} at ${rotation} deg`;
+          const comic = createComic('Sweep', 'tall');
+          const page = createPage('story', '1');
+          page.panels = [{ id: 'p_one', x: 40, y: 40, w: 600, h: 1100 }];
+          const object = createObject('drawing', {
+            id: 'obj_w', panelId: 'p_one', x: 200, y: 40, w: width, h: height, rotation,
+          });
+          page.objects = [object];
+          comic.pages = [page];
+          const plan = planConversion(comic, 'wide');
+          const patch = patchOf(plan, 'obj_w');
+          expectTurnedInside({ ...object, ...patch }, cellOf(plan, 'p_one'), label);
+          // The last-resort shrink must not stretch the box: once the shorter
+          // side is past one page unit the one-decimal grid can hold the shape
+          // to within 2%, whichever side of the box that shorter side is
+          // (review fix 3 for the towers, fix 4 for the flat strips).
+          if (Math.min(patch.w, patch.h) >= 1) {
+            expect(aspectError(object, patch), `${label} is not stretched`)
+              .toBeLessThanOrEqual(0.02);
+          }
         }
       }
+    }
+  });
+
+  it('keeps two flat boxes of the review on the grid without stretching them', () => {
+    // Tall panel 40,40,600,1100 -> Wide: a 1000 x 1.5 drawing turned 65 came
+    // back 778.1 x 1.2 (2.74% off its shape) and a 1000 x 2 came back
+    // 777.9 x 1.6 (2.76%), because the rounding took its factor from the long
+    // side and floored the short one on its own (review fix 4).
+    for (const height of [1.5, 2]) {
+      const comic = createComic('Repro', 'tall');
+      const page = createPage('story', '1');
+      page.panels = [{ id: 'p_one', x: 40, y: 40, w: 600, h: 1100 }];
+      const object = createObject('drawing', {
+        id: 'obj_w', panelId: 'p_one', x: 200, y: 40, w: 1000, h: height, rotation: 65,
+      });
+      page.objects = [object];
+      comic.pages = [page];
+      const plan = planConversion(comic, 'wide');
+      const patch = patchOf(plan, 'obj_w');
+      expectTurnedInside({ ...object, ...patch }, cellOf(plan, 'p_one'),
+        `the 1000 x ${height} drawing at 65 deg`);
+      expect(aspectError(object, patch), `the 1000 x ${height} drawing keeps its shape`)
+        .toBeLessThanOrEqual(0.02);
+      // Its shorter side is a whole page unit or more, so the grid really can
+      // hold the shape: it must not be left on the sub-unit rounding of a
+      // shorter box.
+      expect(Math.min(patch.w, patch.h)).toBeGreaterThanOrEqual(1);
     }
   });
 

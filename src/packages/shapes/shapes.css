@@ -209,15 +209,18 @@
   color: #2e7d4f;
 }
 
-/* The warnings, the copy row, the message and Cancel/Change, pinned to the
-   bottom of the dialog. A 1366x768 laptop cannot show the cards, the preview
-   and all of those rows at once, so the dialog scrolls; the footer stays where
-   the child can reach it (review fix 1). The warnings are in it because
-   "Page 3: some words won't fit" must not scroll out of sight while Change can
-   still be pressed (review fix 2). Opaque background so the scrolling rows pass
-   under it; the dialog's own bottom padding is 0 and the footer pays it below
-   the buttons, so they are not flush with the dialog's edge (review fix 7).
-   The preview keeps its 220 px: it is above the footer and scrolls. */
+/* The copy row, the message and Cancel/Change, pinned to the bottom of the
+   dialog. A 1366x768 laptop cannot show the cards, the preview and all of
+   those rows at once, so the dialog scrolls; the footer stays where the child
+   can reach it (review fix 1). The warnings are NOT in it: they sit in the
+   scrolling part just above it and are scrolled clear of it whenever they
+   appear, when the preview settles and when the copy's rows grow the footer
+   (a footer tall enough to hold them covered the shape cards on an 844x390
+   landscape phone, review fixes 2 and 4). The preview caps at min(220px, 30vh)
+   on a short screen (below), so the picture stays above the footer too.
+   Opaque background so the scrolling rows pass under it; the dialog's own
+   bottom padding is 0 and the footer pays it below the buttons, so they are
+   not flush with the dialog's edge (review fix 7). */
 .shapes-footer {
   position: sticky;
   bottom: 0;

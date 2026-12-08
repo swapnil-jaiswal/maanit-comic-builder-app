@@ -111,23 +111,43 @@ function axisShift(start, size, limit, need) {
 
 /**
  * Round a box the way plan rule 5 asks: one decimal, never smaller than 0.1,
- * and when rounding would distort the shape by more than 1% the height is
- * taken from the rounded width so the shape keeps its proportions.
+ * and when rounding would distort the shape by more than 1% the shape is kept
+ * by taking its factor from a side the grid can hold.
+ *
+ * The factor comes from the SHORTER side when both sides have a whole page
+ * unit: a tenth of a long side is a rounding error, a tenth of a short one is
+ * the whole side, so the short side is floored on the grid and the long side is
+ * derived from that factor. Taking it from the long side (what this did before)
+ * put its own tenth into the short side's whole size: a flat 1000 x 1.5 drawing
+ * came back 778.1 x 1.2, 2.74% off its shape, and the shape of anything under a
+ * page unit wide cannot be represented at all -- there the height keeps the
+ * rounded width, as before (review fix 4).
  * @param {Box} box
  * @returns {Box}
  */
 export function roundBox(box) {
   const x = round1(num(box.x));
   const y = round1(num(box.y));
-  const w = Math.max(MIN_SIZE, round1(num(box.w)));
+  let w = Math.max(MIN_SIZE, round1(num(box.w)));
   let h = Math.max(MIN_SIZE, round1(num(box.h)));
   const rawW = Math.abs(num(box.w));
   const rawH = Math.abs(num(box.h));
   if (rawW > 0 && rawH > 0 && h > 0) {
     const before = rawW / rawH;
     if (Math.abs(w / h / before - 1) > 0.01) {
-      h = round1((w * rawH) / rawW);
-      if (!(h >= MIN_SIZE)) h = MIN_SIZE;
+      if (Math.min(rawW, rawH) >= 1) {
+        // Floor the shorter side, then derive the longer one from it.
+        if (rawW <= rawH) {
+          w = Math.max(MIN_SIZE, floor1(rawW));
+          h = Math.max(MIN_SIZE, round1((w * rawH) / rawW));
+        } else {
+          h = Math.max(MIN_SIZE, floor1(rawH));
+          w = Math.max(MIN_SIZE, round1((h * rawW) / rawH));
+        }
+      } else {
+        h = round1((w * rawH) / rawW);
+        if (!(h >= MIN_SIZE)) h = MIN_SIZE;
+      }
     }
   }
   return { x, y, w, h };
@@ -139,4 +159,12 @@ export function roundBox(box) {
  */
 function round1(v) {
   return Math.round(v * 10) / 10;
+}
+
+/**
+ * @param {number} v
+ * @returns {number} v rounded down to one decimal
+ */
+function floor1(v) {
+  return Math.floor(v * 10 + 1e-9) / 10;
 }

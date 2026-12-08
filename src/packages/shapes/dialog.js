@@ -325,14 +325,30 @@ export function createShapeDialog(editor) {
    * them itself on an 844x390 landscape phone (it covered the shape cards), so
    * a change that brings warnings scrolls them clear of it instead
    * (review fix 2).
+   *
+   * More than their arrival can put them back under the footer: the preview
+   * finishing (or failing) changes the height of the preview box, and the
+   * copy's message with "Open it" makes the footer itself taller. Every one of
+   * those calls this again, so the last line is never left under the footer
+   * (review fix 4).
+   *
+   * When they are taller than the room above the footer, no scroll can show
+   * them all: their TOP is lined up with the dialog's visible top instead, so
+   * the child reads the first line and scrolls on, rather than seeing the last
+   * lines and having to guess what came before.
    */
   function scrollWarningsIntoView() {
     if (!dialog.open) return;
     const view = dialog.getBoundingClientRect();
     const footerTop = footer.getBoundingClientRect().top;
     const box = warningArea.getBoundingClientRect();
+    const visibleTop = Math.max(view.top, 0);
+    if (box.height > footerTop - visibleTop + 0.5) {
+      dialog.scrollTop += box.top - visibleTop;
+      return;
+    }
     if (box.bottom > footerTop + 0.5) dialog.scrollTop += box.bottom - footerTop;
-    else if (box.top < view.top - 0.5) dialog.scrollTop -= view.top - box.top;
+    else if (box.top < visibleTop - 0.5) dialog.scrollTop -= visibleTop - box.top;
   }
 
   /**
@@ -371,11 +387,13 @@ export function createShapeDialog(editor) {
     picture.removeAttribute('src');
     if (!plan) {
       previewNote.textContent = 'Pick another shape to see your page.';
+      scrollWarningsIntoView();
       return;
     }
     if (!measure) {
       // No canvas in this window: no picture, but the warnings still work.
       previewNote.textContent = 'This window cannot draw the picture. Change still works.';
+      scrollWarningsIntoView();
       return;
     }
     previewNote.textContent = 'Making the picture…';
@@ -397,11 +415,17 @@ export function createShapeDialog(editor) {
       picture.alt = `Your page as ${SHAPE_LABELS[shape]}`;
       picture.hidden = false;
       previewNote.textContent = '';
+      // A shown picture is taller than the empty box it replaced: the warnings
+      // below it have just moved down, possibly under the footer (fix 4).
+      scrollWarningsIntoView();
     } catch (error) {
       if (token !== previewToken) return;
       console.error(error);
       picture.hidden = true;
       previewNote.textContent = 'The picture could not be made, but Change still works.';
+      // The note takes the picture's place and can wrap to two lines on a
+      // phone, which moves the warnings too (fix 4).
+      scrollWarningsIntoView();
     }
   }
 
@@ -580,6 +604,7 @@ export function createShapeDialog(editor) {
     if (typeof save !== 'function') {
       message.textContent = NO_SAVE_COPY;
       openCopy.hidden = true;
+      scrollWarningsIntoView();
       return;
     }
     const shape = selected;
@@ -610,6 +635,9 @@ export function createShapeDialog(editor) {
     } finally {
       busy = false;
       paint();
+      // The message and "Open it" have just made the footer taller, so the
+      // warnings above it may have ended up under it (fix 4).
+      scrollWarningsIntoView();
       giveFocusBack(hadFocus);
     }
   }

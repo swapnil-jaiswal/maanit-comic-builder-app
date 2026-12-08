@@ -158,7 +158,11 @@ describe('Change shape dialog', () => {
     // On a short window the warnings sit above an opaque sticky footer, so a
     // line that appeared under the footer would be unreadable while Change was
     // still pressable (review fix 2). jsdom has no layout, so the geometry of
-    // a window whose warnings end 40 px under the footer is given by hand.
+    // a window whose warnings end 40 px under the footer is given by hand; the
+    // warnings are content, so their box moves up with the dialog's scroll the
+    // way a browser moves it, and a second scroll pass changes nothing
+    // (shapes-dialog-scroll.test.js holds the passes that follow the preview
+    // and the copy).
     start({ storyWords: LONG_STORY_WORDS });
     const dialog = shapeDialog();
     const area = /** @type {HTMLElement} */ (dialog.querySelector('.shapes-warnings-area'));
@@ -171,7 +175,9 @@ describe('Change shape dialog', () => {
     });
     dialog.getBoundingClientRect = () => ({ top: 100, bottom: 460, height: 360 });
     footer.getBoundingClientRect = () => ({ top: 300, bottom: 460, height: 160 });
-    area.getBoundingClientRect = () => ({ top: 280, bottom: 340, height: 60 });
+    area.getBoundingClientRect = () => ({
+      top: 280 - scrollTop, bottom: 340 - scrollTop, height: 60,
+    });
 
     card('wide').click();
     expect(warnings()).toContain("Page 1: some words won't fit");

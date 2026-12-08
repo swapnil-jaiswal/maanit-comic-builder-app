@@ -378,14 +378,17 @@ function nudgeInside(box, shape, cell) {
  * Shrink a rounded box and its tail by `k` about the box centre, on the one-
  * decimal grid every box is stored on, keeping one factor for both sides.
  *
- * The width is rounded DOWN to its tenth, and the height is then taken from
- * the width that can really be stored, so the box keeps its proportions as
- * closely as the grid allows. Flooring the two sides on their own stretched a
- * 0.5 x 1000 drawing into 0.3 x 778.6 -- 23% off its shape (review fix 3).
+ * The factor is taken from the SHORTER side, floored to its tenth, and the
+ * longer side is derived from that factor. A tenth of the short side is the
+ * whole side, so the grid cannot hold it any closer, and keeping it as the one
+ * that is rounded means the long side's own tenth can never be turned into a
+ * size error on the short side. Taking the factor from the width (what this did
+ * before) stretched every flat object: a 1000 x 1.5 drawing came back 2.7% off
+ * its shape (review fix 4).
  *
- * When the width is already at the 0.1 minimum the grid cannot hold the
- * shape, so the height takes the factor the width asked for and the minimum is
- * accepted (a 0.1-wide box is as small as a stored box goes).
+ * When the shorter side is already at the 0.1 minimum the grid cannot hold the
+ * shape, so the longer side takes the factor the shrink asked for and the
+ * minimum is accepted (a 0.1 box is as small as a stored box goes).
  *
  * @param {Box} box  changed in place
  * @param {{ tail: { x: number, y: number } | null }} shape  its tail changed in place
@@ -396,19 +399,22 @@ function shrinkAboutCentre(box, shape, k) {
   const had = { w: box.w, h: box.h };
   const cx = box.x + box.w / 2;
   const cy = box.y + box.h / 2;
+  const across = had.w <= had.h ? 'w' : 'h';
+  const along = across === 'w' ? 'h' : 'w';
+  let short = floor1(had[across] * k);
   let s = k;
-  let w = floor1(had.w * k);
-  if (w < MIN_BOX_SIZE) {
-    // No tenth of this width is left: the width stops at the minimum and the
-    // height keeps the factor the shrink asked for, so the shape is lost only
-    // because the grid cannot hold it.
-    w = MIN_BOX_SIZE;
+  if (short < MIN_BOX_SIZE) {
+    // No tenth of the shorter side is left: it stops at the minimum and the
+    // longer side keeps the factor the shrink asked for, so the shape is lost
+    // only because the grid cannot hold it.
+    short = MIN_BOX_SIZE;
   } else {
-    // One factor for both sides, and it is the one that can be stored: the
-    // height follows the rounded width instead of its own floor.
-    s = w / had.w;
+    // One factor for both sides, and it is the one that can be stored.
+    s = short / had[across];
   }
-  const h = Math.max(MIN_BOX_SIZE, floor1(had.h * s));
+  const long = Math.max(MIN_BOX_SIZE, floor1(had[along] * s));
+  const w = across === 'w' ? short : long;
+  const h = across === 'h' ? short : long;
   if (!(w < had.w - 1e-9) && !(h < had.h - 1e-9)) return false;
   box.w = w;
   box.h = h;
