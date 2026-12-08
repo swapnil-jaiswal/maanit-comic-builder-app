@@ -162,10 +162,16 @@ export class PageStrip {
   setPhone(flag) {
     const next = Boolean(flag);
     if (next === this.mobile) return;
+    // A tray that was open is being dropped without closeTray(): say so with
+    // the same two events closeTray() sends, or the dock (and any other sheet
+    // standing aside for `pages`) waits for a close that never comes and stays
+    // hidden for good after a tablet is turned.
+    const wasOpen = this.open;
     this.mobile = next;
     this.open = false;
     this.el.dataset.open = 'false';
     this.lastKey = '';
+    if (wasOpen) this.announceClosed();
     this.render();
   }
 
@@ -192,7 +198,14 @@ export class PageStrip {
     if (!this.open) return;
     this.open = false;
     this.el.dataset.open = 'false';
-    // Both spellings of "closed", so every listener hears it once.
+    this.announceClosed();
+  }
+
+  /**
+   * Say the tray closed, under both spellings, so every listener hears it once.
+   * Used by closeTray() and by a screen that takes the tray away (setPhone).
+   */
+  announceClosed() {
     const detail = { id: 'pages', name: 'pages', el: this.el };
     this.el.dispatchEvent(new CustomEvent('comic:sheet-closed', { bubbles: true, detail }));
     this.el.dispatchEvent(new CustomEvent('comic:sheet-close', { bubbles: true, detail }));

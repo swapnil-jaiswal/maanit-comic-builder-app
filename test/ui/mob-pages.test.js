@@ -282,6 +282,24 @@ describe('the phone tray follows the phone', () => {
     expect(el.dataset.open).toBe('false');
   });
 
+  it('says the tray closed when a turned screen takes it away', () => {
+    // A tablet turned from phone width to laptop width drops the tray inside
+    // setPhone(), without going through closeTray(). The dock (and any other
+    // sheet) is standing aside for `pages`; if that drop says nothing, the dock
+    // is still waiting for a close that never comes and stays hidden.
+    const { el, strip } = build(2, true);
+    window.dispatchEvent(new CustomEvent('comic:open-pages'));
+    expect(el.dataset.open).toBe('true');
+    const heard = [];
+    window.addEventListener('comic:sheet-closed', (e) => heard.push(e.detail && e.detail.id));
+    window.addEventListener('comic:sheet-close', (e) => heard.push(e.detail && e.detail.id));
+
+    phone(false);
+    strip.setPhone(false);
+    expect(el.dataset.open).toBe('false');
+    expect(heard, 'the same two events closeTray() sends, in the same order').toEqual(['pages', 'pages']);
+  });
+
   it('ignores the Pages button’s spares: a second open is harmless', () => {
     const { el } = build(2, true);
     window.dispatchEvent(new CustomEvent('comic:open-pages'));
