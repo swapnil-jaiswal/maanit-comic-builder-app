@@ -188,12 +188,54 @@ document.body.append(openInput);
 const openButton = /** @type {HTMLButtonElement | null} */ (document.getElementById('open-file'));
 if (openButton) openButton.addEventListener('click', () => openInput.click());
 
+// The last time a `.comic` file was handed to the browser, for the backup
+// reminder. It lives here, beside the button, because the button works from the
+// first moment the page is up (see below) and the reminder is set up later.
+let lastDownload = Date.now();
+
 // The backup button is renamed as the page loads, before any comic is open, and
 // before the child can press it: the words are part of the page, not of a
 // saved comic. Which words depends on the shape of the screen: the long
 // sentence on a phone, the short plain one on a laptop.
 applySaveLabel();
 watchSaveLabel();
+
+/**
+ * "💾 Save a copy", the backup file — or, on a phone that can share files, the
+ * fresh "Share or save" tap (src/core/shareFile.js).
+ *
+ * The press is taken here, when the module loads, and not once setupSaving has
+ * finished, for the same reason as the Open button above (fix 8): the button is
+ * plain HTML, on screen and enabled from the first moment the page is parsed,
+ * while the code that makes a file needs the packages loaded, the comic store
+ * opened and the recovery question answered. A press in that gap used to do
+ * nothing at all — the child pressed Save and no file came. On a busy CI runner
+ * that gap is wide enough for a real press to land in it: e2e/bw-stickers.spec.js
+ * presses Save the instant the page loads and timed out waiting for the
+ * download (30 s, twice in four runs on #30, never on a warm laptop).
+ *
+ * So a press is never dropped: it waits for the saver and is answered once it
+ * is there. One press, one file.
+ */
+const saveButton = /** @type {HTMLButtonElement | null} */ (document.getElementById('save-file'));
+if (saveButton) {
+  saveButton.addEventListener('click', async () => {
+    const ready = await saversReady;
+    try {
+      await ready.saver.flush();
+      const comic = ready.editor.comic;
+      const blob = await writeComicFile(comic, ready.editor.assets);
+      const offer = offerFile(blob, comicFileName(comic), {
+        title: comic.title,
+        say: ready.say,
+      });
+      lastDownload = Date.now();
+      ready.say(offer ? 'Your comic is ready. Tap “Share or save”.' : '');
+    } catch (e) {
+      ready.say(e.message, { sticky: true });
+    }
+  });
+}
 
 openInput.addEventListener('change', async () => {
   const file = openInput.files && openInput.files[0];
@@ -397,25 +439,10 @@ export async function setupSaving(editor, store, { say }) {
   savers = { editor, store, saver, say };
   announceSavers(savers);
 
-  // Download a .comic file — or, on a phone that can share files, offer the
-  // fresh "Share or save" tap instead (src/core/shareFile.js). Everywhere else
-  // the file is downloaded at once, exactly as before.
-  const saveBtn = /** @type {HTMLButtonElement} */ (document.getElementById('save-file'));
-  let lastDownload = Date.now();
-  saveBtn.addEventListener('click', async () => {
-    try {
-      await saver.flush();
-      const blob = await writeComicFile(editor.comic, editor.assets);
-      const offer = offerFile(blob, comicFileName(editor.comic), {
-        title: editor.comic.title,
-        say,
-      });
-      lastDownload = Date.now();
-      say(offer ? 'Your comic is ready. Tap “Share or save”.' : '');
-    } catch (e) {
-      say(e.message, { sticky: true });
-    }
-  });
+  // The "💾 Save a copy" button's own listener is made when this module loads
+  // (see the top of this file), so a press on the first second the page is up
+  // is answered rather than lost; it waits for `savers` like the Open button
+  // does. Nothing to wire here.
 
   // Open a .comic file. The input and its listeners live at module level (see
   // the top of this file), so they work from the first moment the page is up.
