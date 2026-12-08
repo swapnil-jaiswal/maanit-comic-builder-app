@@ -26,7 +26,7 @@ import './shapes.css';
 // it had before, and the side-effect-free half is what other packages use.
 export { openShapeDialog } from './api.js';
 
-/** @type {null | { open: (options?: { shape?: string }) => void, close: () => void, destroy: () => void }} */
+/** @type {null | { open: (options?: { shape?: string }) => boolean, close: () => void, destroy: () => void }} */
 let ui = null;
 
 registry.register({
@@ -43,14 +43,15 @@ registry.register({
 
 /**
  * The opener the slot in ./api.js holds: the same dialog, with a shape already
- * picked (see `openShapeDialog` there for what a caller gets back).
+ * picked (see `openShapeDialog` there for what a caller gets back). The
+ * dialog's answer is passed on unchanged: false when it refused to open, so
+ * the caller knows nothing is waiting for the child behind this `true`.
  * @param {'tall'|'wide'|'square'} shape
  * @returns {boolean} true when the dialog was opened
  */
 function openDialog(shape) {
   if (!ui) return false;
-  ui.open({ shape });
-  return true;
+  return ui.open({ shape }) === true;
 }
 
 /**

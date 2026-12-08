@@ -16,6 +16,30 @@
 /** @type {null | ((shape: string) => boolean)} */
 let opener = null;
 
+/** True once the app's start-up is over: an empty slot then stays empty. */
+let started = false;
+
+/**
+ * The app's start-up is over (src/main.js, once every package's `setup()` has
+ * run). Before it, an empty slot only means the shapes package has not been
+ * reached yet; after it, an empty slot means the package failed to load and
+ * nothing will ever fill it.
+ */
+export function shapeDialogStartupDone() {
+  started = true;
+}
+
+/**
+ * True when the dialog will never open in this window: the start-up is over
+ * and no shapes package filled the slot. The 🔲 Layout pop-up says so in its
+ * own words then - "did not start. Reload the page." - instead of asking the
+ * child to try again, which cannot work.
+ * @returns {boolean}
+ */
+export function shapeDialogDidNotStart() {
+  return started && !opener;
+}
+
 /**
  * Fill the slot with the dialog's own opener, or empty it with `null` when the
  * dialog is torn down. A window that never ran the shapes package's setup has

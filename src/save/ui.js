@@ -17,6 +17,9 @@ import { SAVE_COPY_LABEL, SAVE_SHORT_LABEL } from './labels.js';
 // The Change shape tool's own words, so the one-time tip quotes the button
 // that is really on the rail (src/packages/shapes/labels.js).
 import { CHANGE_SHAPE_WORDS } from '../packages/shapes/labels.js';
+// The Layout tool's own words, for the same reason on a phone: the tip names
+// the 🔲 Layout tile that the phone finds behind ➕ Add (src/packages/panels/labels.js).
+import { LAYOUT_WORDS } from '../packages/panels/labels.js';
 
 export { SAVE_COPY_LABEL, SAVE_SHORT_LABEL };
 
@@ -970,8 +973,13 @@ function askEmptyBin(count) {
  */
 export const SHAPE_TIP_TEXT = `Want a wide or square page? Tap ${CHANGE_SHAPE_WORDS}.`;
 
-/** The same tip for a window drawn as a phone: ➕ Add holds the rail's tiles. */
-export const SHAPE_TIP_TEXT_PHONE = 'Want a wide or square page? Tap ➕ Add, then 🔲 Layout.';
+/**
+ * The same tip for a window drawn as a phone: ➕ Add holds the rail's tiles, so
+ * the words are the ➕ Add button's and then the Layout tile's own (built from
+ * the constants above, exactly as src/packages/shapes/labels.js does it for
+ * 📐 Change shape, so the tip cannot name a button differently from the tile).
+ */
+export const SHAPE_TIP_TEXT_PHONE = `Want a wide or square page? Tap ➕ Add, then ${LAYOUT_WORDS}.`;
 
 /** Where the one-time shape tip remembers that it has been said. */
 export const SHAPE_TIP_KEY = 'comic-studio:shape-tip-shown';

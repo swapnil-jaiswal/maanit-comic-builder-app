@@ -20,8 +20,9 @@ import { registry } from '../../core/registry.js';
 // 📐 Change shape dialog: the shapes package hands one function over for that,
 // through a module that registers no tool and loads no stylesheet, so asking
 // for the dialog does not put the 📐 tile on the rail (review fix 4).
-import { openShapeDialog } from '../shapes/api.js';
+import { openShapeDialog, shapeDialogDidNotStart } from '../shapes/api.js';
 import { SHAPE_ICONS, SHAPE_LABELS } from '../shapes/labels.js';
+import { LAYOUT_ICON, LAYOUT_LABEL } from './labels.js';
 import { applyLayout, defaultTitleText } from './apply.js';
 // The "🎨 Panel colour" tool lives in its own file; importing it registers it.
 import './colour.js';
@@ -37,6 +38,13 @@ const TITLE_BAR_COLORS = Object.freeze(['#ffcc00', '#7fd3ff', '#ff8a80', '#b9f6c
  * closed: the pop-up the child is using stays where it is (review fix 2).
  */
 const SHAPE_NOT_READY = 'The page shape box is still loading. Try again.';
+
+/**
+ * The same tap once the start-up is over with no shapes package to open: the
+ * slot will stay empty for good, so "try again" would be a lie - a reload is
+ * the only way out (review round 2, fix 7).
+ */
+const SHAPE_DID_NOT_START = 'The page shape box did not start. Reload the page.';
 
 /**
  * The short label and icon of each layout, so the buttons a page is offered
@@ -290,7 +298,11 @@ function showPopover(editor) {
   shapeRowName.id = 'panels-shapes-name';
   shapeRowName.textContent = 'Page shape';
   // The group is named by the words the child can see, not by a second copy of
-  // them: a screen reader then reads "Page shape" once, not twice (review fix 6).
+  // them: a screen reader then reads "Page shape" once, not twice (review fix
+  // 6). The words are taken out of the group's own content, or the name and
+  // the first row would both say it; `aria-labelledby` still reaches a hidden
+  // element, so the name resolves exactly as before (review round 2, fix 2).
+  shapeRowName.setAttribute('aria-hidden', 'true');
   shapeRow.setAttribute('aria-labelledby', shapeRowName.id);
   shapeRow.append(shapeRowName);
   /** @type {Map<string, HTMLButtonElement>} */
@@ -430,8 +442,11 @@ function showPopover(editor) {
     focusAfterClose();
     if (!openShapeDialog(name)) {
       // Nothing opened: the pop-up stays, the words say why, and the focus goes
-      // back to the shape that was pressed.
-      document.dispatchEvent(new CustomEvent('app-message', { detail: { message: SHAPE_NOT_READY } }));
+      // back to the shape that was pressed. "Still loading" only while the
+      // start-up is running; after it, the slot stays empty for good and the
+      // words say the box did not start at all (review round 2, fix 7).
+      const message = shapeDialogDidNotStart() ? SHAPE_DID_NOT_START : SHAPE_NOT_READY;
+      document.dispatchEvent(new CustomEvent('app-message', { detail: { message } }));
       const pressed = shapeButtons.get(name);
       if (pressed && typeof pressed.focus === 'function') pressed.focus({ preventScroll: true });
       return;
@@ -481,6 +496,11 @@ function showPopover(editor) {
     // wrong ones for this page, so the pop-up steps aside rather than list
     // layouts that no longer fit (review fix 5).
     if (pageShape !== builtFor) {
+      // The focus may be on a control of this pop-up, which is about to go:
+      // move it to the button that survives first, or a browser drops it on the
+      // body and a screen reader starts again from the top of the page
+      // (review round 2, fix 1).
+      if (popover.contains(document.activeElement)) focusAfterClose();
       close();
       return;
     }
@@ -547,8 +567,8 @@ function closePopover() {
 
 registry.register({
   id: 'layout',
-  label: 'Layout',
-  icon: '🔲',
+  label: LAYOUT_LABEL,
+  icon: LAYOUT_ICON,
   group: 'page',
   // Near the top of the page group: a child changes the panels before filling
   // them, so Layout sits just after Change shape, not at the end of the rail.

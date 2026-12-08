@@ -165,7 +165,7 @@ function measureFor() {
 /**
  * Build the dialog and hand back what the tool and the tests use.
  * @param {import('../../core/editor.js').Editor} editor
- * @returns {{ open: (options?: { shape?: string }) => void, close: () => void, destroy: () => void }}
+ * @returns {{ open: (options?: { shape?: string }) => boolean, close: () => void, destroy: () => void }}
  */
 export function createShapeDialog(editor) {
   const measure = measureFor();
@@ -685,14 +685,21 @@ export function createShapeDialog(editor) {
    * shape picked, so the child still sees the preview, the warnings and
    * "📄 Copy this page as a … comic" before anything changes. With no option
    * the dialog opens on the comic's own shape, exactly as it always has.
+   *
+   * Returns whether it opened, so a caller that has just given something up
+   * for it (the 🔲 Layout pop-up closes itself) can keep what it had instead
+   * of leaving the child with nothing (review round 2, fix 4).
    * @param {{ shape?: string }} [options]
+   * @returns {boolean} true when the dialog is open on the asked-for shape
    */
   function open({ shape } = {}) {
     // A dialog that is already open and busy is not reopened. The reset below
     // clears `busy` and puts the picked shape back to the page's own, which
     // would let a second press start a copy or a change on top of the one still
-    // running - and take away the "Open it" button of a copy already made.
-    if (dialog.open && busy) return;
+    // running - and take away the "Open it" button of a copy already made
+    // (review round 2, fix 5: a finished copy is one of those, so it counts as
+    // busy for this guard too).
+    if (dialog.open && (busy || lastCopyId)) return false;
     selected = SHAPES.includes(shape) ? /** @type {string} */ (shape) : shapeOf(editor.comic.page);
     busy = false;
     message.textContent = '';
@@ -714,6 +721,7 @@ export function createShapeDialog(editor) {
       }
     }
     void showPreview();
+    return true;
   }
 
   function close() {

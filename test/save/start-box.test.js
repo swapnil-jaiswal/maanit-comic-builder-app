@@ -21,6 +21,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { SHAPE_TIP_KEY, SHAPE_TIP_TEXT, SHAPE_TIP_TEXT_PHONE } from '../../src/save/ui.js';
 import { CHANGE_SHAPE_ICON, CHANGE_SHAPE_LABEL, CHANGE_SHAPE_WORDS } from '../../src/packages/shapes/labels.js';
+import { LAYOUT_ICON, LAYOUT_LABEL, LAYOUT_WORDS } from '../../src/packages/panels/labels.js';
 // Registers the 📐 tool, so the test can read the words a child really sees.
 import '../../src/packages/shapes/index.js';
 // Registers the 🔲 Layout tile, which the phone's tip names instead.
@@ -234,8 +235,12 @@ describe('the start box does not ask about the page shape', () => {
     answer('new');
     await starting;
 
-    // A phone reaches the shape behind ➕ Add and then the 🔲 Layout tile.
+    // A phone reaches the shape behind ➕ Add and then the 🔲 Layout tile, and
+    // the tip quotes that tile's own words rather than a second copy of them
+    // (review round 2, fix 6): the same constants the rail is registered with.
     expect(SHAPE_TIP_TEXT_PHONE).toBe('Want a wide or square page? Tap ➕ Add, then 🔲 Layout.');
+    expect(SHAPE_TIP_TEXT_PHONE).toBe(`Want a wide or square page? Tap ➕ Add, then ${LAYOUT_WORDS}.`);
+    expect(LAYOUT_WORDS).toBe(`${LAYOUT_ICON} ${LAYOUT_LABEL}`);
     const layout = registry.get('layout');
     expect(layout).not.toBeNull();
     expect(SHAPE_TIP_TEXT_PHONE).toContain(`${layout.icon} ${layout.label}.`);

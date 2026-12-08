@@ -29,8 +29,11 @@ import { LAYOUTS_BY_SHAPE } from '../../src/packages/panels/layouts.js';
 // opens the pop-up in the first place.
 import '../../src/packages/panels/index.js';
 
-const { openShapeDialog } = vi.hoisted(() => ({ openShapeDialog: vi.fn(() => true) }));
-vi.mock('../../src/packages/shapes/api.js', () => ({ openShapeDialog }));
+const { openShapeDialog, shapeDialogDidNotStart } = vi.hoisted(() => ({
+  openShapeDialog: vi.fn(() => true),
+  shapeDialogDidNotStart: vi.fn(() => false),
+}));
+vi.mock('../../src/packages/shapes/api.js', () => ({ openShapeDialog, shapeDialogDidNotStart }));
 
 /** The words a window that has not built the dialog yet gets (review fix 2). */
 const STILL_LOADING = 'The page shape box is still loading. Try again.';
@@ -85,6 +88,8 @@ describe('the Page shape row in the Layout pop-up', () => {
     said.length = 0;
     openShapeDialog.mockClear();
     openShapeDialog.mockImplementation(() => true);
+    shapeDialogDidNotStart.mockClear();
+    shapeDialogDidNotStart.mockImplementation(() => false);
     editor = makeEditor();
     registry.get('layout').activate(editor);
     close = () => registry.get('layout').deactivate();
@@ -187,6 +192,46 @@ describe('the Page shape row in the Layout pop-up', () => {
     editor.comic.page.height = 990;
     editor.emit('change', 'shape');
     expect(popover()).toBeNull();
+  });
+
+  it('moves the focus out of itself before it closes on a shape change', () => {
+    // The pop-up steps aside when the comic's shape changes under it (review
+    // fix 5). The child's focus is on one of its buttons at that moment, and a
+    // removed button leaves a browser's focus on the body: it has to leave
+    // first, for the tile that is still there (review round 2, fix 1).
+    expect(popover().contains(document.activeElement), 'the focus starts in the pop-up').toBe(true);
+    editor.comic.page.width = 1760;
+    editor.comic.page.height = 990;
+    editor.emit('change', 'shape');
+    expect(popover()).toBeNull();
+    expect(document.activeElement).toBe(railTile());
+    expect(document.activeElement).not.toBe(document.body);
+  });
+
+  it('names the row with words a screen reader does not read twice', () => {
+    // The group is named by its own visible words; if those words were also
+    // part of the group's content, a screen reader would say "Page shape" and
+    // then start the row over with them. Out of the content, still the name
+    // `aria-labelledby` resolves (review round 2, fix 2).
+    const row = popover().querySelector('.panels-shapes');
+    const name = document.getElementById(row.getAttribute('aria-labelledby'));
+    expect(name).not.toBeNull();
+    expect(name.textContent).toBe('Page shape');
+    expect(name.getAttribute('aria-hidden')).toBe('true');
+    expect(row.getAttribute('aria-label')).toBeNull();
+  });
+
+  it('says the box did not start, not that it is still loading, once start-up is over', () => {
+    // Before start-up ends, "still loading" is true and worth waiting for. After
+    // it, an empty dialog slot stays empty: asking the child to try again can
+    // never work, so the words say a reload is what is needed (review round 2,
+    // fix 7). (The real difference - what the slot's own module reports after
+    // the app's start-up - is tested in panels-along.test.js.)
+    openShapeDialog.mockImplementation(() => false);
+    shapeDialogDidNotStart.mockImplementation(() => true);
+    shapeTile('wide').click();
+    expect(said).toEqual(['The page shape box did not start. Reload the page.']);
+    expect(popover()).not.toBeNull();
   });
 
   it('keeps the little shape boxes away from a screen reader', () => {

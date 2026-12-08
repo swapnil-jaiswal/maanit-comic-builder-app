@@ -3,6 +3,10 @@ import { sampleComic } from './sample/sample.js';
 import { AssetStore } from './core/assets.js';
 import { registry } from './core/registry.js';
 import { loadPackages } from './core/packages.js';
+// The slot the 📐 Change shape dialog is handed over through: the 🔲 Layout
+// pop-up asks for that dialog, and the difference between "not reached yet"
+// and "never will be" is only known once every package has set up.
+import { shapeDialogStartupDone } from './packages/shapes/api.js';
 import { registerServiceWorker } from './sw/register.js';
 import { CanvasView, ZOOM_LEVELS } from './canvas/view.js';
 import { PageStrip } from './canvas/pageStrip.js';
@@ -441,6 +445,10 @@ async function main() {
 
   // Packages first, so their renderers exist before the page is drawn.
   const { failed } = await loadPackages(import.meta.glob('./packages/*/index.js'), editor);
+  // Every package has had its turn: a Change shape dialog that was never handed
+  // over now never will be, and the 🔲 Layout pop-up says so in words a child
+  // can act on ("did not start. Reload the page.") instead of "still loading".
+  shapeDialogStartupDone();
   renderTools();
   if (failed.length) say(`Some tools could not start: ${failed.map((f) => f.name).join(', ')}.`, { sticky: true });
 

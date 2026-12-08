@@ -18,6 +18,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 /** The words a window that has no dialog yet gets (review fix 2). */
 const STILL_LOADING = 'The page shape box is still loading. Try again.';
 
+/** The words it gets once start-up is over and no dialog ever came. */
+const DID_NOT_START = 'The page shape box did not start. Reload the page.';
+
 /** Every module again from scratch, as a window that has just loaded them. */
 async function freshWindow() {
   vi.resetModules();
@@ -72,6 +75,31 @@ describe('the panels package on its own', () => {
     // of closing on a child who now has no pop-up and no dialog.
     expect(document.querySelector('.panels-popover')).not.toBeNull();
     expect(said).toEqual([STILL_LOADING]);
+    registry.get('layout').deactivate();
+  });
+
+  it('says the box did not start once the app says start-up is over', async () => {
+    // A slot that is empty during start-up may still be filled by the shapes
+    // package, which sets up in its turn; the app marks the end of that with
+    // shapeDialogStartupDone() (src/main.js). An empty slot after it means the
+    // package failed, so "try again" would be a lie: the words say a reload is
+    // what is needed (review round 2, fix 7).
+    const registry = await freshWindow();
+    const api = await import('../../src/packages/shapes/api.js');
+    const { Editor } = await import('../../src/core/editor.js');
+    const { createComic } = await import('../../src/format/comic.js');
+    await import('../../src/packages/panels/index.js');
+    const said = listen();
+    const editor = new Editor({ comic: createComic('Failed') });
+    registry.get('layout').activate(editor);
+
+    expect(api.shapeDialogDidNotStart(), 'during start-up it may still arrive').toBe(false);
+    api.shapeDialogStartupDone();
+    expect(api.shapeDialogDidNotStart(), 'and after it, it never will').toBe(true);
+
+    document.querySelector('.panels-shapes button[data-shape="wide"]').click();
+    expect(document.querySelector('.panels-popover')).not.toBeNull();
+    expect(said).toEqual([DID_NOT_START]);
     registry.get('layout').deactivate();
   });
 
