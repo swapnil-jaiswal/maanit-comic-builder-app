@@ -236,6 +236,27 @@ function channelHolding(openId = null) {
   };
 }
 
+/**
+ * The window's channel, answering only the who-has calls `shouldAnswer` says
+ * yes to. Counted from the moment the channel is made, so a test can answer a
+ * later ask differently: the second one, right before the bin, or the one the
+ * blank is asked about (review round 2, fix 3).
+ * @param {(id: string) => boolean} shouldAnswer
+ */
+function channelAnswering(shouldAnswer) {
+  return class FakeChannel {
+    constructor() { this.listeners = new Set(); }
+    addEventListener(type, fn) { this.listeners.add(fn); }
+    removeEventListener(type, fn) { this.listeners.delete(fn); }
+    close() {}
+    postMessage(data) {
+      if (!data || data.type !== 'who-has' || !shouldAnswer(data.id)) return;
+      const event = { data: { type: 'it-is-here', token: data.token } };
+      setTimeout(() => this.listeners.forEach((fn) => fn(event)), 0);
+    }
+  };
+}
+
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const recoverDialog = () => /** @type {HTMLDialogElement} */ (document.getElementById('recover-dialog'));
 const comicsDialog = () => /** @type {HTMLDialogElement} */ (document.getElementById('comics-dialog'));
@@ -253,10 +274,12 @@ function answer(value) {
  *
  * `otherWindow` names a comic another window of the app has open: the window's
  * channel answers for that one from then on, and for nothing else.
+ * `channel` is a channel class of the test's own, for an answer that changes
+ * while the question is up (the second ask, right before the bin).
  * @param {string[]} titles
- * @param {{ reply?: string, say?: (text: string, opts?: object) => boolean | void, otherWindow?: string }} [options]
+ * @param {{ reply?: string, say?: (text: string, opts?: object) => boolean | void, otherWindow?: string, channel?: typeof BroadcastChannel | null }} [options]
  */
-async function start(titles, { reply = 'open', say = realSay, otherWindow = null } = {}) {
+async function start(titles, { reply = 'open', say = realSay, otherWindow = null, channel = null } = {}) {
   const store = await openStore();
   const comics = [];
   for (const title of titles) {
@@ -268,7 +291,7 @@ async function start(titles, { reply = 'open', say = realSay, otherWindow = null
   // Before the app's save code runs, because that is when the window's channel
   // is made (createOpenComics), and the channel it is given is the one it keeps.
   const held = otherWindow ? comics.find((comic) => comic.title === otherWindow) : null;
-  globalThis.BroadcastChannel = channelHolding(held ? held.id : null);
+  globalThis.BroadcastChannel = channel || channelHolding(held ? held.id : null);
   const editor = fakeEditor(createComic('Not yet opened'));
   const { setupSaving } = await import('../../src/save/ui.js');
   const starting = setupSaving(editor, store, { say });
@@ -286,6 +309,13 @@ async function openMyComics() {
 /** The button with exactly these words in My comics' list. */
 function listButton(words) {
   return [...comicsDialog().querySelectorAll('.comic-row button')].find((b) => b.textContent.trim() === words) || null;
+}
+
+/** The row's 🗑️ button with these words ("Put in the bin", or the open one's). */
+function binButtonOf(row, words = '🗑️ Put in the bin') {
+  return /** @type {HTMLButtonElement | null} */ (
+    [...row.querySelectorAll('button')].find((b) => b.textContent.trim() === words) || null
+  );
 }
 
 /** The row whose text contains `title`. */
@@ -364,16 +394,18 @@ describe('a comic open in another window (fix 1)', () => {
     expect(await binnedIds(store)).toEqual([]);
   });
 
-  it('is refused before the editor moves away from it, not after', async () => {
+  it('is refused before the child is asked, so the question never comes up', async () => {
     const say = vi.fn(() => true);
     const { store, editor, newest } = await start(['Old one', 'Space Cats'], { say, otherWindow: 'Space Cats' });
     await openMyComics();
 
     listButton('🗑️ Put this comic in the bin').click();
-    (await question()).close('delete');
 
     await vi.waitFor(() => expect(say).toHaveBeenCalledWith('That comic is open in another window.'));
     await sleep(20);
+    // Asked and then refused spent a press on a question whose answer could
+    // not have changed anything (round 2, fix 3): there is no question at all.
+    expect(questionOpen()).toBe(false);
     // The child's comic is still theirs: not binned, still on screen.
     expect(await binnedIds(store)).toEqual([]);
     expect(editor.comic.id).toBe(newest.id);
@@ -573,11 +605,15 @@ describe('the blank "My comic" made for the switch (fix 8)', () => {
     // The editor is on a blank "My comic" that was never drawn on.
     expect(editor.comic.title).toBe('My comic');
     expect((await listedIds(store)).length).toBe(1);
+    const blankId = editor.comic.id;
 
     await undone[1].action.run();
     await vi.waitFor(() => expect(editor.comic.id).toBe(newest.id));
-    // Back to one comic: the child's own, and nothing they did not make.
-    expect((await listedIds(store))).toEqual([newest.id]);
+    // Back to one comic: the child's own, and nothing they did not make. The
+    // blank went to the BIN rather than out of the browser, so a guess that was
+    // wrong costs a look in the bin, not the comic (round 2, fix 1).
+    expect(await listedIds(store)).toEqual([newest.id]);
+    expect(await binnedIds(store)).toEqual([blankId]);
   });
 
   it('is kept when the child has drawn on it', async () => {
@@ -601,5 +637,232 @@ describe('the blank "My comic" made for the switch (fix 8)', () => {
     await undone[1].action.run();
     await vi.waitFor(() => expect(editor.comic.id).toBe(newest.id));
     expect(await listedIds(store)).toContain(blankId);
+  });
+});
+
+describe('a blank drawn on while the bin is still at work (round 2, fix 1)', () => {
+  it('is NOT taken for the blank, so Undo keeps the drawing', async () => {
+    const say = vi.fn(() => true);
+    const { store, editor, newest } = await start(['Space Cats'], { say });
+    await openMyComics();
+    // The child draws on the blank and their stroke is saved, while the list,
+    // the bin and Drive are still on their way: the old code read the blank
+    // back AFTER all that, so it took the drawing for the blank itself and Undo
+    // binned it.
+    const realBin = store.bin.bind(store);
+    store.bin = async (id, options) => {
+      const answer = await realBin(id, options);
+      if (id === newest.id && answer) {
+        editor.comic.pages[0].objects.push(createObject('caption', { text: 'My own words' }));
+        await store.save(editor.comic);
+      }
+      return answer;
+    };
+
+    listButton('🗑️ Put this comic in the bin').click();
+    (await question()).close('delete');
+
+    let undone = null;
+    await vi.waitFor(async () => {
+      expect(await binnedIds(store)).toEqual([newest.id]);
+      undone = say.mock.calls.find(([text]) => text === 'Moved to the bin. Undo?');
+      expect(undone).toBeTruthy();
+    });
+    const drawnId = editor.comic.id;
+    expect((await store.load(drawnId)).pages[0].objects).toHaveLength(1);
+
+    await undone[1].action.run();
+    await vi.waitFor(() => expect(editor.comic.id).toBe(newest.id));
+    // The drawn comic still exists, in My comics, and is not in the bin.
+    expect(await listedIds(store)).toContain(drawnId);
+    expect(await binnedIds(store)).not.toContain(drawnId);
+    expect((await store.load(drawnId)).pages[0].objects).toHaveLength(1);
+  });
+
+  it('is left alone when another window has it open', async () => {
+    // The bin asks after the child's comic (twice) and then about the blank:
+    // only the last answer is "yes", so the blank is not the editor's to take.
+    let asks = 0;
+    const channel = channelAnswering(() => { asks += 1; return asks === 3; });
+    const say = vi.fn(() => true);
+    const { store, editor, newest } = await start(['Space Cats'], { say, channel });
+    await openMyComics();
+    listButton('🗑️ Put this comic in the bin').click();
+    (await question()).close('delete');
+
+    let undone = null;
+    await vi.waitFor(async () => {
+      expect(await binnedIds(store)).toEqual([newest.id]);
+      undone = say.mock.calls.find(([text]) => text === 'Moved to the bin. Undo?');
+      expect(undone).toBeTruthy();
+    });
+    const blankId = editor.comic.id;
+
+    await undone[1].action.run();
+    await vi.waitFor(() => expect(editor.comic.id).toBe(newest.id));
+    // Still there, and still in My comics: another window may be working on it.
+    expect(await listedIds(store)).toContain(blankId);
+    expect(await binnedIds(store)).not.toContain(blankId);
+  });
+});
+
+describe('a row that is not open, with Drive failing (round 2, fix 2)', () => {
+  it('says the bin news and the problem in ONE sticky line', async () => {
+    driveStub.connected = () => true;
+    driveStub.copyOf = async () => ({ fileId: 'f1', title: 'Old one' });
+    driveStub.trashCopy = async () => ({ ok: false, message: 'Ask a grown-up to connect Drive again.' });
+    const { store, comics } = await start(['Old one', 'Space Cats']);
+
+    await openMyComics();
+    binButtonOf(rowOf('Old one')).click();
+    const dialog = await question();
+    await vi.waitFor(() => expect(tickBox(dialog)).not.toBeNull());
+    tickBox(dialog).checked = true;
+    dialog.close('delete');
+
+    // The real say() rules: a sticky line cannot stand over another, and two
+    // lines in the same tick are one line. Both facts must be in it.
+    await vi.waitFor(() => expect(statusText.textContent).toContain('is in the bin'));
+    expect(statusText.textContent).toBe(
+      '"Old one" is in the bin, so you can take it back for 30 days. The Drive copy could not be moved.',
+    );
+    // Sticky (the ✖ is up), and it is not just the failure on its own.
+    expect(statusClose.hidden).toBe(false);
+    expect(await binnedIds(store)).toEqual([comics[0].id]);
+  });
+});
+
+describe('the refused bin, once the editor has moved (round 2, fix 3)', () => {
+  it('puts the child back on their own comic when the second ask refuses', async () => {
+    // The first ask (before the question) says no; the second, right before the
+    // bin, says yes: another window opened it while the question was up.
+    let asks = 0;
+    const channel = channelAnswering(() => { asks += 1; return asks === 2; });
+    const say = vi.fn(() => true);
+    const { store, editor, newest } = await start(['Space Cats'], { say, channel });
+    await openMyComics();
+    listButton('🗑️ Put this comic in the bin').click();
+    (await question()).close('delete');
+
+    await vi.waitFor(() => expect(say).toHaveBeenCalledWith('That comic is open in another window.', { sticky: true }));
+    // Their own comic is on screen again, and the blank made for the move is
+    // taken away again (into the bin), not left as a stray "My comic".
+    expect(editor.comic.id).toBe(newest.id);
+    expect(await listedIds(store)).toEqual([newest.id]);
+    expect(await binnedIds(store)).not.toContain(newest.id);
+    expect(rowOf('My comic')).toBeNull();
+    expect(rowOf('Space Cats')).not.toBeNull();
+  });
+
+  it('puts the child back on their own comic when the store bins nothing', async () => {
+    const say = vi.fn(() => true);
+    const { store, editor, newest } = await start(['Space Cats'], { say });
+    await openMyComics();
+    // The row is gone from the store by the time the bin is asked (deleted in
+    // another window): nothing is binned, and the child must not be left on a
+    // blank while their own comic is still listed.
+    const realBin = store.bin.bind(store);
+    store.bin = async (id, options) => (id === newest.id ? null : realBin(id, options));
+
+    listButton('🗑️ Put this comic in the bin').click();
+    (await question()).close('delete');
+
+    await vi.waitFor(() => expect(say).toHaveBeenCalledWith(
+      'That comic could not be put in the bin. Please try again.', { sticky: true },
+    ));
+    expect(editor.comic.id).toBe(newest.id);
+    expect(await listedIds(store)).toEqual([newest.id]);
+    expect(rowOf('My comic')).toBeNull();
+  });
+});
+
+describe('the focus after Undo, on every way out (round 2, fix 4)', () => {
+  it('goes to the ⋯ More button the phone is actually showing', async () => {
+    document.documentElement.dataset.phone = 'yes';
+    // The phone shell's two bars: one ⋯ More is on the page, the other is not.
+    const topMore = document.createElement('button');
+    topMore.type = 'button';
+    topMore.id = 'top-more';
+    topMore.textContent = '⋯ More';
+    document.body.append(topMore);
+    /** @type {HTMLElement} */ (document.getElementById('mob-more')).hidden = true;
+
+    const { store, editor, newest } = await start(['Space Cats']);
+    await openMyComics();
+    listButton('🗑️ Put this comic in the bin').click();
+    (await question()).close('delete');
+    await vi.waitFor(async () => expect(await binnedIds(store)).toEqual([newest.id]));
+    await vi.waitFor(() => expect(statusAction().hidden).toBe(false));
+
+    statusAction().click();
+    await vi.waitFor(() => expect(editor.comic.id).toBe(newest.id));
+    await vi.waitFor(() => expect(document.activeElement).toBe(topMore));
+    expect(document.activeElement).not.toBe(document.body);
+  });
+
+  it('builds the list again and moves the focus when the store refuses to read the comic', async () => {
+    const say = vi.fn(() => true);
+    const { store, editor, newest } = await start(['Space Cats'], { say });
+    await openMyComics();
+    listButton('🗑️ Put this comic in the bin').click();
+    (await question()).close('delete');
+
+    let undone = null;
+    await vi.waitFor(async () => {
+      expect(await binnedIds(store)).toEqual([newest.id]);
+      undone = say.mock.calls.find(([text]) => text === 'Moved to the bin. Undo?');
+      expect(undone).toBeTruthy();
+    });
+    // Undo comes out of the bin, then the store refuses to read it back.
+    const realLoad = store.load.bind(store);
+    store.load = async (id) => {
+      if (id === newest.id) throw new Error('the store said no');
+      return realLoad(id);
+    };
+
+    await undone[1].action.run();
+    await vi.waitFor(() => expect(say).toHaveBeenCalledWith(
+      'That comic could not come back. Please try again.', { sticky: true },
+    ));
+    // It is out of the bin and back in the list, and the focus is on a control.
+    expect(await binnedIds(store)).toEqual([]);
+    expect(rowOf('Space Cats')).not.toBeNull();
+    expect(document.activeElement).not.toBe(document.body);
+    expect(editor.comic.id).not.toBe(newest.id);
+  });
+});
+
+describe('the nits of round 2 (fix 5)', () => {
+  it('puts the focus on the next row\'s 🗑️ bin button, as its words say', async () => {
+    await start(['Oldest', 'Middle', 'Space Cats']);
+    await openMyComics();
+    binButtonOf(rowOf('Oldest')).click();
+    (await question()).close('delete');
+
+    await vi.waitFor(() => {
+      const now = /** @type {HTMLElement} */ (document.activeElement);
+      expect(now.classList.contains('comic-bin')).toBe(true);
+    });
+    const focused = /** @type {HTMLElement} */ (document.activeElement);
+    expect(focused.closest('.comic-row').textContent).toContain('Middle');
+  });
+
+  it('answers "no" when the question is taken off the page, so the next press still asks', async () => {
+    await start(['Old one', 'Middle', 'Space Cats']);
+    await openMyComics();
+
+    binButtonOf(rowOf('Old one')).click();
+    const dialog = await question();
+    // Taken off the page without a close event at all: the question is gone,
+    // and the press that asked it must not leave the list's `binning` flag up
+    // for the rest of the session.
+    dialog.remove();
+    await sleep(30);
+
+    binButtonOf(rowOf('Middle')).click();
+    const again = await question();
+    expect(again).not.toBeNull();
+    expect(questionOpen()).toBe(true);
+    again.close('cancel');
   });
 });
