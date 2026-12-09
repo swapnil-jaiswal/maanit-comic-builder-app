@@ -13,10 +13,18 @@
  * added; one that is here and holds the same name, poses and pictures is
  * counted as the same; one whose id is here but whose content differs is kept
  * as well, under a second id with "(from backup)" on its name, because a newer
- * pose on this device must never be thrown away by an older file. A `.cast`
- * file inside that cannot be opened at all is counted and stepped over, so one
- * damaged item never costs the rest, and "My cast is full" stops the restore at
- * once rather than leaving the child reading a list of errors.
+ * pose on this device must never be thrown away by an older file. An item that
+ * is here but sitting in the bin is taken back out of it and counted as put
+ * back, and a store that cannot say whether an item is here counts it as failed
+ * rather than as absent. A `.cast` file inside that cannot be opened at all is
+ * counted and stepped over, so one damaged item never costs the rest, and "My
+ * cast is full" stops the restore at once rather than leaving the child reading
+ * a list of errors.
+ *
+ * No picture goes into a backup, or comes out of one into My cast, with the
+ * place it was shot in still on it: the bytes are cleaned with the app's own
+ * stripper (src/core/stripLocation.js) and the item is renamed to the hash they
+ * have once they are clean.
  *
  * The bytes are read in two passes (the manifest first, then one item at a
  * time) so a large backup is never unpacked into memory all at once: a 120 MB
@@ -29,6 +37,8 @@ import {
 } from './castFile.js';
 import { CastFullError } from '../core/castStore.js';
 import { keepBothCopy } from '../format/cast.js';
+import { hashBlob } from '../core/assets.js';
+import { hasLocation, stripLocation } from '../core/stripLocation.js';
 
 /** The extension a backup file carries: "my-cast-2026-12-08.mycast". */
 export const CAST_BACKUP_EXT = '.mycast';
@@ -102,6 +112,58 @@ function fileSafe(item) {
   delete copy.binnedAt;
   delete copy.removedAt;
   return copy;
+}
+
+/**
+ * An item ready for a backup file, with any picture's location data taken out.
+ *
+ * A backup is a file that leaves the device — it is mailed, put on a stick, left
+ * in a folder — so a picture that still carries the place it was shot in must
+ * never be written into one. A photo added to My cast by an older version can
+ * hold one, so every picture is looked at here, before it is hashed: the clean
+ * bytes are named by their own hash and the item is pointed at the new name.
+ *
+ * Nothing in My cast is rewritten: a picture that was already clean is written
+ * as it is, under the name it already has, and a cleaned one is put in the file
+ * only. The pictures the store holds are left exactly as they were.
+ * @param {object} item an item as a file may hold it (fileSafe)
+ * @param {{ get: (hash: string) => Promise<Blob | null> }} assets
+ * @returns {Promise<{ item: object, pictures: Map<string, Blob> }>} the item to
+ *   write, and the clean bytes under the hash they now have
+ */
+async function withoutPlaces(item, assets) {
+  /** @type {Map<string, Blob>} the clean bytes, under the name they now have */
+  const pictures = new Map();
+  /** @type {Map<string, string>} the name in the store, then the clean name */
+  const swaps = new Map();
+  for (const [hash, entry] of Object.entries(item.assets || {})) {
+    const blob = await assets.get(hash);
+    // A picture that is not in the store is writeCastFile()'s to say, in its
+    // own words, so it is left to that.
+    if (!blob) continue;
+    const mime = entry && entry.mime ? entry.mime : blob.type;
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    let clean;
+    try {
+      if (!hasLocation(bytes, mime)) continue;
+      clean = new Blob([stripLocation(bytes, mime)], { type: mime });
+    } catch (e) {
+      // A picture that cannot be walked cannot be cleaned, and one that cannot
+      // be cleaned must not be written into a file that leaves the device.
+      throw new Error('This item has a picture that cannot be read.', { cause: e });
+    }
+    const name = await hashBlob(clean);
+    pictures.set(name, clean);
+    if (name !== hash) swaps.set(hash, name);
+  }
+  if (!swaps.size) return { item, pictures };
+  const copy = { ...item, assets: {} };
+  for (const [hash, entry] of Object.entries(item.assets)) copy.assets[swaps.get(hash) || hash] = entry;
+  if (typeof item.hash === 'string') copy.hash = swaps.get(item.hash) || item.hash;
+  if (Array.isArray(item.poses)) {
+    copy.poses = item.poses.map((pose) => ({ ...pose, hash: swaps.get(pose.hash) || pose.hash }));
+  }
+  return { item: copy, pictures };
 }
 
 /**
@@ -252,6 +314,35 @@ function isFull(error) {
 }
 
 /**
+ * Is this row in the bin? An item the child binned, and one a Drive sync marked
+ * removed on another device, both carry a stamp; My cast shows neither.
+ * @param {object} row
+ * @returns {boolean}
+ */
+function isInBin(row) {
+  return Boolean(row && (row.binnedAt || row.removedAt));
+}
+
+/**
+ * Take a row out of the bin, stamps and all.
+ *
+ * The store's own restore() is used when it is there: it checks the room in the
+ * same turn that clears the stamps, so an item that cannot come back stays in
+ * the bin where the child can see it. A store built without it (a stand-in in a
+ * test) is written through put(), which clears the same two stamps.
+ * @param {object} castStore
+ * @param {object} row the row that is in the bin
+ * @returns {Promise<void>}
+ */
+async function takeOutOfBin(castStore, row) {
+  if (typeof castStore.restore === 'function') {
+    await castStore.restore(row.castId);
+    return;
+  }
+  await castStore.put(row, { takeOutOfBin: true, clearRemoved: true });
+}
+
+/**
  * Make the backup file: one `.cast` per item My cast shows (binned items are
  * not in it), a manifest, and nothing else.
  *
@@ -259,7 +350,9 @@ function isFull(error) {
  * child hands one item over: a picture that is missing from the store, or an
  * item too big to be a file (50 MB of pictures), stops the backup with that
  * item's own words rather than quietly leaving the item out — a backup that
- * says "My cast" and then misses a character is worse than no backup.
+ * says "My cast" and then misses a character is worse than no backup. Every
+ * picture is also cleaned of the place it was taken before it is written: the
+ * file leaves the device, so nothing of where a photo was shot goes with it.
  * @param {object} stores
  * @param {{ list: () => Promise<object[]> }} stores.castStore
  * @param {{ get: (hash: string) => Promise<Blob | null> }} stores.assets
@@ -276,7 +369,13 @@ export async function writeCastBackup({ castStore, assets }) {
   for (const item of items) {
     let blob;
     try {
-      blob = await writeCastFile(fileSafe(item), assets);
+      // A picture that still carries the place it was shot in is cleaned
+      // before the file is made: the writer is handed the clean bytes under the
+      // name they have, and the store itself for everything already clean.
+      const clean = await withoutPlaces(fileSafe(item), assets);
+      blob = await writeCastFile(clean.item, {
+        get: (hash) => clean.pictures.get(hash) || assets.get(hash),
+      });
     } catch (e) {
       // The `.cast` writer's own words are already written for a child ("A
       // picture in this cast item is missing…", "This item has too many
@@ -345,9 +444,17 @@ export async function readCastBackup(blob, { castStore, assets, comicsStore = nu
     try {
       local = await castStore.get(item.castId);
     } catch {
-      // A store that cannot answer is treated as having nothing: the item is
-      // added under its own id, which the store refuses if it is really here.
-      local = null;
+      // A store that cannot answer has NOT said the item is not here. Adding
+      // the copy from the file would replace a newer one this device cannot
+      // see, which is the one thing a restore must never do: the item counts as
+      // failed, the pictures this read wrote go back out, and the rest go on.
+      try {
+        await discardCastPicturesWrittenBy(assets, comicsStore, item, comic);
+      } catch {
+        // The sweep could not answer, and it is not the reason this item failed.
+      }
+      report.failed += 1;
+      continue;
     }
     try {
       if (!local) {
@@ -356,10 +463,20 @@ export async function readCastBackup(blob, { castStore, assets, comicsStore = nu
         releaseCastPictures(item);
         report.added += 1;
       } else if (sameItem(local, item)) {
-        // Nothing is written: the copy already here names these pictures, so
-        // only the read's claim has to be let go.
-        releaseCastPictures(item);
-        report.same += 1;
+        if (isInBin(local)) {
+          // The store hands back binned items too, so "already there" would
+          // leave the child's item in the bin, where My cast never shows it.
+          // The file asked for the item to be here, so it is taken back out and
+          // counted as put back.
+          await takeOutOfBin(castStore, local);
+          releaseCastPictures(item);
+          report.added += 1;
+        } else {
+          // Nothing is written: the copy already here names these pictures, so
+          // only the read's claim has to be let go.
+          releaseCastPictures(item);
+          report.same += 1;
+        }
       } else {
         // The item on this device may be newer; both are kept. The copy names
         // the same pictures, so again only the claim is released.

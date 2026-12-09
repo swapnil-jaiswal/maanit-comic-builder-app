@@ -140,6 +140,13 @@ export function renderCastBackupButtons(container, { castStore, assets, comicsSt
 
   /** One backup or restore at a time: a second tap waits. */
   let busy = false;
+  /**
+   * The grown-up answered the PIN for the picker that is open right now. A file
+   * picker looks the same however it was opened, so the change event alone is
+   * not proof that a grown-up said yes: only a tap that answered the PIN sets
+   * this, and the change handler spends it on the one file that arrives.
+   */
+  let pinOk = false;
   /** @param {boolean} value */
   function setBusy(value) {
     busy = value;
@@ -168,6 +175,8 @@ export function renderCastBackupButtons(container, { castStore, assets, comicsSt
   restoreButton.addEventListener('click', async () => {
     if (busy) return;
     if (!(await pinSaysYes(RESTORE_TITLE))) return;
+    // The PIN is answered: the next file the picker hands over may be read.
+    pinOk = true;
     // The same file may be put back twice: an emptied picker hands it over
     // again instead of staying silent.
     picker.value = '';
@@ -176,6 +185,14 @@ export function renderCastBackupButtons(container, { castStore, assets, comicsSt
 
   picker.addEventListener('change', async () => {
     const file = picker.files && picker.files[0];
+    // Only a file the grown-up let in is read, and a yes is spent on one file:
+    // a change event that no PIN-answered tap stands behind reads nothing.
+    const allowed = pinOk;
+    pinOk = false;
+    if (!allowed) {
+      picker.value = '';
+      return;
+    }
     if (!file || busy) return;
     setBusy(true);
     try {
