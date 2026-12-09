@@ -347,9 +347,42 @@ export function turnStickerPart(part, object) {
 }
 
 async function buildSticker(object, ctx) {
+  // A picture sticker (the child's own, made with ChatGPT and cleaned by the
+  // app) shows a picture from the comic's assets, the way an image object does.
+  // It goes inside the same turned part, so Turn/Tip and the flips work the
+  // same; its colours are its own, so `tint` is not offered and not used.
+  if (typeof object.assetHash === 'string' && object.assetHash) {
+    const part = await buildStickerPicture(object, ctx);
+    return part ? [turnStickerPart(part, object)] : [];
+  }
   const svg = recolour(await svgText(object.assetRef), stickerColour(object.assetRef, object.tint));
   const part = await svgInBox(ctx.fabric, svg, { x: 0, y: 0, w: object.w, h: object.h });
   return part ? [turnStickerPart(part, object)] : [];
+}
+
+/**
+ * The child's own sticker as one picture, fitted to the sticker's w x h box.
+ * Fabric's width and height on an image are a crop of its pixels, not a size,
+ * so the picture keeps its own pixels and is scaled into the box.
+ * @param {object} object the picture sticker
+ * @param {import('../../core/renderers.js').RenderContext} ctx
+ * @returns {Promise<object | null>} the image part, or null when it cannot be read
+ */
+async function buildStickerPicture(object, ctx) {
+  const w = Math.max(1, Math.round(Number(object.w) || 1));
+  const h = Math.max(1, Math.round(Number(object.h) || 1));
+  let element = null;
+  try {
+    element = await loadPicture(ctx.assets, object.assetHash);
+  } catch (e) {
+    console.error(`Could not load picture ${object.assetHash}:`, e);
+  }
+  if (!element) return null;
+  const image = new ctx.fabric.FabricImage(element, { left: 0, top: 0, objectCaching: false });
+  const naturalW = element.naturalWidth || element.width || w;
+  const naturalH = element.naturalHeight || element.height || h;
+  image.set({ width: naturalW, height: naturalH, cropX: 0, cropY: 0, scaleX: w / naturalW, scaleY: h / naturalH });
+  return image;
 }
 
 /**

@@ -6,7 +6,7 @@
  * The package's index.js turns the results into commands from
  * src/core/edits.js; nothing in this file changes a comic by itself.
  */
-import { PAGE_SIZE, newId, STICKER_TURNS, STICKER_TURN_LIMIT, STICKER_TURN_STEP } from '../../format/comic.js';
+import { PAGE_SIZE, newId, pictureHash, STICKER_TURNS, STICKER_TURN_LIMIT, STICKER_TURN_STEP } from '../../format/comic.js';
 import { actorCharacterIds } from '../../format/flipbook.js';
 import { LOOK_LIMITS } from '../../format/look.js';
 
@@ -280,7 +280,9 @@ export function pastedCharacterIds(objects) {
  */
 export function clipboardNeeds(objects, comic) {
   const characterIds = pastedCharacterIds(objects);
-  const hashes = new Set(objects.filter((o) => o.type === 'image').map((o) => o.assetHash));
+  // A picture sticker shows a picture just like an image object, so its
+  // asset comes along with the paste (format v6).
+  const hashes = new Set(objects.map(pictureHash).filter(Boolean));
   const characters = comic.characters.filter((c) => characterIds.has(c.id));
   for (const character of characters) collectPoseHashes(character, hashes);
   return JSON.parse(JSON.stringify({
@@ -312,7 +314,7 @@ export function collectPoseHashes(character, hashes) {
  * @returns {boolean}
  */
 export function pastedUses(pasted, characters, hash) {
-  if (pasted.some((o) => o.type === 'image' && o.assetHash === hash)) return true;
+  if (pasted.some((o) => pictureHash(o) === hash)) return true;
   // A picture character may be on the page or moving as a flipbook actor.
   const ids = pastedCharacterIds(pasted);
   return (characters || []).some((c) => ids.has(c.id)
@@ -327,6 +329,7 @@ export function pastedUses(pasted, characters, hash) {
  */
 export function pasteable(object, characterIds, hashes) {
   if (object.type === 'character') return characterIds.has(object.characterId);
-  if (object.type === 'image') return hashes.has(object.assetHash);
+  const picture = pictureHash(object);
+  if (picture) return hashes.has(picture);
   return true;
 }

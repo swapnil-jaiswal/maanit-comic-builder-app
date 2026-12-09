@@ -45,7 +45,7 @@ Every object has `id`, `type`, `x`, `y`, `w`, `h`, `rotation` (degrees), `flipX`
 | `sfx` | the text fields and the sound-word fields of section 6 |
 | `image` | `assetHash` |
 | `character` | `characterId`, `expression` (for a picture character: the name of one of its poses) |
-| `sticker` | `assetRef` (`"<pack>/<item>"`), `tint` (`null` or a colour), and from format 6 `turnY` and `tipX` (see *Format 6*) |
+| `sticker` | one of `assetRef` (`"<pack>/<item>"`, a pack item) or `assetHash` (a picture in the comic's assets, the child's own sticker), `tint` (`null` or a colour, ignored by a picture sticker), and from format 6 `turnY` and `tipX` (see *Format 6*) |
 | `drawing` | `strokes: [{ color, width, points: [x1, y1, x2, y2, ...], fill? }]` |
 | `flipbook` | `fps` (2, 3, 4, 6, 8, 10 or 12; a new flipbook starts at 12), `loop` (default `true`), `frames: [{ id, hold, strokes: [{ color, width, points }] }]`, and optionally `pingpong` and `actors` (section 7) |
 
@@ -304,4 +304,32 @@ version 5 comic opens unchanged and is raised to 6 in place.
 - An actor made from a page sticker keeps its `tint`, its mirrors and its two turns, so the flipbook
   moves the sticker the child turned. The sprite cache names a turned sticker's pictures separately
   (`artTurnKey` in `src/packages/flipbook/sprites.js`), so a turn never draws the old picture.
+
+### A sticker that holds the child's own picture
+
+"🌟 My sticker" — a picture the child made with ChatGPT and the app cleaned, trimmed to sticker size
+and edged in white — is a **sticker**, not an image: it flips, turns, tips, acts in a flipbook and is
+copied like every other sticker. It carries `assetHash` (a picture in the comic's assets, named the
+way an image object names one) **in place of** `assetRef`:
+
+| Field | Rule |
+| --- | --- |
+| `assetRef` | a pack item, `"<pack>/<item>"`. Empty or absent when the sticker holds a picture. |
+| `assetHash` | a key of `assets`. Absent on a pack sticker. |
+| `tint` | kept only for pack art; a picture sticker ignores it, because its colours are its own. |
+
+- Exactly one of `assetRef` and `assetHash` names the art: a sticker with both, or with neither, is
+  refused (`checkObjectBody` in `src/format/comic.js`). An empty `assetRef` counts as absent, which is
+  what `createObject('sticker', { assetHash })` leaves behind.
+- Still format 6: no version was raised for it, because a pack sticker saves exactly the bytes it did.
+- The picture is drawn by the sticker renderer (`buildSticker` in `src/packages/characters/index.js`)
+  inside the same inner part that applies `turnY` and `tipX`, so Turn, Tip and the mirrors work the
+  same, and the outer box is unchanged.
+- The picture is counted as used wherever an image object's picture is: the clean-up
+  (`assetInUse` in `src/core/assetEdits.js`, including a flipbook actor that shows it), the copy and
+  paste between comics (`clipboardNeeds`, `pastedUses`, `pasteable` in
+  `src/packages/objects/ops.js`), the next episode (`collectAssets` in
+  `src/packages/export/episode.js`), and every export that goes through `buildObject` — so the
+  picture is in the saved file's `images/` folder and the PDF, DOCX, reader and GIF show it.
+- An actor made from a page sticker keeps its `assetHash` with its size, colour, mirrors and turns.
 

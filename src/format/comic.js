@@ -79,6 +79,23 @@ export const OBJECT_TYPES = Object.freeze([
 ]);
 
 export const TEXT_ALIGNS = Object.freeze(['left', 'center', 'right']);
+
+/**
+ * The picture an object shows, when it shows one of the comic's own assets: an
+ * image object, or a sticker holding the child's own sticker (`assetHash`,
+ * format v6). Everything that collects used pictures — the paste, the clean-up,
+ * the export, the next episode — asks this, so a picture sticker counts exactly
+ * like a picture.
+ * @param {object} object
+ * @returns {string | null} the hash, or null when the object shows no picture
+ */
+export function pictureHash(object) {
+  if (!object) return null;
+  if (object.type !== 'image' && object.type !== 'sticker') return null;
+  const hash = object.assetHash;
+  return typeof hash === 'string' && hash ? hash : null;
+}
+
 export const PART_SLOTS = Object.freeze(['head', 'eyes', 'mouth', 'body', 'legs', 'accessory', 'hair-back', 'bottoms', 'shoes', 'shirt', 'ears', 'eyebrows', 'nose', 'hair-front', 'glasses', 'back', 'arms', 'neck', 'hat', 'held']);
 
 /** The bundled font used when a text object does not name one. */
@@ -466,10 +483,32 @@ export function checkObjectBody(o, q, err, ctx) {
       if (!ctx.characterIds.has(o.characterId)) err(`${q}.characterId`, 'unknown character');
       checkStr(o.expression, `${q}.expression`, err);
       break;
-    case 'sticker':
-      checkRef(o.assetRef, `${q}.assetRef`, err);
+    case 'sticker': {
+      // A sticker holds either a pack item (`assetRef`) or the child's own
+      // picture (`assetHash`, a picture in this comic's assets, the same way an
+      // image object names its picture) — exactly one of the two. This is
+      // format v6 with no new version, because a pack sticker saves exactly the
+      // bytes it did.
+      const hasRef = typeof o.assetRef === 'string' && o.assetRef !== '';
+      const hasHash = typeof o.assetHash === 'string' && o.assetHash !== '';
+      if (o.assetHash !== undefined && typeof o.assetHash !== 'string') {
+        err(`${q}.assetHash`, 'must name an entry in assets');
+      }
+      if (hasRef && hasHash) {
+        err(`${q}.assetHash`, 'a sticker has a pack item or a picture, not both');
+      } else if (!hasRef && !hasHash) {
+        err(`${q}.assetRef`, 'must name a pack item or a picture in assets');
+      } else if (hasRef) {
+        checkRef(o.assetRef, `${q}.assetRef`, err);
+      } else if (!HASH_RE.test(o.assetHash) || !isObj(ctx.assets) ||
+          !Object.prototype.hasOwnProperty.call(ctx.assets, o.assetHash)) {
+        err(`${q}.assetHash`, 'must name an entry in assets');
+      }
+      // Recolour is pack art only: a picture sticker ignores `tint`, but a
+      // bad colour is still a mistake in the file.
       if (o.tint !== null) checkColor(o.tint, `${q}.tint`, err);
       break;
+    }
     case 'drawing': {
       if (!Array.isArray(o.strokes)) { err(`${q}.strokes`, 'must be an array'); break; }
       if (o.strokes.length > LIMITS.maxStrokesPerDrawing) {

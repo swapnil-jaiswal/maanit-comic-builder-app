@@ -6,7 +6,7 @@
  * a collage of copies of one photo cannot lose its bytes when one copy is
  * undone.
  */
-import { LIMITS, SHELF_TAGS } from '../format/comic.js';
+import { LIMITS, SHELF_TAGS, pictureHash } from '../format/comic.js';
 import { keyInsertDelta, guardGrowth, chargeGrowth, jsonBytes } from '../core/sizeBudget.js';
 
 /**
@@ -26,7 +26,11 @@ export function assetInUse(comic, hash) {
   }
   for (const page of comic.pages) {
     for (const object of page.objects) {
-      if (object.type === 'image' && object.assetHash === hash) return true;
+      if (pictureHash(object) === hash) return true; // an image, or a picture sticker
+      // A flipbook's actor is a real object too, so the picture a picture
+      // sticker actor shows must not be cleaned away (format v5 and v6).
+      if (object.type === 'flipbook' && Array.isArray(object.actors) &&
+          object.actors.some((actor) => actor && pictureHash(actor.obj) === hash)) return true;
     }
   }
   return false;

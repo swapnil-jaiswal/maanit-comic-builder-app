@@ -128,7 +128,12 @@ export function addObject(comic, pageId, object, index) {
       }
       if (page.objects.some((o) => o.id === object.id)) throw new Error(`Object ${object.id} is already on this page.`);
       // A dangling picture or character would make the whole comic fail to open.
+      // A picture sticker holds its picture the same way an image does.
       if (object.type === 'image' && !Object.prototype.hasOwnProperty.call(comic.assets, object.assetHash)) {
+        throw new Error('That picture is no longer in this comic.');
+      }
+      if (object.type === 'sticker' && typeof object.assetHash === 'string' && object.assetHash &&
+          !Object.prototype.hasOwnProperty.call(comic.assets, object.assetHash)) {
         throw new Error('That picture is no longer in this comic.');
       }
       if (object.type === 'character' && !comic.characters.some((c) => c.id === object.characterId)) {

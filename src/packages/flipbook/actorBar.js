@@ -287,10 +287,13 @@ export function createActorBar({ host, api }) {
   function stickerArt(sticker) {
     const art = {
       assetRef: sticker.assetRef,
+      // A picture sticker carries its picture, so the actor shows the child's
+      // own art and not the pack's (the comic keeps the bytes, as for an image).
       tint: typeof sticker.tint === 'string' ? sticker.tint : null,
       flipX: sticker.flipX === true,
       flipY: sticker.flipY === true,
     };
+    if (typeof sticker.assetHash === 'string' && sticker.assetHash) art.assetHash = sticker.assetHash;
     for (const key of STICKER_TURNS) {
       if (typeof sticker[key] === 'number' && Number.isFinite(sticker[key])) art[key] = sticker[key];
     }
@@ -303,14 +306,17 @@ export function createActorBar({ host, api }) {
     pageSection.append(el('span', 'flipbook-actorbar-name', 'From this page'));
     const current = page();
     const stickers = current && Array.isArray(current.objects)
-      ? current.objects.filter((entry) => entry && entry.type === 'sticker' && typeof entry.assetRef === 'string')
+      ? current.objects.filter((entry) => entry && entry.type === 'sticker'
+        && (typeof entry.assetRef === 'string' || (typeof entry.assetHash === 'string' && entry.assetHash)))
       : [];
     if (!stickers.length) {
       pageSection.append(el('span', 'flipbook-actorbar-empty', 'No stickers on this page yet.'));
       return;
     }
     for (const sticker of stickers) {
-      const name = sticker.assetRef.split('/').pop().replace(/-/g, ' ');
+      const name = sticker.assetRef
+        ? sticker.assetRef.split('/').pop().replace(/-/g, ' ')
+        : 'My sticker';
       const b = button(name);
       b.setAttribute('aria-label', `Add the ${name} sticker as an actor`);
       b.addEventListener('click', () => addAsActor(
@@ -332,7 +338,9 @@ export function createActorBar({ host, api }) {
       return character && character.name ? character.name : 'Character';
     }
     if (obj.type === 'sfx') return obj.text || 'Sound word';
-    if (obj.type === 'sticker') return (obj.assetRef || 'Sticker').split('/').pop().replace(/-/g, ' ');
+    if (obj.type === 'sticker') return obj.assetRef
+      ? obj.assetRef.split('/').pop().replace(/-/g, ' ')
+      : 'My sticker';
     return 'Actor';
   }
 
