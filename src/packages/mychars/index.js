@@ -18,6 +18,7 @@ import { addObject, updateObject } from '../../core/edits.js';
 import { hashBlob } from '../../core/assets.js';
 import { discardIfUnused, setCastSource } from '../../core/castGuard.js';
 import { CastStore } from '../../core/castStore.js';
+import { ComicStore } from '../../save/projects.js';
 import { createObject, MAX_POSES } from '../../format/comic.js';
 import { buildObject, renderContext } from '../../canvas/page.js';
 import { checkPictureBytes, checkPictureFile } from '../images/files.js';
@@ -301,7 +302,10 @@ function injectStyle() {
   const style = document.createElement('style');
   style.textContent = `
 .mychars-dialog { border: 3px solid #1d1d1d; border-radius: 16px; padding: 0; width: min(46rem, 94vw);
-  background: #fffdf7; color: #1d1d1d; font-size: 18px; }
+  background: #fffdf7; color: #1d1d1d; font-size: 18px;
+  /* A phone with a fistful of tabs: the dialog keeps inside the screen and
+     scrolls inside itself, so ✖️ Close is never pushed off the bottom. */
+  max-height: 94vh; overflow: auto; }
 .mychars-dialog::backdrop { background: rgba(0, 0, 0, .45); }
 /* A step that is not needed yet is marked hidden, and a class rule like
    .mychars-field would otherwise outrank the browser's own [hidden] rule. */
@@ -542,17 +546,22 @@ function openDialog(editor) {
     // expects.
     // Only while a tab has the focus: Home and End in a text box keep theirs.
     if (!tablist.contains(document.activeElement)) return;
+    const ids = tabIds();
+    if (!ids.length) return;
     if (e.key === 'Home' || e.key === 'End') {
-      const ids = tabIds();
-      showTab(e.key === 'Home' ? ids[0] : ids[ids.length - 1]);
+      tabTo(e.key === 'Home' ? ids[0] : ids[ids.length - 1]);
       e.preventDefault();
       return;
     }
     if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
-    const ids = tabIds();
-    const at = ids.indexOf(openTab);
+    // The walk starts at the tab that has the focus (in a tablist the arrows
+    // move the focus, not only the choice), and falls back to the tab the
+    // dialog is on. It is never -1: the dialog can be on ⭐ Starter before that
+    // tab has joined the strip, and a -1 would make the first press do nothing.
+    const focused = ids.indexOf(tabIdOf(document.activeElement));
+    const at = Math.max(0, focused === -1 ? ids.indexOf(openTab) : focused);
     const step = e.key === 'ArrowRight' ? 1 : ids.length - 1;
-    showTab(ids[(at + step) % ids.length]);
+    tabTo(ids[(at + step) % ids.length]);
     e.preventDefault();
   });
   showTab(openTab);
@@ -592,11 +601,23 @@ function releaseStep() {
 let tabGeneration = 0;
 
 /**
+ * The id of the tab a node is, or '' when it is not one of the strip's tabs.
+ * @param {Element | null} node
+ * @returns {string}
+ */
+function tabIdOf(node) {
+  const id = node && typeof node.id === 'string' ? node.id : '';
+  return id.startsWith('mychars-tab-') ? id.slice('mychars-tab-'.length) : '';
+}
+
+/**
  * Show one tab: mark it as open (aria-selected) and build its body.
  * @param {string} tabId 'cast', 'characters', 'object', 'background' or 'starter'
+ * @returns {string | null} the tab that was really shown (a tab the strip does
+ *   not know, such as ⭐ Starter before its manifest, falls back to Characters)
  */
 function showTab(tabId) {
-  if (!current) return;
+  if (!current) return null;
   const ids = tabIds();
   const known = ids.includes(tabId);
   const wanted = known ? tabId : 'characters';
@@ -616,20 +637,46 @@ function showTab(tabId) {
   say('');
   if (wanted === 'cast') {
     showCast();
-    return;
+    return wanted;
   }
   if (wanted === 'characters') {
     current.shelf = '';
     showLibrary();
-    return;
+    return wanted;
   }
   if (wanted === 'starter') {
     current.shelf = '';
     showStarter();
-    return;
+    return wanted;
   }
   current.shelf = wanted;
   showShelf(wanted);
+  return wanted;
+}
+
+/**
+ * Show a tab and put the keyboard's focus on it: in a tablist the arrow keys
+ * move the focus, so the next press starts from the tab the child is on. The
+ * focus moves at once, even when the tab's body is still being built (🎭 My cast
+ * waits for its store), because it is the tab that was chosen.
+ * @param {string} tabId
+ */
+function tabTo(tabId) {
+  const shown = showTab(tabId);
+  const b = current && shown ? current.tabButtons.get(shown) : null;
+  if (b && typeof b.focus === 'function') b.focus();
+}
+
+/**
+ * The saved comics (My comics and its bin), read off the same database My cast
+ * lives in. The tab's bin, its rebuild, its backup and its sync all ask what a
+ * comic shows before they let a picture go, so they are handed the store the
+ * page already opened rather than one of their own.
+ * @param {import('../../core/castStore.js').CastStore | null} castStore
+ * @returns {import('../../save/projects.js').ComicStore | null}
+ */
+function savedComicsFor(castStore) {
+  return castStore && castStore.db ? new ComicStore(castStore.db) : null;
 }
 
 /**
@@ -653,6 +700,7 @@ function showCast() {
     const tab = renderCastTab(body, {
       editor,
       castStore,
+      comicStore: savedComicsFor(castStore),
       onUse: (castId) => useCastItem(castStore, castId),
       say,
     });

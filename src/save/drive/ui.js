@@ -15,6 +15,7 @@ import './drive.css';
 import { createAuth } from './auth.js';
 import { createDriveApi } from './api.js';
 import { createSync } from './sync.js';
+import { shareCastDrive, syncCastOnConnect } from './castSyncUi.js';
 import { readDriveState } from './syncState.js';
 import { OPEN_IN_DRIVE, whereLine } from './location.js';
 import { CONSENT_MODE } from './config.js';
@@ -68,6 +69,10 @@ export function setupDrive({ editor, store, saver, say, dialog, switchTo, pin: p
 
   const drive = driveGiven || createDriveApi({ getToken: () => auth.token() });
   const sync = syncGiven || createSync({ drive, store, assets: editor.assets });
+  // 🎭 My cast syncs with the very same client, and only while a grown-up is
+  // connected: it is offered as a getter, so a token that has gone hides the
+  // tab's ☁️ button instead of leaving a button that cannot send.
+  shareCastDrive(() => (auth.connected() ? drive : null));
 
   const statusEl = /** @type {HTMLElement} */ (block.querySelector('[data-drive-status]'));
   const connectBtn = /** @type {HTMLButtonElement} */ (block.querySelector('[data-drive-connect]'));
@@ -231,6 +236,12 @@ export function setupDrive({ editor, store, saver, say, dialog, switchTo, pin: p
     if (result.ok) {
       setNotice('Connected to Drive ✓');
       noticeSoon();
+      // One My cast sync, now that Drive is connected — never on a timer and
+      // never in the background. A failure is not the connect's failure (Drive
+      // is connected either way), so it is only noted and the tab says the rest
+      // when the child opens it.
+      syncCastOnConnect({ assets: editor.assets, comicsStore: store, comic: editor.comic })
+        .catch((e) => console.warn('Could not sync My cast after connecting Drive:', e));
       return;
     }
     // An empty message is a cancel: nothing to say, just the buttons again.

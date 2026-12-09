@@ -197,7 +197,7 @@ describe('the 🎭 My cast panel', () => {
     await vi.waitFor(() => expect(panel().querySelector('[data-cast-slot="tools"]')).not.toBe(null));
     // The slot is the last thing in the tab: wave 3 puts its buttons there.
     expect(panel().lastElementChild.getAttribute('data-cast-slot')).toBe('tools');
-    expect(panel().textContent).toContain('Saved in this browser');
+    expect(panel().textContent).toContain('Saved here, on this device');
   });
 
   it('says so when nothing is saved yet', async () => {

@@ -319,7 +319,7 @@ for (const size of MY_STUFF_SIZES) {
       await expect(page.getByRole('tab', { name: '🎭 My cast' })).toHaveAttribute('aria-selected', 'true');
       await expect(page.getByRole('tab', { name: '🧑‍🎨 Characters' })).toHaveAttribute('aria-selected', 'false');
       await expect(cast).toHaveAttribute('aria-labelledby', 'mychars-tab-cast');
-      await expect(cast).toContainText('Saved in this browser');
+      await expect(cast).toContainText('Saved here, on this device');
 
       expect(errors).toEqual([]);
     });

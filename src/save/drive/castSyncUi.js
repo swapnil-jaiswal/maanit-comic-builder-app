@@ -12,6 +12,7 @@
  * a phone shows this inside a dialog body capped at 68vh, so the block is a few
  * short lines and never a panel of its own.
  */
+import { CastStore } from '../../core/castStore.js';
 import { driveMessage } from './words.js';
 import { REBUILD_NO, REBUILD_YES, castToSend, rebuildQuestion, runCastSync } from './castSync.js';
 
@@ -31,7 +32,7 @@ export const WORKING = 'Syncing My cast…';
 export function summaryText(counts) {
   const { sent = 0, received = 0, keptBoth = 0, removed = 0, failed = 0 } = counts || {};
   if (failed && !sent && !received && !removed && !keptBoth) {
-    return 'Drive did not answer. My cast is still safe on this laptop. Try again in a minute.';
+    return 'Drive did not answer. My cast is still safe on this device. Try again in a minute.';
   }
   const parts = [];
   if (sent) parts.push(`sent ${sent}`);
@@ -41,6 +42,62 @@ export function summaryText(counts) {
   if (!parts.length) return 'My cast is the same on both devices ✓';
   const line = `My cast: ${parts.join(', ')}.`;
   return failed ? `${line} ${failed} did not go: try again in a minute.` : line;
+}
+
+// ------------------------------------------------------- the page's one ---
+
+/**
+ * The Drive client a connect left on this page, as a getter (src/save/drive/
+ * ui.js), so a token that has gone answers null instead of an old client.
+ * @type {(() => object | null) | null}
+ */
+let sharedDrive = null;
+/** The My cast store opened for a connect-time sync: one per page. */
+let connectStore = null;
+
+/**
+ * Offer the page's Drive client to 🎭 My cast, so its ☁️ button appears while
+ * Drive is connected — and only then.
+ * @param {(() => object | null) | null} getApi
+ * @returns {void}
+ */
+export function shareCastDrive(getApi) {
+  sharedDrive = typeof getApi === 'function' ? getApi : null;
+}
+
+/** @returns {object | null} the Drive client, or null while none is connected. */
+export function castDriveApi() {
+  return sharedDrive ? sharedDrive() || null : null;
+}
+
+/**
+ * One My cast sync, run the moment a grown-up connects Drive.
+ *
+ * Nothing is on a timer and nothing runs in the background: this is called once,
+ * from the connect flow, and its answer is the counts runCastSync() reports.
+ * The first-upload question ("add them from your comics too?") belongs to the
+ * tab's own ☁️ button, where the child can see it, so this sync sends what is
+ * in My cast and asks nothing.
+ * @param {object} options
+ * @param {object} options.assets the picture store
+ * @param {object | null} [options.comicsStore] My comics, so a picture a saved
+ *   comic shows is never swept
+ * @param {object | null} [options.comic] the comic that is open, if any
+ * @returns {Promise<object | null>} the counts, or null when no Drive is
+ *   connected (or there is no picture store to sync with)
+ */
+export async function syncCastOnConnect({ assets, comicsStore = null, comic = null } = {}) {
+  const api = castDriveApi();
+  if (!api || !assets) return null;
+  if (!connectStore) {
+    connectStore = CastStore.open(undefined, { assets }).catch((e) => {
+      // A refused open is not remembered: the next connect may work.
+      connectStore = null;
+      throw e;
+    });
+  }
+  const castStore = await connectStore;
+  return runCastSync({ api, castStore, assets, comicsStore, comic });
 }
 
 /**
@@ -131,6 +188,9 @@ export function renderCastSyncButton(container, { getApi, castStore, assets, com
 
   function render() {
     const connected = Boolean(getApi());
+    // The button is shown only while Drive is connected: nothing to press when
+    // there is nowhere to send My cast, and the line under it says what to do.
+    runBtn.hidden = !connected;
     runBtn.disabled = busy || !connected;
     yesBtn.disabled = !busy;
     noBtn.disabled = !busy;
