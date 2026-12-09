@@ -522,14 +522,28 @@ export function setupMobileShell(editor, options = {}) {
   }
 
   /**
+   * What this press itself needs before it can be answered.
+   *
+   * 📄 Pages opens the tray, which is built with the strip, so it waits for
+   * the strip's word (pageIsUp). Draw and ◂ / ▸ act on the canvas, so the
+   * canvas alone answers them: a strip whose constructor threw must not leave
+   * them held for ever on a page that is perfectly fine (item 1).
+   * @param {string} key
+   * @returns {boolean}
+   */
+  function pressReady(key) {
+    return key === 'pages' ? pageIsUp() : pageIsDrawn();
+  }
+
+  /**
    * Answer this press now, or keep it for the moment the page is drawn.
    *
    * Nothing is answered early any more just because the stage cannot be
-   * watched: a stage that is there will be given a canvas and a strip, and the
-   * strip's word that it is built - and, with no stage watch to hear the canvas
-   * arrive, one turn after that word - is what answers a kept press (item 1).
-   * Only a page with no stage at all is answered at once, because nothing in it
-   * will ever change.
+   * watched: a stage that is there will be given a canvas, and the canvas -
+   * seen by the stage watch, or arriving before the strip's word with the word
+   * itself as the only trigger that is left - is what answers a kept press
+   * (item 1). Only a page with no stage at all is answered at once, because
+   * nothing in it will ever change.
    *
    * `key` groups presses a child can make twice while they wait: only the
    * latest press of that button stays held, so two impatient 📄 Pages presses
@@ -545,12 +559,21 @@ export function setupMobileShell(editor, options = {}) {
    * `forced` is the fallback's record that it ran (see stripReady): the word
    * has been said and there is no watch to hear anything more, so a press made
    * after it is answered at once rather than held for ever (item 1).
+   *
+   * Answered at once only when nothing is waiting: a press made while an
+   * earlier one is still held takes its turn behind it, or the two run out of
+   * order - a ✏️ Draw pressed a moment after a 📄 Pages whose tray is still
+   * coming used to land first (item 2). Where the page already answers both,
+   * the queue drains in the same call, in the order the presses were made.
    * @param {() => void} go
    * @param {string} [key]
    */
   function onceDrawn(go, key = '') {
-    const ready = key === 'pages' ? pageIsUp() : pageIsDrawn();
-    if (!stageEl || ready || forced) {
+    if (!stageEl) {
+      go();
+      return;
+    }
+    if (!waiting.length && (pressReady(key) || forced)) {
       go();
       return;
     }
@@ -559,20 +582,31 @@ export function setupMobileShell(editor, options = {}) {
       if (again >= 0) waiting.splice(again, 1);
     }
     waiting.push({ comicId: editor.comic && editor.comic.id, go, key });
+    // Nothing waiting is answered by being put behind it, but a queue whose
+    // presses are all ready drains now, in order.
+    flushWaiting();
   }
 
   /**
-   * The page is there: every kept press is answered, once each.
+   * The page is there: every kept press is answered, once each, in the order
+   * the child made them.
+   *
+   * Each press is released by its own readiness, not by the strictest one in
+   * the queue: ✏️ Draw and ◂ / ▸ need the canvas, 📄 Pages needs the strip's
+   * word too (pressReady). They run in order, so a press made later never
+   * overtakes one made earlier: the queue stops at the first press whose own
+   * page is not up yet and picks up from there when it is (item 2).
    * @param {boolean} [force] answer them even if the page does not answer as
    *   up - the last resort after the strip's word and the next frame both still
    *   found no canvas (see stripReady below), so nothing is held for ever.
    */
   function flushWaiting(force = false) {
-    if (!waiting.length) return;
-    if (!force && !pageIsUp()) return;
-    // The comic filter is still the child's: a press made for another comic was
-    // dropped in the editor's `comic` handler, and none is left here.
-    for (const { go } of waiting.splice(0)) go();
+    while (waiting.length && (force || pressReady(waiting[0].key))) {
+      // The comic filter is still the child's: a press made for another comic
+      // was dropped in the editor's `comic` handler, and none is left here.
+      const { go } = /** @type {{ go: () => void }} */ (waiting.shift());
+      go();
+    }
   }
 
   /**
@@ -594,12 +628,18 @@ export function setupMobileShell(editor, options = {}) {
    * `page` and `comic` answer none - they keep the count and the arrows in step
    * and drop a press made for another comic, and nothing else (see the handlers
    * below).
+   *
+   * The canvas is the whole of what it waits for. Waiting for the strip's word
+   * too left ✏️ Draw and ◂ / ▸ held for ever when `new PageStrip(...)` threw and
+   * never said anything: the canvas was fine, and the presses act on it (item
+   * 1). A 📄 Pages press left waiting here is answered by the strip's word, or
+   * not at all - there is no tray to open without a strip.
    */
   let pageSeen = false;
   let drawn = null;
   if (canWatch) {
     drawn = new win.MutationObserver(() => {
-      if (pageSeen || !pageIsUp()) return;
+      if (pageSeen || !pageIsDrawn()) return;
       pageSeen = true;
       // First, before anything else runs: the watch is over.
       drawn.disconnect();
