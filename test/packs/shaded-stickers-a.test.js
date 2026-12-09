@@ -1,0 +1,140 @@
+import { describe, it, expect } from 'vitest';
+import { readFileSync, readdirSync, existsSync } from 'node:fs';
+import { JSDOM } from 'jsdom';
+import { sanitizeSvg } from '../../src/assets/sanitizeSvg.js';
+import { RECOLOUR_KEY, recolour } from '../../src/assets/packs.js';
+import { validatePackIndex } from '../../src/assets/packIndex.js';
+
+const dir = new URL('../../public/packs/shaded-stickers/', import.meta.url);
+const readPack = () => JSON.parse(readFileSync(new URL('pack.json', dir), 'utf8'));
+const read = (file) => readFileSync(new URL(file, dir), 'utf8');
+
+const { window } = new JSDOM('');
+const env = {
+  parse: (text) => new window.DOMParser().parseFromString(text, 'image/svg+xml'),
+  serialize: (node) => new window.XMLSerializer().serializeToString(node),
+};
+const elementNames = (doc) => [...doc.getElementsByTagName('*')].map((el) => el.localName.toLowerCase());
+/** Every id="..." in a file. */
+const ids = (svg) => [...svg.matchAll(/ id="([^"]+)"/g)].map((m) => m[1]);
+/** The gradient / clip ids a file defines. */
+const gradientIds = (svg) => [...svg.matchAll(/<(?:linear|radial)Gradient id="([^"]+)"/g)].map((m) => m[1]);
+
+/** The three tabs of the 3D pack, in order: 8 animals, 8 foods, 8 vehicles. */
+const TABS = { animals: 8, food: 8, vehicles: 8 };
+
+describe('3D sticker pack, first half (pack-a)', () => {
+  it('is a pack index the format accepts, apart from the "shaded" style', () => {
+    const pack = readPack();
+    expect(pack.formatVersion).toBe(1);
+    expect(pack.id).toBe('shaded-stickers');
+    expect(pack.name).toBe('3D stickers');
+    expect(pack.style).toBe('shaded');
+    expect(pack.licence.id).toBe('CC0-1.0');
+    expect(pack.licence.url).toBe('https://creativecommons.org/publicdomain/zero/1.0/');
+
+    // The only thing this pack needs from outside its own folder is 'shaded' in
+    // PACK_STYLES (src/assets/packIndex.js). Until that lands every other rule
+    // still has to pass, so only style complaints are forgiven here.
+    const { errors } = validatePackIndex(pack);
+    expect(errors.filter((e) => !e.startsWith('style:'))).toEqual([]);
+
+    expect(pack.items).toHaveLength(24);
+    expect(new Set(pack.items.map((i) => i.id)).size).toBe(24);
+  });
+
+  it('lists exactly the SVG files in its folder, 160 x 160 and recolourable', () => {
+    const pack = readPack();
+    const onDisk = readdirSync(dir).filter((f) => f.endsWith('.svg')).sort();
+    expect(onDisk).toEqual(pack.items.map((i) => i.file).sort());
+
+    for (const item of pack.items) {
+      expect(item.kind, item.id).toBe('sticker');
+      expect(item.file, item.id).toBe(`${item.id}.svg`);
+      expect(existsSync(new URL(item.file, dir)), item.id).toBe(true);
+      expect(item.width, item.id).toBe(160);
+      expect(item.height, item.id).toBe(160);
+      expect(item.recolourable, item.id).toBe(true);
+    }
+  });
+
+  it('groups the stickers 8 animals, 8 foods, 8 vehicles', () => {
+    const counts = {};
+    for (const item of readPack().items) {
+      expect(item.tags[0], item.id).toBe('shaded');
+      counts[item.tags[1]] = (counts[item.tags[1]] || 0) + 1;
+    }
+    expect(counts).toEqual(TABS);
+  });
+
+  it('gives every sticker a plain label a child can read', () => {
+    for (const item of readPack().items) {
+      expect(typeof item.label, item.id).toBe('string');
+      expect(item.label, item.id).toMatch(/^[A-Z][a-z]*(-?[a-z]+)*( [A-Za-z]+)*$/);
+      expect(item.label.length, item.id).toBeLessThanOrEqual(18);
+    }
+  });
+
+  it('draws every sticker small, square and free of links or scripts', () => {
+    for (const item of readPack().items) {
+      const svg = read(item.file);
+      expect(Buffer.byteLength(svg, 'utf8'), item.id).toBeLessThan(4 * 1024);
+      expect(svg, item.id).toMatch(/^<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg"/);
+      expect(svg, item.id).toContain('viewBox="0 0 160 160"');
+      expect(svg, item.id).toContain('width="160" height="160"');
+      expect(svg.toLowerCase(), item.id).not.toMatch(/script|href|on[a-z]+="|@import/);
+    }
+  });
+
+  it('paints the main body in the recolour key and shades it with its own gradients', () => {
+    for (const item of readPack().items) {
+      const svg = read(item.file);
+      expect(svg, item.id).toContain(RECOLOUR_KEY);
+
+      // Two overlays per sticker, one dark for the bottom right, one light for
+      // the top left, both named after the sticker so two can share a page.
+      for (const name of ['shade', 'gloss']) {
+        expect(svg, `${item.id}-${name}`).toContain(`id="${item.id}-${name}"`);
+      }
+      for (const id of ids(svg)) expect(id.startsWith(item.id), `${item.id}: ${id}`).toBe(true);
+      expect(gradientIds(svg).length, item.id).toBe(2);
+      expect(svg, item.id).toMatch(/stop-color="#000000" stop-opacity="\.[0-9]+"/);
+      expect(svg, item.id).toMatch(/stop-color="#ffffff" stop-opacity="\.[0-9]+"/);
+      expect(svg, item.id).toContain('stroke="#2b2b2b"');
+    }
+  });
+
+  it('survives sanitizeSvg with its gradients and clip intact', () => {
+    for (const item of readPack().items) {
+      const svg = read(item.file);
+      const before = elementNames(env.parse(svg));
+      expect(before[0], item.id).toBe('svg');
+      const clean = sanitizeSvg(svg, env);
+      expect(elementNames(env.parse(clean)), item.id).toEqual(before);
+      for (const id of ids(svg)) expect(clean, `${item.id}: ${id}`).toContain(`id="${id}"`);
+      for (const name of ['shade', 'gloss']) {
+        expect(clean, item.id).toMatch(new RegExp(`(fill|stroke)="url\\(#${item.id}-${name}\\)"`));
+      }
+      expect(clean, item.id).toContain(RECOLOUR_KEY);
+    }
+  });
+
+  it('recolours the body and keeps the shading', () => {
+    for (const item of readPack().items) {
+      const svg = sanitizeSvg(read(item.file), env);
+      const kept = elementNames(env.parse(svg));
+      const tinted = recolour(svg, '#3aa0ff');
+
+      expect(tinted, item.id).toContain('#3aa0ff');
+      expect(tinted.toLowerCase(), item.id).not.toContain(RECOLOUR_KEY.toLowerCase());
+      // Same drawing, same shading: only the key colour changed.
+      expect(elementNames(env.parse(tinted)), item.id).toEqual(kept);
+      expect(tinted, item.id).toContain(`url(#${item.id}-shade)`);
+      expect(tinted, item.id).toContain(`url(#${item.id}-gloss)`);
+      expect(tinted, item.id).toContain('stroke="#2b2b2b"');
+
+      // No colour changes when no tint is chosen.
+      expect(recolour(svg, null), item.id).toBe(svg);
+    }
+  });
+});
