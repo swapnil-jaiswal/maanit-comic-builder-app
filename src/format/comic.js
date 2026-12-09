@@ -96,6 +96,29 @@ export function pictureHash(object) {
   return typeof hash === 'string' && hash ? hash : null;
 }
 
+/**
+ * EVERY picture one object uses: its own (an image, or a picture sticker) and
+ * the picture of each of a flipbook's actors (`actor.obj` may be an image or a
+ * picture sticker too). One helper, so a copy, a paste, the clean-up and the
+ * export cannot disagree about what an object needs — a flipbook whose actor
+ * is a picture sticker used to look like an object with no picture at all, so
+ * its picture was left behind and the pasted comic would not validate.
+ * @param {object} object
+ * @returns {string[]} the hashes, in the order they are drawn
+ */
+export function objectPictureHashes(object) {
+  const out = [];
+  const own = pictureHash(object);
+  if (own) out.push(own);
+  if (object && object.type === 'flipbook' && Array.isArray(object.actors)) {
+    for (const actor of object.actors) {
+      const hash = pictureHash(actor && actor.obj);
+      if (hash) out.push(hash);
+    }
+  }
+  return out;
+}
+
 export const PART_SLOTS = Object.freeze(['head', 'eyes', 'mouth', 'body', 'legs', 'accessory', 'hair-back', 'bottoms', 'shoes', 'shirt', 'ears', 'eyebrows', 'nose', 'hair-front', 'glasses', 'back', 'arms', 'neck', 'hat', 'held']);
 
 /** The bundled font used when a text object does not name one. */
@@ -568,7 +591,32 @@ export function migrateComic(doc) {
   if (doc.version < 4) doc.version = 4;
   if (doc.version < 5) doc.version = 5;
   if (doc.version < 6) doc.version = 6;
+  // A turn of 0 is flat, and the app never saves a flat turn (turnPatch takes
+  // the field off again at 0). A hand-made or older file that keeps the 0
+  // would otherwise save different bytes for the same picture, so the 0 goes
+  // here and every file reads the same as a fresh one.
+  for (const page of Array.isArray(doc.pages) ? doc.pages : []) {
+    const objects = page && Array.isArray(page.objects) ? page.objects : [];
+    for (const object of objects) flattenTurns(object);
+  }
   return doc;
+}
+
+/**
+ * Take the flat (0) turns off one object, and off every flipbook actor's own
+ * object: an actor is a real object, so it follows the same rule.
+ * @param {object} object
+ * @returns {object} the same object
+ */
+function flattenTurns(object) {
+  if (!object || typeof object !== 'object') return object;
+  for (const key of STICKER_TURNS) {
+    if (object[key] === 0) delete object[key];
+  }
+  if (object.type === 'flipbook' && Array.isArray(object.actors)) {
+    for (const actor of object.actors) flattenTurns(actor && actor.obj);
+  }
+  return object;
 }
 
 function isObj(v) {

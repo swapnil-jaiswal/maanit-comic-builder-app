@@ -332,17 +332,65 @@ export function stickerTurn(object) {
  */
 export function turnStickerPart(part, object) {
   const turn = stickerTurn(object);
-  if (!turn.turnY && !turn.tipX) return part; // flat: the art is untouched
+  const base = baseOf(part);
+  if (!turn.turnY && !turn.tipX) {
+    // Flat: an art that was never turned is left exactly as it was made.
+    if (part.stickerTurned !== true) return part;
+    // The child pressed Flat again: put the art back where it was made, from
+    // the base and not from the last turn, so a second press of Turn starts
+    // from the flat art rather than from the turned one.
+    part.set({
+      originX: 'left',
+      originY: 'top',
+      left: base.left,
+      top: base.top,
+      scaleX: base.scaleX,
+      scaleY: base.scaleY,
+      skewX: base.skewX,
+    });
+    part.stickerTurned = false;
+    if (typeof part.setCoords === 'function') part.setCoords();
+    return part;
+  }
   part.set({
     originX: 'center',
     originY: 'center',
     left: Math.max(0, Number(object.w) || 0) / 2,
     top: Math.max(0, Number(object.h) || 0) / 2,
-    scaleX: (Number(part.scaleX) || 1) * turn.scaleX,
-    scaleY: (Number(part.scaleY) || 1) * turn.scaleY,
-    skewX: turn.skewX,
+    scaleX: base.scaleX * turn.scaleX,
+    scaleY: base.scaleY * turn.scaleY,
+    skewX: base.skewX + turn.skewX,
   });
+  part.stickerTurned = true;
   if (typeof part.setCoords === 'function') part.setCoords();
+  return part;
+}
+
+/**
+ * The art as it was made, before any turn: a turn is always worked out from
+ * this, so pressing Turn twice moves the art one step further and never
+ * compounds the scale (a sticker would shrink away otherwise).
+ * @param {object} part the art fitted to the box
+ * @returns {{ left: number, top: number, scaleX: number, scaleY: number, skewX: number }}
+ */
+function baseOf(part) {
+  if (part.stickerBase) return part.stickerBase;
+  return {
+    left: Number(part.left) || 0,
+    top: Number(part.top) || 0,
+    scaleX: Number(part.scaleX) || 1,
+    scaleY: Number(part.scaleY) || 1,
+    skewX: Number(part.skewX) || 0,
+  };
+}
+
+/**
+ * Remember the art as it was made, so turnStickerPart can always work from it.
+ * @param {object} part the art, fitted to the sticker's box and not yet turned
+ * @returns {object} the same part
+ */
+function rememberBase(part) {
+  part.stickerBase = baseOf(part);
   return part;
 }
 
@@ -353,11 +401,28 @@ async function buildSticker(object, ctx) {
   // same; its colours are its own, so `tint` is not offered and not used.
   if (typeof object.assetHash === 'string' && object.assetHash) {
     const part = await buildStickerPicture(object, ctx);
-    return part ? [turnStickerPart(part, object)] : [];
+    return part ? [turnStickerPart(rememberBase(part), object)] : [];
   }
   const svg = recolour(await svgText(object.assetRef), stickerColour(object.assetRef, object.tint));
   const part = await svgInBox(ctx.fabric, svg, { x: 0, y: 0, w: object.w, h: object.h });
-  return part ? [turnStickerPart(part, object)] : [];
+  return part ? [turnStickerPart(rememberBase(part), object)] : [];
+}
+
+/**
+ * What this sticker's art was drawn from: the pack item or the picture, its
+ * colour, and the box. A turn is not in it — only turnY and tipX changed means
+ * the same art, so the group is kept and only the turn is applied again.
+ * @param {object} object the sticker
+ * @returns {string}
+ */
+function stickerArtKey(object) {
+  return [
+    Math.round(Number(object.w) || 0),
+    Math.round(Number(object.h) || 0),
+    typeof object.assetRef === 'string' ? object.assetRef : '',
+    typeof object.assetHash === 'string' ? object.assetHash : '',
+    typeof object.tint === 'string' ? object.tint : '',
+  ].join('|');
 }
 
 /**
@@ -456,7 +521,27 @@ renderers.register({
   async create(object, ctx) {
     // The turns are drawn inside this group (turnStickerPart), so the group
     // is still exactly w x h and nothing outside the sticker has to know.
-    return ctx.fixedGroup(await buildSticker(object, ctx), object.w, object.h, { objectCaching: true });
+    const group = ctx.fixedGroup(await buildSticker(object, ctx), object.w, object.h, { objectCaching: true });
+    // What the group was drawn from, and the art inside it, so update() can
+    // tell a turn from new art.
+    group.stickerPart = group.getObjects ? group.getObjects()[0] : null;
+    group.stickerKey = stickerArtKey(object);
+    return group;
+  },
+  /**
+   * A press of Turn or Tip changes neither the pack item nor the picture, so
+   * the group is kept and its art is turned again in place: a picture sticker
+   * is not read and decoded from the store for nothing (it is the slowest
+   * sticker there is). New art, a new colour or a new box means a new part, so
+   * the core rebuilds the group.
+   */
+  update(view, object) {
+    const part = view && view.stickerPart;
+    if (!part || view.stickerKey !== stickerArtKey(object)) return 'rebuild';
+    turnStickerPart(part, object);
+    // The group keeps a cache of its own drawing, so it must be made again.
+    view.dirty = true;
+    return undefined;
   },
 });
 

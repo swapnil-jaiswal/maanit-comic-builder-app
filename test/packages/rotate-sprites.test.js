@@ -149,14 +149,16 @@ describe('the sprite cache', () => {
     sprites.dispose();
   });
 
-  it('keeps the turn out of the drawing itself: rotation and flips still reset', async () => {
+  it('keeps the turn out of the drawing itself, but draws the sticker\'s own mirror', async () => {
     const book = bookWith({ turnY: 45, tipX: 30, flipX: true });
     const comic = comicWith(book);
     const sprites = createSprites({ editor: { comic, assets: {} }, fabric: fakeFabric() });
     await sprites.warm(toPlaybook(book));
     const drawn = calls.built[0];
     expect([drawn.turnY, drawn.tipX]).toEqual([45, 30]);
-    expect(drawn.flipX).toBe(false); // a key's flipX is the painter's job
+    // The flip in the object is the sticker's own mirror (the actor bar copies
+    // it off the page), so it is drawn; a key's flipX is the painter's job.
+    expect(drawn.flipX).toBe(true);
     sprites.dispose();
   });
 });

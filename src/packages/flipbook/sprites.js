@@ -40,8 +40,14 @@ export function artTurnKey(obj) {
   const turn = Math.round(Number(obj.turnY) || 0);
   const tip = Math.round(Number(obj.tipX) || 0);
   const turned = turn || tip ? `@t${turn}x${tip}` : '';
+  // A sticker's own mirrors are drawn into the sprite (the actor bar copies
+  // them off the page sticker), so a mirrored sticker's pixels differ from the
+  // same sticker unmirrored. A lone flip and both flips are told apart too.
+  const flip = obj.flipX === true || obj.flipY === true
+    ? `@f${obj.flipX === true ? 1 : 0}${obj.flipY === true ? 1 : 0}`
+    : '';
   const hash = typeof obj.assetHash === 'string' && obj.assetHash ? `#${obj.assetHash}` : '';
-  return `${turned}${hash}`;
+  return `${turned}${flip}${hash}`;
 }
 
 /**
@@ -138,13 +144,17 @@ export function createSprites({ editor, maxSide = SPRITE_MAX_SIDE, fabric = fabr
     const size = sizeFor(obj);
     // A copy: the comic's own object must never be touched (its x, y and flips
     // are ignored by the format; here they would move the picture off-screen).
+    // A sticker's own mirrors are the exception: an actor keeps them, and the
+    // painter's key.flipX is the animation's, so the sticker's flip has to be
+    // drawn into the picture or a mirrored sticker comes out unmirrored.
+    const sticker = obj.type === 'sticker';
     const copy = {
       ...JSON.parse(JSON.stringify(obj)),
       x: 0,
       y: 0,
       rotation: 0,
-      flipX: false,
-      flipY: false,
+      flipX: sticker && obj.flipX === true,
+      flipY: sticker && obj.flipY === true,
       w: size.width,
       h: size.height,
     };

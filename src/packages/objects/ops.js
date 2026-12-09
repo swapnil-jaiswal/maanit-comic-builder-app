@@ -6,7 +6,7 @@
  * The package's index.js turns the results into commands from
  * src/core/edits.js; nothing in this file changes a comic by itself.
  */
-import { PAGE_SIZE, newId, pictureHash, STICKER_TURNS, STICKER_TURN_LIMIT, STICKER_TURN_STEP } from '../../format/comic.js';
+import { PAGE_SIZE, newId, objectPictureHashes, STICKER_TURNS, STICKER_TURN_LIMIT, STICKER_TURN_STEP } from '../../format/comic.js';
 import { actorCharacterIds } from '../../format/flipbook.js';
 import { LOOK_LIMITS } from '../../format/look.js';
 
@@ -219,14 +219,15 @@ export function flipPatch(object) {
 
 /**
  * The patch that turns an object upside-down, or null if it cannot be turned
- * that way. Words would be upside-down, so captions and sound words stay put;
- * a sticker, a character, a picture, a drawing and a flipbook all flip.
+ * that way. Only a sticker tips: the owner approved ↕️ for stickers, and for
+ * anything else an upside-down mirror is a mistake (a figure, a picture or a
+ * page of a cartoon would read as broken), so the object bar hides the button
+ * for them.
  * @param {object} object
  * @returns {object | null}
  */
 export function flipVPatch(object) {
-  if (TEXT_TYPES.has(object.type)) return null;
-  if (object.type === 'bubble') return null; // a bubble's words are the point
+  if (!object || object.type !== 'sticker') return null;
   return { flipY: !object.flipY };
 }
 
@@ -281,8 +282,13 @@ export function pastedCharacterIds(objects) {
 export function clipboardNeeds(objects, comic) {
   const characterIds = pastedCharacterIds(objects);
   // A picture sticker shows a picture just like an image object, so its
-  // asset comes along with the paste (format v6).
-  const hashes = new Set(objects.map(pictureHash).filter(Boolean));
+  // asset comes along with the paste (format v6). A flipbook's actors are
+  // objects too, so the picture a picture-sticker actor shows comes along
+  // (a 🌟 sticker moved by a flipbook used to be left behind).
+  const hashes = new Set();
+  for (const object of objects || []) {
+    for (const hash of objectPictureHashes(object)) hashes.add(hash);
+  }
   const characters = comic.characters.filter((c) => characterIds.has(c.id));
   for (const character of characters) collectPoseHashes(character, hashes);
   return JSON.parse(JSON.stringify({
@@ -314,7 +320,7 @@ export function collectPoseHashes(character, hashes) {
  * @returns {boolean}
  */
 export function pastedUses(pasted, characters, hash) {
-  if (pasted.some((o) => pictureHash(o) === hash)) return true;
+  if (pasted.some((o) => objectPictureHashes(o).includes(hash))) return true;
   // A picture character may be on the page or moving as a flipbook actor.
   const ids = pastedCharacterIds(pasted);
   return (characters || []).some((c) => ids.has(c.id)
@@ -329,7 +335,9 @@ export function pastedUses(pasted, characters, hash) {
  */
 export function pasteable(object, characterIds, hashes) {
   if (object.type === 'character') return characterIds.has(object.characterId);
-  const picture = pictureHash(object);
-  if (picture) return hashes.has(picture);
+  // Every picture the object uses, actors of a flipbook included: a pasted
+  // flipbook whose actor's picture is missing could not be valid.
+  const pictures = objectPictureHashes(object);
+  if (pictures.length) return pictures.every((hash) => hashes.has(hash));
   return true;
 }
