@@ -92,10 +92,11 @@ const REALISM_CLAUSES = Object.freeze({
     Object.freeze({ key: 'light', words: 'characters lit by the same light' }),
     Object.freeze({ key: 'depth', words: 'clear depth with a near, middle and far part, real-looking materials' }),
   ]),
-  // A sticker has one fixed look of its own: it is a toy figure, not a place,
-  // so it has no light or camera picker to replace anything.
+  // A sticker has one fixed look of its own: it is the app's own 🧸 3D pack
+  // (flat cel shading, a shine spot, a thin outline), not a place, so it has no
+  // light or camera picker to replace anything.
   sticker: Object.freeze([
-    Object.freeze({ key: 'look', words: 'friendly cartoon 3D look, soft shading, a light from the top left, a soft highlight and a thin dark outline, like a toy sticker figure on a shelf' }),
+    Object.freeze({ key: 'look', words: 'friendly cartoon 3D look with flat cel shading: one darker flat shape toward the bottom right, one lighter flat shape toward the top left and a small white shine spot, a thin dark outline, bright plain colours, no gradients and no soft blur, like a drawn toy sticker figure' }),
   ]),
 });
 
