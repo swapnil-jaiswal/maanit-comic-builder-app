@@ -111,11 +111,13 @@ let lastDraws = null;
  * honest if it is followed: a shell set up after the strip would never be the
  * one a start has.
  * @param {string} name
- * @param {{ withShell?: boolean }} [options] `withShell: true` is the phone
- *   start, with the bars the shell puts up.
+ * @param {{ withShell?: boolean, phone?: boolean }} [options] `withShell: true`
+ *   is the phone start, with the bars the shell puts up; `phone: true` gives
+ *   the shell a 390x844 window and a coarse pointer, because jsdom's own
+ *   1024x768 makes every shell take the laptop path (item 2).
  * @returns {{ draws: import('vitest').MockInstance }}
  */
-function start(name, { withShell = false } = {}) {
+function start(name, { withShell = false, phone = false } = {}) {
   const editor = new Editor({ comic: createComic(name) });
   const stage = document.createElement('div');
   stage.id = 'stage';
@@ -124,7 +126,11 @@ function start(name, { withShell = false } = {}) {
   pages.id = 'pages';
   document.body.append(pages);
   lastDraws = vi.spyOn(CanvasView.prototype, 'renderPage');
-  if (withShell) shell = setupMobileShell(editor);
+  if (withShell) {
+    shell = setupMobileShell(editor, phone
+      ? { viewport: () => ({ width: 390, height: 844 }), coarse: () => true }
+      : {});
+  }
   const view = new CanvasView(editor, stage);
   new PageStrip(editor, view, pages);
   if (shell) shell.stripReady();
@@ -160,7 +166,11 @@ describe('a start draws the page once', () => {
     // the view, the strip after it, and the shell given the strip's word
     // (stripReady) straight after - which is the word that counts the pages
     // and answers kept presses, and which says nothing to the editor.
-    const { draws } = start('Phone start', { withShell: true });
+    const { draws } = start('Phone start', { withShell: true, phone: true });
+    // The shell really took the phone path: jsdom's own window is 1024x768, so
+    // without these the shell would be a laptop's and this test would prove
+    // nothing about a phone (item 2).
+    expect(document.documentElement.dataset.phone, 'the shell is set up as a phone').toBe('portrait');
     await flush();
     // The tray is made (its head is on the page), and still one draw.
     const pages = /** @type {HTMLElement} */ (document.getElementById('pages'));

@@ -452,19 +452,17 @@ export function setupMobileShell(editor, options = {}) {
    * either: the child pressed it, so it is kept and answered the moment the
    * page is drawn.
    *
-   * "Drawn" is the canvas and, when the stage can be watched, the page strip as
-   * well - built, not merely on the editor: its listeners are wired and its
-   * first render done, which is what says the comic's own pages are what the
-   * bar is counting (see stripReady below). src/main.js makes the strip in the
-   * same breath as the view, and a press answered before that is answered into
-   * nothing.
+   * This is the canvas alone. Whether the page is *up* is pageIsUp() below,
+   * and that is the same answer on a stage the browser can watch and on one it
+   * cannot: `pageIsDrawn() && Boolean(strip()) && stripSaid` on both paths. A
+   * stage that could not be watched used to be called drawn on the canvas
+   * alone, and a press answered there went into a tray that had not wired its
+   * listeners yet (item 1).
    * @returns {boolean}
    */
   function pageIsDrawn() {
     const stage = doc.getElementById('stage');
-    if (!stage || !stage.querySelector('canvas')) return false;
-    if (!canWatch) return true;
-    return Boolean(strip() && stripSaid);
+    return Boolean(stage && stage.querySelector('canvas'));
   }
 
   /**
@@ -497,15 +495,15 @@ export function setupMobileShell(editor, options = {}) {
   const canWatch = Boolean(stageEl && typeof win.MutationObserver === 'function');
 
   /**
-   * Is the page up, and has the strip said it is built?
+   * Is the page up: the canvas in the stage and the strip built?
    *
-   * `pageIsDrawn()` already asks for the strip's word when the stage can be
-   * watched. When it cannot, the canvas alone is not enough: the strip is made
-   * a breath after the view, and a press answered on the canvas alone is
-   * answered into a tray that has not wired its listeners yet (item 1).
+   * `pageIsDrawn() && Boolean(strip()) && stripSaid`, on both paths - whether
+   * or not the stage can be watched. The canvas alone is not enough: the strip
+   * is made a breath after the view, and a press answered on the canvas alone
+   * is answered into a tray that has not wired its listeners yet (item 1).
    */
   function pageIsUp() {
-    return pageIsDrawn() && (canWatch || stripSaid);
+    return pageIsDrawn() && Boolean(strip()) && stripSaid;
   }
 
   /**
@@ -513,9 +511,10 @@ export function setupMobileShell(editor, options = {}) {
    *
    * Nothing is answered early any more just because the stage cannot be
    * watched: a stage that is there will be given a canvas and a strip, and the
-   * strip's word that it is built is what answers a kept press (item 1). Only a
-   * page with no stage at all is answered at once, because nothing in it will
-   * ever change.
+   * strip's word that it is built - and, with no stage watch to hear the canvas
+   * arrive, one turn after that word - is what answers a kept press (item 1).
+   * Only a page with no stage at all is answered at once, because nothing in it
+   * will ever change.
    *
    * `key` groups presses a child can make twice while they wait: only the
    * latest press of that button stays held, so two impatient 📄 Pages presses
@@ -535,9 +534,17 @@ export function setupMobileShell(editor, options = {}) {
     waiting.push({ comicId: editor.comic && editor.comic.id, go, key });
   }
 
-  /** The page is there: every kept press is answered, once each. */
-  function flushWaiting() {
-    if (!waiting.length || !pageIsUp()) return;
+  /**
+   * The page is there: every kept press is answered, once each.
+   * @param {boolean} [force] answer them even if the page does not answer as
+   *   up - the last resort after the strip's word and the next frame both still
+   *   found no canvas (see stripReady below), so nothing is held for ever.
+   */
+  function flushWaiting(force = false) {
+    if (!waiting.length) return;
+    if (!force && !pageIsUp()) return;
+    // The comic filter is still the child's: a press made for another comic was
+    // dropped in the editor's `comic` handler, and none is left here.
     for (const { go } of waiting.splice(0)) go();
   }
 
@@ -546,16 +553,20 @@ export function setupMobileShell(editor, options = {}) {
    * stripReady has already been said.
    *
    * src/main.js makes the view, then the strip, then gives the shell the
-   * strip's word, so on every normal start the word comes first and this watch
-   * has nothing left to hear: it is armed only so that a page built some other
-   * way - a canvas put in the stage later than the strip's word - does not
-   * leave kept presses waiting for good. One record is all it takes.
+   * strip's word - all in one turn - so the word comes before this watch can
+   * answer anything (a browser delivers the watch's first record after that
+   * turn), and on every normal start it has nothing left to hear. It is armed
+   * only so that a page built some other way - a canvas put in the stage after
+   * the strip's word - does not leave kept presses waiting for good. One record
+   * is all it takes.
    *
    * The canvas arrives once, so the watch has one job: the moment it is seen
    * it is taken off again, or it would go on looking at every stroke the child
-   * draws for the life of the page (piece phone_boot2, item 4). The editor's
-   * own `page` and `comic` say the same thing a moment later, and answer any
-   * press this watch missed (see the handlers below).
+   * draws for the life of the page (piece phone_boot2, item 4). Only this watch
+   * and the strip's own word (stripReady) answer a kept press: the editor's
+   * `page` and `comic` answer none - they keep the count and the arrows in step
+   * and drop a press made for another comic, and nothing else (see the handlers
+   * below).
    */
   let pageSeen = false;
   let drawn = null;
@@ -600,7 +611,21 @@ export function setupMobileShell(editor, options = {}) {
       drawn = null;
     }
     sync();
-    flushWaiting();
+    if (canWatch || pageIsUp()) {
+      flushWaiting();
+      return;
+    }
+    // No watch and no canvas yet: the page may still be coming (a page built
+    // some other way, or a start whose view is made after the strip's word).
+    // Look once more on the next turn, and then answer the kept presses anyway:
+    // the strip is built and its listeners are wired, so a press answered then
+    // lands in the tray - and a press held for a canvas that never comes is a
+    // press silently lost (item 1).
+    const again = () => {
+      sync();
+      flushWaiting(true);
+    };
+    win.setTimeout(again, 0);
   }
 
   barUndo.addEventListener('click', () => press('undo'));
