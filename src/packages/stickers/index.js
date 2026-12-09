@@ -412,6 +412,25 @@ function createLibrary(editor) {
     }
   }
 
+  /**
+   * A 🕘 Recent entry with the pack's item as that pack has it now.
+   *
+   * A row saved before this change carries the item it was placed from, and
+   * that copy has no `colour` (the pack did not have one then): placing or
+   * painting from 🕘 Recent must look the item up in the loaded pack, by packId
+   * and item id, and use the pack's item, so a cat from Recent is the same grey
+   * cat as the one in the grid. A pack that is gone (or has dropped the item)
+   * falls back to the copy the row holds, which is what it always showed.
+   * @param {object} entry a 🕘 Recent entry
+   * @returns {Promise<object>} the entry, with the current item when there is one
+   */
+  async function currentEntry(entry) {
+    if (!entry || entry.castId || typeof entry.packId !== 'string' || !entry.item || typeof entry.item.id !== 'string') return entry;
+    const pack = await packById(entry.packId);
+    const item = pack && Array.isArray(pack.items) ? pack.items.find((one) => one && one.id === entry.item.id) : null;
+    return item ? { ...entry, item } : entry;
+  }
+
   /** Every sticker of the ⭐ tab: the art style packs, in pack order. */
   async function styleEntries() {
     /** @type {{ packId: string, item: object }[]} */
@@ -561,12 +580,17 @@ function createLibrary(editor) {
   }
 
   /**
-   * Repaint every recolourable picture in the grid in the colour now chosen.
+   * Repaint every recolourable picture in the colour now chosen, in the grid
+   * and in the 🕘 Recent row alike: a recent sticker is the same sticker, so a
+   * colour picked before a tap has to show there too (its own colour under
+   * Original, the chosen tint otherwise).
    * The art helper is reused, so a thumbnail is exactly the sticker a tap will
    * place; Original simply paints the pack's own colour again.
    */
   function repaintTints() {
-    for (const img of body.querySelectorAll('.stickers-grid img')) {
+    // The 🕘 Recent row sits beside the grid, not inside it, so both are asked
+    // from the whole card.
+    for (const img of pop.querySelectorAll('.stickers-grid img, .stickers-recent img')) {
       const entry = paintedFrom.get(/** @type {HTMLImageElement} */ (img));
       if (entry && entry.item && entry.item.recolourable) paintThumb(/** @type {HTMLImageElement} */ (img), entry);
     }
@@ -659,9 +683,24 @@ function createLibrary(editor) {
     close_();
   }
 
-  /** The 🕘 Recent row: the last stickers placed, any tab. Hidden when empty. */
-  function renderRecent() {
-    const list = readRecent();
+  /**
+   * The 🕘 Recent row: the last stickers placed, any tab. Hidden when empty.
+   *
+   * Each entry is read back against the pack it came from before the row is
+   * drawn (see currentEntry): a row saved before the packs gave items their own
+   * colour still shows — and places — the item as the pack has it now.
+   * @returns {Promise<void>}
+   */
+  async function renderRecent() {
+    const saved = readRecent();
+    let list = saved;
+    if (saved.length) {
+      try {
+        list = await Promise.all(saved.map((entry) => currentEntry(entry)));
+      } catch {
+        // A pack that will not load: the row keeps the copies it saved.
+      }
+    }
     recents.textContent = '';
     recents.hidden = !list.length;
     if (!list.length) return;
@@ -887,15 +926,37 @@ function createLibrary(editor) {
     colours.hidden = true;
   }
 
+  /** The words a child reads when ✨ Make with ChatGPT cannot be started. */
+  const MAKE_FAILED = '✨ Make with ChatGPT could not start just now. Try again.';
+
   /**
    * Open ✨ Make with ChatGPT and land it on the sticker step: the library gets
    * out of the way, the tool opens its dialog (the same one its own tile does),
    * and the ⭐ "A sticker" card is pressed for the child, so the next thing on
    * the screen is "What is your sticker?".
+   *
+   * A build without the ✨ tool (or with one that cannot be activated) says so
+   * in the library instead of leaving a press that did nothing at all.
    */
   function makeASticker() {
     const tool = registry.get('ai-picture');
-    if (!tool || typeof tool.activate !== 'function') return;
+    if (!tool || typeof tool.activate !== 'function') {
+      const wrap = body.querySelector('.stickers-empty');
+      if (!wrap) {
+        showMessage(MAKE_FAILED);
+        return;
+      }
+      // The line goes under the button, which stays: the child can press it
+      // again rather than having to find the tab and open it afresh.
+      let line = wrap.querySelector('.stickers-make-line');
+      if (!line) {
+        line = document.createElement('p');
+        line.className = 'stickers-message stickers-make-line';
+        wrap.append(line);
+      }
+      line.textContent = MAKE_FAILED;
+      return;
+    }
     close_();
     tool.activate(editor);
     const card = [...document.querySelectorAll('.aipic-card')].find((b) => /A sticker/.test(b.textContent || ''));

@@ -1000,7 +1000,13 @@ export function setup(editor) {
     // than clear the tint. Art with no colour of its own keeps drawing the way
     // it always has (tint null).
     const own = itemColour(item);
-    const original = button('↩️ Original', () => change(object, { tint: own }, 'colour'));
+    // An old sticker has no tint at all and draws in its own colour already:
+    // pressing Original must not write one on, or the press would recolour the
+    // sticker and leave an undo step that changed nothing.
+    const original = button('↩️ Original', () => {
+      if (object.tint == null) return;
+      change(object, { tint: own }, 'colour');
+    });
     original.setAttribute('aria-pressed', String(!object.tint || object.tint === own));
     el.append(original);
     for (const colour of TINTS) {

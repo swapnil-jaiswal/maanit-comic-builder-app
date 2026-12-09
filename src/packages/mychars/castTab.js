@@ -287,8 +287,15 @@ export function renderCastTab(container, { editor, castStore, comicStore = null,
    * whether or not there is more, so showing it cannot itself make more of the
    * tab appear. src/ui/mobile-dialogs.css draws it on the short screens that
    * need it; the words are the whole cue, so no colour is invented here.
+   *
+   * A drawing of the tab that replaces an earlier one (the dialog reading fresh
+   * from the store, a retry after a failure) takes the line already beside the
+   * panel instead of adding its own: two would stack under the sheet and only
+   * the older one would ever be updated.
    */
-  const more = document.createElement('p');
+  const parent = container.parentElement;
+  const sitting = parent ? /** @type {HTMLElement | null} */ (parent.querySelector(':scope > .cast-more')) : null;
+  const more = sitting || document.createElement('p');
   more.className = 'mychars-tip cast-more';
   more.setAttribute('data-more', '0');
 
@@ -299,7 +306,7 @@ export function renderCastTab(container, { editor, castStore, comicStore = null,
   container.append(note, tools);
   // The line lives beside the scrolling panel, not in it: a cue inside the
   // scroller would be the first thing the edge cuts.
-  if (container.parentElement) container.parentElement.append(more);
+  if (parent && !sitting) parent.append(more);
   const mounted = mountTools(tools, {
     editor, castStore, comicStore, report, redraw: () => refresh(),
   });
@@ -502,7 +509,9 @@ export function renderCastTab(container, { editor, castStore, comicStore = null,
     if (destroyed) return;
     destroyed = true;
     container.removeEventListener('scroll', updateMoreCue, true);
-    more.remove();
+    // Only a line this tab made goes with it: one it found beside the panel
+    // belongs to the drawing that is still there.
+    if (!sitting) more.remove();
     if (watcher) watcher.disconnect();
     // A sync still waiting on its first-upload question is answered "no", so
     // it finishes here instead of waiting for a button that no longer exists.
