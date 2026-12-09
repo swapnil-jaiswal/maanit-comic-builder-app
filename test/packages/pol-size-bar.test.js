@@ -98,7 +98,7 @@ describe('the two buttons', () => {
     const { editor } = make([obj]);
     editor.select([obj.id]);
     expect(document.getElementById('objects-styles').textContent)
-      .toContain('.dock-panel.objects-bar .objects-turn { grid-column: 1 / -1; }');
+      .toContain('.dock-panel.objects-bar > .objects-turn { grid-column: 1 / -1; }');
   });
 
   it('are hidden again the moment a bubble is the only thing chosen', () => {
