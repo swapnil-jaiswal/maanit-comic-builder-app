@@ -8,7 +8,7 @@
  * its file there (it gains a `removedAt` mark, so the other laptop moves it to
  * its own bin and the child can still take it back), and when both sides
  * changed while this laptop was away nothing is overwritten: both are kept, one
- * named "(this laptop)" and the copy from Drive named "(from Drive)".
+ * named "(copy 2)" and the copy from Drive named "(from Drive)".
  */
 
 /** `appProperties.app` on every `.cast` file the app put in Drive. */
@@ -80,7 +80,8 @@ function changedSince(updatedAt, seen) {
  *   here, so the Drive mark must be cleared as well)
  * - `{ type: 'download', castId, fileId, remote }` read the file into My cast
  * - `{ type: 'binLocal', castId, fileId, remote }` another laptop deleted it
- * - `{ type: 'markRemoved', castId, item, fileId }` it was deleted here
+ * - `{ type: 'markRemoved', castId, item?, fileId }` it was deleted here (with
+ *   no `item` when the store has already let the row go for good)
  * - `{ type: 'restoreLocal', castId, item, fileId, remote }` it was taken back
  *   out of the bin on another laptop, so it comes back out here
  * - `{ type: 'keepBoth', castId, item, fileId, remote }` both sides changed
@@ -92,9 +93,13 @@ function changedSince(updatedAt, seen) {
  *   what the previous sync here saw; `removed` is set once this laptop moved a
  *   Drive-deleted item to its bin, so taking it back can be told apart from
  *   never having seen the delete
+ * @param {{ castId: string, at?: string }[]} [input.gone] items deleted for
+ *   good here whose removal mark Drive has not been told about yet. Their row
+ *   is no longer in the store, so without this list the file would be fetched
+ *   back and the delete would be undone.
  * @returns {object[]}
  */
-export function planCastSync({ local = [], remote = [], last = {} } = {}) {
+export function planCastSync({ local = [], remote = [], last = {}, gone = [] } = {}) {
   /** @type {Map<string, object>} the file Drive holds for each cast id, newest wins */
   const remoteById = new Map();
   for (const file of remote) {
@@ -110,6 +115,13 @@ export function planCastSync({ local = [], remote = [], last = {} } = {}) {
 
   const actions = [];
   const seen = new Set();
+  // A delete that has already left the store: the file must be marked, and it
+  // must not come back, whatever else Drive says about it.
+  const goneIds = new Set();
+  for (const record of gone || []) {
+    const castId = record && typeof record === 'object' ? String(record.castId || '') : String(record || '');
+    if (castId) goneIds.add(castId);
+  }
 
   for (const row of local) {
     const castId = row && row.castId ? String(row.castId) : '';
@@ -132,7 +144,7 @@ export function planCastSync({ local = [], remote = [], last = {} } = {}) {
       if (seenBefore && seenBefore.removed && !isRemoved(file)) {
         actions.push({ type: 'restoreLocal', castId, item: row, fileId: file.fileId, remote: file });
         if (changedSince(file.appProperties.updatedAt, seenBefore)) {
-          actions.push({ type: 'download', castId, fileId: file.fileId, remote: file });
+          actions.push({ type: 'download', castId, item: row, fileId: file.fileId, remote: file });
         }
         continue;
       }
@@ -162,12 +174,19 @@ export function planCastSync({ local = [], remote = [], last = {} } = {}) {
     if (!seenBefore && localTime(row) && localTime(row) === String(file.appProperties.updatedAt || '')) continue;
     if (here && there) actions.push({ type: 'keepBoth', castId, item: row, fileId: file.fileId, remote: file });
     else if (here) actions.push({ type: 'upload', castId, item: row, fileId: file.fileId });
-    else if (there) actions.push({ type: 'download', castId, fileId: file.fileId, remote: file });
+    else if (there) actions.push({ type: 'download', castId, item: row, fileId: file.fileId, remote: file });
     // Neither side moved: nothing to do, and nothing to say.
   }
 
   for (const [castId, file] of remoteById) {
     if (seen.has(castId)) continue;
+    // Deleted here for good, and the store has already let the row go: the
+    // file gets its mark (so the other laptop can bin it) and is never
+    // fetched back, which would undo the child's delete.
+    if (goneIds.has(castId)) {
+      if (!isRemoved(file)) actions.push({ type: 'markRemoved', castId, fileId: file.fileId, remote: file });
+      continue;
+    }
     // A file that was deleted on another laptop is not brought back here; a
     // file this laptop has never had arrives.
     if (isRemoved(file)) continue;

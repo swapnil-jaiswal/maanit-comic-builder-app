@@ -275,12 +275,12 @@ describe('one item changing on one side', () => {
     await one.store.put({ ...item, name: 'Zap by Ana', updatedAt: '2026-12-08T12:00:00.000Z' });
     const onOne = await runCastSync({ api: drive, castStore: one.store, assets: one.assets, storage: one.storage });
     expect(onOne.keptBoth).toBe(1);
-    expect(await names(one)).toEqual(['Zap by Ana (this laptop)', 'Zap by Ben (from Drive)']);
+    expect(await names(one)).toEqual(['Zap by Ana (copy 2)', 'Zap by Ben (from Drive)']);
     expect((await drive.listByApp(CAST_APP))).toHaveLength(2);
 
     // The second laptop gets both, named the same way: nothing was thrown away.
     await runCastSync({ api: drive, castStore: two.store, assets: two.assets, storage: two.storage });
-    expect(await names(two)).toEqual(['Zap by Ana (this laptop)', 'Zap by Ben (from Drive)']);
+    expect(await names(two)).toEqual(['Zap by Ana (copy 2)', 'Zap by Ben (from Drive)']);
     expect(await names(one)).toEqual(await names(two));
   });
 });
