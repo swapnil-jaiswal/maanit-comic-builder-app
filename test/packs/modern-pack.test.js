@@ -36,7 +36,7 @@ const byId = Object.fromEntries(pack.items.map((i) => [i.id, i]));
 
 describe('the format knows the modern style', () => {
   it('adds the style and the 13 slots and keeps the old ones', () => {
-    expect(PACK_STYLES).toEqual(['blocky', 'cartoon', 'modern', 'blockworld', 'any']);
+    expect(PACK_STYLES).toEqual(['blocky', 'cartoon', 'modern', 'blockworld', 'shaded', 'any']);
     expect(CHARACTER_STYLES).toEqual(['blocky', 'cartoon', 'picture', 'modern', 'blockworld']);
     const slots = ['head', 'eyes', 'mouth', 'body', 'legs', 'accessory',
       'hair-back', 'bottoms', 'shoes', 'shirt', 'ears', 'eyebrows', 'nose', 'hair-front', 'glasses',

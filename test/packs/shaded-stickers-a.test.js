@@ -20,11 +20,19 @@ const ids = (svg) => [...svg.matchAll(/ id="([^"]+)"/g)].map((m) => m[1]);
 /** The gradient / clip ids a file defines. */
 const gradientIds = (svg) => [...svg.matchAll(/<(?:linear|radial)Gradient id="([^"]+)"/g)].map((m) => m[1]);
 
-/** The three tabs of the 3D pack, in order: 8 animals, 8 foods, 8 vehicles. */
-const TABS = { animals: 8, food: 8, vehicles: 8 };
+/** The six tabs of the whole 3D pack, in order: 8 of each group. */
+const TABS = { animals: 8, food: 8, vehicles: 8, space: 8, nature: 8, effects: 8 };
 
-describe('3D sticker pack, first half (pack-a)', () => {
-  it('is a pack index the format accepts, apart from the "shaded" style', () => {
+/**
+ * The stickers this half drew. The pack became one index, and the second half's
+ * art names its highlight "-glow" rather than "-gloss", so the drawing checks
+ * below (and test/packs/shaded-stickers-b.test.js's own) stay on their own half.
+ */
+const SECOND_HALF = new Set(['space', 'nature', 'effects']);
+const firstHalf = () => readPack().items.filter((item) => !SECOND_HALF.has(item.tags[1]));
+
+describe('3D sticker pack', () => {
+  it('is a pack index the format accepts, with nothing forgiven', () => {
     const pack = readPack();
     expect(pack.formatVersion).toBe(1);
     expect(pack.id).toBe('shaded-stickers');
@@ -33,14 +41,14 @@ describe('3D sticker pack, first half (pack-a)', () => {
     expect(pack.licence.id).toBe('CC0-1.0');
     expect(pack.licence.url).toBe('https://creativecommons.org/publicdomain/zero/1.0/');
 
-    // The only thing this pack needs from outside its own folder is 'shaded' in
-    // PACK_STYLES (src/assets/packIndex.js). Until that lands every other rule
-    // still has to pass, so only style complaints are forgiven here.
-    const { errors } = validatePackIndex(pack);
-    expect(errors.filter((e) => !e.startsWith('style:'))).toEqual([]);
+    // 'shaded' is in PACK_STYLES (src/assets/packIndex.js), so the pack must
+    // pass every rule with nothing tolerated.
+    const { errors, ok } = validatePackIndex(pack);
+    expect(errors).toEqual([]);
+    expect(ok).toBe(true);
 
-    expect(pack.items).toHaveLength(24);
-    expect(new Set(pack.items.map((i) => i.id)).size).toBe(24);
+    expect(pack.items).toHaveLength(48);
+    expect(new Set(pack.items.map((i) => i.id)).size).toBe(48);
   });
 
   it('lists exactly the SVG files in its folder, 160 x 160 and recolourable', () => {
@@ -58,7 +66,7 @@ describe('3D sticker pack, first half (pack-a)', () => {
     }
   });
 
-  it('groups the stickers 8 animals, 8 foods, 8 vehicles', () => {
+  it('groups the stickers 8 each of animals, food, vehicles, space, nature, effects', () => {
     const counts = {};
     for (const item of readPack().items) {
       expect(item.tags[0], item.id).toBe('shaded');
@@ -87,7 +95,7 @@ describe('3D sticker pack, first half (pack-a)', () => {
   });
 
   it('paints the main body in the recolour key and shades it with its own gradients', () => {
-    for (const item of readPack().items) {
+    for (const item of firstHalf()) {
       const svg = read(item.file);
       expect(svg, item.id).toContain(RECOLOUR_KEY);
 
@@ -105,7 +113,7 @@ describe('3D sticker pack, first half (pack-a)', () => {
   });
 
   it('survives sanitizeSvg with its gradients and clip intact', () => {
-    for (const item of readPack().items) {
+    for (const item of firstHalf()) {
       const svg = read(item.file);
       const before = elementNames(env.parse(svg));
       expect(before[0], item.id).toBe('svg');
@@ -120,7 +128,7 @@ describe('3D sticker pack, first half (pack-a)', () => {
   });
 
   it('recolours the body and keeps the shading', () => {
-    for (const item of readPack().items) {
+    for (const item of firstHalf()) {
       const svg = sanitizeSvg(read(item.file), env);
       const kept = elementNames(env.parse(svg));
       const tinted = recolour(svg, '#3aa0ff');

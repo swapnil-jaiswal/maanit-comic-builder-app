@@ -64,7 +64,7 @@ const HUMAN_IDS = pack.items.filter((i) => /-(explorer|builder|trader)$/.test(i.
 
 describe('the format knows the block-world style', () => {
   it('adds the style and the 14 slots and keeps the old ones', () => {
-    expect(PACK_STYLES).toEqual(['blocky', 'cartoon', 'modern', 'blockworld', 'any']);
+    expect(PACK_STYLES).toEqual(['blocky', 'cartoon', 'modern', 'blockworld', 'shaded', 'any']);
     expect(CHARACTER_STYLES).toEqual(['blocky', 'cartoon', 'picture', 'modern', 'blockworld']);
     const slots = ['head', 'eyes', 'mouth', 'body', 'legs', 'accessory',
       'hair-back', 'bottoms', 'shoes', 'shirt', 'ears', 'eyebrows', 'nose', 'hair-front', 'glasses',

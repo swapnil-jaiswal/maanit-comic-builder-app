@@ -6,7 +6,11 @@ import { RECOLOUR_KEY, recolour } from '../../src/assets/packs.js';
 
 const dir = new URL('../../public/packs/shaded-stickers/', import.meta.url);
 const readItem = (file) => readFileSync(new URL(file, dir), 'utf8');
-const items = JSON.parse(readFileSync(new URL('items-b.json', dir), 'utf8'));
+// The pack used to be two halves (items-b.json held this one). It is one
+// index now, so the second half's items are read out of it by their group.
+const ALL_ITEMS = JSON.parse(readFileSync(new URL('pack.json', dir), 'utf8')).items;
+const SECOND_HALF = new Set(['space', 'nature', 'effects']);
+const items = ALL_ITEMS.filter((item) => SECOND_HALF.has(item.tags[1]));
 
 const { window } = new JSDOM('');
 const env = {

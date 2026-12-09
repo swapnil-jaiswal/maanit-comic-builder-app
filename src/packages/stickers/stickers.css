@@ -52,6 +52,21 @@
 .stickers-tab:hover { background: #e6f0ff; }
 .stickers-tab[aria-selected='true'] { background: #ffe680; }
 
+/* 🕘 Recent: the last stickers placed, any tab, one small row at the top. */
+.stickers-recent {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.stickers-recent[hidden] { display: none; }
+.stickers-recent-label { font: 16px/1.2 system-ui, sans-serif; }
+.stickers-recent-row {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
 .stickers-body { min-height: 88px; }
 
 .stickers-grid {

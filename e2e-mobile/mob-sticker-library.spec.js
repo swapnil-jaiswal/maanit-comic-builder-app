@@ -98,17 +98,20 @@ test('the tabs switch, the search finds a cat, and a sticker lands on the page',
   await openTool(page, 'block-stickers');
   const panel = page.locator(PANEL);
 
-  // >>> the 3-D tab: either its groups, or the plain message while the other
-  // piece's pack is not in the build yet.
+  // >>> the 3-D tab: one pack of 48, in six groups of eight. The group buttons
+  // carry their own count, out of the pack index.
   await topTab(page, 'shaded').click();
-  const missing = panel.locator('.stickers-message');
-  await expect.poll(async () => (await panel.locator('.stickers-grid button[data-item]').count()) + (await missing.count()))
-    .toBeGreaterThan(0);
-  if (await missing.isVisible()) {
-    await expect(missing).toContainText('These stickers could not load.');
-  } else {
-    await expect(panel.locator('button[role="tab"][data-tag]')).toHaveCount(6);
+  const groups = panel.locator('button[role="tab"][data-tag]');
+  await expect(groups).toHaveCount(6);
+  const counts = [];
+  for (let i = 0; i < 6; i += 1) {
+    const text = await groups.nth(i).textContent();
+    counts.push(Number(/ (\d+)$/.exec(text || '')?.[1]));
   }
+  expect(counts).toEqual([8, 8, 8, 8, 8, 8]);
+  expect(counts.reduce((sum, n) => sum + n, 0)).toBe(48);
+  // The group on show holds its eight stickers, each one a tap away.
+  await expect(thumbs(page)).toHaveCount(8);
 
   // >>> the art style tab, and a search across every tab.
   await topTab(page, 'style').click();
@@ -153,6 +156,32 @@ test('a recolourable sticker is placed in the colour the child picks', async ({ 
   await expect(bar).toBeVisible();
   await expect(bar.getByRole('button', { name: 'Colour #2f6fdf' })).toHaveAttribute('aria-pressed', 'true');
   await page.screenshot({ path: 'test-results/mob-sticker-library.png' });
+});
+
+test('the 🕘 Recent row holds the sticker just placed, and a tap on it adds it again', async ({ page }) => {
+  await ready(page);
+  await openTool(page, 'block-stickers');
+  const panel = page.locator(PANEL);
+  // A new child has no recent stickers: the row is not there at all.
+  await expect(panel.locator('.stickers-recent')).toBeHidden();
+
+  const first = thumbs(page).first();
+  const item = await first.getAttribute('data-item');
+  await first.click();
+  await expect(panel).toBeHidden();
+
+  // Opened again, the row is at the top of the library with that sticker in it.
+  await openTool(page, 'block-stickers');
+  const recent = panel.locator('.stickers-recent');
+  await expect(recent).toBeVisible();
+  await expect(recent).toContainText('🕘 Recent');
+  const again = recent.locator(`button[data-item="${item}"]`);
+  await expect(again).toBeVisible();
+
+  // The undo title names the sticker, so the page has it.
+  await again.click();
+  await expect(panel).toBeHidden();
+  await expect(page.locator('#undo')).toBeVisible();
 });
 
 test('on a phone the library fits, with the search box and both tab rows', async ({ page }, testInfo) => {

@@ -4,8 +4,10 @@
  *
  * ChatGPT draws one thing on a plain white square. This file does what a
  * sticker needs and a picture does not: it cuts the white away with the same
- * wand My stuff uses, crops to the shape, shrinks it to sticker size and paints
+ * wand My stuff uses (a fill from the picture's edges only, so white inside the
+ * drawing survives), crops to the shape, shrinks it to sticker size and paints
  * a white edge under it, so the sticker reads on any background of the comic.
+ * A picture that already has see-through pixels is used as it is.
  * The location data a picture may carry is taken out before the bytes are
  * handed back, because nothing here is ever stored with it.
  *
@@ -17,12 +19,18 @@ import { TRIM_ALPHA, removeBackground, trimTransparent } from '../mychars/backgr
 import { checkPictureFile } from '../images/files.js';
 import { stripLocationFromBlob } from '../../core/stripLocation.js';
 
-/** The longest side of a finished sticker, in pixels and in page units. */
-export const STICKER_SIDE = 200;
+/**
+ * The longest side of a finished sticker's picture, in pixels. The picture is
+ * kept at twice the size it is drawn at, so it stays sharp on a big page and on
+ * a phone at once; the page size is PLACED_SIDE, in page units.
+ */
+export const STICKER_SIDE = 400;
+/** The longest side a sticker takes on the page, in page units. */
+export const PLACED_SIDE = 200;
 /** How wide the white sticker edge is, in pixels of the finished sticker. */
-export const OUTLINE = 6;
+export const OUTLINE = 12;
 /** The see-through margin around the white edge, so it is never cut off. */
-export const MARGIN = 4;
+export const MARGIN = 8;
 /** The longest side the shape itself keeps, after the edge and margin. */
 export const CONTENT_SIDE = STICKER_SIDE - 2 * (OUTLINE + MARGIN);
 
@@ -83,6 +91,22 @@ export function resizePixels(data, width, height, box, outW, outH) {
 }
 
 /**
+ * Does this picture already have see-through pixels of its own? Then the white
+ * cutting is skipped: the picture's own holes are its background.
+ * @param {Uint8ClampedArray | Uint8Array} data RGBA bytes, 4 per pixel
+ * @param {number} w
+ * @param {number} h
+ * @returns {boolean}
+ */
+export function hasSeeThrough(data, w, h) {
+  const total = w * h;
+  for (let i = 0; i < total; i += 1) {
+    if (data[i * 4 + 3] <= TRIM_ALPHA) return true;
+  }
+  return false;
+}
+
+/**
  * Grow a mask by one pixel in every direction (a square step, so the white
  * edge keeps the sticker's own shape and its corners).
  * @param {Uint8Array} mask 1 where there is something
@@ -132,7 +156,10 @@ export function stickerPixels(data, width, height) {
   // The wand writes into its array, so it gets a copy and the caller's pixels
   // stay as they were.
   const work = new Uint8ClampedArray(data.slice(0, w * h * 4));
-  removeBackground(work, w, h);
+  // A picture whose background is already see-through needs no cutting: its own
+  // holes are the background, and keying white on top of them would eat white
+  // eyes, teeth and highlights instead.
+  if (!hasSeeThrough(work, w, h)) removeBackground(work, w, h);
   const box = trimTransparent(work, w, h);
   if (!box) throw new Error(NOTHING_LEFT);
 

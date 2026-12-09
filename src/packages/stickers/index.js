@@ -46,6 +46,41 @@ const LONG_SIDE = 200;
 /** How far a sticker steps aside when the last one landed on the same spot. */
 const STEP = 16;
 
+/** The last few stickers the child placed, kept across tabs and visits. */
+const RECENT_KEY = 'comic-studio-stickers-recent';
+/** How many of them the "🕘 Recent" row shows. */
+const RECENT_MAX = 8;
+
+/**
+ * The stickers most recently placed, newest first. Kept in localStorage as just
+ * what a thumbnail and a tap need, so the row works before any pack has loaded.
+ * A storage that refuses (a browser in private mode) simply has no row.
+ * @returns {{ packId: string, item: object, name: string }[]}
+ */
+function readRecent() {
+  try {
+    const raw = globalThis.localStorage ? globalThis.localStorage.getItem(RECENT_KEY) : null;
+    if (!raw) return [];
+    const list = JSON.parse(raw);
+    if (!Array.isArray(list)) return [];
+    return list.filter((entry) => entry && typeof entry.packId === 'string' && entry.item && typeof entry.item.id === 'string').slice(0, RECENT_MAX);
+  } catch {
+    return [];
+  }
+}
+
+/** Put one entry at the front of the recent list. @param {{ packId: string, item: object, name: string }} entry */
+function writeRecent(entry) {
+  try {
+    if (!globalThis.localStorage) return;
+    const ref = `${entry.packId}/${entry.item.id}`;
+    const kept = readRecent().filter((old) => `${old.packId}/${old.item.id}` !== ref);
+    globalThis.localStorage.setItem(RECENT_KEY, JSON.stringify([{ packId: entry.packId, item: entry.item, name: entry.name }, ...kept].slice(0, RECENT_MAX)));
+  } catch {
+    // No storage, no recent row: the library itself still works.
+  }
+}
+
 /**
  * The six groups of the block pack, in the order a child sees them. `tag` is
  * the pack tag whose stickers the group shows; `icon` is the one emoji on its
@@ -241,6 +276,11 @@ function createLibrary(editor) {
   sub.setAttribute('role', 'tablist');
   sub.setAttribute('aria-label', 'Sticker groups');
 
+  // The last few stickers placed, any tab: an empty div until there are some.
+  const recents = document.createElement('div');
+  recents.className = 'stickers-recent';
+  recents.hidden = true;
+
   const body = document.createElement('div');
   body.className = 'stickers-body';
 
@@ -251,7 +291,7 @@ function createLibrary(editor) {
   colours.setAttribute('aria-label', '🎨 Pick a colour');
   colours.hidden = true;
 
-  pop.append(head, search, top, sub, body, colours);
+  pop.append(head, search, recents, top, sub, body, colours);
   document.body.append(pop);
 
   /** Packs by id, once loaded. A pack that failed is null and may be retried. */
@@ -367,12 +407,18 @@ function createLibrary(editor) {
       return;
     }
     img.style.visibility = 'hidden';
-    svgText(ref).then((svg) => {
-      img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(recolour(svg, stickerColour(ref, null)))}`;
+    try {
+      svgText(ref).then((svg) => {
+        img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(recolour(svg, stickerColour(ref, null)))}`;
+        img.style.visibility = '';
+      }).catch(() => {
+        img.alt = `${String(entry.item.id).replace(/-/g, ' ')} (could not load)`;
+      });
+    } catch {
+      // No art loader (a bare test harness): the plain file is good enough.
       img.style.visibility = '';
-    }).catch(() => {
-      img.alt = `${String(entry.item.id).replace(/-/g, ' ')} (could not load)`;
-    });
+      img.src = file;
+    }
   }
 
   /** @param {{ packId: string, item: object, name: string }} entry */
@@ -389,13 +435,38 @@ function createLibrary(editor) {
     button.append(img);
     button.setAttribute('aria-label', entry.name);
     button.title = entry.name;
-    button.addEventListener('click', () => {
-      // Close first, so the child sees the sticker they just added instead
-      // of the library sitting on top of the middle of the page.
-      lastDrop = addSticker(editor, entry, tint, lastDrop);
-      close_();
-    });
+    button.addEventListener('click', () => place(entry));
     return button;
+  }
+
+  /**
+   * Add one sticker, remember it for the 🕘 Recent row and get out of the way:
+   * the child sees the sticker they just added instead of the library sitting
+   * on top of the middle of the page.
+   * @param {{ packId: string, item: object, name: string }} entry
+   */
+  function place(entry) {
+    lastDrop = addSticker(editor, entry, tint, lastDrop);
+    writeRecent(entry);
+    renderRecent();
+    close_();
+  }
+
+  /** The 🕘 Recent row: the last stickers placed, any tab. Hidden when empty. */
+  function renderRecent() {
+    const list = readRecent();
+    recents.textContent = '';
+    recents.hidden = !list.length;
+    if (!list.length) return;
+    const label = document.createElement('strong');
+    label.className = 'stickers-recent-label';
+    label.textContent = '🕘 Recent';
+    const row = document.createElement('div');
+    row.className = 'stickers-recent-row';
+    row.setAttribute('role', 'group');
+    row.setAttribute('aria-label', 'Recent stickers');
+    for (const entry of list) row.append(thumb(entry));
+    recents.append(label, row);
   }
 
   /** Colour buttons, shown while a recolourable sticker is in view. */
@@ -623,6 +694,7 @@ function createLibrary(editor) {
     // `getByRole('dialog', { name: '🧊 Block stickers' })` still finds it.
     pop.setAttribute('aria-label', tab.title);
     if (!topTabs.length) build();
+    renderRecent();
     search.value = '';
     tint = null;
     markColours();

@@ -41,14 +41,16 @@ async function openPicker() {
   await vi.waitFor(() => {
     const pop = document.querySelector('.stickers-pop');
     if (!pop || pop.hidden) throw new Error('picker is not open');
-    if (pop.querySelectorAll('button[data-item]').length === 0) throw new Error('picker is still loading');
+    if (pop.querySelectorAll('.stickers-grid button[data-item]').length === 0) throw new Error('picker is still loading');
   });
   return /** @type {HTMLElement} */ (document.querySelector('.stickers-pop'));
 }
 
 /** The thumbnails of whichever tab is showing. */
 function thumbs(pop) {
-  return /** @type {HTMLButtonElement[]} */ ([...pop.querySelectorAll('button[data-item]')]);
+  // Only the grid: the 🕘 Recent row's thumbnails are stickers too, and they
+  // would otherwise be counted as if they were part of the tab's grid.
+  return /** @type {HTMLButtonElement[]} */ ([...pop.querySelectorAll('.stickers-grid button[data-item]')]);
 }
 
 beforeEach(() => {

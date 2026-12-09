@@ -21,7 +21,7 @@ import { OBJECT_IDEAS, SCENE_IDEAS } from './ideas.js';
 import { addToHistory, clearHistory, readHistory, removeFromHistory } from './history.js';
 import { panelForPaste, rememberPanel, rememberedPanel } from '../images/paste.js';
 import { MAX_PROMPT_FIELD, POSES, STYLES } from '../mychars/prompt.js';
-import { makeStickerFromPicture } from '../stickers/makeSticker.js';
+import { PLACED_SIDE, makeStickerFromPicture } from '../stickers/makeSticker.js';
 import { effectivePanels } from '../panels/effective.js';
 import { addObject } from '../../core/edits.js';
 import { addAssetCommand } from '../../core/assetEdits.js';
@@ -403,8 +403,11 @@ export async function placeSticker(editor, made) {
   if (editor.comic !== comic || !comic.pages.includes(page)) return null;
 
   const frame = stickerFrame(editor);
-  const w = made.width;
-  const h = made.height;
+  // The picture is stored at twice the size it is drawn at (makeSticker.js), so
+  // the sticker takes PLACED_SIDE page units on the page whatever its pixels.
+  const scale = PLACED_SIDE / Math.max(made.width, made.height);
+  const w = Math.max(1, Math.round(made.width * scale));
+  const h = Math.max(1, Math.round(made.height * scale));
   let x = Math.round(frame.x + (frame.w - w) / 2);
   let y = Math.round(frame.y + (frame.h - h) / 2);
   if (lastSticker && lastSticker.panelId === frame.id && x <= lastSticker.x && y <= lastSticker.y) {

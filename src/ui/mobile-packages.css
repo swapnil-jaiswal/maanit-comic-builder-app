@@ -48,6 +48,21 @@
     -webkit-overflow-scrolling: touch;
   }
 
+  /* While the on-screen keyboard is up, the strip above it is all the room the
+     library has: it takes that height (keyboard.js sets --kbd-height), and the
+     grid keeps two rows of stickers in view rather than a sliver. */
+  html[data-phone][data-keyboard='1'] .stickers-pop {
+    max-height: calc(var(--kbd-height, 100vh) - var(--safe-top, 0px) - 18px);
+    max-height: calc(var(--kbd-height, 100dvh) - var(--safe-top, 0px) - 18px);
+  }
+
+  /* 16 px is the smallest size iOS does not zoom the page for when the search
+     box is chosen, so the library never jumps about under a finger. */
+  html[data-phone] .stickers-pop input.stickers-search { font-size: 16px; }
+
+  /* Two rows of 72 px stickers, so a sticker to tap is always in reach. */
+  html[data-phone] .stickers-pop .stickers-grid { min-height: 150px; }
+
   html[data-phone='landscape'] .panels-popover,
   html[data-phone='landscape'] .panels-colour-popover,
   html[data-phone='landscape'] .stickers-pop,

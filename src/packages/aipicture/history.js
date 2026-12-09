@@ -37,14 +37,14 @@ export const MAX_CHOICE = 60;
 /**
  * The four kinds of request the dialog offers (lead step L3).
  */
-export const MODES = Object.freeze(['scene', 'panel', 'character', 'object']);
+export const MODES = Object.freeze(['scene', 'panel', 'character', 'object', 'sticker']);
 
 /**
  * A request as the dialog and the history list hand it around.
  * @typedef {object} HistoryEntry
  * @property {string} id unique, non-empty
  * @property {number} at when it was made, in milliseconds
- * @property {'scene' | 'panel' | 'character' | 'object'} mode
+ * @property {'scene' | 'panel' | 'character' | 'object' | 'sticker'} mode
  * @property {string} what the child's own words, at most MAX_WHAT letters
  * @property {string} text the whole request, at most MAX_TEXT letters
  * @property {{ who: string, clothes: string, colours: string, pose: string, style: string }} [character]

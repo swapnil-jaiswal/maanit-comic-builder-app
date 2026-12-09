@@ -12,7 +12,7 @@ import { AssetStore } from '../../src/core/assets.js';
 import { Editor } from '../../src/core/editor.js';
 import { createComic } from '../../src/format/comic.js';
 import { placeSticker } from '../../src/packages/aipicture/index.js';
-import { STICKER_SIDE } from '../../src/packages/stickers/makeSticker.js';
+import { PLACED_SIDE, STICKER_SIDE } from '../../src/packages/stickers/makeSticker.js';
 
 /** Any PNG bytes: the store hashes them and never decodes them here. */
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]);
@@ -29,8 +29,9 @@ describe('placing a made sticker', () => {
 
     expect(object).not.toBeNull();
     expect(object.type).toBe('image');
-    expect(object.w).toBe(STICKER_SIDE);
-    expect(object.h).toBe(STICKER_SIDE);
+    // Stored at STICKER_SIDE pixels, drawn at PLACED_SIDE page units.
+    expect(object.w).toBe(PLACED_SIDE);
+    expect(object.h).toBe(PLACED_SIDE);
     expect(editor.currentPage.objects).toHaveLength(1);
     expect(Object.keys(editor.comic.assets)).toHaveLength(1);
     expect(editor.selection).toEqual([object.id]);
