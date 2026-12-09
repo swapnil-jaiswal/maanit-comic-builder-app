@@ -14,7 +14,7 @@
  */
 import { CastStore } from '../../core/castStore.js';
 import { driveMessage } from './words.js';
-import { REBUILD_NO, REBUILD_YES, castToSend, rebuildQuestion, runCastSync } from './castSync.js';
+import { ASK_AGAIN, REBUILD_NO, REBUILD_YES, castToSend, rebuildQuestion, runCastSync } from './castSync.js';
 
 /** Said when there is no Drive client yet: the same plain tone as words.js. */
 export const CONNECT_FIRST = 'Ask a grown-up to connect Google Drive first.';
@@ -26,11 +26,15 @@ export const WORKING = 'Syncing My cast…';
 
 /**
  * What one sync did, in a line a child reads: nothing counts, everything counts.
- * @param {{ sent: number, received: number, keptBoth: number, removed: number, failed: number }} counts
+ * @param {{ sent: number, received: number, keptBoth: number, removed: number,
+ *   failed: number, needsQuestion?: boolean }} counts
  * @returns {string}
  */
 export function summaryText(counts) {
-  const { sent = 0, received = 0, keptBoth = 0, removed = 0, failed = 0 } = counts || {};
+  const { sent = 0, received = 0, keptBoth = 0, removed = 0, failed = 0, needsQuestion = false } = counts || {};
+  // The run stopped before sending anything, so its first-upload question can
+  // be asked in the open (src/save/drive/castSync.js's ASK_AGAIN).
+  if (needsQuestion) return ASK_AGAIN;
   if (failed && !sent && !received && !removed && !keptBoth) {
     return 'Drive did not answer. My cast is still safe on this device. Try again in a minute.';
   }
@@ -170,8 +174,17 @@ export function renderCastSyncButton(container, { getApi, castStore, assets, com
   /** @type {((yes: boolean) => void) | null} */
   let answer = null;
 
-  /** Show the question and wait for a button: never a silent rebuild. */
+  /**
+   * Show the question and wait for a button: never a silent rebuild.
+   *
+   * A question reached after the tab has gone is answered "no" at once, so a
+   * sync that gets here does not wait for a button that is not on the page.
+   * @param {{ count?: number | null }} [options]
+   * @returns {Promise<boolean | null>} the answer; `null` means the tab went
+   *   away while the question was up, so no answer was given
+   */
   function askRebuild({ count = null } = {}) {
+    if (gone) return Promise.resolve(false);
     questionEl.textContent = rebuildQuestion(count);
     askEl.hidden = false;
     yesBtn.focus();
@@ -254,14 +267,17 @@ export function renderCastSyncButton(container, { getApi, castStore, assets, com
   runBtn.addEventListener('click', () => { run(); });
 
   /**
-   * The tab that held this button is gone. A question left open would keep its
-   * sync waiting for ever, and every sync after it would queue behind it: the
-   * answer is "no", so the run finishes and the next one can start.
+   * The tab that held this button is gone.
+   *
+   * A question left open is CANCELLED, not answered: its sync ends instead of
+   * waiting for a button that no longer exists, no answer is remembered (so
+   * the offer comes back on the next sync, rather than being spent on a tab
+   * the child never answered in) and every later sync is free to start.
    */
   function destroy() {
     if (gone) return;
     gone = true;
-    if (answer) answer(false);
+    if (answer) answer(null);
   }
 
   render();
