@@ -104,6 +104,10 @@ test('the tabs switch, the search finds a cat, and a sticker lands on the page',
   await topTab(page, 'shaded').click();
   const groups = panel.locator('button[role="tab"][data-tag]');
   await expect(groups).toHaveCount(6);
+  // Both rows hold six buttons, so the count alone can still be the 🧊 row the
+  // library was showing a moment ago (its Gems group holds 6, not 8): wait for
+  // a group only the 3-D pack has before the counts are read.
+  await expect(panel.locator('button[role="tab"][data-tag="animals"]')).toBeVisible();
   const counts = [];
   for (let i = 0; i < 6; i += 1) {
     const text = await groups.nth(i).textContent();
@@ -179,16 +183,32 @@ test('the 🕘 Recent row holds the sticker just placed, and a tap on it adds it
   const again = recent.locator(`button[data-item="${item}"]`);
   await expect(again).toBeVisible();
 
-  // The undo title names the sticker, so the page has it.
+  // The add is counted from the library's own event, not from a bar button:
+  // a phone held sideways moves the main buttons into ⋯ More, so #undo is in
+  // the page but not on the screen there. Counting the library's own event
+  // proves the second tap really put a sticker on the page, whichever way the
+  // phone is held.
+  await page.evaluate(() => {
+    globalThis.__stickerAdds = 0;
+    document.addEventListener('block-sticker-added', () => {
+      globalThis.__stickerAdds += 1;
+    });
+  });
   await again.click();
   await expect(panel).toBeHidden();
-  await expect(page.locator('#undo')).toBeVisible();
+  await expect.poll(
+    () => page.evaluate(() => globalThis.__stickerAdds),
+    { message: 'the tap on 🕘 Recent puts the sticker on the page again' },
+  ).toBe(1);
+  await expect(page.locator('#undo')).toHaveAttribute('title', 'Undo add sticker');
 });
 
 test('on a phone the library fits, with the search box and both tab rows', async ({ page }, testInfo) => {
-  // The 1366x768 laptop is not a phone: this layout check is the phone
-  // projects' own (it failed there before the four-tab row too).
-  test.skip(testInfo.project.name === 'chromium-laptop-1366x768', 'a laptop window is not a phone');
+  // A phone's own layout check: a tablet held sideways (the 1024x768 iPad) and
+  // the 1366x768 laptop are not phones, and their card sits somewhere else on
+  // purpose, so their numbers say nothing about this.
+  const PHONES = ['chromium-pixel-412x915', 'webkit-iphone-390x844', 'webkit-iphone-844x390'];
+  test.skip(!PHONES.includes(testInfo.project.name), 'the phone layout, on the phone projects only');
   await ready(page);
   await openTool(page, 'block-stickers');
   const panel = page.locator(PANEL);

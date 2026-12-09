@@ -160,7 +160,9 @@ describe('one library behind both tiles', () => {
     await openOn(editor, 'style');
     const pop = /** @type {HTMLElement} */ (document.querySelector('.stickers-pop'));
 
-    expect(pop.getAttribute('aria-label')).toBe('⭐ Stickers');
+    // The ⭐ door is the tile called Sticker, so the dialog is named after what
+    // it does — the name e2e/characters-blockworld.spec.js (protected) waits for.
+    expect(pop.getAttribute('aria-label')).toBe('Add a sticker');
     expect(topTab(pop, 'style').getAttribute('aria-selected')).toBe('true');
     // No group row for the art style: it is one list.
     expect(pop.querySelector('button[role="tab"][data-tag]')).toBe(null);

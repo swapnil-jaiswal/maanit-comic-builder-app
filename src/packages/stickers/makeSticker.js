@@ -16,7 +16,7 @@
  * and that part is one function each.
  */
 import { TRIM_ALPHA, removeBackground, trimTransparent } from '../mychars/background.js';
-import { checkPictureFile } from '../images/files.js';
+import { checkPictureFile, checkPictureBytes } from '../images/files.js';
 import { stripLocationFromBlob } from '../../core/stripLocation.js';
 
 /**
@@ -292,6 +292,11 @@ export async function makeStickerFromPicture(blob) {
   // The same cap every other picked picture has, checked before decoding.
   const check = checkPictureFile(blob);
   if (!check.ok) throw new Error(check.message);
+  // And the same limit on the picture's own size, read from its bytes: a
+  // 9000 px photo is refused here rather than decoded and filling the memory
+  // of the old laptop. Its wording is the app's own friendly line.
+  const bytes = await checkPictureBytes(blob);
+  if (!bytes.ok) throw new Error(bytes.message);
   const image = await decodePixels(blob);
   const made = stickerPixels(image.data, image.width, image.height);
   const png = await encodePng(made.data, made.width, made.height);

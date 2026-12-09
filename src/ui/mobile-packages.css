@@ -63,6 +63,36 @@
   /* Two rows of 72 px stickers, so a sticker to tap is always in reach. */
   html[data-phone] .stickers-pop .stickers-grid { min-height: 150px; }
 
+  /* The library is a column with ONE scrolling part. The head, the search box,
+     both tab rows and the 🕘 Recent row keep their place; only the grid scrolls.
+     A phone held sideways is 390 px tall, and a card that scrolled as one piece
+     put 🕘 Recent above the fold, where it was never seen again. */
+  html[data-phone] .stickers-pop {
+    overflow: hidden;
+    gap: 6px;
+    padding: 8px;
+  }
+  html[data-phone] .stickers-pop > * {
+    flex: 0 0 auto;
+    min-width: 0;
+  }
+  html[data-phone] .stickers-pop > .stickers-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+  }
+  /* One row each, scrolled sideways on a narrow phone: three wrapped rows of
+     tabs on a 390 px screen is the whole card. */
+  html[data-phone] .stickers-pop .stickers-top,
+  html[data-phone] .stickers-pop .stickers-tabs,
+  html[data-phone] .stickers-pop .stickers-recent-row {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    overflow-y: hidden;
+  }
+
   html[data-phone='landscape'] .panels-popover,
   html[data-phone='landscape'] .panels-colour-popover,
   html[data-phone='landscape'] .stickers-pop,
@@ -81,6 +111,23 @@
     overflow: auto;
     overscroll-behavior: contain;
     -webkit-overflow-scrolling: touch;
+  }
+
+  /* The library keeps the column described above in both orientations: its
+     card has a height of its own, so the card never scrolls as a whole — the
+     grid inside it does, and 🕘 Recent stays on screen on a 390 px tall
+     phone. (The shared rules above let the other panels scroll as one piece,
+     which is right for them.) */
+  html[data-phone='portrait'] .stickers-pop,
+  html[data-phone='landscape'] .stickers-pop {
+    overflow: hidden;
+  }
+
+  /* With the keyboard up the card is only a strip tall, and the pinned rows
+     above the grid would leave the grid no room at all: there the card scrolls
+     as a whole again, so the group row is still a scroll away. */
+  html[data-phone][data-keyboard='1'] .stickers-pop {
+    overflow: auto;
   }
 
   /* The pose bar is a row of buttons for the selected picture character. On a

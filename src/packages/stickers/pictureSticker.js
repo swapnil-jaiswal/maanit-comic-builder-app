@@ -101,11 +101,20 @@ export async function placePictureSticker(editor, { blob = null, hash = null, mi
       if (!(Number(width) > 0 && Number(height) > 0)) {
         throw new Error('That picture is missing, so it cannot be put on the page.');
       }
-      let type = mime;
-      if (!type && typeof editor.assets.get === 'function') {
-        const bytes = await editor.assets.get(hash).catch(() => null);
-        type = bytes && bytes.type;
+      // The cast item can outlive the picture it names (a swept store, another
+      // device): ask the store before the comic is given an entry for it, so a
+      // sticker that would show nothing is refused with words a child can read.
+      const bytes = typeof editor.assets.get === 'function'
+        ? await editor.assets.get(hash).catch(() => null)
+        : null;
+      if (!bytes && typeof editor.assets.has === 'function') {
+        const there = await editor.assets.has(hash).catch(() => false);
+        if (!there) throw new Error('That picture is missing, so it cannot be put on the page.');
       }
+      if (!bytes && typeof editor.assets.has !== 'function') {
+        throw new Error('That picture is missing, so it cannot be put on the page.');
+      }
+      let type = mime || (bytes && bytes.type) || '';
       entry = {
         hash,
         mime: type === 'image/jpeg' ? 'image/jpeg' : 'image/png',

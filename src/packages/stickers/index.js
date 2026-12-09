@@ -130,7 +130,10 @@ const SHADED_TABS = Object.freeze([
  * so nothing else in this file needed a branch of its own.
  */
 const LIBRARY_TABS = Object.freeze([
-  Object.freeze({ id: 'style', icon: '⭐', label: 'Stickers', title: '⭐ Stickers', groups: null }),
+  // The ⭐ door's own words: "Add a sticker" is what the tile does for a child,
+  // and the protected e2e spec (e2e/characters-blockworld.spec.js) looks the
+  // dialog up by exactly that name. The top tab keeps its short label.
+  Object.freeze({ id: 'style', icon: '⭐', label: 'Stickers', title: 'Add a sticker', groups: null }),
   Object.freeze({ id: 'blocks', icon: '🧊', label: 'Blocks', title: '🧊 Block stickers', groups: BLOCK_TABS, pack: BLOCK_PACK }),
   Object.freeze({ id: 'shaded', icon: '🧸', label: '3D', title: '🧸 3D stickers', groups: SHADED_TABS, pack: SHADED_PACK }),
   // The child's own stickers, kept in 🎭 My cast (a picture, a name).
@@ -515,6 +518,13 @@ function createLibrary(editor) {
     const assets = editor.assets;
     if (!assets || typeof assets.url !== 'function') return;
     assets.url(entry.hash).then((url) => {
+      // The picture was read after the child closed the library (or the picker
+      // was thrown away): give the store's copy back, and paint nothing into a
+      // picker nobody is looking at.
+      if (pop.hidden) {
+        if (typeof assets.release === 'function') assets.release(entry.hash);
+        return;
+      }
       if (!url) return;
       shown.add(entry.hash);
       img.src = url;
@@ -710,6 +720,10 @@ function createLibrary(editor) {
    * @param {string} tag
    */
   async function showGroup(tab, tag) {
+    // A chip left over from another tab (the browser may still hold a tap
+    // that was queued before the row was taken away): nothing to show, and
+    // saying "Loading stickers…" for it would stay on the screen for ever.
+    if (tabId !== tab.id || !groupTabs.some((b) => b.dataset.tag === tag)) return;
     groupTag = tag;
     for (const b of groupTabs) b.setAttribute('aria-selected', String(b.dataset.tag === tag));
     const group = (tab.groups || []).find((g) => g.tag === tag);
@@ -751,6 +765,12 @@ function createLibrary(editor) {
       await showGroup(tab, wanted);
       return;
     }
+    // A tab with no groups of its own (⭐ the art style, 🌟 My stickers): the
+    // row of chips belongs to the tab that was showing, so it goes away with
+    // it rather than staying under a list it does not describe.
+    sub.textContent = '';
+    sub.hidden = true;
+    groupTabs = [];
     const { entries, missing } = await entriesOf(id, null);
     if (tabId !== id) return;
     if (missing) {

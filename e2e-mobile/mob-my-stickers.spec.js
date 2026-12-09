@@ -111,11 +111,21 @@ async function canKeepPictures(page) {
   });
 }
 
-test('a made sticker is kept in 🌟 My stickers and comes back from the library', async ({ page }) => {
+test('a made sticker is kept in 🌟 My stickers and comes back from the library', async ({ page }, testInfo) => {
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
   await ready(page);
-  test.skip(!(await canKeepPictures(page)),
+  const keepsPictures = await canKeepPictures(page);
+  if (!keepsPictures) {
+    // Said out loud, in the run's log, so the skip is never mistaken for a bug:
+    // Playwright's WebKit build refuses every Blob in IndexedDB ("Error
+    // preparing Blob/File data to be stored in object store"), and the comic's
+    // picture store is IndexedDB, so no sticker can be made on that engine.
+    // This skip goes once saving a picture works in WebKit (PR 43).
+    console.log(`SKIP (${testInfo.project.name}): this engine cannot keep a picture in IndexedDB — WebKit refuses Blob data, so no sticker can be made here. Remove this skip once PR 43 lands.`);
+    testInfo.annotations.push({ type: 'skip reason', description: 'WebKit refuses to store Blob data in IndexedDB (PR 43 pending)' });
+  }
+  test.skip(!keepsPictures,
     'this engine cannot keep a picture in IndexedDB, so no sticker can be made in it');
 
   // ✨ Make with ChatGPT: a sticker request, then the picture, brought in.
