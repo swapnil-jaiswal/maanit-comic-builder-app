@@ -71,21 +71,52 @@ describe('shaded 3D stickers, pack b', () => {
     }
   });
 
-  it('draws the main body in the recolour key with prefixed, unique gradient ids', () => {
-    const seen = new Set();
+  it('draws the main body in the recolour key, with no ids to collide', () => {
     for (const item of items) {
       const svg = readItem(item.file);
       expect(svg, item.id).toContain(RECOLOUR_KEY);
 
+      // Flat art needs no definitions, so no id has to be unique across a page.
       const doc = parseClean(svg);
-      const gradients = [...doc.getElementsByTagName('*')].filter((el) => /gradient$/.test(el.localName.toLowerCase()));
-      expect(gradients.length, item.id).toBeGreaterThanOrEqual(2);
-      for (const g of gradients) {
-        const id = g.getAttribute('id');
-        expect(id, item.id).toMatch(new RegExp(`^${item.id}-`));
-        expect(seen.has(id), `${item.id}: duplicate gradient id ${id}`).toBe(false);
-        seen.add(id);
+      const withIds = [...doc.getElementsByTagName('*')].filter((el) => el.hasAttribute('id'));
+      expect(withIds.map((el) => el.getAttribute('id')), item.id).toEqual([]);
+    }
+  });
+
+  it('is drawn flat: no gradients, clips, masks, filters or blend modes', () => {
+    const BANNED = ['Gradient', 'url(#', 'clipPath', 'mask', 'filter', 'mix-blend'];
+    for (const item of items) {
+      const svg = readItem(item.file);
+      for (const word of BANNED) {
+        expect(svg, `${item.id}: ${word}`).not.toContain(word);
       }
+
+      // The body keeps its key colour and its outline.
+      expect(svg, item.id).toContain(RECOLOUR_KEY);
+      expect(svg, item.id).toContain('stroke="#2b2b2b"');
+
+      // Shading is plain shapes: one dark layer toward the bottom right and one
+      // light layer toward the top left, each with an opacity a child can read
+      // through, plus a white shine spot.
+      const layer = (colour) => [...svg.matchAll(
+        new RegExp(`(?:fill|stroke)="${colour}" (?:fill|stroke)-opacity="([\\d.]+)"`, 'g'))]
+        .map((m) => Number(m[1]));
+      const light = layer('#ffffff');
+      const dark = layer('#000000');
+      expect(light.length, item.id).toBeGreaterThan(0);
+      expect(dark.length, item.id).toBeGreaterThan(0);
+      for (const op of dark) expect(op, `${item.id}: dark ${op}`).toBeGreaterThanOrEqual(0.15);
+      for (const op of dark) expect(op, `${item.id}: dark ${op}`).toBeLessThanOrEqual(0.28);
+      for (const op of light) expect(op, `${item.id}: light ${op}`).toBeGreaterThanOrEqual(0.25);
+      for (const op of light) expect(op, `${item.id}: light ${op}`).toBeLessThanOrEqual(0.5);
+      expect(svg, item.id).toMatch(/<ellipse[^>]*fill="#ffffff"/);
+
+      // Recolouring still works and leaves the flat shading in place.
+      const tinted = recolour(sanitizeSvg(svg, env), '#3aa0ff');
+      expect(tinted, item.id).toContain('#3aa0ff');
+      expect(tinted.toLowerCase(), item.id).not.toContain(RECOLOUR_KEY.toLowerCase());
+      const layers = (text) => [...text.matchAll(/(?:fill|stroke)-opacity="/g)].length;
+      expect(layers(tinted), item.id).toBe(layers(svg));
     }
   });
 
@@ -107,14 +138,16 @@ describe('shaded 3D stickers, pack b', () => {
 
       const before = parseClean(svg);
       const after = parseClean(tinted);
-      const shading = (doc) => [...doc.getElementsByTagName('*')]
-        .filter((el) => /url\(#.*-(shade|glow)\)/.test(el.getAttribute('fill') || '')
-          || /url\(#.*-(shade|glow)\)/.test(el.getAttribute('stroke') || ''));
-      const stops = (doc) => [...doc.getElementsByTagName('stop')]
-        .map((el) => `${el.getAttribute('stop-color')}/${el.getAttribute('stop-opacity')}`);
-      expect(shading(after).length, item.id).toBe(shading(before).length);
-      expect(shading(after).length, item.id).toBeGreaterThan(0);
-      expect(stops(after), item.id).toEqual(stops(before));
+      const SHADES = ['#000000', '#ffffff'];
+      const shading = (doc) => [...doc.getElementsByTagName('*')].filter((el) =>
+        SHADES.includes(el.getAttribute('fill')) || SHADES.includes(el.getAttribute('stroke')));
+      const layers = (doc) => shading(doc).map((el) => {
+        const colour = SHADES.includes(el.getAttribute('fill')) ? el.getAttribute('fill') : el.getAttribute('stroke');
+        const op = el.getAttribute('fill-opacity') || el.getAttribute('stroke-opacity');
+        return `${colour}/${op}`;
+      });
+      expect(layers(after), item.id).toEqual(layers(before));
+      expect(layers(after).length, item.id).toBeGreaterThan(1);
 
       // With no colour the art keeps its own key colour.
       expect(recolour(svg, null), item.id).toBe(svg);
