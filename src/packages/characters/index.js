@@ -9,7 +9,7 @@ import { addObject, updateObject, putCharacter } from '../../core/edits.js';
 import { createObject, newId, STICKER_TURN_LIMIT } from '../../format/comic.js';
 import { loadPack, svgText, recolour, findItem } from '../../assets/packs.js';
 import {
-  partBoxes, partRef, starterCharacters, blankCharacter, packFor, EXPRESSIONS, SLOT_COLOURS, STYLE_PACKS,
+  partBoxes, partRef, starterCharacters, blankCharacter, packFor, EXPRESSIONS, SLOT_COLOURS,
   crossesFrames, placedSize, placeCharacterOnPage, resizedAcrossStyles, nearestFrame, standingInFrame,
   figureScale, figureFloorGap,
 } from './parts.js';
@@ -252,14 +252,19 @@ async function buildCharacter(object, ctx) {
  * The colour a recolourable sticker has before the child picks one: the art
  * marks the recolourable area with the recolour key, which is never shown.
  */
-const STICKER_COLOURS = {
+export const STICKER_COLOURS = {
   'blocky-basic/star': '#ffd600',
   'blocky-basic/heart': '#e53935',
   'cartoon-basic/balloon': '#e53935',
 };
 
-/** @param {string} ref @param {string | null} tint */
-function stickerColour(ref, tint) {
+/**
+ * The colour a recolourable sticker is drawn in: the child's tint, or the
+ * sticker's own colour. Shared with the sticker library.
+ * @param {string} ref "<pack>/<item>"
+ * @param {string | null} tint
+ */
+export function stickerColour(ref, tint) {
   return tint || STICKER_COLOURS[ref] || '#e53935';
 }
 
@@ -764,52 +769,18 @@ registry.register({
   shortcut: 'k',
   oneShot: true,
   async activate(editor) {
-    const packs = [];
-    for (const id of Object.values(STYLE_PACKS)) {
-      try {
-        packs.push(await loadPack(id));
-      } catch (e) {
-        console.warn(e);
-      }
-    }
-    openPopover('Add a sticker', (el) => {
-      el.classList.add('characters-grid');
-      for (const pack of packs) for (const item of pack.items.filter((i) => i.kind === 'sticker')) {
-        const b = button('', () => {
-          // Sized from the item: a prop's own shape, not a 220 x 220 square
-          // that stretches it.
-          placeOnPage(editor, createObject('sticker', { assetRef: `${pack.id}/${item.id}`, ...stickerSize(item) }));
-          closePopover();
-        });
-        const img = document.createElement('img');
-        const ref = `${pack.id}/${item.id}`;
-        // Recolourable art is shown in its usual colour, not the recolour key.
-        const file = `${import.meta.env.BASE_URL}packs/${pack.id}/${item.file}`;
-        if (item.recolourable) {
-          // Never show the raw file: its recolour key is a loud magenta.
-          // The picture appears once it has its usual colour.
-          img.style.visibility = 'hidden';
-          svgText(ref).then((svg) => {
-            img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(recolour(svg, stickerColour(ref, null)))}`;
-            img.style.visibility = '';
-          }).catch(() => {
-            img.alt = `${item.id.replace(/-/g, ' ')} (could not load)`;
-          });
-        } else {
-          img.src = file;
-        }
-        img.alt = item.id.replace(/-/g, ' ');
-        b.append(img);
-        b.setAttribute('aria-label', img.alt);
-        el.append(b);
-      }
-    }, '⭐ Stickers');
+    // One sticker library for both rail tiles: ⭐ lands on the art style's own
+    // stickers, 🧊 (src/packages/stickers) lands on the block pack. Imported
+    // here, not at the top of the file, because the library imports this
+    // module's colours and a top-level import both ways would be a cycle.
+    const { openLibrary } = await import('../stickers/index.js');
+    openLibrary(editor, 'style');
   },
 });
 
 /** While one character is selected, offer its expressions. */
-/** Colours a recolourable sticker can take. */
-const TINTS = ['#e53935', '#fb8c00', '#fdd835', '#43a047', '#2f6fdf', '#8e24aa', '#ff69b4', '#212121'];
+/** Colours a recolourable sticker can take; the sticker library reuses them. */
+export const TINTS = ['#e53935', '#fb8c00', '#fdd835', '#43a047', '#2f6fdf', '#8e24aa', '#ff69b4', '#212121'];
 
 /**
  * While one character is selected, offer its expressions and "Change look";

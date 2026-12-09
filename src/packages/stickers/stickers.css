@@ -83,3 +83,77 @@
   background: #f4f4f4;
   cursor: pointer;
 }
+
+/* ---------- the sticker library's own row of tabs and its search box ------
+   New rules only: the colours, borders and shadows above are the picker's and
+   are left exactly as they were. The top row is role="tab" on plain elements
+   (the group row keeps the buttons), so it is styled as a button would be:
+   44 px tall, a finger's target, wrapping instead of running off sideways. */
+.stickers-top,
+.stickers-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+.stickers-tabs[hidden] { display: none; }
+
+.stickers-toptab {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 12px;
+  font: 18px/1 system-ui, sans-serif;
+  border: 2px solid #1d1d1d;
+  border-radius: 12px;
+  background: #f4f4f4;
+  color: #1d1d1d;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.stickers-toptab:hover { background: #e6f0ff; }
+.stickers-toptab[aria-selected='true'] { background: #ffe680; }
+.stickers-toptab:focus-visible,
+.stickers-tab:focus-visible,
+.stickers-thumb:focus-visible { outline: 3px solid #1d1d1d; outline-offset: 2px; }
+
+.stickers-search {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  padding: 6px 10px;
+  font: 18px/1 system-ui, sans-serif;
+  color: #1d1d1d;
+  background: #ffffff;
+  border: 2px solid #1d1d1d;
+  border-radius: 12px;
+}
+
+.stickers-message {
+  margin: 0;
+  padding: 8px 2px;
+}
+
+/* The colours a recolourable sticker can take, in the same eight colours the
+   selection bar offers (characters/index.js TINTS). */
+.stickers-colours {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.stickers-colours[hidden] { display: none; }
+
+.stickers-colour {
+  min-height: 44px;
+  min-width: 44px;
+  padding: 0 10px;
+  font: 18px/1 system-ui, sans-serif;
+  border: 2px solid #1d1d1d;
+  border-radius: 12px;
+  background: #f4f4f4;
+  color: #1d1d1d;
+  cursor: pointer;
+}
+.stickers-colour[aria-pressed='true'] { outline: 4px solid #1d1d1d; outline-offset: -6px; }
