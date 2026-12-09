@@ -24,10 +24,13 @@ import { buildObject, renderContext } from '../../canvas/page.js';
 import { checkPictureBytes, checkPictureFile } from '../images/files.js';
 import { fitInside } from '../images/resize.js';
 import { clipboardPicture, panelForPaste, rememberedPanel } from '../images/paste.js';
-import { removeBackground, trimTransparent, backgroundProblem } from './background.js';
 import {
-  DEFAULT_POSE, MAX_NAME, MAX_POSE_NAME, PICTURE_STYLE, characterNameProblem, freePoseName, placeSize, poseNameProblem,
+  WAND_LABELS, WAND_ORDER, WAND_STRENGTHS, backgroundProblem, removeBackground, tapHistory, tapRemove, trimTransparent,
+} from './background.js';
+import {
+  DEFAULT_POSE, MAX_NAME, MAX_POSE_NAME, PICTURE_STYLE, characterNameProblem, freePoseName, placeSize, poseBoxFor, poseNameProblem,
 } from './poses.js';
+import { renderPhotoButton, renderPoseButtons } from './addHelpers.js';
 import {
   addCharacterPose, addPictureCharacter, addShelfPicture, placeShelfPicture, removeCharacterPose, removeShelfPicture, shelveAsset,
 } from './save.js';
@@ -205,17 +208,18 @@ function copyOf(image) {
  * the only place that knows both what came off and what is left.
  * @param {ImageData} pristine
  * @param {boolean} cut
- * @param {{ alwaysTrim?: boolean }} [options] trim even with the wand off (a
- *   drawing arrives with a see-through background of its own)
+ * @param {{ alwaysTrim?: boolean, tolerance?: number }} [options] `tolerance`
+ *   is how strong the wand is (see WAND_STRENGTHS); `alwaysTrim` trims even
+ *   with the wand off (a drawing arrives with a see-through background of its own)
  * @returns {{ image: ImageData, problem: string | null }} the picture to save,
  *   and what to tell the child about it (or null)
  */
-function processPicture(pristine, cut, { alwaysTrim = false } = {}) {
+function processPicture(pristine, cut, { alwaysTrim = false, tolerance = WAND_STRENGTHS.normal } = {}) {
   if (!cut && !alwaysTrim) return { image: copyOf(pristine), problem: null };
   const work = copyOf(pristine);
   let problem = null;
   if (cut) {
-    const result = removeBackground(work.data, work.width, work.height);
+    const result = removeBackground(work.data, work.width, work.height, { tolerance });
     problem = backgroundProblem(result, trimTransparent(work.data, work.width, work.height));
   }
   const box = trimTransparent(work.data, work.width, work.height);
@@ -1160,8 +1164,12 @@ function showPictureStep(mode, character = null, startingBlob = null) {
     pristine: null,
     image: null,
     blob: null,
+    // The picture as it shows right now: the wand's work, then any tap's.
+    work: null,
     // A background stays whole: no wand, no trim, only the 1600 px cap.
     cut: mode !== 'drawing' && mode !== 'background',
+    // How strong the wand is: one of WAND_ORDER (see background.js).
+    wand: 'normal',
     alwaysTrim: mode === 'drawing',
     name: '',
     poseName: mode === 'pose' ? freePoseName(character) : DEFAULT_POSE,
@@ -1199,7 +1207,36 @@ function showPictureStep(mode, character = null, startingBlob = null) {
   cutBox.type = 'checkbox';
   cutBox.checked = step.cut;
   cutLabel.append(cutBox, document.createTextNode('🪄 Remove background'));
-  cutLabel.hidden = mode === 'drawing' || mode === 'background';
+  const wandOff = mode === 'drawing' || mode === 'background';
+  cutLabel.hidden = wandOff;
+
+  // How strong the wand is. One tick is not enough: a soft edge needs a
+  // stronger wand and a drawing on paper a gentler one, and a child can try
+  // each and see what it did to the picture.
+  const wandField = document.createElement('div');
+  wandField.className = 'mychars-field';
+  wandField.setAttribute('role', 'radiogroup');
+  wandField.setAttribute('aria-label', '🪄 How strong is the wand?');
+  const wandTitle = document.createElement('span');
+  wandTitle.textContent = '🪄 How strong is the wand?';
+  const wandRow = document.createElement('div');
+  wandRow.className = 'mychars-row';
+  /** @type {Map<string, HTMLInputElement>} one radio per WAND_ORDER key */
+  const wandInputs = new Map();
+  for (const key of WAND_ORDER) {
+    const label = document.createElement('label');
+    label.className = 'mychars-toggle';
+    const radio = document.createElement('input');
+    radio.type = 'radio';
+    radio.name = 'mychars-wand';
+    radio.value = key;
+    radio.checked = key === step.wand;
+    label.append(radio, document.createTextNode(WAND_LABELS[key]));
+    wandRow.append(label);
+    wandInputs.set(key, radio);
+  }
+  wandField.append(wandTitle, wandRow);
+  wandField.hidden = wandOff || !step.cut;
 
   const named = mode !== 'pose';
   const nameField = textField('Name', step.name, onShelf ? MAX_SHELF_LABEL : MAX_NAME);
@@ -1209,6 +1246,39 @@ function showPictureStep(mode, character = null, startingBlob = null) {
   poseField.wrap.hidden = onShelf;
   const saveButton = button(mode === 'pose' ? '✅ Add pose' : onShelf ? '✔️ Keep it' : '✅ Save character', () => savePicture());
   saveButton.disabled = true;
+
+  // 📷 Photo of my drawing: the phone's camera, or a picture picked on a
+  // laptop, and the same picture step takes it on from there.
+  const photoRow = document.createElement('div');
+  photoRow.className = 'mychars-row';
+  photoRow.hidden = mode === 'drawing';
+  renderPhotoButton(photoRow, { onFile: (file) => openFile(file) });
+
+  // The pose buttons: a child presses the pose instead of spelling it, and a
+  // pose this character already has cannot be asked for twice.
+  const poseButtons = document.createElement('div');
+  poseButtons.hidden = mode !== 'pose';
+  if (mode === 'pose') {
+    renderPoseButtons(poseButtons, {
+      taken: (character.poses || []).map((pose) => pose.name),
+      onPick: (name) => {
+        step.poseName = name;
+        poseField.input.value = name;
+      },
+    });
+  }
+
+  // A tap takes away the patch the wand left behind, and the tap before it
+  // can be undone, so a child can try without losing the picture.
+  let taps = tapHistory();
+  const tapHint = tipLine('🖐️ Tap a spot on the picture to take it away.');
+  const undoButton = button('↩️ Undo the last tap', () => undoLastTap());
+  undoButton.disabled = true;
+  const tapRow = document.createElement('div');
+  tapRow.className = 'mychars-row';
+  tapRow.append(undoButton);
+  tapHint.hidden = true;
+  tapRow.hidden = true;
 
   // For an existing character, ChatGPT can draw the next pose in the same
   // look: one click copies the words for the chat the character was made in.
@@ -1231,7 +1301,7 @@ function showPictureStep(mode, character = null, startingBlob = null) {
   row.className = 'mychars-row';
   row.append(saveButton, button('↩️ Back', () => showTab(onShelf ? mode : 'characters')));
 
-  body.append(stage, tipLine(PASTE_TIP), cutLabel, nameField.wrap, poseField.wrap);
+  body.append(stage, photoRow, tipLine(PASTE_TIP), cutLabel, wandField, poseButtons, nameField.wrap, poseField.wrap, tapHint, tapRow);
   if (mode === 'pose') body.append(askForPose, poseWords, poseNote);
   body.append(row, tipLine(SAFETY));
   if (mode === 'pose') body.append(tipLine(TIP));
@@ -1244,11 +1314,77 @@ function showPictureStep(mode, character = null, startingBlob = null) {
     if (context) context.putImageData(image, 0, 0);
   }
 
+  /** Show the tap tools once there is a picture a tap can act on. */
+  function showTapTools() {
+    const canTap = Boolean(step.pristine) && mode !== 'background';
+    tapHint.hidden = !canTap;
+    tapRow.hidden = !canTap;
+    undoButton.disabled = taps.size === 0;
+  }
+
+  /** Re-encode the picture on the stage, ready to be saved. */
+  async function encodeWork() {
+    const work = step.work;
+    if (!work) return;
+    const blob = await toPng(work);
+    // A newer picture was made while this one was encoding: it wins.
+    if (step.work !== work) return;
+    step.blob = blob;
+    step.image = { width: work.width, height: work.height };
+  }
+
+  /**
+   * The picture pixel under a tap: the stage draws the picture smaller than
+   * its own pixels, so the spot is read back from the size it is drawn at.
+   * @param {{ clientX: number, clientY: number }} event
+   * @returns {{ x: number, y: number } | null}
+   */
+  function pictureSpot(event) {
+    if (!step.work) return null;
+    const rect = preview.getBoundingClientRect();
+    const across = rect.width > 0 ? rect.width : preview.width;
+    const down = rect.height > 0 ? rect.height : preview.height;
+    if (!(across > 0) || !(down > 0)) return null;
+    const x = Math.floor(((event.clientX - rect.left) / across) * step.work.width);
+    const y = Math.floor(((event.clientY - rect.top) / down) * step.work.height);
+    if (!(x >= 0) || !(x < step.work.width) || !(y >= 0) || !(y < step.work.height)) return null;
+    return { x, y };
+  }
+
+  /** A tap on the picture takes the patch under the finger away. */
+  async function tapPicture(event) {
+    // A background stays whole: it is the page behind everything, so a tap
+    // does not take a piece of it away.
+    if (!step.work || step.busy || mode === 'background') return;
+    const spot = pictureSpot(event);
+    if (!spot) return;
+    const before = step.work;
+    const { data, changed } = tapRemove(before.data, before.width, before.height, spot.x, spot.y, {
+      tolerance: WAND_STRENGTHS[step.wand],
+    });
+    if (!changed) return;
+    taps.push(before.data);
+    step.work = new ImageData(data, before.width, before.height);
+    drawPreview(step.work);
+    undoButton.disabled = false;
+    await encodeWork();
+  }
+
+  /** Undo of the last tap: the picture comes back as it was before it. */
+  async function undoLastTap() {
+    const back = taps.undo();
+    if (!back || !step.work) return;
+    step.work = new ImageData(back, step.work.width, step.work.height);
+    drawPreview(step.work);
+    undoButton.disabled = taps.size === 0;
+    await encodeWork();
+  }
+
   /** Cut the background (or not) and re-encode, ready to be saved. */
   async function refreshPicture() {
     if (!step.pristine) return;
     // A run is already working: ask it to go round once more at the end, so
-    // the picture that is saved matches the checkbox the child can see.
+    // the picture that is saved matches the controls the child can see.
     if (step.busy) { step.pending = true; return; }
     step.busy = true;
     saveButton.disabled = true;
@@ -1256,11 +1392,20 @@ function showPictureStep(mode, character = null, startingBlob = null) {
       do {
         step.pending = false;
         const cut = step.cut;
-        const { image, problem } = processPicture(step.pristine, cut, { alwaysTrim: step.alwaysTrim });
+        const wand = step.wand;
+        const { image, problem } = processPicture(step.pristine, cut, {
+          alwaysTrim: step.alwaysTrim,
+          tolerance: WAND_STRENGTHS[wand],
+        });
+        // A picture the wand made starts again: the taps under the old one
+        // were made on a picture that is no longer there to undo.
+        taps = tapHistory();
+        undoButton.disabled = true;
+        step.work = image;
         drawPreview(image);
         const blob = await toPng(image);
-        if (step.pending || cut !== step.cut) {
-          // The child changed the checkbox while this one was being made.
+        if (step.pending || cut !== step.cut || wand !== step.wand) {
+          // The child changed the wand while this one was being made.
           step.pending = true;
           continue;
         }
@@ -1270,6 +1415,7 @@ function showPictureStep(mode, character = null, startingBlob = null) {
       } while (step.pending);
       // Save stays disabled until the picture has settled on the last setting.
       if (current && current.dialog.contains(body)) saveButton.disabled = false;
+      showTapTools();
     } catch (e) {
       console.error('Could not prepare the picture:', e);
       say('That picture could not be prepared. Please try another one.');
@@ -1364,8 +1510,18 @@ function showPictureStep(mode, character = null, startingBlob = null) {
   });
   cutBox.addEventListener('change', () => {
     step.cut = cutBox.checked;
+    wandField.hidden = wandOff || !step.cut;
     refreshPicture();
   });
+  for (const [key, radio] of wandInputs) {
+    radio.addEventListener('change', () => {
+      if (!radio.checked) return;
+      step.wand = key;
+      refreshPicture();
+    });
+  }
+  // A click serves a finger and a mouse the same way.
+  preview.addEventListener('click', (e) => { tapPicture(e); });
   nameField.input.addEventListener('input', () => { step.name = nameField.input.value; });
   poseField.input.addEventListener('input', () => { step.poseName = poseField.input.value; });
 
@@ -1393,8 +1549,10 @@ function showPictureStep(mode, character = null, startingBlob = null) {
     preview.width = 0;
     preview.height = 0;
     step.pristine = null;
+    step.work = null;
     step.image = null;
     step.blob = null;
+    taps = tapHistory();
   };
 
   if (startingBlob) {
@@ -1439,9 +1597,16 @@ export function setup(editor) {
     if (bar) bar.remove();
     bar = null;
   };
-  const change = (object, expression) => {
+  const change = (object, character, expression) => {
+    const pose = (character.poses || []).find((p) => p.name === expression) || null;
+    // Every pose is drawn the same height, so the box changes with the pose:
+    // the figure keeps its feet where they were and stays in the middle.
+    const box = pose ? poseBoxFor(character, pose, editor.comic.assets, editor.comic.page) : null;
+    const props = box && object.w > 0 && object.h > 0
+      ? { expression, w: box.w, h: box.h, x: object.x + (object.w - box.w) / 2, y: object.y + (object.h - box.h) }
+      : { expression };
     editor.stack.sealLast();
-    editor.stack.execute(updateObject(editor.comic, editor.currentPageId, object.id, { expression }, 'pose'));
+    editor.stack.execute(updateObject(editor.comic, editor.currentPageId, object.id, props, 'pose'));
     editor.stack.sealLast();
   };
 
@@ -1465,7 +1630,7 @@ export function setup(editor) {
     bar.textContent = '';
     bar.setAttribute('aria-label', `${character.name} poses`);
     for (const pose of character.poses || []) {
-      const b = button(pose.name, () => change(object, pose.name));
+      const b = button(pose.name, () => change(object, character, pose.name));
       b.setAttribute('aria-pressed', String(object.expression === pose.name));
       bar.append(b);
     }

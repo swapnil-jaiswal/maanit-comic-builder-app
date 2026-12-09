@@ -200,6 +200,42 @@ export function poseBox(pose, assets = {}, page = PAGE_SIZE) {
 }
 
 /**
+ * The scale one pose of a character is drawn at: its own stored `scale` when
+ * the file has one, and otherwise the one worked out against the character's
+ * first pose (poseScale), so a pose added by this version gets the same size as
+ * the others even when nothing stored a number for it.
+ * @param {{ poses?: { hash: string, scale?: number }[] } | null} character
+ * @param {{ hash: string, scale?: number } | null} pose
+ * @param {Record<string, { width?: number, height?: number }>} [assets]
+ * @returns {number}
+ */
+export function poseFactorFor(character, pose, assets = {}) {
+  if (pose && pose.scale !== undefined && pose.scale !== null && Number.isFinite(Number(pose.scale))) {
+    return poseFactor(pose);
+  }
+  const poses = character && Array.isArray(character.poses) ? character.poses : [];
+  const first = poses[0];
+  if (!pose || !first || !pose.hash || pose.hash === first.hash) return 1;
+  return poseScale(assets ? assets[first.hash] : null, assets ? assets[pose.hash] : null);
+}
+
+/**
+ * The box one pose of a character needs, so the figure is the same height in
+ * every pose: the stored scale when the pose has one, else the one poseScale
+ * gives it against the first pose. This is what a place that switches a placed
+ * character's pose calls.
+ * @param {{ poses?: { hash: string, scale?: number }[] } | null} character
+ * @param {{ hash: string, scale?: number } | null} pose
+ * @param {Record<string, { width?: number, height?: number }>} [assets]
+ * @param {{ width: number, height: number }} [page]
+ * @returns {{ w: number, h: number }}
+ */
+export function poseBoxFor(character, pose, assets = {}, page = PAGE_SIZE) {
+  const hash = pose && typeof pose.hash === 'string' ? pose.hash : '';
+  return poseBox({ hash, scale: poseFactorFor(character, pose, assets) }, assets, page);
+}
+
+/**
  * The first name a new pose can take: "standing", else "standing 2", and so
  * on, so an added pose arrives with a usable name already in the field.
  * @param {{ poses?: { name: string }[] } | null} character

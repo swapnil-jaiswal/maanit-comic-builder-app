@@ -40,6 +40,23 @@ const NO_PICTURES = 'Pictures cannot be saved yet. Please try again in a moment.
 // ------------------------------------------------------------- pictures ---
 
 /**
+ * One pose as My cast keeps it: the picture it stores, the name the comic knew
+ * that picture by when its location data was taken out (so the item can tell
+ * "this is the same pose" after a save), and its scale when it has one.
+ * @param {{ name: string, hash: string, scale?: number }} pose the comic's pose
+ * @param {string} hash the hash the item stores the picture under
+ * @returns {{ name: string, hash: string, source?: string, scale?: number }}
+ */
+function castPose(pose, hash) {
+  const one = { name: pose.name, hash };
+  if (typeof pose.hash === 'string' && pose.hash !== hash) one.source = pose.hash;
+  // The scale a pose was saved at comes along, so a round trip keeps the pose
+  // the same size as the character's own poses.
+  if (typeof pose.scale === 'number' && Number.isFinite(pose.scale)) one.scale = pose.scale;
+  return one;
+}
+
+/**
  * The entry shape addAssetCommand writes for one stored picture.
  * @param {string} hash
  * @param {{ mime: string, width: number, height: number }} entry
@@ -181,7 +198,7 @@ export async function saveToCast(editor, castStore, { kind, id } = {}) {
     const item = createCastItem({
       kind,
       name: character.name,
-      poses: poses.map((pose) => ({ name: pose.name, hash: byHash.get(pose.hash).hash })),
+      poses: poses.map((pose) => castPose(pose, byHash.get(pose.hash).hash)),
       assets,
     });
     await castStore.put(item, { bytes });
@@ -416,27 +433,44 @@ export async function updateSaved(editor, castStore, castId) {
   if (!character || item.kind !== 'character') return { added: 0 };
 
   const poses = (Array.isArray(item.poses) ? item.poses : []).map((pose) => ({ ...pose }));
-  const hashes = new Set(poses.map((pose) => pose.hash));
+  // Every picture the saved item already holds, by the hash it stores it under
+  // and by the hash the comic knew it by before its location data came out.
+  const hashes = new Set();
+  for (const pose of poses) {
+    if (pose && typeof pose.hash === 'string') hashes.add(pose.hash);
+    if (pose && typeof pose.source === 'string') hashes.add(pose.source);
+  }
   const names = new Set(poses.map((pose) => cleanLabel(pose.name).toLowerCase()));
-  const fresh = [];
+  const room = MAX_POSES - poses.length;
+  const candidates = [];
   for (const pose of Array.isArray(character.poses) ? character.poses : []) {
-    if (poses.length + fresh.length >= MAX_POSES) break;
+    if (candidates.length >= room) break;
     if (!pose || typeof pose.hash !== 'string' || hashes.has(pose.hash)) continue;
     const entry = comic.assets ? comic.assets[pose.hash] : null;
     if (!entry) continue;
-    const name = freePoseCopyName(pose.name, names);
-    names.add(name.toLowerCase());
-    hashes.add(pose.hash);
-    fresh.push({ name, hash: pose.hash, entry });
+    candidates.push({ pose, entry });
   }
-  if (!fresh.length) return { added: 0 };
+  if (!candidates.length) return { added: 0 };
 
-  const { byHash, bytes } = await storedPictures(editor, fresh.map((pose) => ({ hash: pose.hash, entry: pose.entry })));
+  const { byHash, bytes } = await storedPictures(editor, candidates.map(({ pose, entry }) => ({ hash: pose.hash, entry })));
   const assets = { ...(item.assets || {}) };
   for (const kept of byHash.values()) {
     assets[kept.hash] = { mime: kept.mime, width: kept.width, height: kept.height };
   }
-  const added = fresh.map((pose) => ({ name: pose.name, hash: byHash.get(pose.hash).hash }));
+  const added = [];
+  for (const { pose } of candidates) {
+    // The picture the item will really hold: one whose location data came out
+    // is stored under a hash of its own, and that is the one that says whether
+    // this pose is already saved (a comic keeps the original hash).
+    const hash = byHash.get(pose.hash).hash;
+    if (hashes.has(hash)) continue;
+    const name = freePoseCopyName(pose.name, names);
+    names.add(name.toLowerCase());
+    hashes.add(hash);
+    hashes.add(pose.hash);
+    added.push(castPose({ ...pose, name }, hash));
+  }
+  if (!added.length) return { added: 0 };
   const next = {
     ...item,
     poses: [...poses, ...added],
@@ -455,13 +489,23 @@ export async function updateSaved(editor, castStore, castId) {
  * the "🔄 Update the saved one" badge asks about: a saved item that is behind
  * the copy in this comic. Poses are compared by picture, so renaming one is not
  * a difference.
- * @param {{ poses?: { hash?: string }[] } | null | undefined} item
+ *
+ * The item keeps its pictures with their location data taken out, while the
+ * comic keeps the original bytes, so one pose can be known by two hashes. The
+ * item records the comic's hash as `source`, and both count as "already saved":
+ * that is what stops every Update adding the same pose again as "waving 2".
+ * @param {{ poses?: { hash?: string, source?: string }[] } | null | undefined} item
  * @param {{ poses?: { hash?: string }[] } | null | undefined} character
  * @returns {boolean}
  */
 export function castDiffers(item, character) {
   if (!item || !character) return false;
-  const saved = new Set((Array.isArray(item.poses) ? item.poses : []).map((pose) => pose && pose.hash));
+  const saved = new Set();
+  for (const pose of Array.isArray(item.poses) ? item.poses : []) {
+    if (!pose) continue;
+    if (typeof pose.hash === 'string') saved.add(pose.hash);
+    if (typeof pose.source === 'string') saved.add(pose.source);
+  }
   const comic = Array.isArray(character.poses) ? character.poses : [];
   return comic.some((pose) => pose && typeof pose.hash === 'string' && !saved.has(pose.hash));
 }
