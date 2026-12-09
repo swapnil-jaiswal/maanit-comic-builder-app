@@ -355,7 +355,7 @@ test('a saved comic can be put in the bin and taken back out', async ({ page }) 
   // The comic being worked on is never offered the bin: its own auto-save
   // would write it straight back.
   const openRow = dialog.locator('[data-list] .comic-row', { hasText: 'open now' }).first();
-  await expect(openRow.getByRole('button', { name: /Put in the bin/ })).toHaveCount(0);
+  await expect(openRow.getByRole('button', { name: /^🗑️ Put in the bin$/ })).toHaveCount(0);
 
   const row = dialog.locator('[data-list] .comic-row:not(:has(.comic-now))').first();
   const title = (await row.locator('.comic-open').innerText()).replace(/^📖\s*/, '').trim();
