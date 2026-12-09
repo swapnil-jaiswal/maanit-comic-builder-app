@@ -1115,6 +1115,17 @@ function isShown(el) {
   if (!el || !el.isConnected) return false;
   if (el.hidden) return false;
   if (el.closest && el.closest('[hidden]')) return false;
+  // A control the page hides with CSS has no focus to give either, and the
+  // phone shell hides ONE of its two ⋯ More buttons that way rather than with
+  // the `hidden` attribute (src/ui/mobile-shell.css), so the attribute is not
+  // the whole story (review round 3, fix 1). A stand-in that cannot be measured
+  // keeps the answer above.
+  try {
+    const style = globalThis.getComputedStyle ? globalThis.getComputedStyle(el) : null;
+    if (style && (style.display === 'none' || style.visibility === 'hidden')) return false;
+  } catch {
+    // Not something the window can measure: the checks above stand.
+  }
   return true;
 }
 
@@ -1127,19 +1138,23 @@ function isShown(el) {
  * mind about being one when it is turned on its side.
  *
  * The phone shell has two ⋯ More buttons, one for each bar, and shows one of
- * them: the other is `hidden` on the page, and a hidden button takes no focus,
- * so the one that is shown is offered (review round 2, fix 4).
+ * them: the other is folded away, and a folded-away button takes no focus.
+ * BOTH are offered, the one that looks shown first, because focusFirst moves on
+ * from a candidate that did not really take the focus — so a shell that hides
+ * one with CSS rather than the `hidden` attribute still lands on the one the
+ * child can press (review rounds 2 and 3, fix 4 and fix 1).
  * @returns {(HTMLElement | null)[]}
  */
 function stableControls() {
   const doc = globalThis.document;
   if (!doc || typeof doc.getElementById !== 'function') return [];
-  const more = [doc.getElementById('mob-more'), doc.getElementById('top-more')].find(isShown) || null;
+  const mores = [doc.getElementById('mob-more'), doc.getElementById('top-more')];
+  const order = mores.filter(isShown).concat(mores.filter((m) => m && !isShown(m)));
   const add = doc.getElementById('mob-add');
   const myComics = doc.getElementById('my-comics');
   const root = doc.documentElement;
   const phone = Boolean(root && root.dataset && root.dataset.phone);
-  return phone ? [more, add, myComics] : [myComics, more, add];
+  return phone ? [...order, add, myComics] : [myComics, ...order, add];
 }
 
 /**
@@ -1530,19 +1545,37 @@ function setupMyComics(editor, store, saver, say, openComics) {
    *
    * The lists are built again whatever happens, and the focus lands on a
    * control that is still there, never on the page.
+   *
+   * It answers whether the child really is back on their comic, and says WHY
+   * not when they are not: a caller that went on to say its own line ("that
+   * comic could not be put in the bin") would leave the child reading a story
+   * about the bin while their comic could not be read at all (review round 3,
+   * fix 2).
    * @param {string} id the child's own comic
    * @param {{ id: string, json: string } | null} blank the blank made for the move, if any
+   * @returns {Promise<boolean>} whether the child is really on their comic again
    */
   async function backToOwnComic(id, blank) {
     try {
       const comic = await store.load(id);
       // Not here any more: there is nothing to go back to, and the blank is all
       // the child has to work on.
-      if (!comic) return;
-      await switchTo(comic, '');
+      if (!comic) {
+        say('That comic is not here any more.', { sticky: true });
+        return false;
+      }
+      // A switch the store refused leaves the editor where it was, so the blank
+      // is still theirs, and is not taken away.
+      if (!(await switchTo(comic, ''))) {
+        say('That comic could not be opened. It is still in My comics.', { sticky: true });
+        return false;
+      }
       if (blank) await removeBlank(blank.id, blank.json);
+      return true;
     } catch (e) {
       console.error(e);
+      say('That comic could not be opened. It is still in My comics.', { sticky: true });
+      return false;
     } finally {
       await refreshLists();
       focusFirst(...stableControls());
@@ -1696,6 +1729,14 @@ function setupMyComics(editor, store, saver, say, openComics) {
     binning = true;
     /** The blank "My comic" made for the move, if one was made, and its own words at that moment. */
     let blank = null;
+    // Both kept outside the try, because the catch has to tell a throw that
+    // happened after the editor moved away (the child is on a blank that was
+    // only made to hold the editor) from one that happened before (nothing has
+    // moved, and there is nothing to undo) — review round 3, fix 3.
+    /** Whether the editor has left the child's comic. */
+    let movedAway = false;
+    /** Whether the comic is in the bin: set the moment the store says so. */
+    let binnedAt = null;
     try {
       // Refused BEFORE the child is asked, exactly as a row that is not open is
       // (binSaved): being asked and then refused spends a press on a question
@@ -1723,22 +1764,23 @@ function setupMyComics(editor, store, saver, say, openComics) {
       }
       const moved = await switchTo(next, '');
       if (!moved) return;
+      movedAway = true;
       // The menu the list was opened from goes with the comic: the child is in
       // the editor now, and the line below is the one to read.
       closePhoneSheets();
       // Asked again, right before the bin: the other window may have opened
       // this comic while the question was up. A refusal HERE comes after the
       // editor has moved, so the child is put back on their own comic, and the
-      // blank made for the move goes with it (review round 2, fix 3).
+      // blank made for the move goes with it (review round 2, fix 3). When they
+      // could NOT be put back, backToOwnComic has said why, and saying the other
+      // window's line over it would hide the reason (review round 3, fix 2).
       if (await openComics.ask(id)) {
-        await backToOwnComic(id, blank);
-        say('That comic is open in another window.', { sticky: true });
+        if (await backToOwnComic(id, blank)) say('That comic is open in another window.', { sticky: true });
         return;
       }
-      const binnedAt = await store.bin(id, { openId: editor.comic.id });
+      binnedAt = await store.bin(id, { openId: editor.comic.id });
       if (!binnedAt) {
-        await backToOwnComic(id, blank);
-        say('That comic could not be put in the bin. Please try again.', { sticky: true });
+        if (await backToOwnComic(id, blank)) say('That comic could not be put in the bin. Please try again.', { sticky: true });
         return;
       }
       await refreshLists();
@@ -1792,7 +1834,13 @@ function setupMyComics(editor, store, saver, say, openComics) {
       if (!focusStatusAction()) focusFirst(...stableControls());
     } catch (e) {
       console.error(e);
-      say('That comic could not be put in the bin. Please try again.', { sticky: true });
+      // A store that throws instead of answering, after the editor has already
+      // moved, leaves the child on a blank "My comic" while their own comic is
+      // still in My comics and not in the bin: put them back before saying what
+      // went wrong, and let the return's own words stand when it could not
+      // (review round 3, fix 3).
+      const home = movedAway && !binnedAt ? await backToOwnComic(id, blank) : true;
+      if (home) say('That comic could not be put in the bin. Please try again.', { sticky: true });
     } finally {
       binning = false;
     }

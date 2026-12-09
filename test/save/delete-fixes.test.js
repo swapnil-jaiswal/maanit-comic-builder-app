@@ -25,9 +25,28 @@
  * fake-indexeddb, and the Drive block is a stub, as in delete-comics.test.js.
  */
 import 'fake-indexeddb/auto';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest';
 import { ComicStore } from '../../src/save/projects.js';
 import { createComic, createObject } from '../../src/format/comic.js';
+
+/** The phone shell's own rules, so a test can hide a button the way the app does. */
+const SHELL_CSS = readFileSync(join(process.cwd(), 'src/ui/mobile-shell.css'), 'utf8');
+
+/**
+ * The shell's own rule that folds ONE of its two ⋯ More buttons away in
+ * portrait, taken out of src/ui/mobile-shell.css. The whole file sits inside the
+ * phone media query and jsdom has no matchMedia to judge one by, so the test puts
+ * the rule in the page without that guard — the selector and the declaration are
+ * the stylesheet's own, and a file that stopped saying this fails here.
+ */
+const HIDE_MOB_MORE = (() => {
+  const rule = /html\[data-phone='portrait'\][^{]*#mob-more\s*\{([^}]*)\}/.exec(SHELL_CSS);
+  if (!rule) throw new Error('mobile-shell.css no longer hides #mob-more on a portrait phone');
+  if (!/display\s*:\s*none/.test(rule[1])) throw new Error('the shell no longer hides #mob-more with display: none');
+  return `html[data-phone='portrait'] #mob-more {${rule[1]}}`;
+})();
 
 /** The Drive block as piece del-drive hands it to src/save/ui.js. */
 const driveStub = vi.hoisted(() => ({
@@ -864,5 +883,150 @@ describe('the nits of round 2 (fix 5)', () => {
     expect(again).not.toBeNull();
     expect(questionOpen()).toBe(true);
     again.close('cancel');
+  });
+});
+
+describe('the ⋯ More the shell is really showing (round 3, fix 1)', () => {
+  it('goes to the one the phone shows, when the other is hidden only by CSS', async () => {
+    document.documentElement.dataset.phone = 'portrait';
+    // The shell's OWN rule, in the page: in portrait it folds the bottom bar's
+    // ⋯ More away with `display: none`, not with the `hidden` attribute
+    // (src/ui/mobile-shell.css), so the attribute says nothing about which
+    // button the child can press.
+    const style = document.createElement('style');
+    style.textContent = HIDE_MOB_MORE;
+    document.head.append(style);
+    const topMore = document.createElement('button');
+    topMore.type = 'button';
+    topMore.id = 'top-more';
+    topMore.textContent = '⋯ More';
+    document.body.append(topMore);
+    const mobMore = document.getElementById('mob-more');
+    expect(mobMore.hidden).toBe(false);
+    expect(getComputedStyle(mobMore).display).toBe('none');
+
+    const { store, editor, newest } = await start(['Space Cats']);
+    await openMyComics();
+    listButton('🗑️ Put this comic in the bin').click();
+    (await question()).close('delete');
+    await vi.waitFor(async () => expect(await binnedIds(store)).toEqual([newest.id]));
+    await vi.waitFor(() => expect(statusAction().hidden).toBe(false));
+
+    statusAction().click();
+    await vi.waitFor(() => expect(editor.comic.id).toBe(newest.id));
+    // The one the shell is showing, not the one CSS folded away — and not the
+    // ➕ Add button that stood in for it.
+    await vi.waitFor(() => expect(document.activeElement).toBe(topMore));
+    expect(document.activeElement).not.toBe(document.body);
+  });
+});
+
+describe('the way back to the child\'s own comic that fails (round 3, fix 2)', () => {
+  it('says the comic could not be opened, in ONE sticky line, when the store throws', async () => {
+    const started = await start(['Space Cats']);
+    const { store, editor, newest } = started;
+    await openMyComics();
+    // The bin takes nothing, so the editor has to go back; on the way back the
+    // store refuses to read the child's comic at all.
+    const realLoad = store.load.bind(store);
+    store.load = async (id) => {
+      if (id === newest.id) throw new Error('the store said no');
+      return realLoad(id);
+    };
+    store.bin = async () => null;
+
+    listButton('🗑️ Put this comic in the bin').click();
+    (await question()).close('delete');
+
+    await vi.waitFor(() => expect(statusText.textContent).toBe(
+      'That comic could not be opened. It is still in My comics.',
+    ));
+    // Sticky, and it is the reason: the bin's own line is not said over it.
+    expect(statusClose.hidden).toBe(false);
+    expect(statusText.textContent).not.toContain('could not be put in the bin');
+    // Left on the blank the move made — it was never the child's, but it is all
+    // there is — and it was NOT taken away, because there was nothing to take
+    // them back to.
+    expect(editor.comic.id).not.toBe(newest.id);
+    expect(await listedIds(store)).toContain(editor.comic.id);
+    expect(await listedIds(store)).toContain(newest.id);
+    expect(await binnedIds(store)).not.toContain(newest.id);
+  });
+
+  it('says the comic is not here any more when it cannot be read back', async () => {
+    const { store, editor, newest } = await start(['Space Cats']);
+    await openMyComics();
+    const realLoad = store.load.bind(store);
+    store.load = async (id) => (id === newest.id ? null : realLoad(id));
+    store.bin = async () => null;
+
+    listButton('🗑️ Put this comic in the bin').click();
+    (await question()).close('delete');
+
+    await vi.waitFor(() => expect(statusText.textContent).toBe('That comic is not here any more.'));
+    expect(statusClose.hidden).toBe(false);
+    expect(editor.comic.id).not.toBe(newest.id);
+    expect(await binnedIds(store)).not.toContain(newest.id);
+  });
+
+  it('says the comic could not be opened when the switch back is refused', async () => {
+    const { store, editor, newest } = await start(['Space Cats']);
+    await openMyComics();
+    // The store takes nothing in the bin, and then refuses the save that would
+    // put the editor back on the child's comic (switchTo's way of moving).
+    const realSave = store.save.bind(store);
+    const realBin = store.bin.bind(store);
+    let refuse = false;
+    store.save = async (comic, options) => {
+      if (refuse && comic.id === newest.id) throw new Error('the store said no');
+      return realSave(comic, options);
+    };
+    store.bin = async (id, options) => {
+      if (id !== newest.id) return realBin(id, options);
+      refuse = true;
+      return null;
+    };
+
+    listButton('🗑️ Put this comic in the bin').click();
+    (await question()).close('delete');
+
+    await vi.waitFor(() => expect(statusText.textContent).toBe(
+      'That comic could not be opened. It is still in My comics.',
+    ));
+    expect(statusClose.hidden).toBe(false);
+    // The editor stayed where it was, and the comic is still in My comics to be
+    // opened again — never in the bin.
+    expect(editor.comic.id).not.toBe(newest.id);
+    expect(await listedIds(store)).toContain(newest.id);
+    expect(await listedIds(store)).toContain(editor.comic.id);
+    expect(await binnedIds(store)).not.toContain(newest.id);
+  });
+});
+
+describe('a store that throws while the editor is away (round 3, fix 3)', () => {
+  it('puts the child back on their own comic instead of leaving them on a blank', async () => {
+    const { store, editor, newest } = await start(['Space Cats']);
+    await openMyComics();
+    const realBin = store.bin.bind(store);
+    store.bin = async (id, options) => {
+      if (id === newest.id) throw new Error('the store said no');
+      return realBin(id, options);
+    };
+
+    listButton('🗑️ Put this comic in the bin').click();
+    (await question()).close('delete');
+
+    // Back on the comic they came for, and it is not in the bin.
+    await vi.waitFor(() => expect(editor.comic.id).toBe(newest.id));
+    expect(await binnedIds(store)).not.toContain(newest.id);
+    // The blank made for the move went with the return, so one comic is listed.
+    expect(await listedIds(store)).toEqual([newest.id]);
+    await vi.waitFor(() => expect(statusText.textContent).toBe(
+      'That comic could not be put in the bin. Please try again.',
+    ));
+    expect(statusClose.hidden).toBe(false);
+    // The lists were built again, and the focus did not fall to the page.
+    expect(rowOf('Space Cats')).not.toBeNull();
+    expect(document.activeElement).not.toBe(document.body);
   });
 });
