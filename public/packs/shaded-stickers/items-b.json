@@ -1,0 +1,314 @@
+[
+ {
+  "id": "space-rocket",
+  "kind": "sticker",
+  "file": "space-rocket.svg",
+  "width": 160,
+  "height": 160,
+  "tags": [
+   "shaded",
+   "space"
+  ],
+  "recolourable": true,
+  "label": "Rocket"
+ },
+ {
+  "id": "space-planet",
+  "kind": "sticker",
+  "file": "space-planet.svg",
+  "width": 160,
+  "height": 160,
+  "tags": [
+   "shaded",
+   "space"
+  ],
+  "recolourable": true,
+  "label": "Planet"
+ },
+ {
+  "id": "space-moon",
+  "kind": "sticker",
+  "file": "space-moon.svg",
+  "width": 160,
+  "height": 160,
+  "tags": [
+   "shaded",
+   "space"
+  ],
+  "recolourable": true,
+  "label": "Moon"
+ },
+ {
+  "id": "space-star",
+  "kind": "sticker",
+  "file": "space-star.svg",
+  "width": 160,
+  "height": 160,
+  "tags": [
+   "shaded",
+   "space"
+  ],
+  "recolourable": true,
+  "label": "Star"
+ },
+ {
+  "id": "space-helmet",
+  "kind": "sticker",
+  "file": "space-helmet.svg",
+  "width": 160,
+  "height": 160,
+  "tags": [
+   "shaded",
+   "space"
+  ],
+  "recolourable": true,
+  "label": "Space helmet"
+ },
+ {
+  "id": "space-ufo",
+  "kind": "sticker",
+  "file": "space-ufo.svg",
+  "width": 160,
+  "height": 160,
+  "tags": [
+   "shaded",
+   "space"
+  ],
+  "recolourable": true,
+  "label": "U F O"
+ },
+ {
+  "id": "space-comet",
+  "kind": "sticker",
+  "file": "space-comet.svg",
+  "width": 160,
+  "height": 160,
+  "tags": [
+   "shaded",
+   "space"
+  ],
+  "recolourable": true,
+  "label": "Comet"
+ },
+ {
+  "id": "space-satellite",
+  "kind": "sticker",
+  "file": "space-satellite.svg",
+  "width": 160,
+  "height": 160,
+  "tags": [
+   "shaded",
+   "space"
+  ],
+  "recolourable": true,
+  "label": "Satellite"
+ },
+ {
+  "id": "nature-tree",
+  "kind": "sticker",
+  "file": "nature-tree.svg",
+  "width": 160,
+  "height": 160,
+  "tags": [
+   "shaded",
+   "nature"
+  ],
+  "recolourable": true,
+  "label": "Tree"
+ },
+ {
+  "id": "nature-flower",
+  "kind": "sticker",
+  "file": "nature-flower.svg",
+  "width": 160,
+  "height": 160,
+  "tags": [
+   "shaded",
+   "nature"
+  ],
+  "recolourable": true,
+  "label": "Flower"
+ },
+ {
+  "id": "nature-mushroom",
+  "kind": "sticker",
+  "file": "nature-mushroom.svg",
+  "width": 160,
+  "height": 160,
+  "tags": [
+   "shaded",
+   "nature"
+  ],
+  "recolourable": true,
+  "label": "Mushroom"
+ },
+ {
+  "id": "nature-sun",
+  "kind": "sticker",
+  "file": "nature-sun.svg",
+  "width": 160,
+  "height": 160,
+  "tags": [
+   "shaded",
+   "nature"
+  ],
+  "recolourable": true,
+  "label": "Sun"
+ },
+ {
+  "id": "nature-cloud",
+  "kind": "sticker",
+  "file": "nature-cloud.svg",
+  "width": 160,
+  "height": 160,
+  "tags": [
+   "shaded",
+   "nature"
+  ],
+  "recolourable": true,
+  "label": "Cloud"
+ },
+ {
+  "id": "nature-rainbow",
+  "kind": "sticker",
+  "file": "nature-rainbow.svg",
+  "width": 160,
+  "height": 160,
+  "tags": [
+   "shaded",
+   "nature"
+  ],
+  "recolourable": true,
+  "label": "Rainbow"
+ },
+ {
+  "id": "nature-leaf",
+  "kind": "sticker",
+  "file": "nature-leaf.svg",
+  "width": 160,
+  "height": 160,
+  "tags": [
+   "shaded",
+   "nature"
+  ],
+  "recolourable": true,
+  "label": "Leaf"
+ },
+ {
+  "id": "nature-rock",
+  "kind": "sticker",
+  "file": "nature-rock.svg",
+  "width": 160,
+  "height": 160,
+  "tags": [
+   "shaded",
+   "nature"
+  ],
+  "recolourable": true,
+  "label": "Rock"
+ },
+ {
+  "id": "fx-heart",
+  "kind": "sticker",
+  "file": "fx-heart.svg",
+  "width": 160,
+  "height": 160,
+  "tags": [
+   "shaded",
+   "effects"
+  ],
+  "recolourable": true,
+  "label": "Heart"
+ },
+ {
+  "id": "fx-starburst",
+  "kind": "sticker",
+  "file": "fx-starburst.svg",
+  "width": 160,
+  "height": 160,
+  "tags": [
+   "shaded",
+   "effects"
+  ],
+  "recolourable": true,
+  "label": "Star burst"
+ },
+ {
+  "id": "fx-bubble-speech",
+  "kind": "sticker",
+  "file": "fx-bubble-speech.svg",
+  "width": 160,
+  "height": 160,
+  "tags": [
+   "shaded",
+   "effects"
+  ],
+  "recolourable": true,
+  "label": "Speech bubble"
+ },
+ {
+  "id": "fx-bubble-thought",
+  "kind": "sticker",
+  "file": "fx-bubble-thought.svg",
+  "width": 160,
+  "height": 160,
+  "tags": [
+   "shaded",
+   "effects"
+  ],
+  "recolourable": true,
+  "label": "Thought bubble"
+ },
+ {
+  "id": "fx-bolt",
+  "kind": "sticker",
+  "file": "fx-bolt.svg",
+  "width": 160,
+  "height": 160,
+  "tags": [
+   "shaded",
+   "effects"
+  ],
+  "recolourable": true,
+  "label": "Lightning"
+ },
+ {
+  "id": "fx-sparkles",
+  "kind": "sticker",
+  "file": "fx-sparkles.svg",
+  "width": 160,
+  "height": 160,
+  "tags": [
+   "shaded",
+   "effects"
+  ],
+  "recolourable": true,
+  "label": "Sparkles"
+ },
+ {
+  "id": "fx-pow",
+  "kind": "sticker",
+  "file": "fx-pow.svg",
+  "width": 160,
+  "height": 160,
+  "tags": [
+   "shaded",
+   "effects"
+  ],
+  "recolourable": true,
+  "label": "Radiating burst"
+ },
+ {
+  "id": "fx-note",
+  "kind": "sticker",
+  "file": "fx-note.svg",
+  "width": 160,
+  "height": 160,
+  "tags": [
+   "shaded",
+   "effects"
+  ],
+  "recolourable": true,
+  "label": "Music note"
+ }
+]
