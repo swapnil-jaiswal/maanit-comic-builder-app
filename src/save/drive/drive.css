@@ -49,6 +49,21 @@
   min-height: 48px;
 }
 
+/* One comic on Drive: the open button, and "Remove from Drive" beside it.
+   It wraps, so both fit a 390 px phone without new colours or borders. */
+.drive-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 4px 0;
+}
+
+.drive-row .drive-open {
+  flex: 1 1 16rem;
+  min-width: 0;
+}
+
 .drive-hint {
   margin: 8px 0 0;
   font-size: 16px;

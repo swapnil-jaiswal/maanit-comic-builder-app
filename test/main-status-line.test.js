@@ -238,6 +238,57 @@ describe('an empty say', () => {
   });
 });
 
+describe("the one button a line may carry (the bin's Undo)", () => {
+  /** The button main.js puts on the line, as it is at this moment. */
+  function actionButton() {
+    return [...statusBox.children].find((el) => el.classList.contains('status-action')) || null;
+  }
+
+  it('shows its label beside the words, with ✖, and waits for a press', () => {
+    say('Moved to the bin. Undo?', { action: { label: '↩️ Undo', run() {} } });
+
+    expect(statusText.textContent).toBe('Moved to the bin. Undo?');
+    expect(statusBox.hidden).toBe(false);
+    expect(statusClose.hidden).toBe(false);
+    const undo = actionButton();
+    expect(undo).not.toBeNull();
+    expect(undo.hidden).toBe(false);
+    expect(undo.textContent).toBe('↩️ Undo');
+  });
+
+  it('is taken away by the next message, with the line it belongs to', () => {
+    say('Moved to the bin. Undo?', { action: { label: '↩️ Undo', run() {} } });
+    expect(actionButton().hidden).toBe(false);
+
+    say('Your comic is ready. Tap “Share or save”.');
+    expect(statusText.textContent).toBe('Your comic is ready. Tap “Share or save”.');
+    expect(actionButton().hidden).toBe(true);
+    expect(actionButton().textContent).toBe('');
+  });
+
+  it('is taken away by ✖, which takes the whole line', () => {
+    say('Moved to the bin. Undo?', { action: { label: '↩️ Undo', run() {} } });
+
+    statusClose.click();
+    expect(statusBox.hidden).toBe(true);
+    expect(actionButton().hidden).toBe(true);
+    expect(actionButton().textContent).toBe('');
+  });
+
+  it('hides the line first, so the words it puts up are never stood over', () => {
+    /** What the line looked like at the moment the press was acted on. */
+    let atPress = null;
+    const run = vi.fn(() => {
+      atPress = { hidden: statusBox.hidden, text: statusText.textContent };
+    });
+    say('Moved to the bin. Undo?', { action: { label: '↩️ Undo', run } });
+
+    actionButton().click();
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(atPress).toEqual({ hidden: true, text: '' });
+  });
+});
+
 describe('a real sticky line: unchanged', () => {
   it('is not replaced by any routine line, and waits for ✖', () => {
     const error = 'That comic could not be opened.';

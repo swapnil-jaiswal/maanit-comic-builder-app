@@ -166,7 +166,7 @@ function oldestFirst(metas) {
  * @param {number} [options.chunkBytes] a positive multiple of 256 KB
  * @param {number} [options.retries] retries per failed chunk
  * @param {(ms: number) => Promise<void>} [options.wait] the backoff
- * @returns {object} findFolder, ensureFolder, list, getMeta, findByComicId, download, upload
+ * @returns {object} findFolder, ensureFolder, list, getMeta, findByComicId, trash, download, upload
  */
 export function createDriveApi({
   getToken,
@@ -526,5 +526,23 @@ export function createDriveApi({
     throw failure(last, place);
   }
 
-  return { findFolder, ensureFolder, list, getMeta, findByComicId, download, upload };
+  /**
+   * Move a file to Google Drive's own Trash. One PATCH with `{ trashed: true }`,
+   * and nothing else: the app never sends DELETE and never empties the Trash,
+   * so a grown-up can restore the comic from drive.google.com → Trash for 30 days.
+   * @param {string} fileId
+   * @returns {Promise<boolean>} true when it went to the Trash, false when it was already gone
+   */
+  async function trash(fileId) {
+    const res = await call(`${DRIVE_API}/files/${encodeURIComponent(fileId)}?fields=id,trashed`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json; charset=UTF-8' },
+      body: JSON.stringify({ trashed: true }),
+    });
+    if (res.status === 200) return true;
+    if (res.status === 404) return false;
+    throw failure(res);
+  }
+
+  return { findFolder, ensureFolder, list, getMeta, findByComicId, trash, download, upload };
 }
