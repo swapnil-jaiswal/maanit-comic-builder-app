@@ -8,8 +8,8 @@ Code: `src/format/comic.js` (`createComic`, `createPage`, `createObject`, `valid
 
 - The comic is plain JSON. It does not depend on Fabric.js, so the canvas library can change without changing saved files.
 - Every position and size is in **page units**. A page is one of three sizes: **Tall** 1240 x 1754 (A4 at 150 dpi, the default and the only size v1 and v2 have), **Wide** 1760 x 990 (16:9, made for the old laptop's screen and for printing landscape) or **Square** 1240 x 1240. The canvas view scales these units to the screen; nothing else in the format depends on the size.
-- `format` is `"comic-studio"` and `version` is the whole number `5`. A file from a newer version is refused with a friendly message. Format 4 adds only optional looks and sounds, and format 5 only optional flipbook actors (last two sections); a comic that uses none of them saves the same bytes it did in version 3.
-- A version 1, 2, 3 or 4 file still opens: `migrateComic` upgrades it **in place** (it raises `version` 1 → 2 → 3 → 4 → 5 and returns the same document), which is what `Editor.loadComic` and `readComicFile` rely on. No existing object is reinterpreted and no field is rewritten, so an old Tall comic behaves exactly as before.
+- `format` is `"comic-studio"` and `version` is the whole number `6`. A file from a newer version is refused with a friendly message. Format 4 adds only optional looks and sounds, format 5 only optional flipbook actors, and format 6 only two optional sticker turns (last three sections); a comic that uses none of them saves the same bytes it did in version 3.
+- A version 1, 2, 3, 4 or 5 file still opens: `migrateComic` upgrades it **in place** (it raises `version` 1 → 2 → 3 → 4 → 5 → 6 and returns the same document), which is what `Editor.loadComic` and `readComicFile` rely on. No existing object is reinterpreted and no field is rewritten, so an old Tall comic behaves exactly as before.
 - **Older app, newer file.** A comic saved by this version — Tall too — does not open in an older copy of the app until that copy updates, and updating needs a network connection. The older build refuses with the existing "This comic was made with a newer version of the app" message and changes nothing, including a copy it syncs. This is the accepted cost of one format version for all three shapes.
 - `createdAt` and `updatedAt` are ISO date-time strings.
 - Art from a pack is referenced as `"<pack-id>/<item-id>"` (for example `"blocky-basic/head-01"`), because item ids are only unique inside one pack. Fonts are pack items too.
@@ -45,7 +45,7 @@ Every object has `id`, `type`, `x`, `y`, `w`, `h`, `rotation` (degrees), `flipX`
 | `sfx` | the text fields and the sound-word fields of section 6 |
 | `image` | `assetHash` |
 | `character` | `characterId`, `expression` (for a picture character: the name of one of its poses) |
-| `sticker` | `assetRef` (`"<pack>/<item>"`), `tint` (`null` or a colour) |
+| `sticker` | `assetRef` (`"<pack>/<item>"`), `tint` (`null` or a colour), and from format 6 `turnY` and `tipX` (see *Format 6*) |
 | `drawing` | `strokes: [{ color, width, points: [x1, y1, x2, y2, ...], fill? }]` |
 | `flipbook` | `fps` (2, 3, 4, 6, 8, 10 or 12; a new flipbook starts at 12), `loop` (default `true`), `frames: [{ id, hold, strokes: [{ color, width, points }] }]`, and optionally `pingpong` and `actors` (section 7) |
 
@@ -273,3 +273,35 @@ character the flipbook still shows.
 
 Actors hold no ink: the frame and flipbook point limits count drawn strokes only. Sprites are never
 stored in the comic; a publication carries one PNG per actor and pose.
+
+## Format 6: turning a sticker
+
+Code: `src/format/comic.js` (`FORMAT_VERSION`, `STICKER_TURNS`, `STICKER_TURN_LIMIT`,
+`STICKER_TURN_STEP`, and the check inside `checkObjectFields`); the art is drawn by
+`turnStickerPart` in `src/packages/characters/index.js`.
+
+Format 6 adds two optional fields to a **sticker**, and to nothing else. Both are degrees, both are
+absent when the sticker is flat, so a sticker that never turned saves the same bytes it did, and a
+version 5 comic opens unchanged and is raised to 6 in place.
+
+| Field | Rule |
+| --- | --- |
+| `turnY` | -60 to 60 degrees, around the up-down line: the sticker turns to the left or the right, as a door does. |
+| `tipX` | -60 to 60 degrees, forwards or backwards: the sticker tips away from the child or towards them, as a picture on a table does. |
+
+- Both are numbers and finite; a value outside the range is refused, and either field on any other
+  object type is refused too (a bubble's words would read sideways).
+- `absent` and `0` mean the same thing: flat. The app never writes `0`, so "Flat again" removes the
+  field again (`src/packages/objects/ops.js`, `turnPatch`).
+- One press of the object bar's Turn or Tip buttons moves a sticker by `STICKER_TURN_STEP` (15
+  degrees), and each press is one Undo.
+- The turns are drawn **inside** the sticker's own `w` x `h` box, about its middle: the art is
+  scaled to `cos(turnY)` across and `cos(tipX)` down and leans by a small skew when only one of the
+  two is set. The box itself never changes, so the selection, snapping, panel order, thumbnails, the
+  flipbook and every export (PDF, DOCX, the reader, the GIF) keep the same rectangle.
+- `flipX` (format 1) and `flipY` mirror the whole sticker; a turn and a mirror are different things
+  and may be combined.
+- An actor made from a page sticker keeps its `tint`, its mirrors and its two turns, so the flipbook
+  moves the sticker the child turned. The sprite cache names a turned sticker's pictures separately
+  (`artTurnKey` in `src/packages/flipbook/sprites.js`), so a turn never draws the old picture.
+

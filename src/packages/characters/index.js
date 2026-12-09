@@ -6,7 +6,7 @@
 import { registry } from '../../core/registry.js';
 import { renderers } from '../../core/renderers.js';
 import { addObject, updateObject, putCharacter } from '../../core/edits.js';
-import { createObject, newId } from '../../format/comic.js';
+import { createObject, newId, STICKER_TURN_LIMIT } from '../../format/comic.js';
 import { loadPack, svgText, recolour, findItem } from '../../assets/packs.js';
 import {
   partBoxes, partRef, starterCharacters, blankCharacter, packFor, EXPRESSIONS, SLOT_COLOURS, STYLE_PACKS,
@@ -280,10 +280,71 @@ export function stickerSize(item) {
   return { w: STICKER_WIDTH, h: Math.max(1, Math.round(STICKER_WIDTH * ratio)) };
 }
 
+/** How far the art leans, in degrees, when only one of the two turns is set. */
+export const STICKER_TURN_SKEW = 10;
+
+/**
+ * A turn as the art draws it: a number in range, and 0 when it is absent.
+ * The saved range is the format's (format v6), so a hand-made file cannot
+ * fold a sticker in half.
+ * @param {unknown} value
+ * @returns {number} degrees
+ */
+export function stickerAngle(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return 0;
+  return Math.max(-STICKER_TURN_LIMIT, Math.min(STICKER_TURN_LIMIT, n));
+}
+
+/**
+ * How a turned sticker's art is drawn: `turnY` (around the up-down line)
+ * foreshortens the width, `tipX` (forwards/back) foreshortens the height, and
+ * one turn on its own leans the art a little, so a lean reads as a lean and
+ * not as a narrow sticker.
+ * @param {object} object a sticker object
+ * @returns {{ turnY: number, tipX: number, scaleX: number, scaleY: number, skewX: number }}
+ */
+export function stickerTurn(object) {
+  const turnY = stickerAngle(object && object.turnY);
+  const tipX = stickerAngle(object && object.tipX);
+  const rad = Math.PI / 180;
+  let skewX = 0;
+  if (turnY && !tipX) skewX = STICKER_TURN_SKEW * Math.sin(rad * turnY);
+  else if (tipX && !turnY) skewX = -STICKER_TURN_SKEW * Math.sin(rad * tipX);
+  return { turnY, tipX, scaleX: Math.cos(rad * turnY), scaleY: Math.cos(rad * tipX), skewX };
+}
+
+/**
+ * Turn a sticker's art inside its own box.
+ *
+ * The art is scaled about the middle of the w x h box and leans with a small
+ * skew; the box itself is untouched, so the selection handles, snapping, panel
+ * order, thumbnails, the flipbook place and every export (PDF, DOCX, the
+ * reader, the GIF) keep the same rectangle and get the turn for free.
+ * @param {object} part the art, already fitted to (0, 0)-(w, h)
+ * @param {object} object the sticker
+ * @returns {object} the same part
+ */
+export function turnStickerPart(part, object) {
+  const turn = stickerTurn(object);
+  if (!turn.turnY && !turn.tipX) return part; // flat: the art is untouched
+  part.set({
+    originX: 'center',
+    originY: 'center',
+    left: Math.max(0, Number(object.w) || 0) / 2,
+    top: Math.max(0, Number(object.h) || 0) / 2,
+    scaleX: (Number(part.scaleX) || 1) * turn.scaleX,
+    scaleY: (Number(part.scaleY) || 1) * turn.scaleY,
+    skewX: turn.skewX,
+  });
+  if (typeof part.setCoords === 'function') part.setCoords();
+  return part;
+}
+
 async function buildSticker(object, ctx) {
   const svg = recolour(await svgText(object.assetRef), stickerColour(object.assetRef, object.tint));
   const part = await svgInBox(ctx.fabric, svg, { x: 0, y: 0, w: object.w, h: object.h });
-  return part ? [part] : [];
+  return part ? [turnStickerPart(part, object)] : [];
 }
 
 /**
@@ -355,6 +416,8 @@ renderers.register({
 renderers.register({
   type: 'sticker',
   async create(object, ctx) {
+    // The turns are drawn inside this group (turnStickerPart), so the group
+    // is still exactly w x h and nothing outside the sticker has to know.
     return ctx.fixedGroup(await buildSticker(object, ctx), object.w, object.h, { objectCaching: true });
   },
 });

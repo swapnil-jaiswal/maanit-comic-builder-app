@@ -6,7 +6,7 @@
  * The package's index.js turns the results into commands from
  * src/core/edits.js; nothing in this file changes a comic by itself.
  */
-import { PAGE_SIZE, newId } from '../../format/comic.js';
+import { PAGE_SIZE, newId, STICKER_TURNS, STICKER_TURN_LIMIT, STICKER_TURN_STEP } from '../../format/comic.js';
 import { actorCharacterIds } from '../../format/flipbook.js';
 import { LOOK_LIMITS } from '../../format/look.js';
 
@@ -215,6 +215,38 @@ export function flipPatch(object) {
     return { tail: { x: Math.round(object.w - tail.x), y: tail.y } };
   }
   return { flipX: !object.flipX };
+}
+
+/**
+ * The patch that turns an object upside-down, or null if it cannot be turned
+ * that way. Words would be upside-down, so captions and sound words stay put;
+ * a sticker, a character, a picture, a drawing and a flipbook all flip.
+ * @param {object} object
+ * @returns {object | null}
+ */
+export function flipVPatch(object) {
+  if (TEXT_TYPES.has(object.type)) return null;
+  if (object.type === 'bubble') return null; // a bubble's words are the point
+  return { flipY: !object.flipY };
+}
+
+/**
+ * The patch for one press of Turn or Tip: a sticker's `turnY` (around the
+ * up-down line) or `tipX` (forwards/back) moves by one step, and the field is
+ * taken off again when it lands back at flat, so a sticker that never turned
+ * saves exactly as it did.
+ * @param {object} object
+ * @param {'turnY' | 'tipX'} key
+ * @param {1 | -1} direction
+ * @returns {object | null} null when this object cannot turn that way, or is already as far as it goes
+ */
+export function turnPatch(object, key, direction) {
+  if (!object || object.type !== 'sticker' || !STICKER_TURNS.includes(key)) return null;
+  const now = Number(object[key]) || 0;
+  const step = direction < 0 ? -STICKER_TURN_STEP : STICKER_TURN_STEP;
+  const next = Math.max(-STICKER_TURN_LIMIT, Math.min(STICKER_TURN_LIMIT, Math.round((now + step) / STICKER_TURN_STEP) * STICKER_TURN_STEP));
+  if (next === now) return null; // already at the limit: nothing to do
+  return { [key]: next === 0 ? undefined : next };
 }
 
 /**

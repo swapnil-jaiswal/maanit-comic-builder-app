@@ -14,7 +14,7 @@
  */
 
 import { EASE_STEPS, FLIP_LIMITS, STAGE } from '../../format/flipbook.js';
-import { createObject } from '../../format/comic.js';
+import { createObject, STICKER_TURNS } from '../../format/comic.js';
 import { SOUND_IDS } from '../../format/look.js';
 import { addActor, removeActor, setActor } from './edits.js';
 import { newActorId } from './model.js';
@@ -276,6 +276,27 @@ export function createActorBar({ host, api }) {
     }
   }
 
+  /**
+   * What a sticker actor keeps of the sticker on the page: its colour, its
+   * mirrors and its two turns. An actor used to drop the colour and draw the
+   * sticker flat, so a red sticker turned on the page came out in its own
+   * colours and straight.
+   * @param {object} sticker the page's sticker object
+   * @returns {object} fields for createObject('sticker', ...)
+   */
+  function stickerArt(sticker) {
+    const art = {
+      assetRef: sticker.assetRef,
+      tint: typeof sticker.tint === 'string' ? sticker.tint : null,
+      flipX: sticker.flipX === true,
+      flipY: sticker.flipY === true,
+    };
+    for (const key of STICKER_TURNS) {
+      if (typeof sticker[key] === 'number' && Number.isFinite(sticker[key])) art[key] = sticker[key];
+    }
+    return art;
+  }
+
   /** The stickers already on this page, as buttons. */
   function buildPagePicks() {
     pageSection.textContent = '';
@@ -293,7 +314,7 @@ export function createActorBar({ host, api }) {
       const b = button(name);
       b.setAttribute('aria-label', `Add the ${name} sticker as an actor`);
       b.addEventListener('click', () => addAsActor(
-        createObject('sticker', { assetRef: sticker.assetRef }),
+        createObject('sticker', stickerArt(sticker)),
         { w: sticker.w, h: sticker.h },
       ));
       pageSection.append(b);

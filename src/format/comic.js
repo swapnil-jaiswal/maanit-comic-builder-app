@@ -1,5 +1,5 @@
 /**
- * Comic format v5: the saved shape of a comic.
+ * Comic format v6: the saved shape of a comic.
  *
  * The format is plain JSON in page coordinates and does not depend on
  * Fabric.js. Image bytes are never stored inside the JSON: an image object
@@ -11,11 +11,13 @@
  * sounds: four more bubble styles, joined and curved-tail bubbles, bold/italic
  * letters, a letter outline, a box line and box shape, sound-word art, a second
  * fill and a sound, and a fill on a closed drawing stroke. Version 5 adds actor
- * puppets to a flipbook: `pingpong` and `actors`. Every version 5 field is
- * optional and absent at its default, so no existing object is reinterpreted
- * and an old comic keeps its bytes. A version 1, 2, 3 or 4 comic is upgraded in
- * place by migrateComic; the rules of the new fields are in look.js and
- * flipbook.js.
+ * puppets to a flipbook: `pingpong` and `actors`. Version 6 adds two more turns
+ * to a sticker, `turnY` and `tipX`: degrees around the up-down line and
+ * forwards/back, so a sticker can lean and tip as well as be mirrored. Every
+ * version 6 field is optional and absent at its default (flat), so no existing
+ * object is reinterpreted and an old comic keeps its bytes. A version 1, 2, 3,
+ * 4 or 5 comic is upgraded in place by migrateComic; the rules of the new
+ * fields are in look.js and flipbook.js.
  */
 
 import {
@@ -29,7 +31,16 @@ import { validateLook, validateJoins, validateFill } from './look.js';
 export { SHAPES, PAGE_SIZES, shapeOf, isKnownPageSize, pageSizeChoices };
 
 export const FORMAT_NAME = 'comic-studio';
-export const FORMAT_VERSION = 5;
+export const FORMAT_VERSION = 6;
+/**
+ * The two extra turns a sticker can have (format 6), in degrees: `turnY` is
+ * around the up-down line and `tipX` is forwards/back. Absent means flat.
+ */
+export const STICKER_TURNS = Object.freeze(['turnY', 'tipX']);
+/** The most a sticker may turn or tip either way, in degrees. */
+export const STICKER_TURN_LIMIT = 60;
+/** One press of the Turn or Tip button moves a sticker by this many degrees. */
+export const STICKER_TURN_STEP = 15;
 
 /**
  * The default page size in page units (A4 at 150 dpi), kept under its old name
@@ -405,6 +416,18 @@ export function checkObjectFields(o, q, err, ctx) {
   if (typeof o.flipY !== 'boolean') err(`${q}.flipY`, 'must be true or false');
   if (typeof o.locked !== 'boolean') err(`${q}.locked`, 'must be true or false');
   if (o.panelId !== null && !ctx.panelIds.has(o.panelId)) err(`${q}.panelId`, 'must be null or a panel on this page');
+  // Version 6: two more turns, and stickers only. Both are absent when the
+  // sticker is flat, so a sticker that never turned saves exactly as it did.
+  for (const key of STICKER_TURNS) {
+    if (o[key] === undefined) continue;
+    if (o.type !== 'sticker') {
+      err(`${q}.${key}`, 'only a sticker turns this way');
+    } else if (!isNum(o[key])) {
+      err(`${q}.${key}`, 'must be a number');
+    } else if (o[key] < -STICKER_TURN_LIMIT || o[key] > STICKER_TURN_LIMIT) {
+      err(`${q}.${key}`, `must be between -${STICKER_TURN_LIMIT} and ${STICKER_TURN_LIMIT} degrees`);
+    }
+  }
 }
 
 /**
@@ -490,7 +513,8 @@ export function checkObjectBody(o, q, err, ctx) {
  * because no added version reinterprets an existing field: v2 added the
  * flipbook type (new objects only), v3 added page shapes (the page size was
  * already saved, and a Tall page keeps its size), v4 added optional looks and
- * sounds and v5 optional flipbook actors, both absent at their defaults.
+ * sounds, v5 optional flipbook actors, and v6 optional sticker turns, all
+ * absent at their defaults.
  * @param {object} doc
  * @returns {object} the same document
  */
@@ -504,6 +528,7 @@ export function migrateComic(doc) {
   if (doc.version < 3) doc.version = 3;
   if (doc.version < 4) doc.version = 4;
   if (doc.version < 5) doc.version = 5;
+  if (doc.version < 6) doc.version = 6;
   return doc;
 }
 
