@@ -939,6 +939,11 @@ export function setup(editor) {
     if (bar) bar.remove();
     bar = null;
   };
+  /**
+   * The icon each bar's dock heading carries. Colours are a paint job, not a
+   * person: a 🧍 over "Sticker colour" reads as another character tool.
+   */
+  const BAR_ICONS = { 'Sticker colour': '🎨' };
   const openBar = (label) => {
     if (!bar) {
       injectStyle();
@@ -958,7 +963,7 @@ export function setup(editor) {
     // over the dock's right edge. The heading says what the buttons change.
     if (barDock && label !== barTitle) {
       barTitle = label;
-      barSection = barDock.add({ id: 'character', title: `🧍 ${label}`, order: 26, element: bar });
+      barSection = barDock.add({ id: 'character', title: `${BAR_ICONS[label] || '🧍'} ${label}`, order: 26, element: bar });
     }
     return bar;
   };

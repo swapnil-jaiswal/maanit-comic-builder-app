@@ -87,11 +87,41 @@ const STYLES = `
   display: flex;
   flex-wrap: wrap;
   justify-content: center;
-  gap: 8px;
+  gap: 6px;
   width: 100%;
 }
 .objects-turn[hidden] { display: none; }
 .objects-turn .objects-button { min-width: 44px; }
+/* One labelled line per axis (Turn, Tip), then Flat again. A row is its own
+   whole line at 100% of the pad: the label, the two buttons and the angle can
+   never be split across lines on a narrow dock or a phone's sheet. */
+.objects-turn-row {
+  display: flex;
+  flex: 1 1 100%;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 0;
+}
+.objects-turn-row .objects-button { padding: 0 8px; }
+.objects-turn-label {
+  flex: 0 1 auto;
+  min-width: 2.4em;
+  font: 600 16px/1.15 system-ui, sans-serif;
+  text-align: right;
+  white-space: nowrap;
+}
+.objects-turn-angle {
+  flex: 0 0 auto;
+  min-width: 2.6em;
+  font: 16px/1.15 system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
+  text-align: left;
+  white-space: nowrap;
+}
+/* The dock lays the bar out as a two-column grid (dock.css): the pad is one
+   row of that grid, not a half-width cell. */
+.dock-panel.objects-bar > .objects-turn { grid-column: 1 / -1; }
 `.trim();
 
 /** The stylesheet goes in once, however often setup() runs. */
@@ -259,8 +289,15 @@ export function setup(editor) {
   function setTurnOpen(open) {
     turnPop.hidden = !open;
     turnButton.setAttribute('aria-expanded', String(!!open));
-    if (open) refreshTurnButtons();
-    else if (turnPop.contains(document.activeElement)) turnButton.focus();
+    if (open) {
+      refreshTurnButtons();
+      // On a short dock sheet the pad opens below the fold: bring it into
+      // view, so the child who just pressed 🔄 Turn can see it without
+      // hunting for it. On the laptop the dock fits, so nothing moves.
+      if (typeof turnPop.scrollIntoView === 'function') {
+        turnPop.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      }
+    } else if (turnPop.contains(document.activeElement)) turnButton.focus();
     place();
   }
 
@@ -424,8 +461,8 @@ export function setup(editor) {
   }
 
   addButton('📄 Make a copy', duplicateSelection);
-  const flipButton = addButton('↔️ Flip', flipSelection);
-  const flipUpButton = addButton('↕️ Flip', flipVertical);
+  const flipButton = addButton('↔️ Flip sideways', flipSelection);
+  const flipUpButton = addButton('↕️ Flip upside-down', flipVertical);
   const turnButton = addButton('🔄 Turn', () => setTurnOpen(turnPop.hidden));
   addButton('⬆️ Forward', () => stepOrder(1));
   addButton('⬇️ Backward', () => stepOrder(-1));
@@ -434,9 +471,11 @@ export function setup(editor) {
   addButton('🗑️ Delete', deleteSelection);
 
   /**
-   * The Turn pop-up: ⬅️ ➡️ turn the sticker, ⬆️ ⬇️ tip it, and one way back to
-   * flat. It lives inside the bar, so it is placed with it and on a phone it
-   * wraps rather than covering the page strip's bar.
+   * The Turn pad: one labelled row per axis with the angle it shows (Turn
+   * ⬅️ ➡️ 30°, Tip 🔼 🔽 0°), then Flat again. It lives inside the bar, so it
+   * is placed with it and on a phone it wraps rather than covering the page
+   * strip's bar. Tip's arrows are deliberately not ⬆️ ⬇️, which already mean
+   * Forward and Backward on this bar.
    */
   const turnPop = document.createElement('div');
   turnPop.className = 'objects-turn';
@@ -446,31 +485,62 @@ export function setup(editor) {
   turnPop.id = 'objects-turn';
   turnButton.setAttribute('aria-controls', 'objects-turn');
   turnButton.setAttribute('aria-expanded', 'false');
-  for (const [label, title, key, direction] of [
-    ['⬅️', 'Turn it to the left', 'turnY', -1],
-    ['➡️', 'Turn it to the right', 'turnY', 1],
-    ['⬆️', 'Tip it backwards', 'tipX', -1],
-    ['⬇️', 'Tip it forwards', 'tipX', 1],
-  ]) {
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.className = 'objects-button objects-turn-button';
-    button.textContent = label;
-    button.title = title;
-    button.setAttribute('aria-label', title);
-    button.dataset.turn = key;
-    button.dataset.direction = String(direction);
-    button.addEventListener('click', () => turnSelection(key, direction));
-    turnPop.append(button);
-    turnButtons.push(button);
-  }
+  /** The angle shown in each row, by the field it reads: turnY and tipX. */
+  const turnAngles = new Map();
+  /** One labelled row of the pad: name, its two buttons, then the angle. */
+  const turnRow = (key, name, buttons) => {
+    const row = document.createElement('div');
+    row.className = 'objects-turn-row';
+    row.dataset.row = key;
+    row.setAttribute('role', 'group');
+    row.setAttribute('aria-label', name);
+    const label = document.createElement('span');
+    label.className = 'objects-turn-label';
+    label.textContent = name;
+    // The row's own accessible name says this; read twice would be noise.
+    label.setAttribute('aria-hidden', 'true');
+    row.append(label);
+    for (const [glyph, title, direction] of buttons) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'objects-button objects-turn-button';
+      button.textContent = glyph;
+      button.title = title;
+      button.setAttribute('aria-label', title);
+      button.dataset.turn = key;
+      button.dataset.direction = String(direction);
+      button.addEventListener('click', () => turnSelection(key, direction));
+      row.append(button);
+      turnButtons.push(button);
+    }
+    const angle = document.createElement('span');
+    angle.className = 'objects-turn-angle';
+    angle.dataset.angle = key;
+    angle.textContent = '0°';
+    row.append(angle);
+    turnAngles.set(key, angle);
+    turnPop.append(row);
+    return row;
+  };
+  turnRow('turnY', 'Turn', [
+    ['⬅️', 'Turn it to the left', -1],
+    ['➡️', 'Turn it to the right', 1],
+  ]);
+  turnRow('tipX', 'Tip', [
+    ['🔼', 'Tip it back', -1],
+    ['🔽', 'Tip it forward', 1],
+  ]);
   const flatButton = document.createElement('button');
   flatButton.type = 'button';
   flatButton.className = 'objects-button objects-turn-button';
   flatButton.textContent = 'Flat again';
   flatButton.title = 'Lay the sticker flat again';
   flatButton.addEventListener('click', flatAgain);
-  turnPop.append(flatButton);
+  // Flat again has a line of its own, so it reads as the way out of the pad.
+  const flatRow = document.createElement('div');
+  flatRow.className = 'objects-turn-row';
+  flatRow.append(flatButton);
+  turnPop.append(flatRow);
   bar.append(turnPop);
 
   document.body.append(bar);
@@ -522,7 +592,8 @@ export function setup(editor) {
 
   /**
    * Close the ends of the Turn buttons (a sticker at ±60 cannot go further)
-   * and Flat when every chosen sticker is already flat.
+   * and Flat when every chosen sticker is already flat, and show the angle
+   * each row is at (one angle when the chosen stickers agree, "–" when not).
    */
   function refreshTurnButtons() {
     const chosen = selected().filter((o) => o.type === 'sticker');
@@ -530,6 +601,10 @@ export function setup(editor) {
       const key = button.dataset.turn;
       const direction = Number(button.dataset.direction);
       button.disabled = !chosen.some((o) => !o.locked && turnPatch(o, key, direction));
+    }
+    for (const [key, angle] of turnAngles) {
+      const values = [...new Set(chosen.map((o) => Math.round(Number(o[key]) || 0)))];
+      angle.textContent = values.length === 1 ? `${values[0]}°` : '–';
     }
     if (flatButton) flatButton.disabled = !chosen.some((o) => !o.locked && (o.turnY !== undefined || o.tipX !== undefined));
   }
