@@ -273,20 +273,22 @@ describe('setupMobileShell', () => {
     expect(next.disabled).toBe(false);
   });
 
-  it('does not call the page drawn until the strip says it is built (item 5)', () => {
+  it('does not call the page up for Pages until the strip says it is built (item 5)', () => {
     // The view puts its canvas in the stage, and the page strip is made a
-    // breath later, then says it is built. A press answered on the canvas
-    // alone would step with the shell's own count, not the strip's "n/m".
+    // breath later, then says it is built. For 📄 Pages the canvas alone is
+    // not enough: the tray is built with the strip, and a press answered on
+    // the canvas alone lands in a tray that has not wired its listeners yet.
     const editor = start();
-    const onDraw = vi.fn();
-    document.querySelector('#tools button[data-tool="draw"]').addEventListener('click', onDraw);
-    document.getElementById('mob-draw').click();
-    expect(onDraw, 'the canvas alone is not the drawn page any more').not.toHaveBeenCalled();
+    const asked = vi.fn();
+    window.addEventListener('comic:open-pages', asked);
+    document.getElementById('mob-pages').click();
+    expect(asked, 'the canvas alone is not the built tray any more').not.toHaveBeenCalled();
     // The strip arrives and says it is built, as src/main.js has it do.
     editor.pageStrip = fakeStrip(editor);
-    expect(onDraw, 'the strip on the editor is not its word that it is built').not.toHaveBeenCalled();
+    expect(asked, 'the strip on the editor is not its word that it is built').not.toHaveBeenCalled();
     shell.stripReady();
-    expect(onDraw).toHaveBeenCalledTimes(1);
+    expect(asked).toHaveBeenCalledTimes(1);
+    window.removeEventListener('comic:open-pages', asked);
   });
 
   it('keeps a kept press when the same comic is loaded again (item 1)', async () => {
@@ -569,6 +571,81 @@ describe('setupMobileShell', () => {
     await new Promise((resolve) => { setTimeout(resolve, 5); });
     expect(asked, 'nothing is held for ever').toHaveBeenCalledTimes(1);
     window.removeEventListener('comic:open-pages', asked);
+  });
+
+  it('answers a press at once once the fallback has run, with no watch (item 1)', async () => {
+    // With no MutationObserver the re-check one turn after the strip's word is
+    // the last thing that can answer a kept press. A press made after it used
+    // to be kept for an event that could never come, and was held for ever.
+    vi.stubGlobal('MutationObserver', undefined);
+    buildPage({ drawn: false });
+    const editor = start();
+    editor.pageStrip = fakeStrip(editor);
+    shell.stripReady();
+    // The fallback's turn, with nothing held and no canvas to be had.
+    await new Promise((resolve) => { setTimeout(resolve, 5); });
+    expect(document.querySelector('#stage canvas'), 'no canvas came').toBeNull();
+
+    // The press made now has nothing left to wait for: it is answered at once,
+    // and one press is still one toggle.
+    const asked = vi.fn();
+    window.addEventListener('comic:open-pages', asked);
+    document.getElementById('mob-pages').click();
+    expect(asked, 'nothing is held for ever').toHaveBeenCalledTimes(1);
+    expect(asked.mock.calls[0][0].detail).toEqual({ toggle: true, from: 'mobile-bar' });
+    window.removeEventListener('comic:open-pages', asked);
+  });
+
+  it('answers Draw and the arrows on the canvas alone when the strip never says (item 2)', async () => {
+    // new PageStrip(...) threw, so stripReady never comes: the canvas is fine,
+    // and Draw and ◂ / ▸ act on it. Only 📄 Pages needs the strip's tray.
+    buildPage({ drawn: false });
+    const editor = start();
+    const onDraw = vi.fn();
+    document.querySelector('#tools button[data-tool="draw"]').addEventListener('click', onDraw);
+    // The view's canvas, and no strip: the constructor threw before it could
+    // put itself on the editor or say it was built.
+    drawPage();
+    expect(editor.pageStrip).toBeUndefined();
+    // The editor says which comic it holds, so the arrows are live.
+    editor.emit('comic', editor.comic);
+
+    document.getElementById('mob-draw').click();
+    expect(onDraw, 'the canvas is there, so Draw is answered on it').toHaveBeenCalledTimes(1);
+    // ◂ / ▸ step the page the shell knows how to step.
+    document.getElementById('mob-next').click();
+    expect(editor.currentPageId).toBe('p3');
+    document.getElementById('mob-prev').click();
+    expect(editor.currentPageId).toBe('p2');
+
+    // 📄 Pages is still held for the strip's word: its tray is built with the
+    // strip, and there is none.
+    const asked = vi.fn();
+    window.addEventListener('comic:open-pages', asked);
+    document.getElementById('mob-pages').click();
+    await new Promise((resolve) => { setTimeout(resolve, 5); });
+    expect(asked, 'Pages waits for the strip, as it must').not.toHaveBeenCalled();
+    window.removeEventListener('comic:open-pages', asked);
+  });
+
+  it('takes the fallback’s one turn off with the shell (item 3)', async () => {
+    // The strip's word and the shell's going away can come in the same turn.
+    // The re-check must go with the shell: an answer after destroy() is an
+    // answer into a page that no longer has a bar.
+    vi.stubGlobal('MutationObserver', undefined);
+    buildPage({ drawn: false });
+    const editor = start();
+    const onDraw = vi.fn();
+    document.querySelector('#tools button[data-tool="draw"]').addEventListener('click', onDraw);
+    document.getElementById('mob-draw').click();
+    expect(onDraw, 'no page to draw on yet').not.toHaveBeenCalled();
+
+    editor.pageStrip = fakeStrip(editor);
+    shell.stripReady();
+    shell.destroy();
+
+    await new Promise((resolve) => { setTimeout(resolve, 5); });
+    expect(onDraw, 'nothing is answered after the shell is gone').not.toHaveBeenCalled();
   });
 
   it('holds Draw and Pages together: one tile click and one tray toggle (item 4)', async () => {
