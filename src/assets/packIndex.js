@@ -30,6 +30,8 @@ const FILE_RE = /^[a-z0-9][a-z0-9_-]*(\.[a-z0-9_-]+)*$/i;
 
 const ID_RE = /^[a-z0-9-]+$/;
 const TAG_RE = /^[a-z0-9-]+$/;
+/** A colour the art can be drawn in: the same shape a placed sticker's tint has. */
+const COLOUR_RE = /^#[0-9a-fA-F]{6}$/;
 
 /**
  * Check a pack index against format v1.
@@ -138,6 +140,10 @@ function validateItem(item, p, ids, err) {
   if (item.recolourable !== undefined && typeof item.recolourable !== 'boolean') {
     err(`${p}.recolourable`, 'must be true or false');
   }
+
+  // The colour an item is drawn in before the child picks one. Optional: art
+  // that has no natural colour keeps drawing the way it always has.
+  if (item.colour !== undefined) checkColour(item.colour, `${p}.colour`, err);
 }
 
 function checkFileName(file, path, kind, err) {
@@ -170,6 +176,10 @@ function checkTag(v, path, err) {
 function checkId(v, path, err) {
   if (typeof v !== 'string') return err(path, 'must be text');
   if (!ID_RE.test(v)) err(path, 'must use lowercase letters, digits and dashes');
+}
+
+function checkColour(v, path, err) {
+  if (typeof v !== 'string' || !COLOUR_RE.test(v)) err(path, 'must be #rrggbb');
 }
 
 function checkStr(v, path, err) {

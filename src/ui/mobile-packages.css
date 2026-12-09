@@ -85,13 +85,55 @@
   }
   /* One row each, scrolled sideways on a narrow phone: three wrapped rows of
      tabs on a 390 px screen is the whole card. */
-  html[data-phone] .stickers-pop .stickers-top,
   html[data-phone] .stickers-pop .stickers-tabs,
   html[data-phone] .stickers-pop .stickers-recent-row {
     flex-wrap: nowrap;
     overflow-x: auto;
     overflow-y: hidden;
   }
+
+  /* ---------- the four library tabs on a 390 px phone ----------
+     All four doors are on screen at once, so a child never has to guess that
+     the row slides sideways: ONE row, four equal columns, the icon over a
+     short word ("Mine", not "My stickers"). The tab's accessible name is set
+     on the tab itself (src/packages/stickers/index.js), so these shorter words
+     are only what is painted. */
+  html[data-phone] .stickers-pop .stickers-top {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 4px;
+    overflow: visible;
+  }
+  html[data-phone] .stickers-pop .stickers-toptab {
+    flex-direction: column;
+    justify-content: center;
+    gap: 1px;
+    box-sizing: border-box;
+    min-width: 0;
+    min-height: 48px;
+    padding: 4px 3px;
+    font-size: 14px;
+    line-height: 1.1;
+    white-space: nowrap;
+    text-align: center;
+  }
+  html[data-phone] .stickers-pop .stickers-toptab-icon { font-size: 17px; }
+  html[data-phone] .stickers-pop .stickers-toptab-word { display: none; }
+  html[data-phone] .stickers-pop .stickers-toptab-word-short { display: inline; }
+
+  /* A group chip keeps its whole name and its count. The row still slides
+     sideways (as it always has), but no chip is squeezed into a column too
+     narrow for its words, which is what cut "Critters" down to "Critte": on a
+     phone a chip is as wide as its words need. */
+  html[data-phone] .stickers-pop .stickers-tab {
+    flex: 0 0 auto;
+    white-space: normal;
+    text-align: center;
+  }
+
+  /* The phone's own words for the last stickers used ("🕘 Used lately"). */
+  html[data-phone] .stickers-pop .stickers-recent-words { display: none; }
+  html[data-phone] .stickers-pop .stickers-recent-words-phone { display: inline; }
 
   html[data-phone='landscape'] .panels-popover,
   html[data-phone='landscape'] .panels-colour-popover,

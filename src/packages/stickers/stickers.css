@@ -61,11 +61,34 @@
 }
 .stickers-recent[hidden] { display: none; }
 .stickers-recent-label { font: 16px/1.2 system-ui, sans-serif; }
+/* The phone's words for the row (see renderRecent); a laptop keeps "🕘 Recent". */
+.stickers-recent-words-phone { display: none; }
 .stickers-recent-row {
   display: flex;
   gap: 6px;
   flex-wrap: wrap;
 }
+
+/* 🌟 My stickers with nothing kept yet: what to do next, and a real button
+   that does it (44 px, the same look as the other buttons here). */
+.stickers-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+.stickers-make {
+  min-height: 44px;
+  padding: 0 14px;
+  font: 18px/1 system-ui, sans-serif;
+  border: 2px solid #1d1d1d;
+  border-radius: 12px;
+  background: #f4f4f4;
+  color: #1d1d1d;
+  cursor: pointer;
+}
+.stickers-make:hover { background: #e6f0ff; }
+.stickers-make:focus-visible { outline: 3px solid #1d1d1d; outline-offset: 2px; }
 
 .stickers-body { min-height: 88px; }
 
@@ -116,6 +139,7 @@
 .stickers-toptab {
   display: flex;
   align-items: center;
+  gap: 0.28em;
   min-height: 44px;
   padding: 0 12px;
   font: 18px/1 system-ui, sans-serif;
@@ -126,6 +150,11 @@
   cursor: pointer;
   white-space: nowrap;
 }
+/* A phone paints the short label over the icon; everywhere else the tab's own
+   label is the one shown (the accessible name is set on the tab itself, so
+   neither of these words renames it). */
+.stickers-toptab-word-short { display: none; }
+.stickers-toptab-icon { line-height: 1; }
 .stickers-toptab:hover { background: #e6f0ff; }
 .stickers-toptab[aria-selected='true'] { background: #ffe680; }
 .stickers-toptab:focus-visible,
@@ -144,6 +173,43 @@
   border: 2px solid #1d1d1d;
   border-radius: 12px;
 }
+
+/* The search box and its Clear button share one row: the box fills what the
+   button leaves, so a child's finger has a 44 px way out of a search. */
+.stickers-find {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.stickers-find .stickers-search {
+  flex: 1 1 auto;
+  width: auto;
+}
+
+.stickers-clear {
+  flex: 0 0 auto;
+  min-height: 44px;
+  min-width: 44px;
+  padding: 0 12px;
+  font: 18px/1 system-ui, sans-serif;
+  color: #1d1d1d;
+  background: #f4f4f4;
+  border: 2px solid #1d1d1d;
+  border-radius: 12px;
+  cursor: pointer;
+}
+.stickers-clear:hover { background: #e6f0ff; }
+.stickers-clear[hidden] { display: none; }
+
+/* "3 stickers found for “cat”": kept above the grid, so it does not scroll
+   away with the answers it describes. */
+.stickers-found {
+  margin: 0;
+  padding: 0 2px;
+  font: 16px/1.2 system-ui, sans-serif;
+}
+.stickers-found[hidden] { display: none; }
 
 .stickers-message {
   margin: 0;
@@ -171,4 +237,9 @@
   color: #1d1d1d;
   cursor: pointer;
 }
-.stickers-colour[aria-pressed='true'] { outline: 4px solid #1d1d1d; outline-offset: -6px; }
+/* One "chosen" mark everywhere: the tools panel's plain yellow (app.css
+   --selected) — the same mark its own colour row uses. The "Original colour"
+   chip takes that yellow as its background, the way every pressed tools button
+   does; a swatch cannot, because its own colour sits on top, so the yellow
+   shows as a ring around it. */
+.stickers-colour[data-colour][aria-pressed='true'] { box-shadow: 0 0 0 4px var(--selected); }

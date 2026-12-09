@@ -20,6 +20,7 @@
     "animals"
    ],
    "recolourable": true,
+   "colour": "#9aa3ad",
    "label": "Cat"
   },
   {
@@ -33,6 +34,7 @@
     "animals"
    ],
    "recolourable": true,
+   "colour": "#b57a45",
    "label": "Dog"
   },
   {
@@ -46,6 +48,7 @@
     "animals"
    ],
    "recolourable": true,
+   "colour": "#e5e3e8",
    "label": "Bunny"
   },
   {
@@ -59,6 +62,7 @@
     "animals"
    ],
    "recolourable": true,
+   "colour": "#7a4a26",
    "label": "Bear"
   },
   {
@@ -72,6 +76,7 @@
     "animals"
    ],
    "recolourable": true,
+   "colour": "#e2681f",
    "label": "Fox"
   },
   {
@@ -85,6 +90,7 @@
     "animals"
    ],
    "recolourable": true,
+   "colour": "#96602f",
    "label": "Owl"
   },
   {
@@ -98,6 +104,7 @@
     "animals"
    ],
    "recolourable": true,
+   "colour": "#ef8f2f",
    "label": "Fish"
   },
   {
@@ -111,6 +118,7 @@
     "animals"
    ],
    "recolourable": true,
+   "colour": "#3f9b4f",
    "label": "Turtle"
   },
   {
@@ -124,6 +132,7 @@
     "food"
    ],
    "recolourable": true,
+   "colour": "#d81f2a",
    "label": "Apple"
   },
   {
@@ -137,6 +146,7 @@
     "food"
    ],
    "recolourable": true,
+   "colour": "#f2b134",
    "label": "Pizza slice"
   },
   {
@@ -150,6 +160,7 @@
     "food"
    ],
    "recolourable": true,
+   "colour": "#f278a8",
    "label": "Cupcake"
   },
   {
@@ -163,6 +174,7 @@
     "food"
    ],
    "recolourable": true,
+   "colour": "#f7e0b6",
    "label": "Ice cream cone"
   },
   {
@@ -176,6 +188,7 @@
     "food"
    ],
    "recolourable": true,
+   "colour": "#d99b55",
    "label": "Donut"
   },
   {
@@ -189,6 +202,7 @@
     "food"
    ],
    "recolourable": true,
+   "colour": "#3f9b4f",
    "label": "Watermelon slice"
   },
   {
@@ -202,6 +216,7 @@
     "food"
    ],
    "recolourable": true,
+   "colour": "#c8873c",
    "label": "Burger"
   },
   {
@@ -215,6 +230,7 @@
     "food"
    ],
    "recolourable": true,
+   "colour": "#ef7d22",
    "label": "Carrot"
   },
   {
@@ -228,6 +244,7 @@
     "vehicles"
    ],
    "recolourable": true,
+   "colour": "#d63b3b",
    "label": "Car"
   },
   {
@@ -241,6 +258,7 @@
     "vehicles"
    ],
    "recolourable": true,
+   "colour": "#f2b81e",
    "label": "Bus"
   },
   {
@@ -254,6 +272,7 @@
     "vehicles"
    ],
    "recolourable": true,
+   "colour": "#3a8bdd",
    "label": "Plane"
   },
   {
@@ -267,6 +286,7 @@
     "vehicles"
    ],
    "recolourable": true,
+   "colour": "#2f9e63",
    "label": "Train engine"
   },
   {
@@ -280,6 +300,7 @@
     "vehicles"
    ],
    "recolourable": true,
+   "colour": "#7a5cd6",
    "label": "Bicycle"
   },
   {
@@ -293,6 +314,7 @@
     "vehicles"
    ],
    "recolourable": true,
+   "colour": "#23b3c9",
    "label": "Boat"
   },
   {
@@ -306,6 +328,7 @@
     "vehicles"
    ],
    "recolourable": true,
+   "colour": "#ec8a1e",
    "label": "Helicopter"
   },
   {
@@ -319,6 +342,7 @@
     "vehicles"
    ],
    "recolourable": true,
+   "colour": "#4c9a2a",
    "label": "Tractor"
   },
   {
@@ -332,6 +356,7 @@
     "space"
    ],
    "recolourable": true,
+   "colour": "#dd4b3e",
    "label": "Rocket"
   },
   {
@@ -345,6 +370,7 @@
     "space"
    ],
    "recolourable": true,
+   "colour": "#8b5cd6",
    "label": "Planet"
   },
   {
@@ -358,6 +384,7 @@
     "space"
    ],
    "recolourable": true,
+   "colour": "#cfc7b0",
    "label": "Moon"
   },
   {
@@ -371,6 +398,7 @@
     "space"
    ],
    "recolourable": true,
+   "colour": "#ffd23f",
    "label": "Star"
   },
   {
@@ -384,6 +412,7 @@
     "space"
    ],
    "recolourable": true,
+   "colour": "#dfe6ee",
    "label": "Space helmet"
   },
   {
@@ -397,6 +426,7 @@
     "space"
    ],
    "recolourable": true,
+   "colour": "#57b98a",
    "label": "U F O"
   },
   {
@@ -410,6 +440,7 @@
     "space"
    ],
    "recolourable": true,
+   "colour": "#6fc7ef",
    "label": "Comet"
   },
   {
@@ -423,6 +454,7 @@
     "space"
    ],
    "recolourable": true,
+   "colour": "#9aa6b2",
    "label": "Satellite"
   },
   {
@@ -436,6 +468,7 @@
     "nature"
    ],
    "recolourable": true,
+   "colour": "#3f8f3a",
    "label": "Tree"
   },
   {
@@ -449,6 +482,7 @@
     "nature"
    ],
    "recolourable": true,
+   "colour": "#ee6fa8",
    "label": "Flower"
   },
   {
@@ -462,6 +496,7 @@
     "nature"
    ],
    "recolourable": true,
+   "colour": "#d94a3d",
    "label": "Mushroom"
   },
   {
@@ -475,6 +510,7 @@
     "nature"
    ],
    "recolourable": true,
+   "colour": "#ffd23f",
    "label": "Sun"
   },
   {
@@ -488,6 +524,7 @@
     "nature"
    ],
    "recolourable": true,
+   "colour": "#e8f2fc",
    "label": "Cloud"
   },
   {
@@ -501,6 +538,7 @@
     "nature"
    ],
    "recolourable": true,
+   "colour": "#e53935",
    "label": "Rainbow"
   },
   {
@@ -514,6 +552,7 @@
     "nature"
    ],
    "recolourable": true,
+   "colour": "#5aa02c",
    "label": "Leaf"
   },
   {
@@ -527,6 +566,7 @@
     "nature"
    ],
    "recolourable": true,
+   "colour": "#8d8d8d",
    "label": "Rock"
   },
   {
@@ -540,6 +580,7 @@
     "effects"
    ],
    "recolourable": true,
+   "colour": "#e0263c",
    "label": "Heart"
   },
   {
@@ -553,6 +594,7 @@
     "effects"
    ],
    "recolourable": true,
+   "colour": "#ffcf3f",
    "label": "Star burst"
   },
   {
@@ -566,6 +608,7 @@
     "effects"
    ],
    "recolourable": true,
+   "colour": "#ffffff",
    "label": "Speech bubble"
   },
   {
@@ -579,6 +622,7 @@
     "effects"
    ],
    "recolourable": true,
+   "colour": "#ffffff",
    "label": "Thought bubble"
   },
   {
@@ -592,6 +636,7 @@
     "effects"
    ],
    "recolourable": true,
+   "colour": "#ffd23f",
    "label": "Lightning"
   },
   {
@@ -605,6 +650,7 @@
     "effects"
    ],
    "recolourable": true,
+   "colour": "#f0c04a",
    "label": "Sparkles"
   },
   {
@@ -618,6 +664,7 @@
     "effects"
    ],
    "recolourable": true,
+   "colour": "#ff8f2e",
    "label": "Radiating burst"
   },
   {
@@ -631,6 +678,7 @@
     "effects"
    ],
    "recolourable": true,
+   "colour": "#8e5bd0",
    "label": "Music note"
   }
  ]

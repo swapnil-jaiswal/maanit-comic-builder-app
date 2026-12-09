@@ -3,8 +3,8 @@
  *
  * A floating bar of big buttons appears while one or more objects are
  * selected: copy, flip (left to right, and upside-down), turn a sticker,
- * bring forward, send back, lock, snap to a panel and delete. Copy and paste
- * also answer Ctrl+C, Ctrl+V and Ctrl+D.
+ * make a sticker bigger or smaller, bring forward, send back, lock, snap to a
+ * panel and delete. Copy and paste also answer Ctrl+C, Ctrl+V and Ctrl+D.
  *
  * Every change goes through editor.stack.execute() with commands from
  * src/core/edits.js, inside one stack.transaction() per press, so one Ctrl+Z
@@ -16,12 +16,15 @@
 import { addObject, removeObject, reorderObject, updateObject, putCharacter } from '../../core/edits.js';
 import { addAssetCommand } from '../../core/assetEdits.js';
 import { registry } from '../../core/registry.js';
-import { duplicateObjects, pasteObjects, snapToPanel, flipPatch, flipVPatch, turnPatch, clipboardNeeds, pasteable, pastedUses, pastedCharacterIds } from './ops.js';
+import { duplicateObjects, pasteObjects, snapToPanel, flipPatch, flipVPatch, turnPatch, sizePatch, clipboardNeeds, pasteable, pastedUses, pastedCharacterIds } from './ops.js';
 import { APP_MARKER_PREFIX, clipboardPicture, hasAppMarker, noteObjectsFallbackPasted } from '../images/paste.js';
 // A panel colour is a locked drawing that belongs to its panel, not to the
 // child's selection: Select all leaves it alone so the bar's buttons never
 // offer to move, copy or delete it, and Backward never sends anything under it.
 import { isPanelColour } from '../panels/isColour.js';
+// A page with no saved panels draws its layout's own frames; a sticker placed
+// into one of them saves `panelId: null`, so the frames say where it lives.
+import { effectivePanels } from '../panels/effective.js';
 import { currentDock } from '../../ui/dock.js';
 
 /** Page units a copy is moved by when it is duplicated or pasted. */
@@ -87,11 +90,41 @@ const STYLES = `
   display: flex;
   flex-wrap: wrap;
   justify-content: center;
-  gap: 8px;
+  gap: 6px;
   width: 100%;
 }
 .objects-turn[hidden] { display: none; }
 .objects-turn .objects-button { min-width: 44px; }
+/* One labelled line per axis (Turn, Tip), then Flat again. A row is its own
+   whole line at 100% of the pad: the label, the two buttons and the angle can
+   never be split across lines on a narrow dock or a phone's sheet. */
+.objects-turn-row {
+  display: flex;
+  flex: 1 1 100%;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 0;
+}
+.objects-turn-row .objects-button { padding: 0 8px; }
+.objects-turn-label {
+  flex: 0 1 auto;
+  min-width: 2.4em;
+  font: 600 16px/1.15 system-ui, sans-serif;
+  text-align: right;
+  white-space: nowrap;
+}
+.objects-turn-angle {
+  flex: 0 0 auto;
+  min-width: 2.6em;
+  font: 16px/1.15 system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
+  text-align: left;
+  white-space: nowrap;
+}
+/* The dock lays the bar out as a two-column grid (dock.css): the pad is one
+   row of that grid, not a half-width cell. */
+.dock-panel.objects-bar > .objects-turn { grid-column: 1 / -1; }
 `.trim();
 
 /** The stylesheet goes in once, however often setup() runs. */
@@ -259,8 +292,15 @@ export function setup(editor) {
   function setTurnOpen(open) {
     turnPop.hidden = !open;
     turnButton.setAttribute('aria-expanded', String(!!open));
-    if (open) refreshTurnButtons();
-    else if (turnPop.contains(document.activeElement)) turnButton.focus();
+    if (open) {
+      refreshTurnButtons();
+      // On a short dock sheet the pad opens below the fold: bring it into
+      // view, so the child who just pressed 🔄 Turn can see it without
+      // hunting for it. On the laptop the dock fits, so nothing moves.
+      if (typeof turnPop.scrollIntoView === 'function') {
+        turnPop.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      }
+    } else if (turnPop.contains(document.activeElement)) turnButton.focus();
     place();
   }
 
@@ -287,6 +327,38 @@ export function setup(editor) {
         for (const object of selected().filter((o) => !o.locked)) { // locked things stay put
           const patch = turnPatch(object, key, direction);
           if (patch) editor.stack.execute(updateObject(editor.comic, page.id, object.id, patch, 'turn'));
+        }
+      });
+    });
+    refresh();
+  }
+
+  /**
+   * Grow (+1) or shrink (-1) each selected sticker by one step, about its
+   * centre, as one undo step. Bigger and Smaller are for stickers only, as
+   * Turn is: a picture, a figure or a bubble is placed at its own size.
+   *
+   * The patches are worked out first: if nothing would change (every sticker
+   * locked, or already as big or small as it goes) no undo step is opened, so
+   * Undo never walks back through a press that did nothing.
+   * @param {1 | -1} direction
+   */
+  function sizeSelection(direction) {
+    const page = editor.currentPage;
+    const panels = effectivePanels(editor.comic, page);
+    const size = editor.comic.page;
+    const label = direction > 0 ? 'bigger' : 'smaller';
+    const patches = [];
+    for (const object of selected()) {
+      if (object.locked || object.type !== 'sticker') continue; // locked things stay as they are
+      const patch = sizePatch(object, direction, panels, size);
+      if (patch) patches.push([object, patch]);
+    }
+    if (patches.length === 0) return;
+    act(label, () => {
+      editor.stack.transaction(label, () => {
+        for (const [object, patch] of patches) {
+          editor.stack.execute(updateObject(editor.comic, page.id, object.id, patch, label));
         }
       });
     });
@@ -424,9 +496,17 @@ export function setup(editor) {
   }
 
   addButton('📄 Make a copy', duplicateSelection);
-  const flipButton = addButton('↔️ Flip', flipSelection);
-  const flipUpButton = addButton('↕️ Flip', flipVertical);
+  const flipButton = addButton('↔️ Flip sideways', flipSelection);
+  const flipUpButton = addButton('↕️ Flip upside-down', flipVertical);
   const turnButton = addButton('🔄 Turn', () => setTurnOpen(turnPop.hidden));
+  // Bigger and Smaller sit beside Turn (round 2): a sticker grows or shrinks
+  // a step at a time, never leaving its panel and never smaller than a thumb.
+  const biggerButton = addButton('➕ Bigger', () => sizeSelection(1));
+  biggerButton.title = 'Make the sticker bigger';
+  biggerButton.setAttribute('aria-label', 'Make the sticker bigger');
+  const smallerButton = addButton('➖ Smaller', () => sizeSelection(-1));
+  smallerButton.title = 'Make the sticker smaller';
+  smallerButton.setAttribute('aria-label', 'Make the sticker smaller');
   addButton('⬆️ Forward', () => stepOrder(1));
   addButton('⬇️ Backward', () => stepOrder(-1));
   lockButton = addButton('🔒 Lock', toggleLock);
@@ -434,9 +514,11 @@ export function setup(editor) {
   addButton('🗑️ Delete', deleteSelection);
 
   /**
-   * The Turn pop-up: ⬅️ ➡️ turn the sticker, ⬆️ ⬇️ tip it, and one way back to
-   * flat. It lives inside the bar, so it is placed with it and on a phone it
-   * wraps rather than covering the page strip's bar.
+   * The Turn pad: one labelled row per axis with the angle it shows (Turn
+   * ⬅️ ➡️ 30°, Tip 🔼 🔽 0°), then Flat again. It lives inside the bar, so it
+   * is placed with it and on a phone it wraps rather than covering the page
+   * strip's bar. Tip's arrows are deliberately not ⬆️ ⬇️, which already mean
+   * Forward and Backward on this bar.
    */
   const turnPop = document.createElement('div');
   turnPop.className = 'objects-turn';
@@ -446,31 +528,62 @@ export function setup(editor) {
   turnPop.id = 'objects-turn';
   turnButton.setAttribute('aria-controls', 'objects-turn');
   turnButton.setAttribute('aria-expanded', 'false');
-  for (const [label, title, key, direction] of [
-    ['⬅️', 'Turn it to the left', 'turnY', -1],
-    ['➡️', 'Turn it to the right', 'turnY', 1],
-    ['⬆️', 'Tip it backwards', 'tipX', -1],
-    ['⬇️', 'Tip it forwards', 'tipX', 1],
-  ]) {
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.className = 'objects-button objects-turn-button';
-    button.textContent = label;
-    button.title = title;
-    button.setAttribute('aria-label', title);
-    button.dataset.turn = key;
-    button.dataset.direction = String(direction);
-    button.addEventListener('click', () => turnSelection(key, direction));
-    turnPop.append(button);
-    turnButtons.push(button);
-  }
+  /** The angle shown in each row, by the field it reads: turnY and tipX. */
+  const turnAngles = new Map();
+  /** One labelled row of the pad: name, its two buttons, then the angle. */
+  const turnRow = (key, name, buttons) => {
+    const row = document.createElement('div');
+    row.className = 'objects-turn-row';
+    row.dataset.row = key;
+    row.setAttribute('role', 'group');
+    row.setAttribute('aria-label', name);
+    const label = document.createElement('span');
+    label.className = 'objects-turn-label';
+    label.textContent = name;
+    // The row's own accessible name says this; read twice would be noise.
+    label.setAttribute('aria-hidden', 'true');
+    row.append(label);
+    for (const [glyph, title, direction] of buttons) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'objects-button objects-turn-button';
+      button.textContent = glyph;
+      button.title = title;
+      button.setAttribute('aria-label', title);
+      button.dataset.turn = key;
+      button.dataset.direction = String(direction);
+      button.addEventListener('click', () => turnSelection(key, direction));
+      row.append(button);
+      turnButtons.push(button);
+    }
+    const angle = document.createElement('span');
+    angle.className = 'objects-turn-angle';
+    angle.dataset.angle = key;
+    angle.textContent = '0°';
+    row.append(angle);
+    turnAngles.set(key, angle);
+    turnPop.append(row);
+    return row;
+  };
+  turnRow('turnY', 'Turn', [
+    ['⬅️', 'Turn it to the left', -1],
+    ['➡️', 'Turn it to the right', 1],
+  ]);
+  turnRow('tipX', 'Tip', [
+    ['🔼', 'Tip it back', -1],
+    ['🔽', 'Tip it forward', 1],
+  ]);
   const flatButton = document.createElement('button');
   flatButton.type = 'button';
   flatButton.className = 'objects-button objects-turn-button';
   flatButton.textContent = 'Flat again';
   flatButton.title = 'Lay the sticker flat again';
   flatButton.addEventListener('click', flatAgain);
-  turnPop.append(flatButton);
+  // Flat again has a line of its own, so it reads as the way out of the pad.
+  const flatRow = document.createElement('div');
+  flatRow.className = 'objects-turn-row';
+  flatRow.append(flatButton);
+  turnPop.append(flatRow);
   bar.append(turnPop);
 
   document.body.append(bar);
@@ -522,7 +635,8 @@ export function setup(editor) {
 
   /**
    * Close the ends of the Turn buttons (a sticker at ±60 cannot go further)
-   * and Flat when every chosen sticker is already flat.
+   * and Flat when every chosen sticker is already flat, and show the angle
+   * each row is at (one angle when the chosen stickers agree, "–" when not).
    */
   function refreshTurnButtons() {
     const chosen = selected().filter((o) => o.type === 'sticker');
@@ -531,7 +645,23 @@ export function setup(editor) {
       const direction = Number(button.dataset.direction);
       button.disabled = !chosen.some((o) => !o.locked && turnPatch(o, key, direction));
     }
+    for (const [key, angle] of turnAngles) {
+      const values = [...new Set(chosen.map((o) => Math.round(Number(o[key]) || 0)))];
+      angle.textContent = values.length === 1 ? `${values[0]}°` : '–';
+    }
     if (flatButton) flatButton.disabled = !chosen.some((o) => !o.locked && (o.turnY !== undefined || o.tipX !== undefined));
+  }
+
+  /**
+   * Close ➕ Bigger at the edge of the panel and ➖ Smaller at the smallest
+   * size, so a button that could only nudge or overshoot is never offered.
+   */
+  function refreshSizeButtons() {
+    const size = editor.comic.page;
+    const panels = effectivePanels(editor.comic, editor.currentPage);
+    const chosen = selected().filter((o) => o.type === 'sticker');
+    biggerButton.disabled = !chosen.some((o) => !o.locked && sizePatch(o, 1, panels, size));
+    smallerButton.disabled = !chosen.some((o) => !o.locked && sizePatch(o, -1, panels, size));
   }
 
   /** Show, hide and label the bar from the current selection. */
@@ -553,9 +683,14 @@ export function setup(editor) {
     flipButton.hidden = !chosen.some((object) => flipPatch(object));
     flipUpButton.hidden = !chosen.some((object) => flipVPatch(object));
     // Turn and Tip are for stickers: a bubble's words would read sideways.
-    turnButton.hidden = !chosen.some((object) => object.type === 'sticker');
+    // Bigger and Smaller are for stickers too, and sit beside Turn.
+    const anySticker = chosen.some((object) => object.type === 'sticker');
+    turnButton.hidden = !anySticker;
+    biggerButton.hidden = !anySticker;
+    smallerButton.hidden = !anySticker;
     if (turnButton.hidden && !turnPop.hidden) setTurnOpen(false);
     refreshTurnButtons();
+    refreshSizeButtons();
     bar.hidden = false;
     place();
   }

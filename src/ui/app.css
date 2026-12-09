@@ -203,6 +203,20 @@ body.drawing-on .status { bottom: 11rem; }
   background: #fff;
 }
 .page-thumb img { width: 100%; height: auto; display: block; }
+/* The picture is sized by the strip, not by its own width: a comic page is
+   portrait (a 120x170 thumbnail), so a 4.6rem-wide picture was ~93 px tall in a
+   94 px button and covered the button's lower border at 1366x768 -- the page
+   pictures ran off the bottom of the screen with no lower border (owner, plan
+   2026-12-10; this is the one approved laptop-screen change). Height for
+   height: the button takes the strip's own height and the picture fits inside
+   it, so the whole picture and its border are in the strip. Layout only: no
+   colour, border or shadow moves, and the buttons keep their 4.6rem width.
+   Not a phone: the tray (src/ui/mobile-pages.css) has its own thumb sizes, so
+   this is the exact complement of src/canvas/pageStrip.js's PHONE_QUERY. */
+@media (min-width: 700.02px) and (min-height: 500.02px) {
+  .page-thumb { height: 100%; grid-template-rows: 100%; }
+  .page-thumb img { height: 100%; object-fit: contain; }
+}
 .page-thumb span {
   position: absolute;
   bottom: 2px;

@@ -384,7 +384,7 @@ export function renderCastBin(container, {
   const section = document.createElement('section');
   section.className = 'mychars-cast-bin';
   section.setAttribute('aria-label', 'Bin of My cast');
-  const hint = labelled('p', 'mychars-tip', `Things here are deleted for good after ${BIN_DAYS} days.`);
+  const hint = labelled('p', 'mychars-tip', `Only things in the bin are deleted after ${BIN_DAYS} days.`);
   const grid = labelled('div', 'mychars-grid');
   const empty = labelled('p', 'mychars-empty', 'The bin is empty.');
   const row = labelled('div', 'mychars-row');
@@ -434,7 +434,11 @@ export function renderCastBin(container, {
       row.hidden = true;
       return;
     }
-    hint.hidden = false;
+    // The 30-day line belongs to the things in the bin, so it is only there
+    // when something is: an empty bin says "The bin is empty." and nothing
+    // about deleting, which used to sit under "Saved here, on this device" and
+    // read as if saved things were about to go.
+    hint.hidden = !entries.length;
     grid.hidden = !entries.length;
     empty.hidden = Boolean(entries.length);
     row.hidden = !entries.length;

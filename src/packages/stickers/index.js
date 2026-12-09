@@ -18,7 +18,9 @@
  * A search box over all of them matches a sticker's label and its tags.
  * A recolourable sticker is placed with whichever colour the child picked in
  * the colour row (the same colours as the selection bar's "Sticker colour",
- * imported from characters/index.js rather than copied here).
+ * imported from characters/index.js rather than copied here); with no colour
+ * picked — "Original colour" — it is placed in its own colour, the one the pack
+ * gives the item, as its tint.
  *
  * Ids, labels, file names and counts all come from the pack index
  * (public/packs/<pack>/pack.json), because the art is drawn and renamed by
@@ -33,7 +35,7 @@ import { addObject } from '../../core/edits.js';
 import { loadPack, svgText, recolour } from '../../assets/packs.js';
 import { effectivePanels } from '../panels/effective.js';
 import { STYLE_PACKS } from '../characters/parts.js';
-import { TINTS, stickerColour } from '../characters/index.js';
+import { TINTS, itemColour, stickerColour } from '../characters/index.js';
 import { placePictureSticker } from './pictureSticker.js';
 import { CastStore } from '../../core/castStore.js';
 import './stickers.css';
@@ -128,17 +130,28 @@ const SHADED_TABS = Object.freeze([
  * The top row, in the order a child sees it. A tab is one entry: 🌟 My stickers
  * is a tab like the rest, filled from My cast by entriesOf() instead of a pack,
  * so nothing else in this file needed a branch of its own.
+ *
+ * Two sets of words per tab:
+ *   `title`   the dialog's ACCESSIBLE name when this tab is the door it was
+ *             opened by. The protected e2e specs look the dialog up by exactly
+ *             these words ("Add a sticker" from ⭐, "🧊 Block stickers" from
+ *             🧊), so they are fixed and never follow the tab a child taps after.
+ *   `heading` the words the child reads at the top of the card. They follow
+ *             whatever tab is showing, so the window always says where it is.
  */
 const LIBRARY_TABS = Object.freeze([
   // The ⭐ door's own words: "Add a sticker" is what the tile does for a child,
   // and the protected e2e spec (e2e/characters-blockworld.spec.js) looks the
   // dialog up by exactly that name. The top tab keeps its short label.
-  Object.freeze({ id: 'style', icon: '⭐', label: 'Stickers', title: 'Add a sticker', groups: null }),
-  Object.freeze({ id: 'blocks', icon: '🧊', label: 'Blocks', title: '🧊 Block stickers', groups: BLOCK_TABS, pack: BLOCK_PACK }),
-  Object.freeze({ id: 'shaded', icon: '🧸', label: '3D', title: '🧸 3D stickers', groups: SHADED_TABS, pack: SHADED_PACK }),
+  Object.freeze({ id: 'style', icon: '⭐', label: 'Stickers', title: 'Add a sticker', heading: '⭐ Stickers', groups: null }),
+  Object.freeze({ id: 'blocks', icon: '🧊', label: 'Blocks', title: '🧊 Block stickers', heading: '🧊 Block stickers', groups: BLOCK_TABS, pack: BLOCK_PACK }),
+  Object.freeze({ id: 'shaded', icon: '🧸', label: '3D', title: '🧸 3D stickers', heading: '🧸 3D stickers', groups: SHADED_TABS, pack: SHADED_PACK }),
   // The child's own stickers, kept in 🎭 My cast (a picture, a name).
-  Object.freeze({ id: 'mine', icon: '🌟', label: 'My stickers', title: '🌟 My stickers', groups: null, mine: true }),
+  Object.freeze({ id: 'mine', icon: '🌟', label: 'My stickers', title: '🌟 My stickers', heading: '🌟 My stickers', groups: null, mine: true }),
 ]);
+
+/** The four top tabs' short labels, for a 390 px phone (see mobile-packages.css). */
+const PHONE_LABELS = Object.freeze({ style: 'Stickers', blocks: 'Blocks', shaded: '3D', mine: 'Mine' });
 
 /** @param {string} id @returns {object | undefined} */
 function tabById(id) {
@@ -227,7 +240,12 @@ function addSticker(editor, entry, tint, last = null) {
     w,
     h,
     panelId: frame.id,
-    tint: item.recolourable && tint ? tint : null,
+    // "Original colour" (no colour picked in the row) means the sticker's own:
+    // the 3-D pack gives every item its natural colour, and that colour is
+    // stored as the placed sticker's tint, so it draws and exports in it.
+    // Without a picked colour and without one in the pack, the tint stays null
+    // and the sticker draws the colour it has always drawn.
+    tint: item.recolourable ? (tint || itemColour(item)) : null,
   });
   editor.stack.execute(addObject(editor.comic, editor.currentPageId, object));
   editor.select([object.id]);
@@ -286,6 +304,24 @@ function createLibrary(editor) {
   search.placeholder = '🔎 Find a sticker';
   search.setAttribute('aria-label', 'Find a sticker');
 
+  // The full-size way out of a search: one press puts the child back on the
+  // tab (and group) they were looking at. Hidden until there is a search to
+  // clear, so it never holds a place on the row for nothing.
+  const clearSearch = makeButton('Clear', 'stickers-clear');
+  clearSearch.setAttribute('aria-label', 'Clear the search');
+  clearSearch.hidden = true;
+
+  // The search box and its Clear button, on one row: the box fills what is
+  // left, and the button (44 px) sits beside it like every other button here.
+  const find = document.createElement('div');
+  find.className = 'stickers-find';
+  find.append(search, clearSearch);
+
+  // "3 stickers found for “cat”": above the grid, never scrolled away with it.
+  const foundLine = document.createElement('p');
+  foundLine.className = 'stickers-found';
+  foundLine.hidden = true;
+
   const top = document.createElement('div');
   top.className = 'stickers-top';
   top.setAttribute('role', 'tablist');
@@ -311,7 +347,7 @@ function createLibrary(editor) {
   colours.setAttribute('aria-label', '🎨 Pick a colour');
   colours.hidden = true;
 
-  pop.append(head, search, recents, top, sub, body, colours);
+  pop.append(head, find, foundLine, recents, top, sub, body, colours);
   document.body.append(pop);
 
   /** Packs by id, once loaded. A pack that failed is null and may be retried. */
@@ -332,6 +368,16 @@ function createLibrary(editor) {
   /** Where the last sticker of this library went, so the next one steps aside. */
   /** @type {{ panelId: string | null, x: number, y: number } | null} */
   let lastDrop = null;
+  /** The tab (and group) the child was on when the search words were typed. */
+  /** @type {{ tab: string, group: string | null } | null} */
+  let searchHome = null;
+  /** The entry each thumbnail's picture was painted from, so a colour can repaint it. */
+  const paintedFrom = new WeakMap();
+  /** The last paint finished for each picture, so an older one can stand down. */
+  /** @type {WeakMap<HTMLImageElement, number>} */
+  const paintMarks = new WeakMap();
+  /** Counts paints, so a slow picture cannot paint over a newer colour. */
+  let paintToken = 0;
   /** @type {HTMLElement[]} */
   const topTabs = [];
   /** @type {HTMLElement[]} */
@@ -364,6 +410,25 @@ function createLibrary(editor) {
       packs.set(id, null);
       return null;
     }
+  }
+
+  /**
+   * A 🕘 Recent entry with the pack's item as that pack has it now.
+   *
+   * A row saved before this change carries the item it was placed from, and
+   * that copy has no `colour` (the pack did not have one then): placing or
+   * painting from 🕘 Recent must look the item up in the loaded pack, by packId
+   * and item id, and use the pack's item, so a cat from Recent is the same grey
+   * cat as the one in the grid. A pack that is gone (or has dropped the item)
+   * falls back to the copy the row holds, which is what it always showed.
+   * @param {object} entry a 🕘 Recent entry
+   * @returns {Promise<object>} the entry, with the current item when there is one
+   */
+  async function currentEntry(entry) {
+    if (!entry || entry.castId || typeof entry.packId !== 'string' || !entry.item || typeof entry.item.id !== 'string') return entry;
+    const pack = await packById(entry.packId);
+    const item = pack && Array.isArray(pack.items) ? pack.items.find((one) => one && one.id === entry.item.id) : null;
+    return item ? { ...entry, item } : entry;
   }
 
   /** Every sticker of the ⭐ tab: the art style packs, in pack order. */
@@ -474,9 +539,12 @@ function createLibrary(editor) {
   }
 
   /**
-   * The picture a thumbnail shows. A pack's recolourable art is drawn in its
-   * usual colour: never the raw file, whose recolour key is a loud magenta.
-   * A picture sticker of the child's own is shown from the picture store.
+   * The picture a thumbnail shows. A pack's recolourable art is drawn in the
+   * colour the child has chosen in the colour row, or, while "Original" is
+   * showing, in the item's own colour (the 3-D pack gives each item one, so a
+   * fox thumbnail is a fox and a cat is a cat): never the raw file, whose
+   * recolour key is a loud magenta. A picture sticker of the child's own is
+   * shown from the picture store.
    * @param {HTMLImageElement} img
    * @param {object} entry a pack entry, or one of the child's own
    */
@@ -492,9 +560,14 @@ function createLibrary(editor) {
       return;
     }
     img.style.visibility = 'hidden';
+    const token = ++paintToken;
+    paintedFrom.set(img, entry);
     try {
       svgText(ref).then((svg) => {
-        img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(recolour(svg, stickerColour(ref, null)))}`;
+        // A colour picked while this picture was loading: the newer paint wins.
+        if (paintedFrom.get(img) !== entry || token < (paintMarks.get(img) || 0)) return;
+        paintMarks.set(img, token);
+        img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(recolour(svg, stickerColour(ref, tint || itemColour(entry.item))))}`;
         img.style.visibility = '';
       }).catch(() => {
         img.alt = `${String(entry.item.id).replace(/-/g, ' ')} (could not load)`;
@@ -503,6 +576,23 @@ function createLibrary(editor) {
       // No art loader (a bare test harness): the plain file is good enough.
       img.style.visibility = '';
       img.src = file;
+    }
+  }
+
+  /**
+   * Repaint every recolourable picture in the colour now chosen, in the grid
+   * and in the 🕘 Recent row alike: a recent sticker is the same sticker, so a
+   * colour picked before a tap has to show there too (its own colour under
+   * Original, the chosen tint otherwise).
+   * The art helper is reused, so a thumbnail is exactly the sticker a tap will
+   * place; Original simply paints the pack's own colour again.
+   */
+  function repaintTints() {
+    // The 🕘 Recent row sits beside the grid, not inside it, so both are asked
+    // from the whole card.
+    for (const img of pop.querySelectorAll('.stickers-grid img, .stickers-recent img')) {
+      const entry = paintedFrom.get(/** @type {HTMLImageElement} */ (img));
+      if (entry && entry.item && entry.item.recolourable) paintThumb(/** @type {HTMLImageElement} */ (img), entry);
     }
   }
 
@@ -593,15 +683,40 @@ function createLibrary(editor) {
     close_();
   }
 
-  /** The 🕘 Recent row: the last stickers placed, any tab. Hidden when empty. */
-  function renderRecent() {
-    const list = readRecent();
+  /**
+   * The 🕘 Recent row: the last stickers placed, any tab. Hidden when empty.
+   *
+   * Each entry is read back against the pack it came from before the row is
+   * drawn (see currentEntry): a row saved before the packs gave items their own
+   * colour still shows — and places — the item as the pack has it now.
+   * @returns {Promise<void>}
+   */
+  async function renderRecent() {
+    const saved = readRecent();
+    let list = saved;
+    if (saved.length) {
+      try {
+        list = await Promise.all(saved.map((entry) => currentEntry(entry)));
+      } catch {
+        // A pack that will not load: the row keeps the copies it saved.
+      }
+    }
     recents.textContent = '';
     recents.hidden = !list.length;
     if (!list.length) return;
     const label = document.createElement('strong');
     label.className = 'stickers-recent-label';
-    label.textContent = '🕘 Recent';
+    // Two sets of words, one shown at a time by stickers.css: a phone reads
+    // "🕘 Used lately" (it is a child's own things, used lately), a laptop
+    // keeps the shorter "🕘 Recent" it has always shown. Only the shown one is
+    // in the accessibility tree, so a screen reader never reads both.
+    const recentWords = document.createElement('span');
+    recentWords.className = 'stickers-recent-words';
+    recentWords.textContent = '🕘 Recent';
+    const recentPhone = document.createElement('span');
+    recentPhone.className = 'stickers-recent-words-phone';
+    recentPhone.textContent = '🕘 Used lately';
+    label.append(recentWords, recentPhone);
     const row = document.createElement('div');
     row.className = 'stickers-recent-row';
     row.setAttribute('role', 'group');
@@ -644,12 +759,16 @@ function createLibrary(editor) {
     });
   }
 
-  /** Colour buttons, shown while a recolourable sticker is in view. */
+  /**
+   * Colour buttons, shown while a recolourable sticker is in view. "Original
+   * colour" is no colour picked: the sticker lands in its own colour, the one
+   * the pack gives the item (see addSticker).
+   */
   function buildColours() {
     colours.textContent = '';
     const original = makeButton('↩️ Original colour', 'stickers-colour');
     original.setAttribute('aria-pressed', String(!tint));
-    original.addEventListener('click', () => { tint = null; markColours(); });
+    original.addEventListener('click', () => { tint = null; markColours(); repaintTints(); });
     colours.append(original);
     for (const colour of TINTS) {
       const b = makeButton('', 'stickers-colour');
@@ -657,7 +776,7 @@ function createLibrary(editor) {
       b.dataset.colour = colour;
       b.setAttribute('aria-label', `Colour ${colour}`);
       b.setAttribute('aria-pressed', String(tint === colour));
-      b.addEventListener('click', () => { tint = colour; markColours(); });
+      b.addEventListener('click', () => { tint = colour; markColours(); repaintTints(); });
       colours.append(b);
     }
   }
@@ -746,6 +865,9 @@ function createLibrary(editor) {
     if (!tab) return;
     tabId = id;
     groupTag = null;
+    // The words at the top of the card follow the tab the child is on; the
+    // dialog's accessible name (set when it opened) stays the door they used.
+    title.textContent = tab.heading;
     for (const b of topTabs) {
       b.setAttribute('aria-selected', String(b.dataset.lib === id));
       b.tabIndex = b.dataset.lib === id ? 0 : -1;
@@ -778,28 +900,115 @@ function createLibrary(editor) {
       return;
     }
     if (!entries.length) {
-      showMessage(tab.mine
-        ? 'No stickers kept yet. Make one with ✨ Make with ChatGPT.'
-        : 'No stickers here yet.');
+      if (tab.mine) { showMineEmpty(); return; }
+      showMessage('No stickers here yet.');
       return;
     }
     showGrid(entries, `${tab.label} stickers`);
   }
 
-  /** The search box: match label and tags across every tab. */
-  async function search_() {
-    const query = search.value.trim().toLowerCase();
-    if (!query) {
-      await showTab(tabId, groupTag);
+  /**
+   * 🌟 My stickers with nothing kept yet: the sentence stays (it says where a
+   * sticker comes from) and, under it, a real button that opens ✨ Make with
+   * ChatGPT on its sticker step — the thing the sentence names, one tap away.
+   */
+  function showMineEmpty() {
+    body.textContent = '';
+    const wrap = document.createElement('div');
+    wrap.className = 'stickers-empty';
+    const words = document.createElement('p');
+    words.className = 'stickers-message';
+    words.textContent = 'No stickers kept yet. Make one with ✨ Make with ChatGPT.';
+    const make = makeButton('✨ Make a sticker', 'stickers-make');
+    make.addEventListener('click', makeASticker);
+    wrap.append(words, make);
+    body.append(wrap);
+    colours.hidden = true;
+  }
+
+  /** The words a child reads when ✨ Make with ChatGPT cannot be started. */
+  const MAKE_FAILED = '✨ Make with ChatGPT could not start just now. Try again.';
+
+  /**
+   * Open ✨ Make with ChatGPT and land it on the sticker step: the library gets
+   * out of the way, the tool opens its dialog (the same one its own tile does),
+   * and the ⭐ "A sticker" card is pressed for the child, so the next thing on
+   * the screen is "What is your sticker?".
+   *
+   * A build without the ✨ tool (or with one that cannot be activated) says so
+   * in the library instead of leaving a press that did nothing at all.
+   */
+  function makeASticker() {
+    const tool = registry.get('ai-picture');
+    if (!tool || typeof tool.activate !== 'function') {
+      const wrap = body.querySelector('.stickers-empty');
+      if (!wrap) {
+        showMessage(MAKE_FAILED);
+        return;
+      }
+      // The line goes under the button, which stays: the child can press it
+      // again rather than having to find the tab and open it afresh.
+      let line = wrap.querySelector('.stickers-make-line');
+      if (!line) {
+        line = document.createElement('p');
+        line.className = 'stickers-message stickers-make-line';
+        wrap.append(line);
+      }
+      line.textContent = MAKE_FAILED;
       return;
     }
+    close_();
+    tool.activate(editor);
+    const card = [...document.querySelectorAll('.aipic-card')].find((b) => /A sticker/.test(b.textContent || ''));
+    if (card) /** @type {HTMLElement} */ (card).click();
+  }
+
+  /**
+   * The search box: match label and tags across every tab.
+   *
+   * While there are words in the box the card is a search, not a tab: the
+   * group chips and the 🕘 Recent row go away (they name a set the answers do
+   * not come from), every picture is shown in the colour now chosen, a line
+   * above the grid says how many stickers were found (or that none were), and
+   * Clear puts the child back on the tab and group they were looking at.
+   */
+  async function search_() {
+    const words = search.value.trim();
+    const query = words.toLowerCase();
+    if (!query) {
+      const home = searchHome || { tab: tabId, group: groupTag };
+      leaveSearch();
+      await showTab(home.tab, home.group);
+      return;
+    }
+    if (!searchHome) searchHome = { tab: tabId, group: groupTag };
+    clearSearch.hidden = false;
+    // Not the tab's own rows: nothing here is "Blocks" or "Recent".
+    sub.hidden = true;
+    recents.hidden = true;
+    foundLine.hidden = true;
     showMessage('Looking for stickers…');
     colours.hidden = true;
     const all = await allEntries();
     if (search.value.trim().toLowerCase() !== query) return; // typed on meanwhile
     const found = all.filter((entry) => (entry.item ? itemWords(entry.item) : String(entry.name || '').toLowerCase()).includes(query));
-    if (!found.length) { showMessage(`No stickers for “${search.value.trim()}”.`); return; }
-    showGrid(found, `Stickers for ${search.value.trim()}`);
+    if (!found.length) {
+      showMessage(`No stickers found for “${words}”.`);
+      return;
+    }
+    showGrid(found, `Stickers found for ${words}`);
+    foundLine.textContent = `${found.length} sticker${found.length === 1 ? '' : 's'} found for “${words}”`;
+    foundLine.hidden = false;
+  }
+
+  /** Out of the search view: an empty box, no Clear button, no count line. */
+  function leaveSearch() {
+    search.value = '';
+    searchHome = null;
+    clearSearch.hidden = true;
+    foundLine.hidden = true;
+    // The rows a search takes away come back with it.
+    renderRecent();
   }
 
   function buildTopTabs() {
@@ -812,8 +1021,22 @@ function createLibrary(editor) {
       b.setAttribute('role', 'tab');
       b.dataset.lib = tab.id;
       b.tabIndex = -1;
-      b.textContent = `${tab.icon} ${tab.label}`;
-      b.addEventListener('click', () => { search.value = ''; showTab(tab.id).catch((e) => console.warn(e)); });
+      // Two sets of words, as the 🕘 Recent row has: the tab's own label, and a
+      // shorter one a 390 px phone shows over the icon (mobile-packages.css).
+      // The accessible name is the label the row has always announced, set
+      // here so shortening what is painted never renames the tab.
+      b.setAttribute('aria-label', `${tab.icon} ${tab.label}`);
+      const icon = document.createElement('span');
+      icon.className = 'stickers-toptab-icon';
+      icon.textContent = tab.icon;
+      const word = document.createElement('span');
+      word.className = 'stickers-toptab-word';
+      word.textContent = tab.label;
+      const short = document.createElement('span');
+      short.className = 'stickers-toptab-word-short';
+      short.textContent = PHONE_LABELS[tab.id] || tab.label;
+      b.append(icon, ' ', word, short);
+      b.addEventListener('click', () => { leaveSearch(); showTab(tab.id).catch((e) => console.warn(e)); });
       b.addEventListener('keydown', onTabKey);
       topTabs.push(b);
       top.append(b);
@@ -865,6 +1088,12 @@ function createLibrary(editor) {
     buildColours();
     sub.hidden = true;
     search.addEventListener('input', () => { search_().catch((e) => console.warn(e)); });
+    clearSearch.addEventListener('click', () => {
+      // Empty the box first: search_() reads it, and an empty one is the way
+      // back to the tab and group the child was on.
+      search.value = '';
+      search_().catch((e) => console.warn(e));
+    });
     close.addEventListener('click', close_);
   }
 
@@ -885,13 +1114,14 @@ function createLibrary(editor) {
       document.addEventListener('keydown', onKey, true);
     }
     const tab = tabById(id) || /** @type {object} */ (tabById('blocks'));
-    title.textContent = tab.title;
     // The dialog is named after the tile that opened it, so the 🧊 spec's
-    // `getByRole('dialog', { name: '🧊 Block stickers' })` still finds it.
+    // `getByRole('dialog', { name: '🧊 Block stickers' })` still finds it. The
+    // child's own words at the top of the card follow the tab instead, and are
+    // set by showTab() below.
     pop.setAttribute('aria-label', tab.title);
     if (!topTabs.length) build();
     renderRecent();
-    search.value = '';
+    leaveSearch();
     tint = null;
     markColours();
     showTab(/** @type {string} */ (tab.id)).catch((e) => console.warn(e));

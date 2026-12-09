@@ -40,6 +40,18 @@ const TIPS = [
 /** The emoji a past request shows, one per mode. */
 const MODE_EMOJI = { scene: '🏞️', panel: '🎬', character: '🧑', object: '📦', sticker: '⭐' };
 
+/**
+ * The ⭐ sticker step, as the child's three moves: copy the words, make the
+ * picture in ChatGPT, bring it back in here. The numbers are said in the words
+ * as well as drawn by the list, so a screen reader reads "1 Copy the words…"
+ * the same way the child counts them on the screen.
+ */
+const STICKER_STEPS = Object.freeze([
+  Object.freeze({ step: 1, words: '1 Copy the words and open ChatGPT' }),
+  Object.freeze({ step: 2, words: '2 Make it in ChatGPT' }),
+  Object.freeze({ step: 3, words: '3 ⭐ Bring in my sticker' }),
+]);
+
 /** The words the "What is it?" box suggests for a kind, from ./request.js. */
 function exampleFor(kindId) {
   const kind = OBJECT_KINDS.find((k) => k.id === kindId);
@@ -128,6 +140,19 @@ function injectStyle() {
 .aipic-status:empty { display: none; }
 .aipic-done { min-height: 52px; font-size: 20px; font-weight: bold; background: #2e7d32; color: #fff; border-color: #1d1d1d; }
 .aipic-steps { margin: 0; padding-left: 1.4rem; font-size: 18px; }
+/* The ⭐ sticker step's own 1-2-3: the step the dialog is on is bold, so the
+   child sees which of the three they are being asked for. No colour of its
+   own: it is the dialog's own text, only heavier. The numbers are in the words
+   ("1 Copy the words…"), so the list draws no numbers of its own. */
+.aipic-sticker-steps { list-style: none; padding-left: 0; }
+.aipic-sticker-steps li[aria-current='step'] { font-weight: bold; }
+/* The long guiding words of ./request.js, shown when "Show the words" is
+   pressed. They stay in the dialog either way: they are its own words. */
+.aipic-sticker-words { padding-left: 1.4rem; }
+/* The sticker step says less in the box and more in its three steps: the words
+   are copied whole, so two lines of them are enough to see, and the three
+   safety lines stay on the screen. */
+.aipic-words.aipic-words-short { min-height: 4.5rem; }
 .aipic-message { margin: 0; font-size: 18px; color: #a31515; }
 .aipic-tip { margin: 0; font-size: 15px; color: #555; }
 .aipic-history { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: .5rem; }
@@ -448,6 +473,8 @@ function openDialog(editor) {
     /** a key of CAMERAS, or null for just the realism sentence */
     camera: null,
     copied: false,
+    /** the sticker step's long words, shown behind "Show the words" */
+    wordsOpen: false,
     message: '',
     confirmingClear: false,
   };
@@ -838,6 +865,42 @@ function openDialog(editor) {
   }
 
   /**
+   * The ⭐ sticker step, as a child's three moves: copy the words, make the
+   * picture in ChatGPT, bring it in here.
+   *
+   * The three lines are always in the dialog, and the one the child is on is
+   * bold (the same words are on the buttons below). The long guiding words of
+   * ./request.js are kept in the dialog too — hidden behind "Show the words" —
+   * because they are what a grown-up reads when the child is stuck, and the
+   * end-to-end checks read them there.
+   * @returns {DocumentFragment}
+   */
+  function stickerSteps() {
+    const frag = document.createDocumentFragment();
+    // Before the copy the child is on step 1; after it, the only button left
+    // for them here is step 3, so that is the step the dialog is on.
+    const now = state.copied || state.sticker ? 3 : 1;
+    const list = el('ol', 'aipic-steps aipic-sticker-steps');
+    list.setAttribute('aria-label', 'How to make a sticker');
+    for (const { step, words } of STICKER_STEPS) {
+      const item = el('li', '', words);
+      item.setAttribute('data-step', String(step));
+      if (step === now) item.setAttribute('aria-current', 'step');
+      list.append(item);
+    }
+    const words = el('ol', 'aipic-steps aipic-sticker-words');
+    for (const line of STEPS_FOR.sticker) words.append(el('li', '', line));
+    words.hidden = !state.wordsOpen;
+    const toggle = button(state.wordsOpen ? 'Hide the words' : 'Show the words', () => {
+      state.wordsOpen = !state.wordsOpen;
+      render();
+    });
+    toggle.setAttribute('aria-expanded', String(state.wordsOpen));
+    frag.append(list, toggle, words);
+    return frag;
+  }
+
+  /**
    * The sticker step: what the sticker is. The picture itself comes back later,
    * through the file picker under the words.
    * @returns {HTMLElement[]}
@@ -1019,6 +1082,14 @@ function openDialog(editor) {
       }
       state.copied = true;
       state.message = '';
+      if (mode === 'sticker') {
+        // The sticker step does not step out of the way: it stays with its
+        // next move highlighted, because the child comes back to this very
+        // dialog with the picture. The whole step is drawn again so the 1-2-3
+        // and the highlighted button move on together.
+        render();
+        return;
+      }
       paintStatus(status);
       clearTimeout(autoCloseTimer);
       autoCloseTimer = setTimeout(() => {
@@ -1041,11 +1112,20 @@ function openDialog(editor) {
   function paintStatus(status) {
     status.textContent = '';
     if (state.copied) {
-      const list = el('ol', 'aipic-steps');
-      for (const line of STEPS_FOR[state.mode] || []) list.append(el('li', '', line));
+      // The sticker step's long words are in the body, behind "Show the
+      // words": here the child gets the one line that says what is next.
+      if (state.mode === 'sticker') {
+        status.append(el('p', 'aipic-tip', 'Copied ✔ Paste it in ChatGPT. Then save the picture and press ⭐ Bring in my sticker.'));
+      } else {
+        const list = el('ol', 'aipic-steps');
+        for (const line of STEPS_FOR[state.mode] || []) list.append(el('li', '', line));
+        status.append(list);
+      }
       const done = button('✅ Done, back to my comic', () => closeDialog());
-      done.classList.add('aipic-done');
-      status.append(list, done);
+      // One primary button per screen: on the sticker step it is the one that
+      // carries the next move, so Done is drawn plainly here.
+      if (state.mode !== 'sticker') done.classList.add('aipic-done');
+      status.append(done);
     } else if (state.message) {
       status.append(el('p', 'aipic-message', state.message));
     }
@@ -1060,17 +1140,30 @@ function openDialog(editor) {
     else if (state.mode === 'sticker') for (const node of stickerFields()) frag.append(node);
     else for (const node of sceneFields()) frag.append(node);
 
+    // The sticker step says what to do in three moves before it says anything
+    // else: the wall of grown-up text is one press away, behind "Show the
+    // words" (./request.js keeps the words themselves).
+    if (state.mode === 'sticker') frag.append(stickerSteps());
+
     frag.append(el('p', 'aipic-question', 'The words to give ChatGPT:'), wordsBox);
+    // The sticker step's words are one press away from being copied whole, so
+    // the box is shorter here and the three safety lines stay on the screen.
+    wordsBox.classList.toggle('aipic-words-short', state.mode === 'sticker');
     refreshWords();
     if (state.mode === 'sticker') frag.append(stickerPreview());
 
     const actions = el('div', 'aipic-actions');
     const status = el('div', 'aipic-status');
     status.setAttribute('role', 'status');
-    actions.append(chatGptLink('📋 Copy and open ChatGPT', (event) => {
+    const copy = chatGptLink('📋 Copy and open ChatGPT', (event) => {
       const text = wordsBox.value;
       copyRequest(event, wordsBox, text, state.mode, historyWhat(), status);
-    }));
+    });
+    // The next move is the highlighted one: copy first, and after it the only
+    // button the sticker step still wants is "Bring in my sticker". The look
+    // is the dialog's own primary button (no new colour).
+    if (state.mode === 'sticker' && !state.copied) copy.classList.add('aipic-done');
+    actions.append(copy);
     if (state.mode === 'sticker') {
       // The picker lives beside the words it belongs to: make the picture in
       // ChatGPT, save it, then bring it back in here.
@@ -1085,7 +1178,12 @@ function openDialog(editor) {
         if (file) void takeStickerFile(file);
         picker.value = '';
       });
-      actions.append(picker, button('⭐ Bring in my sticker', () => picker.click()));
+      const bring = button('⭐ Bring in my sticker', () => picker.click());
+      if (state.copied) {
+        bring.classList.add('aipic-done');
+        bring.setAttribute('aria-current', 'step');
+      }
+      actions.append(picker, bring);
     }
     actions.append(button('🕘 My past requests', () => {
       state.step = 'history';

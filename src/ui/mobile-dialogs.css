@@ -53,6 +53,24 @@
     display: none;
   }
 
+  /* 🎭 My cast on a short screen (a phone turned sideways, 844 x 390): the
+     sheet is 366 px tall and the cards plus the tools are taller than that, so
+     🔁 Rebuild, 💾 Save and 📂 Restore were sliced by the bottom edge with
+     nothing saying there was more. The line the tab passes in
+     (src/packages/mychars/castTab.js) now stands under the panel, outside it:
+     nothing is cut by it, it is always on the screen when there is more of the
+     tab to see, and its room is kept when there is not, so it cannot itself
+     make more of the tab appear. Layout only: the words are already the cue,
+     so no colour, border or shadow is added. */
+  @media (max-height: 500px) {
+    dialog.mychars-dialog[open] > .cast-more {
+      display: block;
+      flex: none;
+      min-height: 1.6rem;
+      padding: 0 .8rem;
+    }
+  }
+
   /* While the keyboard is up, the visible strip is the only room there is.
      (keyboard.js also sets this as an inline max-height; this is the fallback
      for a browser that never reports a visual viewport.) */
