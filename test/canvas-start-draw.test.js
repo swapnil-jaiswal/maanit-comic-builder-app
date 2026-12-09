@@ -11,7 +11,7 @@
  * Fabric and the page builder are stubbed, as in canvas-refit.test.js, so this
  * counts the view's draws rather than painting anything.
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 vi.mock('fabric', () => {
   class Canvas {
@@ -68,6 +68,7 @@ import { CanvasView } from '../src/canvas/view.js';
 import { PageStrip, PHONE_QUERY } from '../src/canvas/pageStrip.js';
 import { Editor } from '../src/core/editor.js';
 import { createComic } from '../src/format/comic.js';
+import { setupMobileShell } from '../src/ui/mobileShell.js';
 
 if (!globalThis.ResizeObserver) {
   globalThis.ResizeObserver = class {
@@ -97,12 +98,26 @@ function setPhone(matches) {
   });
 }
 
+/** The shell the last start() made, so afterEach can take it off again. */
+let shell = null;
+/** The draw spy the last start() made, so afterEach can put it back. */
+let lastDraws = null;
+
 /**
- * A start as src/main.js makes it: the editor, the view, the strip.
+ * A start as src/main.js makes it: the editor, then - on a phone - the phone
+ * shell, then the view, the page strip, and the strip's own word that it is
+ * built. That order is the real one (src/main.js: setupMobileShell, the
+ * canvas view, `new PageStrip`, shell.stripReady), and the phone start is only
+ * honest if it is followed: a shell set up after the strip would never be the
+ * one a start has.
  * @param {string} name
+ * @param {{ withShell?: boolean, phone?: boolean }} [options] `withShell: true`
+ *   is the phone start, with the bars the shell puts up; `phone: true` gives
+ *   the shell a 390x844 window and a coarse pointer, because jsdom's own
+ *   1024x768 makes every shell take the laptop path (item 2).
  * @returns {{ draws: import('vitest').MockInstance }}
  */
-function start(name) {
+function start(name, { withShell = false, phone = false } = {}) {
   const editor = new Editor({ comic: createComic(name) });
   const stage = document.createElement('div');
   stage.id = 'stage';
@@ -110,14 +125,31 @@ function start(name) {
   const pages = document.createElement('div');
   pages.id = 'pages';
   document.body.append(pages);
-  const draws = vi.spyOn(CanvasView.prototype, 'renderPage');
+  lastDraws = vi.spyOn(CanvasView.prototype, 'renderPage');
+  if (withShell) {
+    shell = setupMobileShell(editor, phone
+      ? { viewport: () => ({ width: 390, height: 844 }), coarse: () => true }
+      : {});
+  }
   const view = new CanvasView(editor, stage);
   new PageStrip(editor, view, pages);
-  return { draws };
+  if (shell) shell.stripReady();
+  return { draws: lastDraws };
 }
 
 beforeEach(() => {
   document.body.textContent = '';
+});
+
+// The spy and the phone stub are put back for every test, not just the one
+// that made them: a test that throws between them used to leave the next one
+// counting a spy or answering as a phone (item 4).
+afterEach(() => {
+  if (lastDraws) lastDraws.mockRestore();
+  lastDraws = null;
+  if (shell) shell.destroy();
+  shell = null;
+  delete window.matchMedia;
 });
 
 describe('a start draws the page once', () => {
@@ -126,20 +158,24 @@ describe('a start draws the page once', () => {
     const { draws } = start('Laptop start');
     await flush();
     expect(draws, 'one draw, not a second from the strip').toHaveBeenCalledTimes(1);
-    draws.mockRestore();
-    delete window.matchMedia;
   });
 
   it('on a phone, with the tray built', async () => {
     setPhone(true);
-    const { draws } = start('Phone start');
+    // The phone start in the order src/main.js makes it: the shell up before
+    // the view, the strip after it, and the shell given the strip's word
+    // (stripReady) straight after - which is the word that counts the pages
+    // and answers kept presses, and which says nothing to the editor.
+    const { draws } = start('Phone start', { withShell: true, phone: true });
+    // The shell really took the phone path: jsdom's own window is 1024x768, so
+    // without these the shell would be a laptop's and this test would prove
+    // nothing about a phone (item 2).
+    expect(document.documentElement.dataset.phone, 'the shell is set up as a phone').toBe('portrait');
     await flush();
     // The tray is made (its head is on the page), and still one draw.
     const pages = /** @type {HTMLElement} */ (document.getElementById('pages'));
     expect(pages.querySelector('.pages-head'), 'the phone strip is a tray').not.toBeNull();
     expect(draws, 'one draw, not a second from the strip').toHaveBeenCalledTimes(1);
-    draws.mockRestore();
-    delete window.matchMedia;
   });
 
   it('and the strip tells the editor nothing when it is made', async () => {
@@ -153,6 +189,5 @@ describe('a start draws the page once', () => {
     new PageStrip(editor, { stage, thumbnail: () => '' }, pages);
     await flush();
     expect(seen, 'no `page` from the strip: the shell has its own word').not.toHaveBeenCalled();
-    delete window.matchMedia;
   });
 });

@@ -452,19 +452,17 @@ export function setupMobileShell(editor, options = {}) {
    * either: the child pressed it, so it is kept and answered the moment the
    * page is drawn.
    *
-   * "Drawn" is the canvas and, when the stage can be watched, the page strip as
-   * well - built, not merely on the editor: its listeners are wired and its
-   * first render done, which is what says the comic's own pages are what the
-   * bar is counting (see stripReady below). src/main.js makes the strip in the
-   * same breath as the view, and a press answered before that is answered into
-   * nothing.
+   * This is the canvas alone. Whether the page is *up* is pageIsUp() below,
+   * and that is the same answer on a stage the browser can watch and on one it
+   * cannot: `pageIsDrawn() && Boolean(strip()) && stripSaid` on both paths. A
+   * stage that could not be watched used to be called drawn on the canvas
+   * alone, and a press answered there went into a tray that had not wired its
+   * listeners yet (item 1).
    * @returns {boolean}
    */
   function pageIsDrawn() {
     const stage = doc.getElementById('stage');
-    if (!stage || !stage.querySelector('canvas')) return false;
-    if (!canWatch) return true;
-    return Boolean(strip() && stripSaid);
+    return Boolean(stage && stage.querySelector('canvas'));
   }
 
   /**
@@ -476,7 +474,9 @@ export function setupMobileShell(editor, options = {}) {
    * it waits - the recovery box was answered, or a file was opened - the press
    * is dropped rather than answered on a comic the child never pressed it for.
    * The same comic reloaded keeps it (piece phone_boot4, item 1).
-   * @type {{ comicId: string, go: () => void }[]}
+   * `key` names the button, so a press of the same button made again while it
+   * waits replaces the first one rather than queueing a second (item 2).
+   * @type {{ comicId: string, go: () => void, key: string }[]}
    */
   const waiting = [];
 
@@ -485,42 +485,94 @@ export function setupMobileShell(editor, options = {}) {
    * it at all.
    *
    * Only a MutationObserver on #stage can tell them that the page has arrived.
-   * A page without a stage, or a browser without a MutationObserver, can never
-   * give them that moment, so a press there is answered at once instead of
-   * being kept for an event that will not come: a kept press that is never
-   * answered is a press silently lost (piece phone_boot2, item 4).
+   * A page with no stage at all can never give them that moment, so a press
+   * there is answered at once instead of being kept for an event that will not
+   * come: a kept press that is never answered is a press silently lost (piece
+   * phone_boot2, item 4). A stage the browser cannot watch is a different
+   * matter: the strip's own word (stripReady) still comes, and answers it.
    */
   const stageEl = doc.getElementById('stage');
   const canWatch = Boolean(stageEl && typeof win.MutationObserver === 'function');
 
-  /** Answer this press now, or keep it for the moment the page is drawn. */
-  function onceDrawn(go) {
-    if (!canWatch || pageIsDrawn()) go();
-    else waiting.push({ comicId: editor.comic && editor.comic.id, go });
+  /**
+   * Is the page up: the canvas in the stage and the strip built?
+   *
+   * `pageIsDrawn() && Boolean(strip()) && stripSaid`, on both paths - whether
+   * or not the stage can be watched. The canvas alone is not enough: the strip
+   * is made a breath after the view, and a press answered on the canvas alone
+   * is answered into a tray that has not wired its listeners yet (item 1).
+   */
+  function pageIsUp() {
+    return pageIsDrawn() && Boolean(strip()) && stripSaid;
   }
 
-  /** The page is there: every kept press is answered, once each. */
-  function flushWaiting() {
-    if (!waiting.length || !pageIsDrawn()) return;
+  /**
+   * Answer this press now, or keep it for the moment the page is drawn.
+   *
+   * Nothing is answered early any more just because the stage cannot be
+   * watched: a stage that is there will be given a canvas and a strip, and the
+   * strip's word that it is built - and, with no stage watch to hear the canvas
+   * arrive, one turn after that word - is what answers a kept press (item 1).
+   * Only a page with no stage at all is answered at once, because nothing in it
+   * will ever change.
+   *
+   * `key` groups presses a child can make twice while they wait: only the
+   * latest press of that button stays held, so two impatient 📄 Pages presses
+   * open the tray once instead of opening and shutting it (item 2).
+   * @param {() => void} go
+   * @param {string} [key]
+   */
+  function onceDrawn(go, key = '') {
+    if (!stageEl || pageIsUp()) {
+      go();
+      return;
+    }
+    if (key) {
+      const again = waiting.findIndex((held) => held.key === key);
+      if (again >= 0) waiting.splice(again, 1);
+    }
+    waiting.push({ comicId: editor.comic && editor.comic.id, go, key });
+  }
+
+  /**
+   * The page is there: every kept press is answered, once each.
+   * @param {boolean} [force] answer them even if the page does not answer as
+   *   up - the last resort after the strip's word and the next frame both still
+   *   found no canvas (see stripReady below), so nothing is held for ever.
+   */
+  function flushWaiting(force = false) {
+    if (!waiting.length) return;
+    if (!force && !pageIsUp()) return;
+    // The comic filter is still the child's: a press made for another comic was
+    // dropped in the editor's `comic` handler, and none is left here.
     for (const { go } of waiting.splice(0)) go();
   }
 
   /**
-   * The stage gets its canvas once, when the view is made; the page strip is
-   * made in the same breath. Watching the stage is how the bars learn that the
-   * page is there without a second event to wire through src/main.js.
+   * #stage's watch is a fallback, and only that: a canvas that arrives after
+   * stripReady has already been said.
+   *
+   * src/main.js makes the view, then the strip, then gives the shell the
+   * strip's word - all in one turn - so the word comes before this watch can
+   * answer anything (a browser delivers the watch's first record after that
+   * turn), and on every normal start it has nothing left to hear. It is armed
+   * only so that a page built some other way - a canvas put in the stage after
+   * the strip's word - does not leave kept presses waiting for good. One record
+   * is all it takes.
    *
    * The canvas arrives once, so the watch has one job: the moment it is seen
    * it is taken off again, or it would go on looking at every stroke the child
-   * draws for the life of the page (piece phone_boot2, item 4). The editor's
-   * own `page` and `comic` say the same thing a moment later, and answer any
-   * press this watch missed (see the handlers below).
+   * draws for the life of the page (piece phone_boot2, item 4). Only this watch
+   * and the strip's own word (stripReady) answer a kept press: the editor's
+   * `page` and `comic` answer none - they keep the count and the arrows in step
+   * and drop a press made for another comic, and nothing else (see the handlers
+   * below).
    */
   let pageSeen = false;
   let drawn = null;
   if (canWatch) {
     drawn = new win.MutationObserver(() => {
-      if (pageSeen || !pageIsDrawn()) return;
+      if (pageSeen || !pageIsUp()) return;
       pageSeen = true;
       // First, before anything else runs: the watch is over.
       drawn.disconnect();
@@ -553,13 +605,27 @@ export function setupMobileShell(editor, options = {}) {
     stripSaid = true;
     // The canvas is there too (src/main.js makes the view before the strip),
     // so the stage watch has seen all it was armed for.
-    if (drawn && pageIsDrawn()) {
+    if (drawn && pageIsUp()) {
       pageSeen = true;
       drawn.disconnect();
       drawn = null;
     }
     sync();
-    flushWaiting();
+    if (canWatch || pageIsUp()) {
+      flushWaiting();
+      return;
+    }
+    // No watch and no canvas yet: the page may still be coming (a page built
+    // some other way, or a start whose view is made after the strip's word).
+    // Look once more on the next turn, and then answer the kept presses anyway:
+    // the strip is built and its listeners are wired, so a press answered then
+    // lands in the tray - and a press held for a canvas that never comes is a
+    // press silently lost (item 1).
+    const again = () => {
+      sync();
+      flushWaiting(true);
+    };
+    win.setTimeout(again, 0);
   }
 
   barUndo.addEventListener('click', () => press('undo'));
@@ -581,11 +647,14 @@ export function setupMobileShell(editor, options = {}) {
     // second press never opens it twice; the event is the contract the pieces
     // were written against, so it stays the way the shell asks. The tray is
     // built with the page strip, so a press before that is kept, not dropped.
+    // It is kept as `pages`: a child who presses 📄 twice while the page is
+    // still coming asked for the tray once, and a held pair answered as two
+    // toggles would open it and shut it again (item 2).
     onceDrawn(() => {
       const detail = { toggle: true, from: 'mobile-bar' };
       const target = stageEl || win;
       target.dispatchEvent(new win.CustomEvent('comic:open-pages', { detail, bubbles: true }));
-    });
+    }, 'pages');
   });
 
   // The laptop's buttons change on their own (a press, an undo, a selection);
