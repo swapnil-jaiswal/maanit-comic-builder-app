@@ -8,9 +8,24 @@
  * This spec opens it from each tile, walks the tabs, searches, places one
  * sticker and recolours one, on the two phones the gate names.
  */
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { test, expect } from '@playwright/test';
 
 const PANEL = '.stickers-pop';
+
+/** The block pack, for the group chips' own names and counts. */
+const PACK = JSON.parse(readFileSync(
+  fileURLToPath(new URL('../public/packs/blockworld-stickers/pack.json', import.meta.url)),
+  'utf8',
+));
+const GROUP_LABELS = ['Blocks', 'Gems', 'Tools', 'Critters', 'Food', 'Effects'];
+const GROUP_TAGS = ['blocks', 'ores', 'tools', 'critters', 'food', 'effects'];
+
+/** How many stickers a group holds, straight out of the pack index. */
+function countOf(tag) {
+  return PACK.items.filter((item) => item.kind === 'sticker' && item.tags.includes(tag)).length;
+}
 
 /**
  * Open the editor and wait for the page to be drawn.
@@ -179,7 +194,14 @@ test('the 🕘 Recent row holds the sticker just placed, and a tap on it adds it
   await openTool(page, 'block-stickers');
   const recent = panel.locator('.stickers-recent');
   await expect(recent).toBeVisible();
-  await expect(recent).toContainText('🕘 Recent');
+  // The row says what it holds. A phone reads "🕘 Used lately" (a child's own
+  // things, used lately); a tablet or a laptop keeps the shorter "🕘 Recent".
+  // Only one of the two sets of words is painted, so only one is read out.
+  const phone = await page.evaluate(() => Boolean(document.documentElement.dataset.phone));
+  await expect(recent.locator(phone ? '.stickers-recent-words-phone' : '.stickers-recent-words'))
+    .toHaveText(phone ? '🕘 Used lately' : '🕘 Recent');
+  await expect(recent.locator(phone ? '.stickers-recent-words' : '.stickers-recent-words-phone'))
+    .toBeHidden();
   const again = recent.locator(`button[data-item="${item}"]`);
   await expect(again).toBeVisible();
 
@@ -236,4 +258,204 @@ test('on a phone the library fits, with the search box and both tab rows', async
   expect(await panel.evaluate((el) => el.scrollWidth > el.clientWidth + 1)).toBe(false);
   expect(await panel.evaluate((el) => el.scrollHeight >= el.clientHeight)).toBe(true);
   await testInfo.attach('library', { body: await panel.screenshot(), contentType: 'image/png' });
+});
+
+test('all four library tabs are on screen at once, and no group chip loses a word', async ({ page }) => {
+  await ready(page);
+  await openTool(page, 'block-stickers');
+  const panel = page.locator(PANEL);
+  await expect(panel).toBeVisible();
+
+  const card = await panel.boundingBox();
+  const size = page.viewportSize();
+  const phone = await page.evaluate(() => Boolean(document.documentElement.dataset.phone));
+
+  // ⭐, 🧊, 🧸, 🌟 — every door is inside the card, and none of them is a sliver
+  // at the edge: a child who cannot see a tab never guesses it slides sideways.
+  const tops = panel.locator('.stickers-top [role="tab"][data-lib]');
+  await expect(tops).toHaveCount(4);
+  for (let i = 0; i < 4; i += 1) {
+    const tab = tops.nth(i);
+    await expect(tab).toBeVisible();
+    const box = await tab.boundingBox();
+    expect(box.width, `tab ${i} is too narrow to tap`).toBeGreaterThanOrEqual(44);
+    expect(box.height, `tab ${i} is too short to tap`).toBeGreaterThanOrEqual(44);
+    expect(box.x, `tab ${i} starts inside the card`).toBeGreaterThanOrEqual(card.x - 1);
+    expect(box.x + box.width, `tab ${i} is not sliced off by the card's edge`).toBeLessThanOrEqual(card.x + card.width + 1);
+    expect(box.x + box.width, `tab ${i} is inside the screen`).toBeLessThanOrEqual(size.width + 1);
+  }
+  // One row, not a second row of tabs eating the grid: the row does not slide
+  // sideways to reach the fourth tab.
+  expect(await panel.locator('.stickers-top').evaluate((el) => el.scrollWidth > el.clientWidth + 1),
+    'the top row of tabs needs no sideways scrolling to be read').toBe(false);
+  // The words are painted, and the names the row announces are untouched.
+  if (phone) {
+    await expect(tops.nth(3)).toHaveText(/Mine/);
+  }
+  await expect(tops.nth(0)).toHaveAttribute('aria-label', '⭐ Stickers');
+  await expect(tops.nth(1)).toHaveAttribute('aria-label', '🧊 Blocks');
+  await expect(tops.nth(2)).toHaveAttribute('aria-label', '🧸 3D');
+  await expect(tops.nth(3)).toHaveAttribute('aria-label', '🌟 My stickers');
+
+  // Every group chip shows its whole name and its count: "🐛 Critters 8", not
+  // "Critte", and not "Critters" with the number squeezed out.
+  for (let i = 0; i < GROUP_TAGS.length; i += 1) {
+    const chip = panel.locator(`button[role="tab"][data-tag="${GROUP_TAGS[i]}"]`);
+    const label = GROUP_LABELS[i];
+    const count = countOf(GROUP_TAGS[i]);
+    expect(count, `the pack has no ${label}`).toBeGreaterThan(0);
+    await chip.scrollIntoViewIfNeeded();
+    await expect(chip).toContainText(label);
+    await expect(chip).toContainText(String(count));
+    // Its own words fit its own box: nothing here is cut off by a squeeze.
+    const fits = await chip.evaluate((el) => el.scrollWidth <= el.clientWidth + 1);
+    expect(fits, `"${label} ${count}" is cut off in its chip`).toBe(true);
+    const box = await chip.boundingBox();
+    expect(box.height, `the ${label} chip is too short to tap`).toBeGreaterThanOrEqual(44);
+  }
+});
+
+test('the words at the top follow the tab, and the dialog keeps the name of its tile', async ({ page }) => {
+  await ready(page);
+  await openTool(page, 'block-stickers');
+  const panel = page.locator(PANEL);
+  const heading = panel.locator('.stickers-head strong');
+  await expect(panel).toBeVisible();
+
+  // 🧊 was the tile, so that is what the dialog is called...
+  await expect(panel).toHaveAttribute('aria-label', '🧊 Block stickers');
+  await expect(heading).toHaveText('🧊 Block stickers');
+
+  // ...and the words on the card move with the child.
+  await topTab(page, 'shaded').click();
+  await expect(heading).toHaveText('🧸 3D stickers');
+  await expect(panel).toHaveAttribute('aria-label', '🧊 Block stickers');
+
+  await topTab(page, 'mine').click();
+  await expect(heading).toHaveText('🌟 My stickers');
+  await topTab(page, 'style').click();
+  await expect(heading).toHaveText('⭐ Stickers');
+  await expect(panel).toHaveAttribute('aria-label', '🧊 Block stickers');
+
+  // Opened from the ⭐ tile, the same rule with that tile's words: the card says
+  // ⭐ Stickers, and the dialog is the "Add a sticker" the protected specs know.
+  await page.keyboard.press('Escape');
+  await openTool(page, 'sticker');
+  await expect(panel).toHaveAttribute('aria-label', 'Add a sticker');
+  await expect(heading).toHaveText('⭐ Stickers');
+});
+
+test('a search says how many it found, and Clear goes back to the tab and group', async ({ page }) => {
+  await ready(page);
+  await openTool(page, 'block-stickers');
+  const panel = page.locator(PANEL);
+  await expect(thumbs(page).first()).toBeVisible();
+
+  // Put one sticker on the page, so the 🕘 Recent row has something to hide.
+  await thumbs(page).first().click();
+  await expect(panel).toBeHidden();
+  await openTool(page, 'block-stickers');
+  await expect(panel.locator('.stickers-recent')).toBeVisible();
+
+  // Land on a group that is not the first, so "the previous group" is a real
+  // answer and not the default one.
+  const food = panel.locator('button[role="tab"][data-tag="food"]');
+  await food.click();
+  await expect(food).toHaveAttribute('aria-selected', 'true');
+
+  await searchBox(page).fill('cat');
+  const found = panel.locator('.stickers-found');
+  await expect(found).toBeVisible();
+  const shown = await thumbs(page).count();
+  expect(shown).toBeGreaterThan(0);
+  const words = `found for “cat”`;
+  await expect(found).toHaveText(new RegExp(`^${shown} sticker${shown === 1 ? '' : 's'} ${words}$`));
+  // The rows that describe a tab, not a search, are gone.
+  await expect(panel.locator('.stickers-tabs')).toBeHidden();
+  await expect(panel.locator('.stickers-recent')).toBeHidden();
+  // And the way out is a button, not a hairline cross.
+  const clear = page.getByRole('button', { name: 'Clear the search' });
+  await expect(clear).toBeVisible();
+  const box = await clear.boundingBox();
+  expect(box.height).toBeGreaterThanOrEqual(44);
+  expect(box.width).toBeGreaterThanOrEqual(44);
+
+  // Clear puts the child back where they were.
+  await clear.click();
+  await expect(clear).toBeHidden();
+  await expect(found).toBeHidden();
+  await expect(searchBox(page)).toHaveValue('');
+  await expect(topTab(page, 'blocks')).toHaveAttribute('aria-selected', 'true');
+  await expect(food).toHaveAttribute('aria-selected', 'true');
+  await expect(panel.locator('.stickers-tabs')).toBeVisible();
+  await expect(panel.locator('.stickers-recent')).toBeVisible();
+
+  // Nothing found is said plainly, with no count line over an empty grid.
+  await searchBox(page).fill('zzzz');
+  await expect(panel.locator('.stickers-message')).toHaveText('No stickers found for “zzzz”.');
+  await expect(found).toBeHidden();
+  await expect(page.getByRole('button', { name: 'Clear the search' })).toBeVisible();
+});
+
+test('a colour picked in the colour row shows on the 3-D thumbnails', async ({ page }) => {
+  await ready(page);
+  await openTool(page, 'block-stickers');
+  const panel = page.locator(PANEL);
+  await topTab(page, 'shaded').click();
+  const thumbsOf = panel.locator('.stickers-grid:not([hidden]) button[data-item] img');
+  await expect(thumbsOf.first()).toBeVisible({ timeout: 20000 });
+  await expect(panel.locator('.stickers-colours')).toBeVisible();
+
+  /** The colours the recolourable pictures are really drawn in. */
+  const colours = () => thumbsOf.evaluateAll((imgs) => imgs.map((img) => {
+    const src = img.getAttribute('src') || '';
+    return src.startsWith('data:') ? decodeURIComponent(src) : src;
+  }));
+
+  // Before a colour is picked they are the pack's own colour (the raw file's
+  // magenta recolour key is never what a child sees).
+  await expect.poll(async () => (await colours()).every((src) => src.includes('#e53935'))).toBe(true);
+
+  await panel.locator('.stickers-colour[aria-label="Colour #2f6fdf"]').click();
+  await expect(panel.locator('.stickers-colour[aria-label="Colour #2f6fdf"]')).toHaveAttribute('aria-pressed', 'true');
+  await expect.poll(async () => (await colours()).every((src) => src.includes('#2f6fdf')),
+    { message: 'every recolourable thumbnail is drawn in the colour picked' }).toBe(true);
+  await page.screenshot({ path: 'test-results/mob-sticker-tint.png' });
+
+  // ↩️ Original is the pack's colour again.
+  await panel.locator('.stickers-colour').first().click();
+  await expect.poll(async () => (await colours()).every((src) => src.includes('#e53935'))).toBe(true);
+
+  // What a tap places is the colour the picture showed.
+  await panel.locator('.stickers-colour[aria-label="Colour #43a047"]').click();
+  await panel.locator('.stickers-grid:not([hidden]) button[data-item]').first().click();
+  await expect(panel).toBeHidden();
+  const bar = page.getByLabel('Sticker colour', { exact: true });
+  await expect(bar).toBeVisible();
+  await expect(bar.getByRole('button', { name: 'Colour #43a047' })).toHaveAttribute('aria-pressed', 'true');
+});
+
+test('the empty 🌟 My stickers tab offers a real Make a sticker button', async ({ page }) => {
+  await ready(page);
+  await openTool(page, 'block-stickers');
+  const panel = page.locator(PANEL);
+  await topTab(page, 'mine').click();
+  await expect(panel.locator('.stickers-head strong')).toHaveText('🌟 My stickers');
+
+  // A real button, a finger tall, where the sentence used to stop dead.
+  const make = page.getByRole('button', { name: '✨ Make a sticker' });
+  await expect(make).toBeVisible({ timeout: 20000 });
+  const box = await make.boundingBox();
+  expect(box.height).toBeGreaterThanOrEqual(44);
+  await expect(panel).toContainText('No stickers kept yet.');
+
+  // Pressing it opens ✨ Make with ChatGPT on its sticker step, not on its first
+  // question: the very next thing on screen is "What is your sticker?".
+  await make.click();
+  await expect(panel).toBeHidden();
+  const dialog = page.getByRole('dialog', { name: 'Make with ChatGPT' });
+  await expect(dialog).toBeVisible();
+  await expect(dialog.locator('.aipic-question').first()).toHaveText('⭐ A sticker');
+  await expect(dialog.getByLabel('What is your sticker?')).toBeVisible();
+  await page.screenshot({ path: 'test-results/mob-sticker-make.png' });
 });

@@ -10,6 +10,11 @@
  *
  * The picture is made in the test (a red disc on white) rather than committed,
  * so the repo carries no picture fixture for this.
+ *
+ * This runs on every engine the gate names, WebKit included: the picture store
+ * writes a picture's bytes (`{ hash, mime, bytes }`, src/core/assets.js) instead
+ * of the Blob itself, which is the one thing Playwright's WebKit build refuses
+ * to keep in IndexedDB, so a kept sticker really does survive there.
  */
 import { readFileSync } from 'node:fs';
 import { unzipSync, strFromU8 } from 'fflate';
@@ -79,54 +84,10 @@ async function savedPictureStickers(page) {
   return { comic, stickers };
 }
 
-/**
- * Can this engine keep a Blob in IndexedDB at all? The comic's picture store is
- * IndexedDB, so a sticker cannot exist without it. Playwright's WebKit build
- * answers "Error preparing Blob/File data to be stored in object store" for
- * every Blob, which no app code can work around; the check is made rather than
- * assumed, so a WebKit that can store pictures runs this spec.
- * @param {import('@playwright/test').Page} page
- */
-async function canKeepPictures(page) {
-  return page.evaluate(async () => {
-    try {
-      const db = await new Promise((resolve, reject) => {
-        const req = indexedDB.open('sticker-probe', 1);
-        req.onupgradeneeded = () => req.result.createObjectStore('s');
-        req.onsuccess = () => resolve(req.result);
-        req.onerror = () => reject(req.error);
-      });
-      const ok = await new Promise((resolve) => {
-        const tx = db.transaction('s', 'readwrite');
-        tx.objectStore('s').put(new Blob([new Uint8Array([1, 2, 3])], { type: 'image/png' }), 'one');
-        tx.oncomplete = () => resolve(true);
-        tx.onerror = () => resolve(false);
-        tx.onabort = () => resolve(false);
-      });
-      db.close();
-      return ok;
-    } catch {
-      return false;
-    }
-  });
-}
-
-test('a made sticker is kept in 🌟 My stickers and comes back from the library', async ({ page }, testInfo) => {
+test('a made sticker is kept in 🌟 My stickers and comes back from the library', async ({ page }) => {
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
   await ready(page);
-  const keepsPictures = await canKeepPictures(page);
-  if (!keepsPictures) {
-    // Said out loud, in the run's log, so the skip is never mistaken for a bug:
-    // Playwright's WebKit build refuses every Blob in IndexedDB ("Error
-    // preparing Blob/File data to be stored in object store"), and the comic's
-    // picture store is IndexedDB, so no sticker can be made on that engine.
-    // This skip goes once saving a picture works in WebKit (PR 43).
-    console.log(`SKIP (${testInfo.project.name}): this engine cannot keep a picture in IndexedDB — WebKit refuses Blob data, so no sticker can be made here. Remove this skip once PR 43 lands.`);
-    testInfo.annotations.push({ type: 'skip reason', description: 'WebKit refuses to store Blob data in IndexedDB (PR 43 pending)' });
-  }
-  test.skip(!keepsPictures,
-    'this engine cannot keep a picture in IndexedDB, so no sticker can be made in it');
 
   // ✨ Make with ChatGPT: a sticker request, then the picture, brought in.
   await openTool(page, 'ai-picture');
