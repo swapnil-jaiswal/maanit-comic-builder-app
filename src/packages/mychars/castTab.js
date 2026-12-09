@@ -137,13 +137,17 @@ function mountTools(tools, { editor, castStore, comicStore, report, redraw }) {
 
   /**
    * Fill My cast from the saved comics, say what came of it, draw the tab again.
+   *
+   * The comic that is open is handed over as a getter, like the bin's: the
+   * rebuild's own sweep asks for it in its own turn, so a picture the open
+   * comic draws is never taken back as an item's leftover.
    * @param {HTMLButtonElement} pressed
    */
   async function rebuild(pressed) {
     if (!comicStore) { report(REBUILD_NO_COMICS); return; }
     pressed.disabled = true;
     try {
-      report(rebuildWords(await rebuildCastFromComics({ comicStore, castStore, assets })));
+      report(rebuildWords(await rebuildCastFromComics({ comicStore, castStore, assets, getOpenComic: openComic })));
     } catch (e) {
       console.warn('Could not rebuild My cast from the comics:', e);
       report(REBUILD_NO_COMICS);
@@ -180,7 +184,9 @@ function mountTools(tools, { editor, castStore, comicStore, report, redraw }) {
     comicsStore: comicStore,
     comic: openComic(),
     rebuild: comicStore
-      ? () => rebuildCastFromComics({ comicStore, castStore, assets })
+      // The same getter the button above hands over: the comic that is open
+      // when the rebuild runs, not the one that was open when the tab was drawn.
+      ? () => rebuildCastFromComics({ comicStore, castStore, assets, getOpenComic: openComic })
       : undefined,
     say: (text) => {
       report(text);

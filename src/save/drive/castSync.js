@@ -10,8 +10,10 @@
  *
  * Where it remembers things: localStorage under CAST_SYNC_KEY — which laptop
  * this is, whether the very first upload has happened (so "Rebuild my cast from
- * my comics" is offered once, not every time), and what the last sync on THIS
- * laptop saw of each item. Nothing about a picture ever goes in there.
+ * my comics" is offered once, not every time), what the last sync on THIS
+ * laptop saw of each item, and any keep-both it started but could not finish
+ * (so the next sync finishes that pair instead of making another copy).
+ * Nothing about a picture ever goes in there.
  *
  * What it never does: delete a file on Drive, download a file Drive marked
  * removed, or send a picture that still carries the place it was taken.
@@ -46,6 +48,13 @@ export const REBUILD_NO = 'No, just send My cast';
 /** Said when a picture had to lose the place it was taken before it went up. */
 export const CLEANED_PICTURE = 'A picture had the place it was taken taken out of it before it went to Drive.';
 
+/**
+ * Said when a sync stopped instead of asking its first-upload question with the
+ * lock held. The question belongs outside the lock, so the run ends and the
+ * next sync asks it — once, in front of the grown-up.
+ */
+export const ASK_AGAIN = 'Press ☁️ Sync My cast once more, so it can ask about your comics first.';
+
 /** A store for when the browser has none (a private window, or a unit test). */
 const fallback = new Map();
 const fallbackStorage = {
@@ -75,8 +84,15 @@ function storageOf(given) {
  * What the last sync on this laptop saw. A damaged or half-written value is
  * treated as a first sync here: it never deletes anything, it only means the
  * two sides are compared by their own timestamps.
+ *
+ * `pending` is the one thing a sync leaves behind on purpose: a keep-both it
+ * started (the other version is already saved as "(from Drive)") and did not
+ * finish sending. It names that copy and the Drive file, so the next sync
+ * finishes the job instead of reading the file again and making a second copy.
  * @param {Storage} [storage]
- * @returns {{ deviceId: string, firstUploadDone: boolean, last: Record<string, { updatedAt: string, fileId: string, removed?: boolean }> }}
+ * @returns {{ deviceId: string, firstUploadDone: boolean,
+ *   last: Record<string, { updatedAt: string, fileId: string, removed?: boolean }>,
+ *   pending: Record<string, { copyId: string, fileId: string }> }}
  */
 export function readCastSyncState(storage) {
   const store = storageOf(storage);
@@ -90,17 +106,19 @@ export function readCastSyncState(storage) {
   }
   const state = parsed && typeof parsed === 'object' ? parsed : {};
   const last = state.last && typeof state.last === 'object' ? state.last : {};
+  const pending = state.pending && typeof state.pending === 'object' ? state.pending : {};
   return {
     deviceId: typeof state.deviceId === 'string' && state.deviceId ? state.deviceId : '',
     firstUploadDone: Boolean(state.firstUploadDone),
     last: { ...last },
+    pending: { ...pending },
   };
 }
 
 /**
  * Keep this laptop's state. A browser that refuses to write (full, or private)
  * must not fail a sync that has already sent the child's items.
- * @param {{ deviceId: string, firstUploadDone: boolean, last: object }} state
+ * @param {{ deviceId: string, firstUploadDone: boolean, last: object, pending?: object }} state
  * @param {Storage} [storage]
  */
 export function writeCastSyncState(state, storage) {
@@ -188,6 +206,31 @@ function withTail(name, tail) {
 }
 
 /**
+ * This laptop's version, named as copy 2 — and never named twice: a keep-both
+ * that was paused after the renaming must not come back as
+ * "Zap (copy 2) (copy 2)".
+ * @param {object} row
+ * @returns {object}
+ */
+function copyTwoName(row) {
+  return / \(copy 2\)$/.test(String(row.name || '')) ? { ...row } : { ...row, name: withTail(row.name, 'copy 2') };
+}
+
+/**
+ * Is this listing the whole of Drive? Every file it answered must be one this
+ * sync can read: a file with no `castId` in its `appProperties` means some
+ * item's file was not seen, so nothing may be forgotten (a delete record, or a
+ * row's record of being synced) on the strength of this list.
+ * @param {{ appProperties?: object }[]} remote the files Drive listed
+ * @returns {boolean}
+ */
+function listingComplete(remote) {
+  return Array.isArray(remote) && remote.every((file) => Boolean(
+    file && file.appProperties && typeof file.appProperties.castId === 'string' && file.appProperties.castId,
+  ));
+}
+
+/**
  * Run one sync.
  *
  * @param {object} options
@@ -210,46 +253,53 @@ function withTail(name, tail) {
 export async function runCastSync(options = {}) {
   // The grown-up's first-upload question is asked BEFORE the lock: it can wait
   // a long time for an answer, and a second tab's sync must not sit behind a
-  // question that is only ever answered once. Planning and every write happen
-  // inside the lock, which is all the lock has to cover.
-  const preasked = await askFirst(options);
+  // question that is only ever answered once. The rebuild it agrees to runs
+  // INSIDE the lock (runSync), so two tabs that both ask cannot both rebuild.
+  // Planning and every write happen inside the lock, which is all the lock has
+  // to cover.
+  const { asked, yes, cancelled } = await askFirst(options);
   // Two syncs must never run over the same items at once: a tab's own button,
   // a sync on connect and a second tab all meet here. The browser's own lock
   // covers every tab of this site; where there is none (an old browser, a
   // unit test) a promise chain keeps this tab's syncs one after another.
-  return withSyncLock(() => runSync({ ...options, preasked }));
+  return withSyncLock(() => runSync({ ...options, preasked: asked, wantsRebuild: yes, questionCancelled: cancelled }));
 }
 
 /**
- * Ask the first-upload question without holding the sync lock, and run the
- * rebuild the grown-up agreed to. The same question runSync() asks, worked out
- * from a read of both sides that is thrown away: the plan that is acted on is
- * made again inside the lock, from fresh lists.
+ * Ask the first-upload question without holding the sync lock. The question
+ * itself is worked out from a read of both sides that is thrown away: the plan
+ * that is acted on is made again inside the lock, from fresh lists — and the
+ * rebuild the answer asks for runs there too, after `firstUploadDone` has been
+ * read again, so a second tab that asked at the same time does not run it as
+ * well.
+ *
+ * An answer of `null` is a question the tab CANCELLED as it went away: nothing
+ * is recorded for it, so the offer comes back on the next sync.
  * @param {object} options the options runCastSync() was given
- * @returns {Promise<boolean>} whether the question was asked
+ * @returns {Promise<{ asked: boolean, yes: boolean, cancelled: boolean }>}
+ *   whether an answer was given, what it was, and whether the question went
+ *   away unanswered
  */
 async function askFirst({ api, castStore, rebuild, ask, storage } = {}) {
-  if (!api || !castStore || typeof rebuild !== 'function' || typeof ask !== 'function') return false;
+  /** The same answer as "the question was not asked, and nothing was added". */
+  const notAsked = { asked: false, yes: false, cancelled: false };
+  if (!api || !castStore || typeof rebuild !== 'function' || typeof ask !== 'function') return notAsked;
   try {
     const before = readCastSyncState(storageOf(storage));
-    if (before.firstUploadDone) return false;
+    if (before.firstUploadDone) return notAsked;
     const local = await allRows(castStore);
     const remote = (await api.listByApp(CAST_APP)).map((meta) => ({ fileId: meta.id, appProperties: meta.appProperties, name: meta.name }));
     const plan = planCastSync({ local, remote, last: before.last });
-    if (!plan.some((action) => action.type === 'upload')) return false;
+    if (!plan.some((action) => action.type === 'upload')) return notAsked;
     const yes = await ask({ count: null });
-    if (yes) {
-      try {
-        await rebuild();
-      } catch {
-        // A rebuild that cannot finish must not stop the items that are here.
-      }
-    }
-    return true;
+    // Cancelled with the tab: no answer was given, so none is recorded — and
+    // the offer comes back next time, even if this run sends what is here.
+    if (yes === null || yes === undefined) return { asked: false, yes: false, cancelled: true };
+    return { asked: true, yes: Boolean(yes), cancelled: false };
   } catch {
     // A question that cannot be worked out is not asked here: the sync inside
     // the lock does its own reading and asks nothing, exactly as before.
-    return false;
+    return notAsked;
   }
 }
 
@@ -279,10 +329,18 @@ function withSyncLock(run) {
 
 /**
  * Run one sync, with the lock already held.
+ *
+ * A human answer is never waited for here: `preasked` and `wantsRebuild` come
+ * from the question askFirst() put in front of the grown-up BEFORE the lock,
+ * and a run that finds the question was needed but not asked ends instead of
+ * asking it inside the lock.
  * @param {object} options the options runCastSync() was given
+ * @returns {Promise<{ sent: number, received: number, keptBoth: number,
+ *   removed: number, failed: number, needsQuestion?: boolean }>} `needsQuestion`
+ *   says the run ended so the next sync can ask, and nothing was sent
  */
 async function runSync({
-  api, castStore, assets, comicsStore = null, comic = null, rebuild, onProgress, ask, storage, now = Date.now(), preasked = false,
+  api, castStore, assets, comicsStore = null, comic = null, rebuild, onProgress, ask, storage, now = Date.now(), preasked = false, wantsRebuild = false, questionCancelled = false,
 } = {}) {
   if (!api) throw new Error('A My cast sync needs a Drive client.');
   if (!castStore) throw new Error('A My cast sync needs the My cast store.');
@@ -297,27 +355,50 @@ async function runSync({
   // the plan cannot see the delete without this list.
   const goneRows = typeof castStore.gone === 'function' ? await castStore.gone() : [];
   let remote = (await api.listByApp(CAST_APP)).map((meta) => ({ fileId: meta.id, appProperties: meta.appProperties, name: meta.name }));
+  // Was this the whole of Drive? A file the answer could not name may be any
+  // item's file, so nothing is forgotten (a delete record, a row's record of
+  // being synced) on the strength of a listing that was cut short.
+  const listed = listingComplete(remote);
   let plan = planCastSync({ local, remote, last: before.last, gone: goneRows });
 
   // Before this laptop's very first upload: offer to take what the comics
   // already hold. The grown-up's answer is asked for, never assumed, and the
   // plan is worked out again afterwards so what was added goes up as well.
-  let asked = Boolean(preasked);
-  if (!preasked && !before.firstUploadDone && plan.some((action) => action.type === 'upload') && typeof rebuild === 'function') {
-    asked = true;
-    const yes = typeof ask === 'function' ? await ask({ count: null }) : false;
-    if (yes) {
-      try {
-        await rebuild();
-      } catch {
-        // A rebuild that cannot finish must not stop the items that are here.
+  //
+  // The question is asked by askFirst(), OUTSIDE the lock: a person can take a
+  // long time to answer, and nothing may wait for one while the lock is held.
+  const asked = Boolean(preasked);
+  if (!preasked && !before.firstUploadDone && typeof rebuild === 'function'
+    && plan.some((action) => action.type === 'upload')) {
+    if (typeof ask === 'function') {
+      // askFirst() asks this very question outside the lock. Reaching here
+      // means it did not: its own listing failed, or the plan it read had
+      // nothing to send and this one has. Never wait for a person here, and
+      // never record an answer that was not given: this run ends, and the next
+      // sync asks outside the lock.
+      if (typeof onProgress === 'function') {
+        onProgress({ done: 0, total: plan.length, label: ASK_AGAIN });
       }
-      local = await allRows(castStore);
-      plan = planCastSync({ local, remote, last: before.last, gone: goneRows });
+      return { sent: 0, received: 0, keptBoth: 0, removed: 0, failed: 0, needsQuestion: true };
     }
+  }
+  // The grown-up said yes before the lock was taken. `firstUploadDone` is read
+  // again HERE, inside the lock: a second tab's sync that asked at the same
+  // moment has run the rebuild and said so already.
+  if (wantsRebuild && !before.firstUploadDone && typeof rebuild === 'function') {
+    try {
+      await rebuild();
+    } catch {
+      // A rebuild that cannot finish must not stop the items that are here.
+    }
+    local = await allRows(castStore);
+    plan = planCastSync({ local, remote, last: before.last, gone: goneRows });
   }
 
   const last = { ...before.last };
+  // Keep-boths this laptop started and did not finish: finished below from the
+  // record, never by reading the Drive file again.
+  const pending = { ...before.pending };
   const counts = { sent: 0, received: 0, keptBoth: 0, removed: 0, failed: 0 };
   // Every item this run put in the store: a copy made here is not in the lists
   // read at the start, and its record must not be pruned at the end.
@@ -414,6 +495,37 @@ async function runSync({
   };
 
   /**
+   * Name this laptop's version "copy 2", writing only over the row that was
+   * read.
+   *
+   * The store checks the stamp INSIDE its write, and the item's pictures are
+   * counted first: an edit that lands while they are being counted is not
+   * written over — the write is refused, the newer row is read again, and the
+   * renaming is tried once more with THAT row's stamp. A second refusal means
+   * the row is still moving (a child typing, another tab): nothing more is
+   * written here, and the newer row is kept exactly as it is.
+   * @param {string} castId
+   * @param {object | null} [fallback] the row the plan read, for a store
+   *   without get()
+   * @returns {Promise<object | null>} the row that was written, or null
+   */
+  const renameLocal = async (castId, fallback = null) => {
+    let current = (typeof castStore.get === 'function' ? await castStore.get(castId) : null) || fallback;
+    if (!current) return null;
+    for (let tries = 0; tries < 2; tries += 1) {
+      const row = copyTwoName(current);
+      // The size is counted before the write is asked for, so the store's own
+      // turn is the only thing between the read above and the row it writes.
+      const saved = await castStore.put(row, { bytes: await itemBytes(row, assets), expectUpdatedAt: current.updatedAt });
+      if (saved) return saved;
+      const newer = typeof castStore.get === 'function' ? await castStore.get(castId) : null;
+      if (!newer) return null;
+      current = newer;
+    }
+    return null;
+  };
+
+  /**
    * Both laptops changed one item while this one was away: nothing is thrown
    * away.
    *
@@ -423,6 +535,12 @@ async function runSync({
    * gone. So the copy is saved under its own new id, and only then is the item
    * here renamed as copy 2 and both sent up. A save the store refuses takes the
    * pictures just read back out with it and leaves what is here untouched.
+   *
+   * The pair is remembered as `pending` before the renaming is asked for: a
+   * rename the store refuses, and a run that ends before both copies are up,
+   * leave the copy here with no Drive file of its own. Without that record the
+   * next sync reads the other version as an item Drive has never seen and
+   * makes a second "(from Drive)" copy of it.
    * @param {object} theirs the item read from the Drive file (its claim is held)
    * @param {object} mine the item as this laptop holds it now
    * @param {string} fileId the Drive file that holds the other version
@@ -441,34 +559,91 @@ async function runSync({
     }
     releaseCastPictures(theirs);
     written.add(copy.castId);
-    // The row is read again just before it is renamed: this laptop's copy may
-    // have been saved again since the plan, and the rename must not put an
-    // older body back over it.
-    const fresh = typeof castStore.get === 'function' ? await castStore.get(mine.castId) : null;
-    const current = fresh || mine;
-    const renamed = { ...current, name: withTail(current.name, 'copy 2') };
-    try {
-      await castStore.put(renamed, { bytes: await itemBytes(renamed, assets) });
-    } catch (e) {
-      // The Drive copy is already in the store: remember it NOW, or the next
-      // sync reads it as an item Drive has never seen and makes another
-      // "(from Drive)" copy of it.
-      last[copy.castId] = { updatedAt: String(copy.updatedAt || ''), fileId: '' };
-      throw e;
+    pending[mine.castId] = { copyId: copy.castId, fileId };
+    last[copy.castId] = { updatedAt: String(copy.updatedAt || ''), fileId: '' };
+    const renamed = await renameLocal(mine.castId, mine);
+    if (!renamed) {
+      // A newer edit is still landing: it stays exactly as it is (nothing is
+      // written over), the copy from Drive is beside it, and the record kept
+      // above lets the next sync finish naming it.
+      counts.keptBoth += 1;
+      counts.received += 1;
+      step(`Both copies of ${nameOf(mine)} are kept`);
+      return;
     }
     written.add(renamed.castId);
     const back = await sendItem(renamed, fileId);
     const made = await sendItem(copy, undefined);
     last[mine.castId] = { updatedAt: String(renamed.updatedAt || ''), fileId: back.id };
     last[copy.castId] = { updatedAt: String(copy.updatedAt || ''), fileId: made.id };
+    delete pending[mine.castId];
     counts.keptBoth += 1;
     counts.sent += 2;
     counts.received += 1;
     step(`Both copies of ${nameOf(mine)} are kept`);
   };
 
+  /**
+   * Finish a keep-both an earlier run left half done, from the record it kept.
+   *
+   * The copy from Drive is already in My cast and the file it came from is
+   * known, so nothing is read from Drive again: the item here is named as copy
+   * 2 (once, whatever the earlier run managed) and both copies go up. A record
+   * whose rows have gone since is dropped, and the caller carries on with the
+   * plan's own action.
+   * @param {object} action the plan's action for this item
+   * @param {{ copyId: string, fileId: string }} record what the earlier run kept
+   * @returns {Promise<boolean>} whether the record was dealt with here
+   */
+  const resumeKeepBoth = async (action, record) => {
+    const canRead = typeof castStore.get === 'function';
+    const mine = canRead ? await castStore.get(action.castId) : null;
+    const copy = canRead && record.copyId ? await castStore.get(record.copyId) : null;
+    if (!mine || !copy) {
+      delete pending[action.castId];
+      return false;
+    }
+    const renamed = await renameLocal(action.castId, mine);
+    written.add(copy.castId);
+    if (!renamed) {
+      counts.keptBoth += 1;
+      step(`Both copies of ${nameOf(mine)} are kept`);
+      return true;
+    }
+    written.add(renamed.castId);
+    const back = await sendItem(renamed, record.fileId);
+    // The copy may have gone up in the run that stopped (its file is recorded
+    // then): its own file is used again rather than a second one made.
+    const copyFile = (last[copy.castId] && last[copy.castId].fileId) || undefined;
+    const made = await sendItem(copy, copyFile);
+    last[action.castId] = { updatedAt: String(renamed.updatedAt || ''), fileId: back.id };
+    last[copy.castId] = { updatedAt: String(copy.updatedAt || ''), fileId: made.id };
+    delete pending[action.castId];
+    counts.keptBoth += 1;
+    counts.sent += 2;
+    step(`Both copies of ${nameOf(mine)} are kept`);
+    return true;
+  };
+
+  // The keep-boths this run can finish, and the copies their records name:
+  // those copies go up with the pair, so the plan's own upload of one is not
+  // sent as well. A record whose item the plan has no pair instruction for
+  // (the item went to the bin, say) is left for a later sync.
+  const resumable = new Set(plan
+    .filter((action) => action.castId && pending[action.castId]
+      && action.type !== 'upload' && action.type !== 'markRemoved' && action.type !== 'binLocal')
+    .map((action) => action.castId));
+  const queuedCopies = new Set([...resumable].map((castId) => pending[castId].copyId).filter(Boolean));
+
   for (const action of plan) {
     try {
+      if (action.type === 'upload' && action.castId && queuedCopies.has(action.castId)) continue;
+      if (action.castId && resumable.has(action.castId)) {
+        // A keep-both an earlier run started and did not finish: it is
+        // finished from its record, not read from Drive again (which would make
+        // a second "(from Drive)" copy of the same version).
+        if (await resumeKeepBoth(action, pending[action.castId])) continue;
+      }
       if (action.type === 'upload') {
         const meta = await sendItem(action.item, action.fileId, action.clearsRemoved);
         last[action.castId] = { updatedAt: String(action.item.updatedAt || ''), fileId: meta.id };
@@ -497,13 +672,20 @@ async function runSync({
             if (newer) {
               await keepBothRead(theirs, newer, action.fileId);
             } else {
-              // The row went: nothing here is written over, so the Drive copy
-              // is simply saved.
-              item = await saveRead(theirs);
-              if (!item) throw new Error('The item could not be saved.');
-              last[action.castId] = { updatedAt: String(item.updatedAt || ''), fileId: action.fileId };
-              counts.received += 1;
-              step(`Getting ${nameOf(item)}`);
+              // The row went while the file was read: the Drive copy is saved
+              // as a new row, and only while no row is there. Another tab may
+              // have made one since the read above (a create race), and a row
+              // it made is not written over: that would lose its edit.
+              item = await saveRead(theirs, '');
+              if (!item) {
+                const raced = typeof castStore.get === 'function' ? await castStore.get(action.castId) : null;
+                if (!raced) throw new Error('The item could not be saved.');
+                await keepBothRead(theirs, raced, action.fileId);
+              } else {
+                last[action.castId] = { updatedAt: String(item.updatedAt || ''), fileId: action.fileId };
+                counts.received += 1;
+                step(`Getting ${nameOf(item)}`);
+              }
             }
             continue;
           }
@@ -563,30 +745,42 @@ async function runSync({
   // A delete record that produced no action is settled: the item was never
   // uploaded (nothing on Drive to mark), or its file was already marked
   // removed. Keeping the record would make every later sync look at it again
-  // for nothing, so it is forgotten here.
+  // for nothing, so it is forgotten here — but only when the listing above was
+  // the whole of Drive: a file the answer could not name may be this item's,
+  // and a record forgotten then would leave that file unmarked for ever.
   const touched = new Set(plan.map((action) => action.castId));
-  for (const record of goneRows) {
-    const castId = record && typeof record === 'object' ? String(record.castId || '') : String(record || '');
-    if (!castId || touched.has(castId)) continue;
-    if (typeof castStore.forgetGone !== 'function') continue;
-    try {
-      await castStore.forgetGone(castId);
-    } catch {
-      /* the record is only a reminder: a store that will not forget is fine */
+  if (listed) {
+    for (const record of goneRows) {
+      const castId = record && typeof record === 'object' ? String(record.castId || '') : String(record || '');
+      if (!castId || touched.has(castId)) continue;
+      if (typeof castStore.forgetGone !== 'function') continue;
+      try {
+        await castStore.forgetGone(castId);
+      } catch {
+        /* the record is only a reminder: a store that will not forget is fine */
+      }
     }
   }
 
   // Remember only what still exists here or on Drive, so the record cannot grow
   // with the names of items long gone. Every item written during this run
   // counts, not only the ones the lists at the start knew about: a copy made
-  // here would otherwise lose its record the moment it was made.
-  const alive = new Set([...local.map((row) => row.castId), ...remote.map((file) => file.appProperties.castId), ...written]);
-  for (const castId of Object.keys(last)) if (!alive.has(castId)) delete last[castId];
+  // here would otherwise lose its record the moment it was made. A listing that
+  // was cut short proves nothing about an item's absence, so it prunes nothing.
+  const alive = new Set([...local.map((row) => row.castId), ...remote.map((file) => file.appProperties && file.appProperties.castId), ...written]);
+  if (listed) {
+    for (const castId of Object.keys(last)) if (!alive.has(castId)) delete last[castId];
+    for (const castId of Object.keys(pending)) if (!alive.has(castId)) delete pending[castId];
+  }
 
   writeCastSyncState({
     deviceId,
-    firstUploadDone: before.firstUploadDone || counts.sent > 0 || asked,
+    // A question the grown-up never saw the end of does not count as asked,
+    // and a run it cancelled does not spend the offer either: firstUploadDone
+    // stays as it was, so the question comes back.
+    firstUploadDone: before.firstUploadDone || (!questionCancelled && counts.sent > 0) || asked,
     last,
+    pending,
   }, store);
   return counts;
 }

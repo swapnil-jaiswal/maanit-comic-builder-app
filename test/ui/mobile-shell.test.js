@@ -628,6 +628,60 @@ describe('setupMobileShell', () => {
     window.removeEventListener('comic:open-pages', asked);
   });
 
+  it('releases a Draw and an arrow press held before the canvas when the strip never says (item 1)', () => {
+    // `new PageStrip(...)` threw, so there is a canvas and no strip at all, and
+    // the strip's word never comes. ✏️ Draw and ◂ / ▸ act on the canvas, so the
+    // canvas alone answers them: waiting for the strip's word too held them for
+    // ever, and the presses were lost.
+    const made = spyObserver();
+    buildPage({ drawn: false });
+    const editor = start();
+    editor.emit('comic', editor.comic);
+    const onDraw = vi.fn();
+    document.querySelector('#tools button[data-tool="draw"]').addEventListener('click', onDraw);
+    document.getElementById('mob-draw').click();
+    document.getElementById('mob-next').click();
+    expect(onDraw, 'no page to draw on yet').not.toHaveBeenCalled();
+    expect(editor.currentPageId).toBe('p2');
+
+    // The view's canvas, and no strip: nothing will ever say the page is up.
+    drawPage();
+    expect(editor.pageStrip).toBeUndefined();
+    const watch = made.find((o) => o.target && o.target.id === 'stage');
+    expect(watch, 'the shell watches #stage for the canvas').toBeTruthy();
+    watch.fire();
+    expect(onDraw, 'the canvas is there, so Draw is answered on it').toHaveBeenCalledTimes(1);
+    expect(editor.currentPageId, 'and ▸ steps the page, once').toBe('p3');
+    // The watch has one job, and it is done - strip or no strip.
+    expect(watch.disconnect).toHaveBeenCalledTimes(1);
+  });
+
+  it('answers a Draw press made while a Pages press waits after it, not before (item 2)', () => {
+    spyObserver();
+    buildPage({ drawn: false });
+    const editor = start();
+    const order = [];
+    const onPages = () => order.push('pages');
+    const onDraw = () => order.push('draw');
+    window.addEventListener('comic:open-pages', onPages);
+    document.querySelector('#tools button[data-tool="draw"]').addEventListener('click', onDraw);
+
+    // The canvas is in the stage and the strip is on the editor, but it has not
+    // said it is built: 📄 Pages is held, waiting for the tray it will open.
+    drawPage(editor, { ready: false });
+    document.getElementById('mob-pages').click();
+    expect(order).toEqual([]);
+
+    // ✏️ Draw is answered by the canvas alone - but it was pressed second, so it
+    // waits its turn rather than landing before the press still held.
+    document.getElementById('mob-draw').click();
+    expect(order, 'the later press does not overtake the one still held').toEqual([]);
+
+    shell.stripReady();
+    expect(order, 'both answered, in the order they were made').toEqual(['pages', 'draw']);
+    window.removeEventListener('comic:open-pages', onPages);
+  });
+
   it('takes the fallback’s one turn off with the shell (item 3)', async () => {
     // The strip's word and the shell's going away can come in the same turn.
     // The re-check must go with the shell: an answer after destroy() is an
