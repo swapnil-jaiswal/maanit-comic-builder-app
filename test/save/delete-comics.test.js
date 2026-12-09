@@ -209,6 +209,8 @@ describe('🗑️ for the comic that is open', () => {
     expect((await store.info(editor.comic.id)).binnedAt).toBeNull();
     expect(await listedIds(store)).not.toContain(newest.id);
 
+    // The line comes after the lists are built again, so wait for it as for the bin.
+    await vi.waitFor(() => expect(say.mock.calls.some(([text]) => text === 'Moved to the bin. Undo?')).toBe(true));
     const call = say.mock.calls.find(([text]) => text === 'Moved to the bin. Undo?');
     expect(call).toBeTruthy();
     const action = call[1] && call[1].action;
