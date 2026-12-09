@@ -15,11 +15,6 @@ const env = {
   serialize: (node) => new window.XMLSerializer().serializeToString(node),
 };
 const elementNames = (doc) => [...doc.getElementsByTagName('*')].map((el) => el.localName.toLowerCase());
-/** Every id="..." in a file. */
-const ids = (svg) => [...svg.matchAll(/ id="([^"]+)"/g)].map((m) => m[1]);
-/** The gradient / clip ids a file defines. */
-const gradientIds = (svg) => [...svg.matchAll(/<(?:linear|radial)Gradient id="([^"]+)"/g)].map((m) => m[1]);
-
 /** The six tabs of the whole 3D pack, in order: 8 of each group. */
 const TABS = { animals: 8, food: 8, vehicles: 8, space: 8, nature: 8, effects: 8 };
 
@@ -94,36 +89,49 @@ describe('3D sticker pack', () => {
     }
   });
 
-  it('paints the main body in the recolour key and shades it with its own gradients', () => {
+  /** The opacities of one sticker's own shading shapes, by colour. */
+  const opacitiesOf = (svg, colour) =>
+    [...svg.matchAll(new RegExp(`(?:fill|stroke)="${colour}" (?:fill|stroke)-opacity="(0?\\.[0-9]+)"`, 'g'))]
+      .map((m) => Number(m[1]));
+
+  it('paints the main body in the recolour key and shades it with its own flat shapes', () => {
     for (const item of firstHalf()) {
       const svg = read(item.file);
       expect(svg, item.id).toContain(RECOLOUR_KEY);
 
-      // Two overlays per sticker, one dark for the bottom right, one light for
-      // the top left, both named after the sticker so two can share a page.
-      for (const name of ['shade', 'gloss']) {
-        expect(svg, `${item.id}-${name}`).toContain(`id="${item.id}-${name}"`);
+      // The flat recipe: one dark shape for the bottom right, one light shape
+      // for the top left, laid over the body in plain fills, not gradients.
+      const dark = opacitiesOf(svg, '#000000');
+      const light = opacitiesOf(svg, '#ffffff');
+      expect(dark.length, `${item.id}: dark shape`).toBeGreaterThan(0);
+      expect(light.length, `${item.id}: light shape`).toBeGreaterThan(0);
+      for (const o of dark) {
+        expect(o, item.id).toBeGreaterThanOrEqual(0.15);
+        expect(o, item.id).toBeLessThanOrEqual(0.28);
       }
-      for (const id of ids(svg)) expect(id.startsWith(item.id), `${item.id}: ${id}`).toBe(true);
-      expect(gradientIds(svg).length, item.id).toBe(2);
-      expect(svg, item.id).toMatch(/stop-color="#000000" stop-opacity="\.[0-9]+"/);
-      expect(svg, item.id).toMatch(/stop-color="#ffffff" stop-opacity="\.[0-9]+"/);
+      for (const o of light) {
+        expect(o, item.id).toBeGreaterThanOrEqual(0.25);
+        expect(o, item.id).toBeLessThanOrEqual(0.5);
+      }
       expect(svg, item.id).toContain('stroke="#2b2b2b"');
+      expect(svg, item.id).not.toContain('url(#');
     }
   });
 
-  it('survives sanitizeSvg with its gradients and clip intact', () => {
+  it('survives sanitizeSvg with its whole drawing intact', () => {
     for (const item of firstHalf()) {
       const svg = read(item.file);
       const before = elementNames(env.parse(svg));
       expect(before[0], item.id).toBe('svg');
       const clean = sanitizeSvg(svg, env);
+      // Every element the file drew is still there, in order, and none was
+      // renamed: the flat art needs no <defs> to survive.
       expect(elementNames(env.parse(clean)), item.id).toEqual(before);
-      for (const id of ids(svg)) expect(clean, `${item.id}: ${id}`).toContain(`id="${id}"`);
-      for (const name of ['shade', 'gloss']) {
-        expect(clean, item.id).toMatch(new RegExp(`(fill|stroke)="url\\(#${item.id}-${name}\\)"`));
-      }
+      expect(clean, item.id).not.toContain('url(#');
       expect(clean, item.id).toContain(RECOLOUR_KEY);
+      // The shading shapes came through with their opacities.
+      expect(opacitiesOf(clean, '#000000').length, `${item.id}: dark shape`).toBeGreaterThan(0);
+      expect(opacitiesOf(clean, '#ffffff').length, `${item.id}: light shape`).toBeGreaterThan(0);
     }
   });
 
@@ -137,8 +145,8 @@ describe('3D sticker pack', () => {
       expect(tinted.toLowerCase(), item.id).not.toContain(RECOLOUR_KEY.toLowerCase());
       // Same drawing, same shading: only the key colour changed.
       expect(elementNames(env.parse(tinted)), item.id).toEqual(kept);
-      expect(tinted, item.id).toContain(`url(#${item.id}-shade)`);
-      expect(tinted, item.id).toContain(`url(#${item.id}-gloss)`);
+      expect(opacitiesOf(tinted, '#000000'), item.id).toEqual(opacitiesOf(svg, '#000000'));
+      expect(opacitiesOf(tinted, '#ffffff'), item.id).toEqual(opacitiesOf(svg, '#ffffff'));
       expect(tinted, item.id).toContain('stroke="#2b2b2b"');
 
       // No colour changes when no tint is chosen.
@@ -160,7 +168,7 @@ describe('3D sticker pack', () => {
       // The shading is a few plain shapes: one dark for the bottom right, one
       // light for the top left, both kept inside the sticker's own body.
       const opacities = (colour) =>
-        [...svg.matchAll(new RegExp(`(?:fill|stroke)="${colour}" (?:fill|stroke)-opacity="(\\.[0-9]+)"`, 'g'))]
+        [...svg.matchAll(new RegExp(`(?:fill|stroke)="${colour}" (?:fill|stroke)-opacity="(0?\\.[0-9]+)"`, 'g'))]
           .map((m) => Number(m[1]));
       const dark = opacities('#000000');
       const light = opacities('#ffffff');

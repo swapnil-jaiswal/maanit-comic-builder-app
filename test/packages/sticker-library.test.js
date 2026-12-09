@@ -138,9 +138,10 @@ describe('one library behind both tiles', () => {
 
     expect(pop.getAttribute('role')).toBe('dialog');
     expect(pop.getAttribute('aria-label')).toBe('🧊 Block stickers');
-    // Three ways in, in the order of the plan: ⭐, 🧊, 🧸.
+    // Four ways in, in the order of the plan: ⭐, 🧊, 🧸, then 🌟 My stickers —
+    // the child's own, kept in 🎭 My cast.
     const tops = [...pop.querySelectorAll('[role="tablist"] [role="tab"]')].filter((b) => b.dataset.lib);
-    expect(tops.map((b) => b.dataset.lib)).toEqual(['style', 'blocks', 'shaded']);
+    expect(tops.map((b) => b.dataset.lib)).toEqual(['style', 'blocks', 'shaded', 'mine']);
     expect(topTab(pop, 'blocks').getAttribute('aria-selected')).toBe('true');
 
     const search = /** @type {HTMLInputElement} */ (pop.querySelector('input.stickers-search'));
@@ -310,9 +311,9 @@ describe('keyboard and closing', () => {
     expect(document.activeElement).toBe(topTab(pop, 'blocks'));
 
     topTab(pop, 'blocks').dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true }));
-    await vi.waitFor(() => expect(topTab(pop, 'shaded').getAttribute('aria-selected')).toBe('true'));
+    await vi.waitFor(() => expect(topTab(pop, 'mine').getAttribute('aria-selected')).toBe('true'));
 
-    topTab(pop, 'shaded').dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true }));
+    topTab(pop, 'mine').dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true }));
     await vi.waitFor(() => expect(topTab(pop, 'style').getAttribute('aria-selected')).toBe('true'));
   });
 

@@ -69,6 +69,8 @@ A pose `name` is the label the child types in the My characters dialog, and a fi
 
 A character **copied out of 🎭 My cast** also carries `castId`, the id of the saved item it came from (`src/format/cast.js`, the same id a `.cast` file holds). It is never needed to draw the character: it is how the app finds the saved item again. A comic made before My cast has no `castId` on any character, which is fine and stays that way; nothing rewrites it.
 
+**🎭 My cast keeps four kinds of thing** (`CAST_KINDS` in `src/format/cast.js`): a `character` (one or more poses), an `object`, a `background` and a `sticker`. The first three were in the first My cast; the fourth — the child's own picture, kept from ✨ Make with ChatGPT ("🌟 Keep as my sticker") or from a `{ type: 'sticker', assetHash }` object on a page — is the same item shape with one picture, and it also records that picture's `width` and `height` so a card can be laid out without opening the picture store. A cast item is not part of `comic.json`: it is one record in the device's My cast, and using it COPIES it into the comic (its picture becomes an `assets` entry, and a sticker lands as a `sticker` object with `assetHash`). Being a fourth kind needed no new format version, and a reader that does not know a sticker treats it as it treats any item it cannot use.
+
 **🧺 My stuff (optional asset fields).** A picture kept on one of My stuff's shelves is an ordinary `assets` entry with three extra fields:
 
 | field | rule |

@@ -9,9 +9,11 @@
  *   🧊  the block pack's six groups (blocks, gems, tools, critters, food,
  *       effects), kept as a second row so every block sticker stays reachable,
  *   🧸  the shaded 3-D pack ("shaded-stickers"), split by the items' own tag,
+ *   🌟  My stickers: the child's own pictures, kept in 🎭 My cast ("🌟 Keep as
+ *       my sticker" in ✨ Make with ChatGPT, or any picture sticker saved
+ *       there), each shown from its own picture and placed the same way.
  *
- * and a 🌟 My stickers tab is coming later (see LIBRARY_TABS); the list is
- * written so a tab is one entry, not a new branch of code.
+ * The list is written so a tab is one entry, not a new branch of code.
  *
  * A search box over all of them matches a sticker's label and its tags.
  * A recolourable sticker is placed with whichever colour the child picked in
@@ -32,6 +34,8 @@ import { loadPack, svgText, recolour } from '../../assets/packs.js';
 import { effectivePanels } from '../panels/effective.js';
 import { STYLE_PACKS } from '../characters/parts.js';
 import { TINTS, stickerColour } from '../characters/index.js';
+import { placePictureSticker } from './pictureSticker.js';
+import { CastStore } from '../../core/castStore.js';
 import './stickers.css';
 
 /** The block pack, whose six tags are the 🧊 groups. */
@@ -54,8 +58,11 @@ const RECENT_MAX = 8;
 /**
  * The stickers most recently placed, newest first. Kept in localStorage as just
  * what a thumbnail and a tap need, so the row works before any pack has loaded.
- * A storage that refuses (a browser in private mode) simply has no row.
- * @returns {{ packId: string, item: object, name: string }[]}
+ * A pack sticker is `{ packId, item, name }`; a picture sticker of the child's
+ * own is `{ castId, name, hash, width, height }` — the cast id is what finds it
+ * again, and a cast item that has gone is skipped. A storage that refuses (a
+ * browser in private mode) simply has no row.
+ * @returns {{ packId?: string, item?: object, castId?: string, hash?: string, name: string }[]}
  */
 function readRecent() {
   try {
@@ -63,19 +70,28 @@ function readRecent() {
     if (!raw) return [];
     const list = JSON.parse(raw);
     if (!Array.isArray(list)) return [];
-    return list.filter((entry) => entry && typeof entry.packId === 'string' && entry.item && typeof entry.item.id === 'string').slice(0, RECENT_MAX);
+    return list.filter((entry) => entry && typeof entry.name === 'string' && (
+      (typeof entry.packId === 'string' && entry.item && typeof entry.item.id === 'string') ||
+      (typeof entry.castId === 'string' && entry.castId && typeof entry.hash === 'string' && entry.hash)
+    )).slice(0, RECENT_MAX);
   } catch {
     return [];
   }
 }
 
-/** Put one entry at the front of the recent list. @param {{ packId: string, item: object, name: string }} entry */
+/**
+ * Put one entry at the front of the recent list.
+ * @param {{ packId?: string, item?: object, castId?: string, hash?: string, width?: number, height?: number, name: string }} entry
+ */
 function writeRecent(entry) {
   try {
     if (!globalThis.localStorage) return;
-    const ref = `${entry.packId}/${entry.item.id}`;
-    const kept = readRecent().filter((old) => `${old.packId}/${old.item.id}` !== ref);
-    globalThis.localStorage.setItem(RECENT_KEY, JSON.stringify([{ packId: entry.packId, item: entry.item, name: entry.name }, ...kept].slice(0, RECENT_MAX)));
+    const ref = entry.castId ? `cast:${entry.castId}` : `${entry.packId}/${entry.item && entry.item.id}`;
+    const kept = readRecent().filter((old) => (old.castId ? `cast:${old.castId}` : `${old.packId}/${old.item && old.item.id}`) !== ref);
+    const one = entry.castId
+      ? { castId: entry.castId, hash: entry.hash, width: entry.width, height: entry.height, name: entry.name }
+      : { packId: entry.packId, item: entry.item, name: entry.name };
+    globalThis.localStorage.setItem(RECENT_KEY, JSON.stringify([one, ...kept].slice(0, RECENT_MAX)));
   } catch {
     // No storage, no recent row: the library itself still works.
   }
@@ -109,15 +125,16 @@ const SHADED_TABS = Object.freeze([
 ]);
 
 /**
- * The top row, in the order a child sees it. A tab is one entry: adding
- * 🌟 My stickers (later, filled from My cast) is a line here, plus the case in
- * entriesOf(); nothing else in this file needs to change.
+ * The top row, in the order a child sees it. A tab is one entry: 🌟 My stickers
+ * is a tab like the rest, filled from My cast by entriesOf() instead of a pack,
+ * so nothing else in this file needed a branch of its own.
  */
 const LIBRARY_TABS = Object.freeze([
   Object.freeze({ id: 'style', icon: '⭐', label: 'Stickers', title: '⭐ Stickers', groups: null }),
   Object.freeze({ id: 'blocks', icon: '🧊', label: 'Blocks', title: '🧊 Block stickers', groups: BLOCK_TABS, pack: BLOCK_PACK }),
   Object.freeze({ id: 'shaded', icon: '🧸', label: '3D', title: '🧸 3D stickers', groups: SHADED_TABS, pack: SHADED_PACK }),
-  // 🌟 My stickers: the child's own stickers, from My cast. Coming later.
+  // The child's own stickers, kept in 🎭 My cast (a picture, a name).
+  Object.freeze({ id: 'mine', icon: '🌟', label: 'My stickers', title: '🌟 My stickers', groups: null, mine: true }),
 ]);
 
 /** @param {string} id @returns {object | undefined} */
@@ -297,6 +314,11 @@ function createLibrary(editor) {
   /** Packs by id, once loaded. A pack that failed is null and may be retried. */
   /** @type {Map<string, object | null>} */
   const packs = new Map();
+  /** The My cast store for this library, or null while it is not open (yet). */
+  /** @type {Promise<import('../../core/castStore.js').CastStore> | null} */
+  let castOpening = null;
+  /** The pictures this library asked the store for, given back when it closes. */
+  const shown = new Set();
   /** @type {string} */
   let tabId = 'blocks';
   /** @type {string | null} */
@@ -357,14 +379,23 @@ function createLibrary(editor) {
   }
 
   /**
-   * The stickers of one tab (and one group of it), as pack entries.
+   * The stickers of one tab (and one group of it), as entries.
+   *
+   * A pack entry is `{ packId, item, name }`; 🌟 My stickers' entries are the
+   * child's own: `{ castId, name, hash, width, height, mime }`, with no pack and
+   * no item, so a thumbnail comes from the picture store and a tap places a
+   * picture sticker.
    * @param {string} id a LIBRARY_TABS id
    * @param {string | null} tag the group's tag, when the tab has groups
-   * @returns {Promise<{ entries: { packId: string, item: object }[], missing: boolean }>}
+   * @returns {Promise<{ entries: object[], missing: boolean }>}
    */
   async function entriesOf(id, tag) {
     if (id === 'style') return { entries: await styleEntries(), missing: false };
     const tab = tabById(id);
+    if (tab && tab.mine) {
+      const entries = await mineEntries();
+      return { entries: entries || [], missing: entries === null };
+    }
     const pack = tab && tab.pack ? await packById(tab.pack) : null;
     if (!pack) return { entries: [], missing: true };
     const items = tag ? itemsOf(pack, tag) : pack.items.filter((item) => item.kind === 'sticker');
@@ -380,7 +411,7 @@ function createLibrary(editor) {
 
   /** Every sticker of every tab, for the search box. */
   async function allEntries() {
-    /** @type {{ packId: string, item: object }[]} */
+    /** @type {object[]} */
     const entries = await styleEntries();
     for (const tab of LIBRARY_TABS) {
       if (!tab.pack) continue;
@@ -390,16 +421,67 @@ function createLibrary(editor) {
         if (item.kind === 'sticker') entries.push({ packId: tab.pack, item, name: item.label || String(item.id).replace(/-/g, ' ') });
       }
     }
+    // The child's own stickers are searched by their names too; a My cast that
+    // cannot be read is no reason the packs' search should say nothing.
+    const mine = await mineEntries();
+    if (mine) entries.push(...mine);
     return entries;
   }
 
   /**
-   * The picture a thumbnail shows. Recolourable art is drawn in its usual
-   * colour: never the raw file, whose recolour key is a loud magenta.
+   * The stickers kept in 🎭 My cast, newest first.
+   * @returns {Promise<object[] | null>} null when My cast cannot be opened
+   */
+  async function mineEntries() {
+    try {
+      const store = await castStore();
+      const items = await store.list({ kind: 'sticker' });
+      return items
+        .filter((item) => item && typeof item.hash === 'string' && item.hash)
+        .map((item) => {
+          const picture = (item.assets && item.assets[item.hash]) || {};
+          return {
+            castId: item.castId,
+            name: item.name || 'My sticker',
+            hash: item.hash,
+            width: item.width || picture.width || 0,
+            height: item.height || picture.height || 0,
+            mime: picture.mime || '',
+          };
+        });
+    } catch (error) {
+      console.warn('My stickers could not be read:', error);
+      return null;
+    }
+  }
+
+  /**
+   * My cast, opened once for this library and given the editor's picture store,
+   * so a save made elsewhere is seen here and a row's pictures can be checked.
+   * @returns {Promise<import('../../core/castStore.js').CastStore>}
+   */
+  function castStore() {
+    if (!castOpening) {
+      castOpening = CastStore.open(undefined, { assets: editor.assets }).catch((error) => {
+        castOpening = null;
+        throw error;
+      });
+    }
+    return castOpening;
+  }
+
+  /**
+   * The picture a thumbnail shows. A pack's recolourable art is drawn in its
+   * usual colour: never the raw file, whose recolour key is a loud magenta.
+   * A picture sticker of the child's own is shown from the picture store.
    * @param {HTMLImageElement} img
-   * @param {{ packId: string, item: object }} entry
+   * @param {object} entry a pack entry, or one of the child's own
    */
   function paintThumb(img, entry) {
+    if (entry.castId) {
+      paintOwnPicture(img, entry);
+      return;
+    }
     const ref = `${entry.packId}/${entry.item.id}`;
     const file = `${import.meta.env.BASE_URL}packs/${entry.packId}/${entry.item.file}`;
     if (!entry.item.recolourable) {
@@ -421,11 +503,42 @@ function createLibrary(editor) {
     }
   }
 
-  /** @param {{ packId: string, item: object, name: string }} entry */
+  /**
+   * One of the child's own pictures, from the device's picture store. The URL
+   * is remembered here and given back when the library closes, so a closed
+   * picker leaves nothing in memory.
+   * @param {HTMLImageElement} img
+   * @param {{ hash: string, name: string }} entry
+   */
+  function paintOwnPicture(img, entry) {
+    img.style.visibility = 'hidden';
+    const assets = editor.assets;
+    if (!assets || typeof assets.url !== 'function') return;
+    assets.url(entry.hash).then((url) => {
+      if (!url) return;
+      shown.add(entry.hash);
+      img.src = url;
+      img.style.visibility = '';
+    }).catch(() => {
+      img.alt = `${entry.name} (could not load)`;
+    });
+  }
+
+  /** Give back every picture this library asked the store for. */
+  function releaseShown() {
+    const assets = editor.assets;
+    if (assets && typeof assets.release === 'function') {
+      for (const hash of shown) assets.release(hash);
+    }
+    shown.clear();
+  }
+
+  /** @param {object} entry a pack entry, or one of the child's own */
   function thumb(entry) {
     const button = makeButton('', 'stickers-thumb');
-    button.dataset.item = entry.item.id;
-    button.dataset.pack = entry.packId;
+    button.dataset.item = entry.item ? entry.item.id : entry.hash;
+    button.dataset.pack = entry.packId || '';
+    if (entry.castId) button.dataset.cast = entry.castId;
     const img = document.createElement('img');
     img.alt = '';
     img.width = 72;
@@ -435,7 +548,7 @@ function createLibrary(editor) {
     button.append(img);
     button.setAttribute('aria-label', entry.name);
     button.title = entry.name;
-    button.addEventListener('click', () => place(entry));
+    button.addEventListener('click', () => { void place(entry); });
     return button;
   }
 
@@ -443,9 +556,27 @@ function createLibrary(editor) {
    * Add one sticker, remember it for the 🕘 Recent row and get out of the way:
    * the child sees the sticker they just added instead of the library sitting
    * on top of the middle of the page.
-   * @param {{ packId: string, item: object, name: string }} entry
+   * @param {object} entry a pack entry, or one of the child's own
    */
-  function place(entry) {
+  async function place(entry) {
+    if (entry.castId) {
+      try {
+        const object = await placePictureSticker(editor, {
+          hash: entry.hash,
+          mime: entry.mime,
+          width: entry.width,
+          height: entry.height,
+          name: entry.name,
+        });
+        if (!object) return;
+        writeRecent(entry);
+        renderRecent();
+        close_();
+      } catch (error) {
+        showMessage((error && error.message) || 'That sticker could not be put on the page.');
+      }
+      return;
+    }
     lastDrop = addSticker(editor, entry, tint, lastDrop);
     writeRecent(entry);
     renderRecent();
@@ -467,6 +598,40 @@ function createLibrary(editor) {
     row.setAttribute('aria-label', 'Recent stickers');
     for (const entry of list) row.append(thumb(entry));
     recents.append(label, row);
+    pruneGoneCast(row, list);
+  }
+
+  /**
+   * The child's own stickers in 🕘 Recent are skipped once their My cast item
+   * has gone (binned or deleted): the row says what a tap can really place.
+   * @param {HTMLElement} row
+   * @param {object[]} list the entries the row was drawn from
+   */
+  function pruneGoneCast(row, list) {
+    const ids = list.filter((entry) => entry.castId).map((entry) => /** @type {string} */ (entry.castId));
+    if (!ids.length) return;
+    castStore().then(async (store) => {
+      const alive = new Set();
+      for (const id of ids) {
+        const item = await store.get(id);
+        if (item && !item.binnedAt) alive.add(id);
+      }
+      for (const button of [...row.querySelectorAll('button[data-cast]')]) {
+        if (!alive.has(/** @type {string} */ (button.dataset.cast))) button.remove();
+      }
+      if (!row.querySelector('button[data-item]')) recents.hidden = true;
+      // The row is also what the next opening reads: drop the gone ones there.
+      if (alive.size !== ids.length) {
+        try {
+          const kept = list.filter((entry) => !entry.castId || alive.has(entry.castId));
+          if (globalThis.localStorage) globalThis.localStorage.setItem(RECENT_KEY, JSON.stringify(kept));
+        } catch {
+          // No storage: the next opening simply checks again.
+        }
+      }
+    }).catch(() => {
+      // My cast cannot be read just now: the row keeps what it showed.
+    });
   }
 
   /** Colour buttons, shown while a recolourable sticker is in view. */
@@ -507,7 +672,8 @@ function createLibrary(editor) {
     grid.setAttribute('aria-label', label);
     for (const entry of entries) grid.append(thumb(entry));
     body.append(grid);
-    colours.hidden = !entries.some((entry) => entry.item.recolourable);
+    // Only pack art can be recoloured: a picture sticker keeps its own colours.
+    colours.hidden = !entries.some((entry) => entry.item && entry.item.recolourable);
     if (!colours.hidden) buildColours();
   }
 
@@ -585,9 +751,18 @@ function createLibrary(editor) {
       await showGroup(tab, wanted);
       return;
     }
-    const { entries } = await entriesOf(id, null);
+    const { entries, missing } = await entriesOf(id, null);
     if (tabId !== id) return;
-    if (!entries.length) { showMessage('No stickers here yet.'); return; }
+    if (missing) {
+      showMessage(tab.mine ? 'My stickers could not be opened just now.' : 'These stickers could not load.');
+      return;
+    }
+    if (!entries.length) {
+      showMessage(tab.mine
+        ? 'No stickers kept yet. Make one with ✨ Make with ChatGPT.'
+        : 'No stickers here yet.');
+      return;
+    }
     showGrid(entries, `${tab.label} stickers`);
   }
 
@@ -602,7 +777,7 @@ function createLibrary(editor) {
     colours.hidden = true;
     const all = await allEntries();
     if (search.value.trim().toLowerCase() !== query) return; // typed on meanwhile
-    const found = all.filter((entry) => itemWords(entry.item).includes(query));
+    const found = all.filter((entry) => (entry.item ? itemWords(entry.item) : String(entry.name || '').toLowerCase()).includes(query));
     if (!found.length) { showMessage(`No stickers for “${search.value.trim()}”.`); return; }
     showGrid(found, `Stickers for ${search.value.trim()}`);
   }
@@ -676,6 +851,7 @@ function createLibrary(editor) {
   function close_() {
     if (pop.hidden) return;
     pop.hidden = true;
+    releaseShown();
     document.removeEventListener('keydown', onKey, true);
   }
 
@@ -707,6 +883,7 @@ function createLibrary(editor) {
     toggle: (id = 'blocks') => { if (pop.hidden) open_(id); else close_(); },
     destroy: () => {
       document.removeEventListener('keydown', onKey, true);
+      releaseShown();
       pop.remove();
     },
   };

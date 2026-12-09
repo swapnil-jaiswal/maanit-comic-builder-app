@@ -21,11 +21,11 @@ import { OBJECT_IDEAS, SCENE_IDEAS } from './ideas.js';
 import { addToHistory, clearHistory, readHistory, removeFromHistory } from './history.js';
 import { panelForPaste, rememberPanel, rememberedPanel } from '../images/paste.js';
 import { MAX_PROMPT_FIELD, POSES, STYLES } from '../mychars/prompt.js';
-import { PLACED_SIDE, makeStickerFromPicture } from '../stickers/makeSticker.js';
-import { effectivePanels } from '../panels/effective.js';
-import { addObject } from '../../core/edits.js';
-import { addAssetCommand } from '../../core/assetEdits.js';
-import { createObject } from '../../format/comic.js';
+import { makeStickerFromPicture } from '../stickers/makeSticker.js';
+import { forgetLastDrop, placePictureSticker } from '../stickers/pictureSticker.js';
+import { saveToCast } from '../mychars/cast.js';
+import { CastStore } from '../../core/castStore.js';
+import { MAX_NAME } from '../mychars/poses.js';
 
 /** Where the child pastes the words. A real link, drawn as a button. */
 const CHATGPT_URL = 'https://chatgpt.com/';
@@ -348,91 +348,42 @@ function selectWords(box, text) {
 
 // -------------------------------------------------------------- stickers ---
 
-/** How far a new sticker steps aside when the last one landed on the same spot. */
-const STICKER_STEP = 16;
-
-/** Where the last sticker of this dialog went, so the next one fans out. */
-let lastSticker = null;
-
 /**
- * The frame a new sticker lands in: the panel of the selected object, or the
- * panel the selected object sits in, or the first panel of the page, or the
- * whole page when it has no frames — the same pick the 🧊 sticker picker makes,
- * so a sticker lands in the same place whatever brought it in.
- * @param {import('../../core/editor.js').Editor} editor
- * @returns {{ id: string | null, x: number, y: number, w: number, h: number }}
- */
-function stickerFrame(editor) {
-  const page = editor.currentPage;
-  const pageSize = editor.comic.page;
-  const frames = effectivePanels(editor.comic, page);
-  if (!frames.length) return { id: null, x: 0, y: 0, w: pageSize.width, h: pageSize.height };
-  const chosen = new Set(editor.selection);
-  const inside = (frame, x, y) => x >= frame.x && x <= frame.x + frame.w && y >= frame.y && y <= frame.y + frame.h;
-  for (const object of page.objects) {
-    if (!chosen.has(object.id)) continue;
-    if (object.panelId) {
-      const own = frames.find((f) => f.id === object.panelId);
-      if (own) return own;
-    }
-    const hit = frames.find((f) => inside(f, object.x + object.w / 2, object.y + object.h / 2));
-    if (hit) return hit;
-  }
-  return frames[0];
-}
-
-/**
- * Put a made sticker on the page as an image object at sticker size, in the
- * middle of the target frame, keeping its picture in the comic like any other
- * picture. The bytes, the asset entry and the object go in as one transaction,
- * so one Ctrl+Z takes the sticker away whole.
+ * Put a made sticker on the page as a sticker of the child's own — one picture
+ * with a white edge, `{ type: 'sticker', assetHash }`, longest side 200 page
+ * units in the middle of the panel the child is working in. The picture, its
+ * asset entry and the object go in as one undo step (./pictureSticker.js), so
+ * one Ctrl+Z takes the sticker away whole.
  *
- * Kept for other comics ("🌟 Keep as my sticker" in My cast) is a later piece:
- * it belongs here, on the returned object's `assetHash` — the bytes are already
- * in the comic by then, and no other file has to move for it.
+ * The returned object's `assetHash` is what "🌟 Keep as my sticker" hands to My
+ * cast: the bytes are already in the comic by then.
  * @param {import('../../core/editor.js').Editor} editor
  * @param {{ blob: Blob, width: number, height: number }} made from makeStickerFromPicture
  * @returns {Promise<object | null>} the new object, or null when the comic or
  *   page changed while the picture was being saved
  */
 export async function placeSticker(editor, made) {
-  if (!editor.assets) throw new Error('Pictures cannot be saved yet. Please try again in a moment.');
-  const comic = editor.comic;
-  const page = editor.currentPage;
-  const entry = await editor.assets.put(made.blob, { width: made.width, height: made.height });
-  if (editor.comic !== comic || !comic.pages.includes(page)) return null;
+  return placePictureSticker(editor, { blob: made.blob, width: made.width, height: made.height });
+}
 
-  const frame = stickerFrame(editor);
-  // The picture is stored at twice the size it is drawn at (makeSticker.js), so
-  // the sticker takes PLACED_SIDE page units on the page whatever its pixels.
-  const scale = PLACED_SIDE / Math.max(made.width, made.height);
-  const w = Math.max(1, Math.round(made.width * scale));
-  const h = Math.max(1, Math.round(made.height * scale));
-  let x = Math.round(frame.x + (frame.w - w) / 2);
-  let y = Math.round(frame.y + (frame.h - h) / 2);
-  if (lastSticker && lastSticker.panelId === frame.id && x <= lastSticker.x && y <= lastSticker.y) {
-    const stepX = lastSticker.x + STICKER_STEP;
-    const stepY = lastSticker.y + STICKER_STEP;
-    if (stepX >= frame.x && stepY >= frame.y && stepX + w <= frame.x + frame.w && stepY + h <= frame.y + frame.h) {
-      x = stepX;
-      y = stepY;
-    }
+/** The My cast store, opened once per page by this dialog. */
+let castOpening = null;
+
+/**
+ * My cast, opened beside the pictures it names. A refused open is not
+ * remembered, so the next press may work.
+ * @param {import('../../core/editor.js').Editor} editor
+ * @returns {Promise<CastStore>}
+ */
+function castStoreFor(editor) {
+  if (!castOpening) {
+    castOpening = CastStore.open(undefined, { assets: editor ? editor.assets : null })
+      .catch((error) => {
+        castOpening = null;
+        throw error;
+      });
   }
-  const object = createObject('image', {
-    assetHash: entry.hash,
-    x,
-    y,
-    w,
-    h,
-    panelId: frame.id,
-  });
-  editor.stack.transaction('add my sticker', () => {
-    editor.stack.execute(addAssetCommand(comic, entry));
-    editor.stack.execute(addObject(comic, page.id, object));
-  });
-  editor.select([object.id]);
-  lastSticker = { panelId: frame.id, x: object.x, y: object.y };
-  return object;
+  return castOpening;
 }
 
 // ---------------------------------------------------------------- dialog ---
@@ -482,6 +433,10 @@ function openDialog(editor) {
     kind: 'other',
     /** the sticker the app just made: { blob, width, height, url } or null */
     sticker: null,
+    /** where the sticker was put: { hash, width, height } or null */
+    placed: null,
+    /** what My cast said when the sticker was kept, or '' */
+    kept: '',
     /** what went wrong making the sticker, in words a child can read */
     stickerProblem: '',
     /** true while the app is cutting the picture down */
@@ -526,7 +481,7 @@ function openDialog(editor) {
     if (state.sticker && state.sticker.url) URL.revokeObjectURL(state.sticker.url);
     state.sticker = null;
   });
-  lastSticker = null;
+  forgetLastDrop(editor);
 
   const head = el('div', 'aipic-head');
   head.append(el('h1', 'aipic-title', '✨ Make with ChatGPT'), button('✖️ Close', () => closeDialog()));
@@ -905,6 +860,9 @@ function openDialog(editor) {
   function setSticker(next) {
     if (state.sticker && state.sticker.url) URL.revokeObjectURL(state.sticker.url);
     state.sticker = next;
+    // A new picture (or none) is a new sticker: nothing is placed or kept yet.
+    state.placed = null;
+    state.kept = '';
   }
 
   /**
@@ -933,7 +891,8 @@ function openDialog(editor) {
 
   /**
    * Yes: the sticker goes onto the page where the child is working, as one
-   * undo step, and the dialog steps out of the way so the sticker is seen.
+   * undo step. The dialog stays for a moment to offer "🌟 Keep as my sticker":
+   * the sticker is on the page already, so the child may also be done.
    */
   async function useThisSticker() {
     const made = state.sticker;
@@ -942,8 +901,9 @@ function openDialog(editor) {
     try {
       const object = await placeSticker(editor, made);
       if (!current || current.dialog !== dialog) return;
-      setSticker(null);
-      if (object) closeDialog();
+      if (!object) { setSticker(null); closeDialog(); return; }
+      state.placed = { hash: object.assetHash, width: made.width, height: made.height };
+      render();
     } catch (error) {
       if (!current || current.dialog !== dialog) return;
       state.stickerProblem = error && error.message
@@ -951,6 +911,34 @@ function openDialog(editor) {
         : 'The sticker could not be put on the page. Please try again in a moment.';
       render();
     }
+  }
+
+  /**
+   * "🌟 Keep as my sticker": the sticker that was just placed is saved in My
+   * cast as a sticker of its own, named after the words the child asked for —
+   * so it is in the library's 🌟 tab next time, in every comic.
+   *
+   * The words are cut to the name limit here, and My cast cleans them again.
+   * When 50 stickers are already kept, My cast's own words are what the child
+   * reads: nothing was saved.
+   */
+  async function keepThisSticker() {
+    const placed = state.placed;
+    if (!placed) return;
+    state.kept = '';
+    try {
+      const store = await castStoreFor(editor);
+      const name = String(state.what || '').trim().slice(0, MAX_NAME);
+      await saveToCast(editor, store, { kind: 'sticker', id: placed.hash, name });
+      if (!current || current.dialog !== dialog) return;
+      state.kept = 'Kept in 🌟 My stickers.';
+    } catch (error) {
+      if (!current || current.dialog !== dialog) return;
+      state.kept = error && error.message
+        ? error.message
+        : 'That sticker could not be kept just now. Please try again in a moment.';
+    }
+    render();
   }
 
   /**
@@ -971,6 +959,22 @@ function openDialog(editor) {
     const img = /** @type {HTMLImageElement} */ (el('img', 'aipic-sticker-pic'));
     img.src = state.sticker.url;
     img.alt = 'The sticker the app made';
+    if (state.placed) {
+      // The sticker is on the page: offer to keep it in My cast, or be done.
+      wrap.append(el('p', 'aipic-question', 'Your sticker is on the page.'), img);
+      if (state.kept) {
+        wrap.append(el('p', 'aipic-message', state.kept));
+      } else {
+        const keep = el('div', 'aipic-sticker-choose');
+        keep.append(button('🌟 Keep as my sticker', () => { void keepThisSticker(); }));
+        wrap.append(keep);
+      }
+      const done = button('✅ Done, back to my comic', () => closeDialog());
+      done.classList.add('aipic-done');
+      wrap.append(done);
+      frag.append(wrap);
+      return frag;
+    }
     const choose = el('div', 'aipic-sticker-choose');
     choose.append(button('✔️ Use this sticker', () => { void useThisSticker(); }));
     choose.append(button('✖️ Not this one', () => {

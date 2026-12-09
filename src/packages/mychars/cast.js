@@ -31,6 +31,7 @@ import {
   MAX_NAME, MAX_POSE_NAME, PICTURE_STYLE, cleanLabel, characterNameProblem, placeSize,
 } from './poses.js';
 import { backgroundPlace, objectPlace, shelfCommand, shelfLabel, shelfOf } from './shelf.js';
+import { placePictureSticker } from '../stickers/pictureSticker.js';
 
 /** Shown when a picture the item names is not on this device (a damaged row). */
 const MISSING_PICTURE = 'One of its pictures is missing, so it cannot be saved.';
@@ -157,18 +158,23 @@ function freePoseCopyName(name, taken) {
  *
  * `kind: 'character'` takes a character id (a character made from pictures
  * only); `'object'` and `'background'` take the hash of a picture kept in My
- * stuff. A copy that came from My cast already knows its item, so saving it
- * again is an additive update of the saved one, never a second item.
+ * stuff; `'sticker'` takes the hash of a picture sticker's picture (a
+ * `{ type: 'sticker', assetHash }` object on the page, or the picture the
+ * ChatGPT flow has just placed) and keeps it as a sticker, named by `name` when
+ * the caller knows the child's words. A copy that came from My cast already
+ * knows its item, so saving it again is an additive update of the saved one,
+ * never a second item.
  * @param {import('../../core/editor.js').Editor} editor
  * @param {import('../../core/castStore.js').CastStore} castStore
- * @param {{ kind: 'character' | 'object' | 'background', id: string }} props
+ * @param {{ kind: 'character' | 'object' | 'background' | 'sticker', id: string,
+ *   name?: string }} props
  * @returns {Promise<{ castId: string, created: boolean }>} created is false when
  *   an item already in the store was updated
  * @throws {import('../../core/castStore.js').CastFullError} when My cast is full
  */
-export async function saveToCast(editor, castStore, { kind, id } = {}) {
+export async function saveToCast(editor, castStore, { kind, id, name: givenName } = {}) {
   if (!CAST_KINDS.includes(kind)) {
-    throw new Error('My cast keeps characters, objects and backgrounds.');
+    throw new Error('My cast keeps characters, objects, backgrounds and stickers.');
   }
   const comic = editor.comic;
   if (kind === 'character') {
@@ -206,18 +212,26 @@ export async function saveToCast(editor, castStore, { kind, id } = {}) {
   }
 
   const entry = comic.assets && Object.prototype.hasOwnProperty.call(comic.assets, id) ? comic.assets[id] : null;
-  if (!entry || shelfOf(entry) !== kind) throw new Error('That picture is not in My stuff.');
+  if (!entry) throw new Error(kind === 'sticker' ? 'That picture is not in this comic.' : 'That picture is not in My stuff.');
+  // A sticker is a plain picture on the page, not a shelf item: it is saved by
+  // the hash its object shows. Objects and backgrounds must be on their shelf.
+  if (kind !== 'sticker' && shelfOf(entry) !== kind) throw new Error('That picture is not in My stuff.');
   if (typeof entry.castId === 'string' && entry.castId && (await castStore.get(entry.castId))) {
     await updateSaved(editor, castStore, entry.castId);
     return { castId: entry.castId, created: false };
   }
   const { byHash, bytes } = await storedPictures(editor, [{ hash: id, entry }]);
   const kept = byHash.get(id);
-  const name = shelfLabel(entry.label) || (kind === 'background' ? 'My background' : 'My object');
+  const fallback = kind === 'background' ? 'My background' : kind === 'sticker' ? 'My sticker' : 'My object';
+  const name = cleanLabel(givenName).slice(0, MAX_NAME).trim() || shelfLabel(entry.label) || fallback;
   const item = createCastItem({
     kind,
     name,
     hash: kept.hash,
+    // A sticker keeps its picture's size on the item, so a card lays out
+    // without opening the picture store (src/format/cast.js).
+    width: kind === 'sticker' ? kept.width : undefined,
+    height: kind === 'sticker' ? kept.height : undefined,
     assets: { [kept.hash]: { mime: kept.mime, width: kept.width, height: kept.height } },
   });
   await castStore.put(item, { bytes });
@@ -395,12 +409,36 @@ function placeCastShelfItem(editor, item, page) {
 }
 
 /**
+ * Put a saved sticker in the comic: its picture becomes an ordinary picture
+ * entry of this comic, and a `{ type: 'sticker', assetHash }` object lands in
+ * the panel the child is working in — one undo step, at sticker size, with the
+ * same fan-out as the library. No shelf tag is written: a sticker is not a
+ * 🧺 My stuff item, it is a sticker.
+ * @param {import('../../core/editor.js').Editor} editor
+ * @param {object} item
+ * @returns {Promise<string>} the id of the object on the page
+ */
+async function placeCastSticker(editor, item) {
+  const entry = item.assets && item.hash ? item.assets[item.hash] : null;
+  if (!entry) throw new Error('That picture is missing, so it cannot be put on the page.');
+  const object = await placePictureSticker(editor, {
+    hash: item.hash,
+    mime: entry.mime,
+    width: entry.width,
+    height: entry.height,
+    name: item.name,
+  });
+  if (!object) throw new Error('The sticker could not be put on the page. Please try again in a moment.');
+  return object.id;
+}
+
+/**
  * Copy a saved item into the comic and put it on a page, as ONE undo step.
  * @param {import('../../core/editor.js').Editor} editor
  * @param {import('../../core/castStore.js').CastStore} castStore
  * @param {string} castId
  * @param {{ pageId?: string }} [options] the page to place it on (the current
- *   page when left out)
+ *   page when left out; a sticker always lands where the child is working)
  * @returns {Promise<string>} the id of the object on the page
  */
 export async function useFromCast(editor, castStore, castId, { pageId } = {}) {
@@ -409,6 +447,7 @@ export async function useFromCast(editor, castStore, castId, { pageId } = {}) {
   const comic = editor.comic;
   const page = (pageId && comic.pages.find((p) => p.id === pageId)) || editor.currentPage;
   if (item.kind === 'character') return placeCastCharacter(editor, item, page);
+  if (item.kind === 'sticker') return placeCastSticker(editor, item);
   return placeCastShelfItem(editor, item, page);
 }
 

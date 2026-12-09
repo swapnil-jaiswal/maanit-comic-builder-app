@@ -25,10 +25,13 @@ import { posterSize } from './draw.js';
 export const SPRITE_MAX_SIDE = 256;
 
 /**
- * The part of a cache name that is the ART, not the pose: a sticker's two
- * turns (format v6). A sticker turned on the page draws different pixels for
- * the same pose, so a picture drawn before the turn must not be handed out
- * after it. Flat stickers add nothing, so their names are what they were.
+ * The extra name a sticker's drawn art carries: its two turns (format v6) and,
+ * for the child's own picture sticker (`{ type: 'sticker', assetHash }`), the
+ * hash of the picture it shows. A sticker turned on the page draws different
+ * pixels for the same pose, so a picture drawn before the turn must not be
+ * handed out after it; and two picture stickers whose boxes and turns match
+ * must never share one drawn picture. A pack sticker's flat art adds nothing,
+ * and so does a sticker that never turned, so their names are what they were.
  * @param {object} obj the actor's comic object
  * @returns {string}
  */
@@ -36,7 +39,9 @@ export function artTurnKey(obj) {
   if (!obj || obj.type !== 'sticker') return '';
   const turn = Math.round(Number(obj.turnY) || 0);
   const tip = Math.round(Number(obj.tipX) || 0);
-  return turn || tip ? `@t${turn}x${tip}` : '';
+  const turned = turn || tip ? `@t${turn}x${tip}` : '';
+  const hash = typeof obj.assetHash === 'string' && obj.assetHash ? `#${obj.assetHash}` : '';
+  return `${turned}${hash}`;
 }
 
 /**

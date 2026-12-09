@@ -24,11 +24,16 @@ beforeEach(async () => {
 });
 
 describe('placing a made sticker', () => {
-  it('adds one image object at sticker size, in one undo step', async () => {
+  it('adds one picture sticker at sticker size, in one undo step', async () => {
     const object = await placeSticker(editor, { blob: new Blob([PNG], { type: 'image/png' }), width: STICKER_SIDE, height: STICKER_SIDE });
 
     expect(object).not.toBeNull();
-    expect(object.type).toBe('image');
+    // The child's own sticker is a sticker holding a picture (format v6), not
+    // an image object: it can be turned and tipped like any other sticker.
+    expect(object.type).toBe('sticker');
+    expect(typeof object.assetHash).toBe('string');
+    expect(Object.prototype.hasOwnProperty.call(editor.comic.assets, object.assetHash)).toBe(true);
+    expect(object.assetRef).toBe('');
     // Stored at STICKER_SIDE pixels, drawn at PLACED_SIDE page units.
     expect(object.w).toBe(PLACED_SIDE);
     expect(object.h).toBe(PLACED_SIDE);
