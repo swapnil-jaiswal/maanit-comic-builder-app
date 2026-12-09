@@ -5,7 +5,9 @@ import { createComic } from '../format/comic.js';
 import { nextEpisodeComic } from '../packages/export/episode.js';
 import { createShapeChooser } from '../packages/shapes/chooser.js';
 import { writeComicFile, readComicFile, comicFileName, discardPicturesWrittenBy } from './comicFile.js';
-import { autoSave, prepareImport, renameComic, BIN_DAYS, MAX_TITLE_CHARS } from './projects.js';
+import {
+  autoSave, prepareImport, renameComic, BIN_CLOCK_SLACK_MS, BIN_DAYS, BIN_MS, MAX_TITLE_CHARS,
+} from './projects.js';
 import { keepCopy, saveNewComic } from './backup.js';
 import { setupDrive } from './drive/ui.js';
 import { readDriveState } from './drive/syncState.js';
@@ -674,15 +676,56 @@ function sizeText(bytes) {
 const BIN_SEEN_KEY = 'comic-studio:bin-seen';
 
 /**
- * When My comics was last opened, in milliseconds since 1970, or null when
- * this browser has no record. It is kept in localStorage because it belongs to
- * the laptop, not to one window: a clock that jumps is the laptop's fault, and
- * every window should see the same last-opened time (review fix 5).
+ * What one check of the bin may do, and what to keep for the next one
+ * (finding 1). My cast's own bin keeps the same rule (src/packages/mychars/
+ * castBin.js): the two bins are emptied by the same clock on the same laptop.
+ *
+ * A clock that has moved further than a laptop plausibly can is never trusted
+ * with a delete, forward or back. The dangerous one is a jump FORWARD by D:
+ * every comic binned before it is stamped with the old clock, so on the jumped
+ * clock those comics look D days older than they really are, and a purge on the
+ * very next open would throw away a comic binned yesterday. Moving the baseline
+ * with the clock cannot stop that — it no longer looks like a jump — so the jump
+ * also starts a `hold`: BIN_MS of the jumped clock must pass before anything is
+ * purged. From the moment of the jump the clock ticks at the same pace as real
+ * time, so by the end of the hold every comic binned before the jump really is
+ * 30 days old, whenever it was binned.
+ *
+ * A jump BACK cannot make anything look 30 days old (a stamp in the future is
+ * never expired), so it starts no hold and drops a running one: a clock that was
+ * put back does not leave the bin stuck for ever.
+ * @param {number | null} lastOpenedAt the baseline before this open
+ * @param {number} now
+ * @param {number} [holdUntil] the hold the last open left, in milliseconds
+ * @returns {{ mayPurge: boolean, jumped: boolean, at: number, hold: number }}
+ */
+export function binCheckStep(lastOpenedAt, now, holdUntil = 0) {
+  const known = typeof lastOpenedAt === 'number' && Number.isFinite(lastOpenedAt);
+  const moved = known ? now - lastOpenedAt : 0;
+  const forward = moved > BIN_CLOCK_SLACK_MS;
+  const backward = moved < -BIN_CLOCK_SLACK_MS;
+  const kept = typeof holdUntil === 'number' && Number.isFinite(holdUntil) && holdUntil > 0 ? holdUntil : 0;
+  const hold = forward ? Math.max(kept, now + BIN_MS) : backward ? 0 : kept;
+  return { mayPurge: !forward && !backward && now >= hold, jumped: forward || backward, at: now, hold };
+}
+
+/**
+ * Where the time before which nothing may be purged is kept, beside the time My
+ * comics was last opened.
+ */
+const BIN_HOLD_KEY = 'comic-studio:bin-hold';
+
+/**
+ * One stamp from this device's own storage (the laptop's, not one window's: a
+ * clock that jumps is the laptop's fault, and every window should see the same
+ * times — review fix 5), as a moment in milliseconds, or null for a key this
+ * browser has never written or cannot read.
+ * @param {string} key
  * @returns {number | null}
  */
-function lastBinCheck() {
+function storedTime(key) {
   try {
-    const raw = globalThis.localStorage ? globalThis.localStorage.getItem(BIN_SEEN_KEY) : null;
+    const raw = globalThis.localStorage ? globalThis.localStorage.getItem(key) : null;
     const at = Number(raw);
     return raw && Number.isFinite(at) && at > 0 ? at : null;
   } catch {
@@ -691,36 +734,59 @@ function lastBinCheck() {
 }
 
 /**
+ * Every stamp this device keeps about the bin: when My comics was last opened,
+ * and the time before which nothing may be purged. Both are the time alone, so a
+ * laptop that has only the first (written before the hold existed) keeps its
+ * history.
+ * @returns {{ at: number | null, hold: number }}
+ */
+function readBinCheck() {
+  return { at: storedTime(BIN_SEEN_KEY), hold: storedTime(BIN_HOLD_KEY) || 0 };
+}
+
+/**
  * The time to keep as the "last opened" baseline after My comics opens
- * (finding 2). A clock that has jumped more than BIN_CLOCK_SLACK_MS past the
- * last baseline is not written down: if it were, the comics the jump kept out
- * of the bin would look 30 days old to the very next open, and the deletion the
- * guard refused would happen a moment later with nothing protecting it.
+ * (finding 1): this open's own time. A jump still moves the baseline on, because
+ * one left at the old time would look like a jump at every later open and the
+ * bin would never be emptied again — which is exactly why the baseline alone
+ * cannot protect the bin, and `binCheckStep`'s hold does.
  * @param {number | null} lastOpenedAt the baseline before this open
  * @param {number} now
  * @returns {number | null} the baseline after this open
  */
 export function nextBinCheck(lastOpenedAt, now) {
-  // A jump still moves the baseline on. The open that saw the jump keeps its
-  // items (the bin's own guard skipped the delete), but a baseline left at the
-  // old time would look like a jump for ever after, and the bin would never be
-  // emptied again.
   return now;
 }
 
 /**
- * Record that My comics is open now, unless the clock has jumped: then the old
- * baseline is kept as it is (see `nextBinCheck`). A blocked or full storage only
- * costs the clock check its history: the bin then behaves as it always did.
+ * The hold to keep as the "no purge before" time after My comics opens
+ * (finding 1), the second half of what `binCheckStep` decided.
+ * @param {number | null} lastOpenedAt the baseline before this open
+ * @param {number} now
+ * @param {number} [holdUntil] the hold before this open
+ * @returns {number}
+ */
+export function nextBinCheckHold(lastOpenedAt, now, holdUntil = 0) {
+  return binCheckStep(lastOpenedAt, now, holdUntil).hold;
+}
+
+/**
+ * Record what this open taught: the time it was taken at, and the hold a clock
+ * that jumped started. A blocked or full storage only costs the clock check its
+ * history: the bin then behaves as it always did. The hold is written first: a
+ * storage that took only one of the two must not lose the protection.
  * @param {number} [now]
  * @param {number | null} [lastOpenedAt] the baseline before this open
+ * @param {number} [holdUntil] the hold before this open
  */
-function markBinCheck(now = Date.now(), lastOpenedAt = null) {
+function markBinCheck(now = Date.now(), lastOpenedAt = null, holdUntil = 0) {
+  const at = nextBinCheck(lastOpenedAt, now);
+  const hold = nextBinCheckHold(lastOpenedAt, now, holdUntil);
   try {
-    const kept = nextBinCheck(lastOpenedAt, now);
-    if (globalThis.localStorage && typeof kept === 'number') {
-      globalThis.localStorage.setItem(BIN_SEEN_KEY, String(kept));
-    }
+    if (!globalThis.localStorage || typeof at !== 'number') return;
+    if (hold) globalThis.localStorage.setItem(BIN_HOLD_KEY, String(hold));
+    else globalThis.localStorage.removeItem(BIN_HOLD_KEY);
+    globalThis.localStorage.setItem(BIN_SEEN_KEY, String(at));
   } catch {
     // No storage: no history to keep.
   }
@@ -1116,10 +1182,14 @@ function focusFirst(...candidates) {
  * A control that is really on the page, not folded away: a phone bar that a
  * laptop window does not show (`hidden`), one inside a closed sheet, or one an
  * ancestor folds away with a rule of its own, has no focus to give.
+ *
+ * Exported so the review's own tests can ask it directly (finding 4): it is the
+ * question every focus move in this file asks, and a window with no
+ * `checkVisibility` answers it with boxes and computed styles.
  * @param {HTMLElement | null | undefined} el
  * @returns {boolean}
  */
-function isShown(el) {
+export function isShown(el) {
   if (!el || !el.isConnected) return false;
   if (el.hidden) return false;
   if (el.closest && el.closest('[hidden]')) return false;
@@ -1144,10 +1214,18 @@ function isShown(el) {
       const body = el.ownerDocument && el.ownerDocument.body;
       const measurable = Boolean(body && typeof body.getClientRects === 'function' && body.getClientRects().length);
       if (measurable && el.getClientRects().length === 0) return false;
-      if (!measurable && globalThis.getComputedStyle) {
-        for (let node = el; node && node.nodeType === 1; node = node.parentElement) {
-          const style = globalThis.getComputedStyle(node);
-          if (style && (style.display === 'none' || style.visibility === 'hidden')) return false;
+      if (globalThis.getComputedStyle) {
+        // A box is not the whole story here: `visibility: hidden` keeps the
+        // control's box (so the length above says it is there) and still takes
+        // the focus away, so the control's own visibility is asked as well,
+        // whichever way the page could be measured (finding 4).
+        const own = globalThis.getComputedStyle(el);
+        if (own && own.visibility === 'hidden') return false;
+        if (!measurable) {
+          for (let node = el; node && node.nodeType === 1; node = node.parentElement) {
+            const style = globalThis.getComputedStyle(node);
+            if (style && (style.display === 'none' || style.visibility === 'hidden')) return false;
+          }
         }
       }
     }
@@ -1858,8 +1936,10 @@ function setupMyComics(editor, store, saver, say, openComics) {
               // Only a switch that really worked can take the blank away: a
               // refused one leaves the editor where it was, and a blank binned
               // under a child who is still drawing on it is their work gone
-              // (review round 4, fix 2).
-              if (await switchTo(comic, '')) {
+              // (review round 4, fix 2). Undo speaks for itself here: a switch
+              // that went wrong has its own words below, said once, after this
+              // one — never "That did not work" first (finding 3).
+              if (await switchTo(comic, '', { quiet: true })) {
                 if (blank) await removeBlank(blank.id, blank.json);
               } else {
                 // The comic is out of the bin — it is in My comics either way —
@@ -1892,8 +1972,18 @@ function setupMyComics(editor, store, saver, say, openComics) {
       // need is where to take it back from (review round 4, fix 1).
       if (binnedAt) {
         say('It is in the bin. You can take it back from the bin in 📚 My comics.', { sticky: true });
-        await refreshLists();
-        focusFirst(...stableControls());
+        // The lists could not be built again, and that is the throw that got
+        // here: asking for them once more may throw once more, and a rejection
+        // escaping from this catch would take the focus move with it and leave
+        // the child on the page itself (finding 2). The line above is already
+        // said, so a second failure costs only the rebuilt list.
+        try {
+          await refreshLists();
+        } catch (again) {
+          console.error(again);
+        } finally {
+          focusFirst(...stableControls());
+        }
         return;
       }
       // A store that throws instead of answering, after the editor has already
@@ -2058,25 +2148,30 @@ function setupMyComics(editor, store, saver, say, openComics) {
     // Comics whose 30 days are up leave for good the moment My comics opens,
     // whether or not the bin itself is opened. The time of this open is kept
     // either way, so a laptop clock that jumped cannot empty the bin in one go
-    // (review fix 5): a jump is refused now, and the baseline it was measured
-    // against is kept as it was (finding 2), so the next open is not fooled
-    // either.
+    // (review fix 5): a jump is refused now, and — because a baseline that
+    // moves with the clock would look normal on the very next open (finding 1)
+    // — a jump forward also holds every purge back until BIN_MS of the jumped
+    // clock have gone by, by which time anything binned before the jump really
+    // is 30 days old (binCheckStep).
     //
     // Nothing that is open is ever deleted (finding 1): not the comic on screen
     // here, and not one another window says it has open.
     const now = Date.now();
-    const lastOpenedAt = lastBinCheck();
+    const seen = readBinCheck();
+    const step = binCheckStep(seen.at, now, seen.hold);
     let expired = 0;
     try {
-      expired = (await store.purgeBin(now, {
-        lastOpenedAt,
-        openId: editor.comic.id,
-        isOpenElsewhere: (id) => openComics.ask(id),
-      })).length;
+      if (step.mayPurge) {
+        expired = (await store.purgeBin(now, {
+          lastOpenedAt: seen.at,
+          openId: editor.comic.id,
+          isOpenElsewhere: (id) => openComics.ask(id),
+        })).length;
+      }
     } catch (e) {
       console.error(e);
     }
-    markBinCheck(now, lastOpenedAt);
+    markBinCheck(now, seen.at, seen.hold);
     const binned = await refreshLists();
     drive.refresh();
     dialog.showModal();

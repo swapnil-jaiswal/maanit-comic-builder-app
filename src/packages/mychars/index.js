@@ -1340,14 +1340,25 @@ function showPictureStep(mode, character = null, startingBlob = null) {
     step.encoding = run;
     try {
       await run;
+    } catch (e) {
+      // A picture that came out empty, or a browser that cannot make one, must
+      // not leave ✔️ Save waiting for ever with nothing said: the child is told
+      // what happened, and the wait is lifted in the `finally` below like the
+      // end of any other run (finding 5).
+      if (step.encoding === run) {
+        console.error('Could not make the picture:', e);
+        say('That picture could not be prepared. Please try another one.');
+      }
     } finally {
       // Only the newest encode lifts the wait: a slow older one must not make
-      // saving possible while a newer picture is still being made.
-      if (step.encoding === run) step.encoding = null;
+      // saving possible while a newer picture is still being made. And it is
+      // lifted HERE, on every way out — a failure above included — so a rejected
+      // picture never leaves Save disabled for good (finding 5).
+      if (step.encoding === run) {
+        step.encoding = null;
+        if (!step.busy && saveButton.isConnected) saveButton.disabled = false;
+      }
     }
-    // Save is usable again only once the picture has settled and no wand run
-    // is making one of its own.
-    if (!step.busy && !step.encoding && saveButton.isConnected) saveButton.disabled = false;
   }
 
   /**

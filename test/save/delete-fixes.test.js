@@ -516,7 +516,8 @@ describe("the Undo line (fix 2)", () => {
     driveStub.connected = () => true;
     driveStub.copyOf = async () => ({ fileId: 'f1', title: 'Space Cats' });
     driveStub.trashCopy = async () => ({ ok: false, message: 'Ask a grown-up to connect Drive again.' });
-    const { store, newest } = await start(['Space Cats']);
+    const { say, calls } = recordingSay();
+    const { store, newest } = await start(['Space Cats'], { say });
 
     await openMyComics();
     listButton('🗑️ Put this comic in the bin').click();
@@ -541,6 +542,21 @@ describe("the Undo line (fix 2)", () => {
     // And the button still works.
     undo.click();
     await vi.waitFor(async () => expect(await binnedIds(store)).toEqual([]));
+    // The focus lands once Undo's switch has finished, so the list below is the
+    // whole of what the Press said, not what it had said by the time the bin was
+    // read.
+    await vi.waitFor(() => expect(document.activeElement).toBe(document.getElementById('my-comics')));
+
+    // The whole of what the child was told, in order: the switch to the blank
+    // "My comic" clears the line (`''`), then the one line with Undo on it, and
+    // nothing else — in particular nothing said by the switch Undo made. A
+    // switch that is not asked to be quiet says its own line first — "That did
+    // not work. Please try again." when it fails — over the one line the child
+    // needs (finding 3).
+    expect(calls.map(([text]) => text)).toEqual([
+      '',
+      'Moved to the bin. The Drive copy could not be moved. Undo?',
+    ]);
   });
 
   it('says the good news in the same line when the Drive copy did move', async () => {
