@@ -126,22 +126,24 @@ describe('patchMeta on the real client', () => {
 });
 
 describe('ensureCastFolders', () => {
-  it('ensureCastFolders makes the three folders once', async () => {
+  it('ensureCastFolders makes the four folders once', async () => {
     const drive = createFakeDrive();
     const first = await ensureCastFolders(drive);
-    expect(Object.keys(first).sort()).toEqual(['background', 'character', 'object', 'root']);
-    expect(new Set(Object.values(first)).size).toBe(4);
+    expect(Object.keys(first).sort()).toEqual(['background', 'character', 'object', 'root', 'sticker']);
+    expect(new Set(Object.values(first)).size).toBe(5);
 
-    // One "Comic Studio", one "My cast" inside it, and the three kinds inside that.
+    // One "Comic Studio", one "My cast" inside it, and the four kinds inside that.
     const comicsId = await drive.findFolder();
     expect(folder(drive, first.root)).toMatchObject({ name: CAST_FOLDER_NAMES.root, parents: [comicsId] });
     expect(folder(drive, first.root).appProperties).toEqual({ app: CAST_FOLDER_TAGS.root });
-    for (const kind of ['character', 'object', 'background']) {
+    for (const kind of ['character', 'object', 'background', 'sticker']) {
       expect(folder(drive, first[kind])).toMatchObject({ name: CAST_FOLDER_NAMES[kind], parents: [first.root] });
       expect(folder(drive, first[kind]).appProperties).toEqual({ app: CAST_FOLDER_TAGS[kind] });
     }
+    // Stickers get a folder of their own, called the word a grown-up reads.
+    expect(folder(drive, first.sticker).name).toBe('Stickers');
     const before = [...drive.files.values()].filter((f) => f.mimeType === FOLDER_MIME).length;
-    expect(before).toBe(5);
+    expect(before).toBe(6);
 
     const second = await ensureCastFolders(drive);
     expect(second).toEqual(first);

@@ -28,8 +28,11 @@ import { binDaysLeft, binExpired } from '../save/projects.js';
 
 export { CAST_STORE };
 
-/** The three kinds of thing My cast keeps. */
-export const CAST_KINDS = ['character', 'object', 'background'];
+/**
+ * The four kinds of thing My cast keeps. A sticker is one picture, like an
+ * object or a background, with a place of its own in CAST_LIMITS.perKind.
+ */
+export const CAST_KINDS = ['character', 'object', 'background', 'sticker'];
 
 /** What My cast may hold: items of each kind, poses of a character, and bytes. */
 export const CAST_LIMITS = { perKind: 50, maxPoses: MAX_POSES, maxBytes: 50 * 1024 * 1024 };
@@ -102,7 +105,7 @@ function rowBytes(row) {
 }
 
 /**
- * The row a cast item may be written as: it must be one of the three kinds, and
+ * The row a cast item may be written as: it must be one of the four kinds, and
  * a character must not have too many poses. The size of its pictures is added
  * by the writer, which knows the row it replaces.
  * @param {object} item
@@ -111,7 +114,7 @@ function rowBytes(row) {
 function castRow(item) {
   const kind = item && item.kind;
   if (!CAST_KINDS.includes(kind)) {
-    throw new Error(`My cast keeps characters, objects and backgrounds, not "${kind}".`);
+    throw new Error(`My cast keeps characters, objects, backgrounds and stickers, not "${kind}".`);
   }
   if (kind === 'character' && Array.isArray(item.poses) && item.poses.length > CAST_LIMITS.maxPoses) {
     throw new Error(`A character can have at most ${CAST_LIMITS.maxPoses} poses.`);

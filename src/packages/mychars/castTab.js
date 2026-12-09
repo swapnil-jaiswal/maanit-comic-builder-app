@@ -29,15 +29,18 @@ import { renderCastBackupButtons } from '../../save/castBackupUi.js';
 import { castDriveApi, renderCastSyncButton } from '../../save/drive/castSyncUi.js';
 import { renderCastBin } from './castBin.js';
 
-/** The three kinds of saved item, in the order the tab shows them. */
+/**
+ * The four kinds of saved item, in the order the tab shows them.
+ */
 export const CAST_SECTIONS = Object.freeze([
   Object.freeze({ kind: 'character', title: 'Characters', empty: 'No characters saved yet.' }),
   Object.freeze({ kind: 'object', title: 'Objects', empty: 'No objects saved yet.' }),
   Object.freeze({ kind: 'background', title: 'Backgrounds', empty: 'No backgrounds saved yet.' }),
+  Object.freeze({ kind: 'sticker', title: '🌟 Stickers', empty: 'No stickers saved yet.' }),
 ]);
 
 /** The words a child reads when there is nothing in My cast at all. */
-const EMPTY_CAST = 'Nothing saved yet. Press 🎭 Save to My cast on a character, an object or a background.';
+const EMPTY_CAST = 'Nothing saved yet. Press 🎭 Save to My cast on a character, an object, a background or a sticker.';
 /** Shown when the device will not give My cast back. */
 const UNREADABLE = 'My cast could not be read just now. Please try again in a moment.';
 

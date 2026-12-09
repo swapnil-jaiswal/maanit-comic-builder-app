@@ -59,7 +59,7 @@ const TOO_BIG_TO_WRITE = 'This item has too many pictures to save as a file.';
  * (`bytes`, `binnedAt`, `removedAt`) belongs to this device, and a file from
  * another version must not carry a key the reader would act on.
  */
-const FILE_KEYS = ['version', 'castId', 'kind', 'name', 'poses', 'hash', 'assets', 'createdAt', 'updatedAt'];
+const FILE_KEYS = ['version', 'castId', 'kind', 'name', 'poses', 'hash', 'width', 'height', 'assets', 'createdAt', 'updatedAt'];
 
 const EXT = { 'image/png': 'png', 'image/jpeg': 'jpg' };
 const IMAGE_NAME = /^images\/[0-9a-f]{64}\.(png|jpg)$/;

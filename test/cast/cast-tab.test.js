@@ -214,14 +214,16 @@ describe('the 🎭 My cast panel', () => {
     await saved({ name: 'Zap' });
     await saved({ kind: 'object', name: 'red car', hash: H(2) });
     await saved({ kind: 'background', name: 'the yard', hash: H(3) });
+    await saved({ kind: 'sticker', name: 'gold star', hash: H(5) });
     open({ cast: true });
-    await vi.waitFor(() => expect(panel().querySelectorAll('.mychars-card')).toHaveLength(3));
+    await vi.waitFor(() => expect(panel().querySelectorAll('.mychars-card')).toHaveLength(4));
     const headings = [...panel().querySelectorAll('h3')].map((h) => h.textContent);
-    expect(headings).toEqual(['Characters', 'Objects', 'Backgrounds']);
+    expect(headings).toEqual(['Characters', 'Objects', 'Backgrounds', '🌟 Stickers']);
     expect(panel().textContent).toContain('Zap');
     expect(panel().textContent).toContain('red car');
-    expect(cardButtons('Use')).toHaveLength(3);
-    expect(cardButtons('🗑️ Put in the bin')).toHaveLength(3);
+    expect(panel().textContent).toContain('gold star');
+    expect(cardButtons('Use')).toHaveLength(4);
+    expect(cardButtons('🗑️ Put in the bin')).toHaveLength(4);
   });
 
   it('thumbnails are released when the tab is closed', async () => {
