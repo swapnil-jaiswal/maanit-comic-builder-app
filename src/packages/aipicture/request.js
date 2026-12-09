@@ -46,11 +46,14 @@ export const MAX_CHARACTERS = 6;
 /** The style used when the comic has none worth copying. */
 export const DEFAULT_STYLE = 'cartoon';
 
-/** The four things a child can ask for. */
-export const MODES = Object.freeze(['scene', 'panel', 'character', 'object']);
+/** The things a child can ask for: one sticker joins the flat pictures. */
+export const MODES = Object.freeze(['scene', 'panel', 'character', 'object', 'sticker']);
 
 /** What to add after the size, because ChatGPT rarely hits it exactly. */
 export const CLOSEST = 'or the closest size you can';
+
+/** The one size a sticker is asked for: square, and big enough to trim well. */
+export const STICKER_SHAPE = 'square 1024 x 1024';
 
 /**
  * The first line of every "✨ Make with ChatGPT" request: what the picture is
@@ -88,6 +91,11 @@ const REALISM_CLAUSES = Object.freeze({
     Object.freeze({ key: 'camera', words: 'Camera a little above eye level' }),
     Object.freeze({ key: 'light', words: 'characters lit by the same light' }),
     Object.freeze({ key: 'depth', words: 'clear depth with a near, middle and far part, real-looking materials' }),
+  ]),
+  // A sticker has one fixed look of its own: it is a toy figure, not a place,
+  // so it has no light or camera picker to replace anything.
+  sticker: Object.freeze([
+    Object.freeze({ key: 'look', words: 'friendly cartoon 3D look, soft shading, a light from the top left, a soft highlight and a thin dark outline, like a toy sticker figure on a shelf' }),
   ]),
 });
 
@@ -235,6 +243,11 @@ export const STEPS_FOR = Object.freeze({
     'Paste the words in ChatGPT.',
     'Download the picture (or right-click it and choose Copy image).',
     'Come back here, open 🧺 My stuff → 📦 Objects and press ➕ New object from a picture.',
+  ]),
+  sticker: Object.freeze([
+    'Paste the words in ChatGPT.',
+    'When the picture is ready, save it to your computer (right-click it and choose Save image).',
+    'Come back here and press ⭐ Bring in my sticker.',
   ]),
 });
 
@@ -729,6 +742,18 @@ export function buildRequest({ mode, what, shape, style, story, characters, kind
   // the safety line first (a child's picture words never take it away) and the
   // friendly line last.
   if (chosen === 'character') return `${SAFETY_LINE} ${buildPrompt(character || {})} ${FRIENDLY_LINE}`;
+
+  if (chosen === 'sticker') {
+    const head = `${SAFETY_LINE} Please draw one sticker for a kids' comic: `;
+    // A sticker is one thing on a white shelf: the app cuts the white away and
+    // adds its own white edge, so nothing else may be in the picture.
+    const tail = '. One single thing only, centred, filling about 80% of a square picture. '
+      + `${realismSentence('sticker')} `
+      + 'Bright clear colours. Plain pure white background, no shadow under it. '
+      + `${NO_WORDS_LINE} No letters or numbers anywhere. Nothing else in the picture. `
+      + `Shape: ${STICKER_SHAPE}, ${CLOSEST}. ${FRIENDLY_LINE}`;
+    return fitted(head, words || 'a happy dragon', [], tail);
+  }
 
   if (chosen === 'object') {
     const pick = objectKind(kind);

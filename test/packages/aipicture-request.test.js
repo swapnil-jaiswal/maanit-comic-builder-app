@@ -218,8 +218,8 @@ describe('buildRequest', () => {
 });
 
 describe('object and character requests', () => {
-  it('lists the eight object kinds and the four modes', () => {
-    expect(MODES).toEqual(['scene', 'panel', 'character', 'object']);
+  it('lists the eight object kinds and the five modes', () => {
+    expect(MODES).toEqual(['scene', 'panel', 'character', 'object', 'sticker']);
     expect(OBJECT_KINDS.map((k) => k.id)).toEqual(['cave', 'building', 'nature', 'vehicle', 'animal', 'tool', 'food', 'other']);
     expect(objectKind('nope').id).toBe('other');
     expect(Object.isFrozen(OBJECT_KINDS)).toBe(true);
@@ -261,7 +261,7 @@ describe('object and character requests', () => {
     expect(buildRequest({ mode: 'character' })).toBe(`${SAFETY_LINE} ${buildPrompt({})} ${FRIENDLY_LINE}`);
   });
   it('tells the child where each picture goes', () => {
-    expect(Object.keys(STEPS_FOR)).toEqual(['scene', 'panel', 'character', 'object']);
+    expect(Object.keys(STEPS_FOR)).toEqual(['scene', 'panel', 'character', 'object', 'sticker']);
     for (const mode of MODES) expect(STEPS_FOR[mode][0]).toBe('Paste the words in ChatGPT.');
     expect(STEPS_FOR.character[2]).toMatch(/My stuff/);
     expect(STEPS_FOR.object[2]).toMatch(/Objects/);
