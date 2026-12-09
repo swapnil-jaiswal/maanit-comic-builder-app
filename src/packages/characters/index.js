@@ -259,6 +259,22 @@ export const STICKER_COLOURS = {
 };
 
 /**
+ * The colour a pack item is drawn in before the child picks one: the item's own
+ * `colour` in the pack index (the 3-D pack gives every item its natural
+ * colour), or null for art that has none — those keep drawing the colour they
+ * have always drawn (see stickerColour).
+ * A value off a pack index that has not been checked (a remembered "recent"
+ * row, a saved file) is only used when it is a plain #rrggbb, because it is
+ * spliced into the art.
+ * @param {object | null} item a pack item
+ * @returns {string | null}
+ */
+export function itemColour(item) {
+  const colour = item && typeof item.colour === 'string' ? item.colour : '';
+  return /^#[0-9a-fA-F]{6}$/.test(colour) ? colour : null;
+}
+
+/**
  * The colour a recolourable sticker is drawn in: the child's tint, or the
  * sticker's own colour. Shared with the sticker library.
  * @param {string} ref "<pack>/<item>"
@@ -773,7 +789,11 @@ function injectStyle() {
 .characters-grid img { width: 64px; height: 64px; display: block; }
 .characters-library-row { display: flex; gap: 0.3rem; }
 .characters-tint { width: 44px; height: 44px; min-width: 44px; padding: 0; border: 3px solid #fff; box-shadow: 0 0 0 2px #888; }
-.characters-tint[aria-pressed='true'] { box-shadow: 0 0 0 4px #1d1d1d; }`;
+/* One "chosen" mark everywhere: the plain yellow a pressed tools button shows
+   (app.css --selected). A swatch cannot show the yellow behind its own colour,
+   so it takes the same yellow as a ring — the sticker library's colour row uses
+   exactly this mark. */
+.characters-tint[aria-pressed='true'] { box-shadow: 0 0 0 4px var(--selected); }`;
   document.head.append(s);
 }
 
@@ -970,8 +990,13 @@ export function setup(editor) {
     if (mine !== token) return; // the selection changed meanwhile
     if (!item || !item.recolourable) { removeBar(); return; }
     const el = openBar('Sticker colour');
-    const original = button('↩️ Original', () => change(object, { tint: null }, 'colour'));
-    original.setAttribute('aria-pressed', String(!object.tint));
+    // "Original" is the sticker's own colour, the one the pack gives it: a new
+    // placement is stored with that tint, so Original must put it back rather
+    // than clear the tint. Art with no colour of its own keeps drawing the way
+    // it always has (tint null).
+    const own = itemColour(item);
+    const original = button('↩️ Original', () => change(object, { tint: own }, 'colour'));
+    original.setAttribute('aria-pressed', String(!object.tint || object.tint === own));
     el.append(original);
     for (const colour of TINTS) {
       const b = button('', () => change(object, { tint: colour }, 'colour'));

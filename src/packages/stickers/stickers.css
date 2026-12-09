@@ -237,4 +237,9 @@
   color: #1d1d1d;
   cursor: pointer;
 }
-.stickers-colour[aria-pressed='true'] { outline: 4px solid #1d1d1d; outline-offset: -6px; }
+/* One "chosen" mark everywhere: the tools panel's plain yellow (app.css
+   --selected) — the same mark its own colour row uses. The "Original colour"
+   chip takes that yellow as its background, the way every pressed tools button
+   does; a swatch cannot, because its own colour sits on top, so the yellow
+   shows as a ring around it. */
+.stickers-colour[data-colour][aria-pressed='true'] { box-shadow: 0 0 0 4px var(--selected); }

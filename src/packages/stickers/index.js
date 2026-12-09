@@ -18,7 +18,9 @@
  * A search box over all of them matches a sticker's label and its tags.
  * A recolourable sticker is placed with whichever colour the child picked in
  * the colour row (the same colours as the selection bar's "Sticker colour",
- * imported from characters/index.js rather than copied here).
+ * imported from characters/index.js rather than copied here); with no colour
+ * picked — "Original colour" — it is placed in its own colour, the one the pack
+ * gives the item, as its tint.
  *
  * Ids, labels, file names and counts all come from the pack index
  * (public/packs/<pack>/pack.json), because the art is drawn and renamed by
@@ -33,7 +35,7 @@ import { addObject } from '../../core/edits.js';
 import { loadPack, svgText, recolour } from '../../assets/packs.js';
 import { effectivePanels } from '../panels/effective.js';
 import { STYLE_PACKS } from '../characters/parts.js';
-import { TINTS, stickerColour } from '../characters/index.js';
+import { TINTS, itemColour, stickerColour } from '../characters/index.js';
 import { placePictureSticker } from './pictureSticker.js';
 import { CastStore } from '../../core/castStore.js';
 import './stickers.css';
@@ -238,7 +240,12 @@ function addSticker(editor, entry, tint, last = null) {
     w,
     h,
     panelId: frame.id,
-    tint: item.recolourable && tint ? tint : null,
+    // "Original colour" (no colour picked in the row) means the sticker's own:
+    // the 3-D pack gives every item its natural colour, and that colour is
+    // stored as the placed sticker's tint, so it draws and exports in it.
+    // Without a picked colour and without one in the pack, the tint stays null
+    // and the sticker draws the colour it has always drawn.
+    tint: item.recolourable ? (tint || itemColour(item)) : null,
   });
   editor.stack.execute(addObject(editor.comic, editor.currentPageId, object));
   editor.select([object.id]);
@@ -514,9 +521,11 @@ function createLibrary(editor) {
 
   /**
    * The picture a thumbnail shows. A pack's recolourable art is drawn in the
-   * colour the child has chosen in the colour row, or in the pack's own colour
-   * while "Original" is showing. A picture sticker of the child's own is shown
-   * from the picture store.
+   * colour the child has chosen in the colour row, or, while "Original" is
+   * showing, in the item's own colour (the 3-D pack gives each item one, so a
+   * fox thumbnail is a fox and a cat is a cat): never the raw file, whose
+   * recolour key is a loud magenta. A picture sticker of the child's own is
+   * shown from the picture store.
    * @param {HTMLImageElement} img
    * @param {object} entry a pack entry, or one of the child's own
    */
@@ -539,7 +548,7 @@ function createLibrary(editor) {
         // A colour picked while this picture was loading: the newer paint wins.
         if (paintedFrom.get(img) !== entry || token < (paintMarks.get(img) || 0)) return;
         paintMarks.set(img, token);
-        img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(recolour(svg, stickerColour(ref, tint)))}`;
+        img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(recolour(svg, stickerColour(ref, tint || itemColour(entry.item))))}`;
         img.style.visibility = '';
       }).catch(() => {
         img.alt = `${String(entry.item.id).replace(/-/g, ' ')} (could not load)`;
@@ -711,7 +720,11 @@ function createLibrary(editor) {
     });
   }
 
-  /** Colour buttons, shown while a recolourable sticker is in view. */
+  /**
+   * Colour buttons, shown while a recolourable sticker is in view. "Original
+   * colour" is no colour picked: the sticker lands in its own colour, the one
+   * the pack gives the item (see addSticker).
+   */
   function buildColours() {
     colours.textContent = '';
     const original = makeButton('↩️ Original colour', 'stickers-colour');

@@ -11,6 +11,7 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { test, expect } from '@playwright/test';
+import { readFileSync } from 'node:fs';
 
 const PANEL = '.stickers-pop';
 
@@ -223,6 +224,76 @@ test('the 🕘 Recent row holds the sticker just placed, and a tap on it adds it
     { message: 'the tap on 🕘 Recent puts the sticker on the page again' },
   ).toBe(1);
   await expect(page.locator('#undo')).toHaveAttribute('title', 'Undo add sticker');
+});
+
+test('a 3-D sticker arrives in its own colour, marked with the same chosen yellow', async ({ page }) => {
+  await ready(page);
+  await openTool(page, 'block-stickers');
+  const panel = page.locator(PANEL);
+
+  // The pack says what the fox's own colour is; the library must show it and
+  // place it, rather than the one colour every 3-D sticker used to start in.
+  const pack = JSON.parse(readFileSync(new URL('../public/packs/shaded-stickers/pack.json', import.meta.url), 'utf8'));
+  /** @param {string} id */
+  const colourOf = (id) => {
+    const item = pack.items.find((one) => one.id === id);
+    expect(item && item.colour, `${id} has a colour in the pack`).toMatch(/^#[0-9a-f]{6}$/i);
+    return item.colour;
+  };
+  const fox = colourOf('shaded-fox');
+  const cat = colourOf('shaded-cat');
+  expect(fox).not.toBe(cat);
+
+  await topTab(page, 'shaded').click();
+  await expect(panel.locator('button[role="tab"][data-tag="animals"]')).toBeVisible();
+
+  /** @param {string} id */
+  const thumbSrc = async (id) => {
+    const img = panel.locator(`.stickers-grid button[data-item="${id}"] img`);
+    await expect(img).toBeVisible();
+    const src = await img.getAttribute('src');
+    return decodeURIComponent(src || '');
+  };
+  // A grey cat and an orange fox, in the gallery itself.
+  await expect.poll(() => thumbSrc('shaded-fox')).toContain(fox);
+  await expect.poll(() => thumbSrc('shaded-cat')).toContain(cat);
+
+  // A colour the child picks wins, and it is marked with the plain yellow the
+  // tools panel uses (app.css --selected), not a heavy black frame.
+  const blue = panel.locator('.stickers-colour[aria-label="Colour #2f6fdf"]');
+  await blue.click();
+  await expect(blue).toHaveAttribute('aria-pressed', 'true');
+  await expect(blue).toHaveCSS('box-shadow', /rgb\(255, 233, 168\)/);
+  // "Original colour" is still a plain chip: no frame of its own.
+  const original = panel.locator('.stickers-colour', { hasText: 'Original colour' });
+  await expect(original).toHaveAttribute('aria-pressed', 'false');
+  await expect(original).toHaveCSS('outline-style', 'none');
+
+  // Back to Original, then place: the sticker lands in the fox's own colour.
+  await original.click();
+  await expect(original).toHaveAttribute('aria-pressed', 'true');
+  await page.evaluate(() => {
+    globalThis.__placedTint = null;
+    document.addEventListener('block-sticker-added', (e) => {
+      globalThis.__placedTint = /** @type {CustomEvent} */ (e).detail.tint;
+    });
+  });
+  await panel.locator('.stickers-grid button[data-item="shaded-fox"]').click();
+  await expect(panel).toBeHidden();
+  await expect.poll(() => page.evaluate(() => globalThis.__placedTint)).toBe(fox);
+
+  // The tools panel agrees: the sticker is in its own colour, so "Original" is
+  // what is marked, and a colour picked there can be undone in one step.
+  const bar = page.getByLabel('Sticker colour', { exact: true });
+  await expect(bar).toBeVisible();
+  const own = bar.getByRole('button', { name: '↩️ Original' });
+  await expect(own).toHaveAttribute('aria-pressed', 'true');
+  await bar.getByRole('button', { name: 'Colour #2f6fdf' }).click();
+  await expect(bar.getByRole('button', { name: 'Colour #2f6fdf' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(bar.getByRole('button', { name: 'Colour #2f6fdf' })).toHaveCSS('box-shadow', /rgb\(255, 233, 168\)/);
+  await own.click();
+  await expect(own).toHaveAttribute('aria-pressed', 'true');
+  await page.screenshot({ path: 'test-results/mob-sticker-colours.png' });
 });
 
 test('on a phone the library fits, with the search box and both tab rows', async ({ page }, testInfo) => {
