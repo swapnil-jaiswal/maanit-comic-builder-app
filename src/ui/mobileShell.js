@@ -368,6 +368,19 @@ export function setupMobileShell(editor, options = {}) {
   let stripSaid = false;
 
   /**
+   * Has the fallback one turn after the strip's word run (see stripReady)?
+   *
+   * With no stage watch, that re-check is the last thing that can answer a kept
+   * press. Once it has run, the strip's word has been said and no record will
+   * come from a watch that does not exist: a press made after it has nothing
+   * left to wait for, and holding it would lose it (item 1).
+   */
+  let forced = false;
+
+  /** The fallback's timer, so destroy() can take it off (item 3). */
+  let againTimer = null;
+
+  /**
    * Has the editor said which comic it now holds (its `comic` event)? Until it
    * has, the comic on screen is the sample the page started with, and its page
    * count is not the child's (see sync() below).
@@ -498,9 +511,11 @@ export function setupMobileShell(editor, options = {}) {
    * Is the page up: the canvas in the stage and the strip built?
    *
    * `pageIsDrawn() && Boolean(strip()) && stripSaid`, on both paths - whether
-   * or not the stage can be watched. The canvas alone is not enough: the strip
-   * is made a breath after the view, and a press answered on the canvas alone
-   * is answered into a tray that has not wired its listeners yet (item 1).
+   * or not the stage can be watched. The canvas alone is not enough for 📄
+   * Pages: the strip is made a breath after the view, and a press answered on
+   * the canvas alone is answered into a tray that has not wired its listeners
+   * yet (item 1). Draw and the arrows only need the canvas (pageIsDrawn) - a
+   * strip that never says must not hold them (item 2).
    */
   function pageIsUp() {
     return pageIsDrawn() && Boolean(strip()) && stripSaid;
@@ -519,11 +534,23 @@ export function setupMobileShell(editor, options = {}) {
    * `key` groups presses a child can make twice while they wait: only the
    * latest press of that button stays held, so two impatient 📄 Pages presses
    * open the tray once instead of opening and shutting it (item 2).
+   *
+   * Only 📄 Pages (key "pages") waits for the strip: its tray is built with the
+   * strip, and a press answered before that lands in a tray that has not wired
+   * its listeners. Every other press acts on the canvas - Draw's tile and the
+   * arrows' pages - so the canvas alone answers it. A strip whose constructor
+   * threw must not leave Draw and ◂ / ▸ held for ever on a page that is
+   * perfectly fine (item 2, a regression against PR 42).
+   *
+   * `forced` is the fallback's record that it ran (see stripReady): the word
+   * has been said and there is no watch to hear anything more, so a press made
+   * after it is answered at once rather than held for ever (item 1).
    * @param {() => void} go
    * @param {string} [key]
    */
   function onceDrawn(go, key = '') {
-    if (!stageEl || pageIsUp()) {
+    const ready = key === 'pages' ? pageIsUp() : pageIsDrawn();
+    if (!stageEl || ready || forced) {
       go();
       return;
     }
@@ -622,10 +649,16 @@ export function setupMobileShell(editor, options = {}) {
     // lands in the tray - and a press held for a canvas that never comes is a
     // press silently lost (item 1).
     const again = () => {
+      againTimer = null;
+      // The fallback ran: from here on nothing can ever say the page is up -
+      // the word has been said, and there is no watch to hear more - so a
+      // press made after this turn is answered at once instead of being held
+      // for ever (item 1).
+      forced = true;
       sync();
       flushWaiting(true);
     };
-    win.setTimeout(again, 0);
+    againTimer = win.setTimeout(again, 0);
   }
 
   barUndo.addEventListener('click', () => press('undo'));
@@ -775,6 +808,13 @@ export function setupMobileShell(editor, options = {}) {
       }
       doc.removeEventListener('keydown', onKey);
       if (drawn) drawn.disconnect();
+      // The fallback's one turn is off with the shell: a press held for a page
+      // that this shell no longer shows must not come back to life after it is
+      // gone (item 3).
+      if (againTimer !== null) {
+        win.clearTimeout(againTimer);
+        againTimer = null;
+      }
       for (const off of offs) off();
       if (watching) watching.disconnect();
       moveOut();
