@@ -38,6 +38,38 @@ const status = /** @type {HTMLElement} */ (document.getElementById('status'));
 // Fall back to detached nodes, so a page without the status markup still runs.
 const statusText = /** @type {HTMLElement} */ (status.querySelector('[data-status-text]') || document.createElement('span'));
 const statusClose = /** @type {HTMLButtonElement} */ (status.querySelector('[data-status-close]') || document.createElement('button'));
+
+/**
+ * The button a line may carry (the bin's Undo), and what pressing it does. The
+ * button is made here rather than in index.html: it is part of the message, not
+ * of the page, and a page without the status markup still runs. It takes the
+ * app's ordinary button look — no colours, borders or shadows of its own.
+ */
+const statusAction = document.createElement('button');
+statusAction.type = 'button';
+statusAction.className = 'status-action';
+statusAction.hidden = true;
+if (statusClose.parentNode === status) status.insertBefore(statusAction, statusClose);
+else status.append(statusAction);
+
+/** @type {null | (() => void)} what the line's button does, while it is up. */
+let actionRun = null;
+
+/** Take the line's button away, with the line it belongs to. */
+function clearAction() {
+  actionRun = null;
+  statusAction.hidden = true;
+  statusAction.textContent = '';
+}
+
+// A press hides the line first, so the words it puts up (or the line it clears)
+// are never stood over by the offer it answered.
+statusAction.addEventListener('click', () => {
+  const run = actionRun;
+  hideStatus();
+  if (typeof run === 'function') run();
+});
+
 /** How long a normal message stays before it goes away by itself. */
 const STATUS_MS = 6000;
 /** @type {number | ReturnType<typeof setTimeout>} */
@@ -68,6 +100,7 @@ function hideStatus() {
   statusSticky = false;
   // ✖ on a soft line takes it away for good, not just off the screen.
   statusSoft = '';
+  clearAction();
   writeStatus('', false);
 }
 
@@ -99,13 +132,19 @@ function statusTimedOut() {
  *
  * Nothing hides a message on a click: the page is where the child works, and
  * their clicks must not eat the message (review 3).
+ *
+ * A line may carry one button (`action: { label, run }`), the bin's Undo. With
+ * one, the line waits like a sticky one — six seconds is not long enough to
+ * read that a comic went in the bin and decide to bring it back — and the
+ * button is taken away by the next message, by ✖, or by the press itself,
+ * which hides the line and then runs.
  * @param {string} message empty text clears the line (a soft line comes back)
- * @param {{ sticky?: boolean, soft?: boolean }} [options]
+ * @param {{ sticky?: boolean, soft?: boolean, action?: { label: string, run: () => void } | null }} [options]
  * @returns {boolean} true when these words reached the screen, false when a
  *   sticky line was already up and kept them off it. An empty say answers true
  *   only when it put a soft line back; false otherwise.
  */
-function say(message, { sticky = false, soft = false } = {}) {
+function say(message, { sticky = false, soft = false, action = null } = {}) {
   const text = message == null ? '' : String(message);
   // A real sticky line (an error) is never pushed away by anything else, and a
   // soft line does not belong over one either: it would go when the error is
@@ -114,6 +153,8 @@ function say(message, { sticky = false, soft = false } = {}) {
   if (statusSticky && text && !hard) return false;
   clearTimeout(statusTimer);
   statusTimer = 0;
+  // The button belonged to the line that is going: it never outlives it.
+  clearAction();
   if (!text) {
     // Empty words are how a routine caller clears the line, and they are not a
     // ✖: a soft line under them must survive — only ✖ or a real sticky line
@@ -143,8 +184,17 @@ function say(message, { sticky = false, soft = false } = {}) {
     return true;
   }
   // A routine line: six seconds, and then whatever soft line it covered is
-  // back on the screen (or the line goes away).
+  // back on the screen (or the line goes away). A line with a button waits:
+  // the offer is worth more than the room it takes, and it goes when it is
+  // answered, closed with ✖, or replaced.
   statusSticky = false;
+  if (action && action.label && typeof action.run === 'function') {
+    writeStatus(text, true);
+    actionRun = action.run;
+    statusAction.textContent = action.label;
+    statusAction.hidden = false;
+    return true;
+  }
   writeStatus(text, false);
   statusTimer = setTimeout(statusTimedOut, STATUS_MS);
   return true;
@@ -237,6 +287,42 @@ async function main() {
 
   let activeTool = null;
   /**
+   * A tool whose start needs the page's canvas (its `needsCanvas`), picked
+   * from the Add grid in the moment before the view exists.
+   *
+   * The phone shell is set up before the save code runs (see setupMobileShell
+   * below), so on a phone the Add grid - the laptop's own tool rail, moved
+   * into the sheet - is on the screen for a moment when there is no canvas
+   * yet. Draw's tool draws on the live canvas and refuses to start without
+   * one, but it had already been marked active: the tile showed Draw pressed,
+   * nothing drew, and a second press did nothing either, because setActive()
+   * saw its own tool already on. So the press is held here instead and started
+   * the moment the view is made, the same way the shell holds its own Draw
+   * press (piece phone_boot2, item 1).
+   * @type {object | null}
+   */
+  let heldTool = null;
+  /**
+   * The comic that press was made on (its id).
+   *
+   * A different comic on screen is a different page: if one is loaded while
+   * the press is still held (the recovery box was answered, or a file was
+   * opened), the press was made for the comic the child was looking at and is
+   * dropped rather than started on the new one when the view arrives. The same
+   * comic loaded again is not a different one - it is the one the child was
+   * looking at - so the press is kept (piece phone_boot4, item 1).
+   * @type {string | null}
+   */
+  let heldFor = null;
+  editor.on('comic', (comic) => {
+    if (!heldTool) return;
+    const id = (comic && comic.id) || editor.comic.id;
+    if (id !== heldFor) {
+      heldTool = null;
+      heldFor = null;
+    }
+  });
+  /**
    * The last one-shot tool. It leaves no pressed tile behind, but it may leave
    * something open over the page (Panel colour's colours, the Layout popover),
    * so it is remembered here and put away when another tool starts (review 20).
@@ -255,6 +341,17 @@ async function main() {
   }
 
   function setActive(tool) {
+    // A tool that draws on the page's canvas cannot start before there is one.
+    // Held, not lost, and not marked active: a lit tile that does nothing is
+    // exactly what the child saw when the press was refused (see heldTool).
+    if (tool && tool.needsCanvas && !editor.view) {
+      heldTool = tool;
+      heldFor = editor.comic.id;
+      return;
+    }
+    // Any other pick - a tool, or Escape's `null` - answers this one.
+    heldTool = null;
+    heldFor = null;
     // A one-shot tool (like "add a bubble") runs each time and never stays pressed.
     if (tool && tool.oneShot) {
       // Leave a mode such as drawing first, so the new bubble or picture can be picked up.
@@ -472,8 +569,10 @@ async function main() {
   // code is done; the shell follows them (it listens for the editor's own
   // events and asks the strip for the page count once it is there), and a press
   // on its Draw or Pages button in the moment before they exist is kept and
-  // answered when the page is drawn.
-  setupMobileShell(editor);
+  // answered when the page is drawn. A tool picked from the Add grid in that
+  // same moment is kept too, by setActive() above: Draw's tool needs the canvas
+  // and the tile must not show it pressed before it can start (item 1).
+  const shell = setupMobileShell(editor);
 
   if (assets) {
     await setupSaving(editor, new ComicStore(assets.db), { say });
@@ -483,8 +582,18 @@ async function main() {
   }
 
   const view = new CanvasView(editor, /** @type {HTMLElement} */ (document.getElementById('stage')));
+  // Draw, picked from the Add grid in the moment before this view, waited for
+  // it: the canvas is made, so the held press starts the tool now (item 1).
+  // setActive() answers the hold itself, so nothing is left behind.
+  if (heldTool) setActive(heldTool);
   new PageStrip(editor, view, /** @type {HTMLElement} */ (document.getElementById('pages')));
   setupZoom(view);
+  // The page is there and the bar's own buttons have something to act on: the
+  // strip is built (listeners wired, first render done) and the phone's ◂ Pages ▸
+  // can step and count with it. The shell counts the pages and answers every
+  // press kept for the page on this word alone - the strip says nothing to the
+  // editor for it, so a start draws the page once (piece phone_boot5).
+  shell.stripReady();
   // The first-run note about the home-screen app and the browser keeping two
   // piles of comics (piece "mob-home"). It draws nothing on a 1366x768 laptop.
   initInstallNote();

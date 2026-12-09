@@ -6,6 +6,13 @@
  *   "🖨️ Print"     every page is laid out in a hidden frame and sent to the
  *                  printer, one page per sheet.
  *
+ * The PDF box also carries one line offering the same comic as a .docx
+ * ("Want a Word file instead?"). That door is the Word package's
+ * (../docx/box.js): it is fetched when the button is pressed, and it is not
+ * named index.js, so the packages the app loads at startup (src/main.js's
+ * import.meta.glob) never pick it up — neither the PDF box nor the app's first
+ * load carries a .docx writer. The rail keeps exactly the tools it had.
+ *
  * Both draw one page at a time and let the canvas go before the next one, so
  * a 15-page comic keeps a handful of small JPEGs, never 15 canvases (plan B7).
  * Neither tool edits the comic, so nothing here touches the undo stack.
@@ -18,6 +25,7 @@ import { safeName } from '../export/names.js';
 import { printFrameCss } from '../export/printLayout.js';
 import { buildPdfBlob, PAPER } from './writer.js';
 import { offerFile, isPhoneView } from '../../core/shareFile.js';
+import { focusSaveTile } from '../../core/focusSaveTile.js';
 
 /** Export scale: 1.5 x the page's own size, so a Tall page is 1860 x 2631 pixels. */
 const SCALE = 1.5;
@@ -35,6 +43,14 @@ const STYLE_ID = 'pdf-style';
 
 /** How long to wait for the printer box before tidying the hidden frame away. */
 const PRINT_CLEANUP_MS = 120000;
+
+/**
+ * The line under the PDF's own buttons that offers the other kind of file. The
+ * Word box is a package of its own (../docx/box.js) and is fetched only when
+ * this line's button is pressed, so a child who wants a PDF never downloads the
+ * .docx writer.
+ */
+const WORD_INSTEAD_OF_PDF = 'Want a Word file instead?';
 
 const CSS = `
 .pdf-dialog {
@@ -61,6 +77,9 @@ const CSS = `
 .pdf-paper:disabled, .pdf-action:disabled, .pdf-close:disabled { opacity: 0.5; cursor: progress; }
 .pdf-status { min-height: 1.4em; margin: 10px 0 0; font-size: 17px; }
 .pdf-status[data-kind="error"] { color: #b3261e; font-weight: 700; }
+/* The one line between the PDF's own buttons and the Word door: the box's own
+   ink, and no colour, shadow or second border of its own. */
+.pdf-divider { border: 0; border-top: 2px solid #2f2a3f; margin: 16px 0 12px; }
 .pdf-print-frame {
   /* Off-screen but with a real size, so the browser lays the pictures out
      and loads them. */
@@ -211,7 +230,9 @@ function openPdfDialog(editor) {
 
   const dialog = document.createElement('dialog');
   dialog.className = 'pdf-dialog';
-  dialog.setAttribute('aria-label', 'Save as PDF');
+  // The box is one door into two files, so it says both: "Save as PDF" alone
+  // would hide the Word line from a screen reader that reads the name first.
+  dialog.setAttribute('aria-label', 'Save as PDF or Word');
 
   const heading = el('h2', 'pdf-dialog-title', '📄 Save as PDF');
   const label = el('p', 'pdf-label', 'Paper size');
@@ -220,10 +241,19 @@ function openPdfDialog(editor) {
   const letterBtn = button('Letter', 'pdf-paper');
   const makeBtn = button('📄 Make PDF', 'pdf-action');
   const closeBtn = button('Close', 'pdf-close');
+  // The Word file is the same comic in the other format: one line under the
+  // PDF's own buttons, then one button. Nothing heavy is loaded for it until
+  // the button is pressed, and the rail carries no Word tile of its own.
+  const divider = el('hr', 'pdf-divider');
+  const otherWords = el('p', 'pdf-label', WORD_INSTEAD_OF_PDF);
+  const wordBtn = button('📝 Save as Word', 'pdf-close');
   const status = el('p', 'pdf-status', '');
   status.setAttribute('aria-live', 'polite');
   row.append(a4Btn, letterBtn);
-  dialog.append(heading, label, row, makeBtn, closeBtn, status);
+  // The status line comes before the Word door's divider, right under
+  // "📄 Make PDF": "Making page 3 of 15…" and "Saved ✓" belong to the button
+  // that was pressed, not to the line offering a different file.
+  dialog.append(heading, label, row, makeBtn, status, closeBtn, divider, otherWords, wordBtn);
 
   /** @type {'a4' | 'letter'} */
   let paper = readPaper();
@@ -237,14 +267,23 @@ function openPdfDialog(editor) {
   };
   showPaper();
 
-  /** @param {boolean} busy */
-  const setBusy = (busy) => {
+  /**
+   * Shut every control in the box, or open them again.
+   * @param {boolean} busy
+   * @param {boolean} [stopping] true while a file is being made, so that Close
+   *   says what it does ("✖ Stop"). While the Word box is only being fetched
+   *   nothing is running, so Close keeps its own label.
+   */
+  const setBusy = (busy, stopping = busy) => {
     a4Btn.disabled = busy;
     letterBtn.disabled = busy;
     makeBtn.disabled = busy;
+    // The other door stays shut while this one is making a file: closing the
+    // box mid-build would be a stop, and Stop has its own button.
+    wordBtn.disabled = busy;
     // "Close" stays usable: closing stops the job after the page it is on, so
     // on a phone it says what it does while the pages are being drawn.
-    closeBtn.textContent = busy ? '✖ Stop' : 'Close';
+    closeBtn.textContent = stopping ? '✖ Stop' : 'Close';
   };
   /** @param {string} text @param {string} [kind] */
   const show = (text, kind = '') => {
@@ -261,17 +300,75 @@ function openPdfDialog(editor) {
   a4Btn.addEventListener('click', () => choose('a4'));
   letterBtn.addEventListener('click', () => choose('letter'));
 
-  const close = () => {
+  /**
+   * Shut the box.
+   * @param {{ handOver?: boolean }} [options] `handOver` when another box (the
+   *   Word one) opens in its place and takes the focus itself.
+   */
+  const close = ({ handOver = false } = {}) => {
     cancelled = true;
     if (dialog.open) dialog.close();
     dialog.remove();
     closeOpenDialog = null;
+    // The box came from the rail's Save PDF tile (or the phone's Add button):
+    // the focus goes back there rather than to the top of the page, unless the
+    // Word box is opening and will put it on its own first button.
+    if (!handOver) focusSaveTile();
   };
   closeOpenDialog = close;
-  closeBtn.addEventListener('click', close);
+  // An arrow, not `close` itself: close() reads its first argument as options,
+  // and a listener passed straight in would hand it the click event.
+  closeBtn.addEventListener('click', () => close());
   dialog.addEventListener('cancel', (e) => {
     e.preventDefault();
     close();
+  });
+
+  // "📝 Save as Word": the same comic, the other kind of file. The Word box is
+  // another package, fetched here and never at the top of this file, and the
+  // PDF box is closed first so only one dialog is ever open.
+  //
+  // Everything in this box is shut BEFORE the fetch, not after it: while the
+  // Word box is on its way, Make PDF must not start (it would draw the same
+  // pages twice), and the door must not be pressed a second time. The door's
+  // own press opened this box, and the fetch that follows may take a while on a
+  // slow phone, so Close stays usable, and says "Close": nothing is running.
+  wordBtn.addEventListener('click', async () => {
+    if (wordBtn.disabled) return;
+    setBusy(true, false);
+    /** @type {((editor: object) => void) | null} */
+    let openWordDialog;
+    try {
+      ({ openWordDialog } = await import('../docx/box.js'));
+    } catch (e) {
+      // The Word box never arrived (a dropped connection, a stale file): the
+      // box is still here, so it says so in its own line and stays open.
+      console.error(e);
+      if (cancelled || !dialog.isConnected) return;
+      setBusy(false);
+      show('Sorry, the Word box did not open. Try again?', 'error');
+      return;
+    }
+    // The child closed this box (or asked the rail for a fresh one) while the
+    // Word box was still coming: then nothing opens behind their back.
+    if (cancelled || !dialog.isConnected) return;
+    // The Word box opens in its place and takes the focus on its own first
+    // button, so this close does not put it back on the rail's tile.
+    close({ handOver: true });
+    try {
+      openWordDialog(editor);
+    } catch (e) {
+      // The file arrived but the box could not be built: this box is already
+      // gone, so the child is told on the app's own message line instead of a
+      // dialog that has no line of its own left to show it on.
+      console.error(e);
+      // Sticky: the box that could have shown it has gone, so the line stays
+      // until the child presses ✖ rather than fading over an empty page.
+      say('The Word box could not open. Please try again.', { sticky: true });
+      // Nothing opened in its place, so the keyboard goes back where it came
+      // from: the tile that opened the PDF box (or the phone's Add button).
+      focusSaveTile();
+    }
   });
 
   makeBtn.addEventListener('click', async () => {

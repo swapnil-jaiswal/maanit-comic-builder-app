@@ -16,6 +16,9 @@
  * @property {string} [shortcut]         One key, like "b"; no modifiers.
  * @property {boolean} [oneShot]          If true, activate() runs on every click or
  *   shortcut and the tool never stays pressed (for "add a bubble" style tools).
+ * @property {boolean} [needsCanvas]      If true, the tool acts on the page's live
+ *   canvas and cannot start before the canvas core has made one. The app holds
+ *   a press made before then and starts the tool the moment it exists.
  * @property {(editor: import('./editor.js').Editor) => void} [activate]
  * @property {(editor: import('./editor.js').Editor) => void} [deactivate]
  */

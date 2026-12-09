@@ -590,6 +590,17 @@ export function createSync({
   }
 
   /**
+   * The Drive file for a comic, found exactly the way `findRemote` finds it but
+   * without asking Drive for the folder (no folder is made, nothing is written).
+   * Used by the bin question, which must never open a sign-in or create a folder.
+   * @param {string} comicId
+   * @returns {Promise<RemoteMeta | null>}
+   */
+  async function findCopy(comicId) {
+    return findRemote(readDriveState(storage), comicId);
+  }
+
+  /**
    * Is there a later edit of this comic on Drive? One cheap metadata call;
    * never uploads and never downloads the file.
    * @param {{ id: string, updatedAt: string }} comic
@@ -632,6 +643,7 @@ export function createSync({
     listRemote,
     openRemote,
     checkOnOpen,
+    findCopy,
     forget,
     pending: pendingUpload,
   };

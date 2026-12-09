@@ -257,7 +257,7 @@ test('the Drive block says where the comic is saved, with a link to the folder',
 
   // The same line, worded for the list, inside "Open from Drive".
   await driveBlock(page).getByRole('button', { name: /Open from Drive/ }).click();
-  await expect(driveBlock(page).locator('[data-drive-list] button')).toHaveCount(1);
+  await expect(driveBlock(page).locator('[data-drive-list] button.drive-open')).toHaveCount(1);
   await expect(where).toContainText('Comics are in: My Drive > Comic Studio');
   await expect(where.getByRole('link', { name: 'Open in Drive' })).toHaveAttribute('href', href);
   expect(page.errors).toEqual([]);

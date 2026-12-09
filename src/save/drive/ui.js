@@ -16,7 +16,7 @@ import { createAuth } from './auth.js';
 import { createDriveApi } from './api.js';
 import { createSync } from './sync.js';
 import { shareCastDrive, syncCastOnConnect } from './castSyncUi.js';
-import { readDriveState } from './syncState.js';
+import { readDriveState, withRecord, writeDriveState } from './syncState.js';
 import { OPEN_IN_DRIVE, whereLine } from './location.js';
 import { CONSENT_MODE } from './config.js';
 import { createGrownUpPin } from '../../ui/grownUpPin.js';
@@ -35,6 +35,56 @@ const ASK_AGAIN = 'Ask a grown-up to connect Drive again.';
 
 /** How long a "done" line stays before the last-synced line returns. */
 const NOTICE_MS = 1500;
+
+/** @type {HTMLDialogElement | null} */
+let trashDialogEl = null;
+
+/**
+ * The "Remove from Drive?" question, made the first time it is asked. It is a
+ * small dialog of the app's own (never window.confirm), so it opens on top of
+ * My comics and the child keeps the list behind it.
+ * @returns {HTMLDialogElement}
+ */
+function trashDialog() {
+  if (trashDialogEl) return trashDialogEl;
+  const dialog = document.createElement('dialog');
+  dialog.id = 'drive-trash-dialog';
+  dialog.className = 'words-dialog';
+  dialog.setAttribute('aria-labelledby', 'drive-trash-title');
+
+  const form = document.createElement('form');
+  form.method = 'dialog';
+
+  const heading = document.createElement('h2');
+  heading.id = 'drive-trash-title';
+  heading.className = 'comics-title';
+  heading.textContent = '🗑️ Remove from Drive?';
+
+  const text = document.createElement('p');
+  text.setAttribute('data-text', '');
+
+  const buttons = document.createElement('div');
+  buttons.className = 'dialog-buttons';
+
+  const cancel = document.createElement('button');
+  cancel.type = 'button';
+  cancel.value = 'cancel';
+  cancel.textContent = 'Cancel';
+  cancel.addEventListener('click', () => dialog.close('cancel'));
+
+  // The only submit button, so Enter answers "yes".
+  const move = document.createElement('button');
+  move.type = 'submit';
+  move.value = 'trash';
+  move.className = 'primary';
+  move.textContent = '🗑️ Move to Trash';
+
+  buttons.append(cancel, move);
+  form.append(heading, text, buttons);
+  dialog.append(form);
+  trashDialogEl = dialog;
+  return dialog;
+}
 
 /**
  * Wire the Drive block. Nothing here contacts Google unless the block is
@@ -55,7 +105,9 @@ const NOTICE_MS = 1500;
  * @param {() => string} [options.saveWords] the words on the Save button now
  *   (`saveLabelNow` from src/save/ui.js); this file never imports the page's
  *   own module, so the words are handed in
- * @returns {{ refresh: () => void, connected: () => boolean }}
+ * @returns {{ refresh: () => void, connected: () => boolean,
+ *   copyOf: (comicId: string) => Promise<{ fileId: string, title: string } | null>,
+ *   trashCopy: (comicId: string) => Promise<{ ok: boolean, message: string }> }}
  */
 export function setupDrive({ editor, store, saver, say, dialog, switchTo, pin: pinGiven, auth: authGiven, drive: driveGiven, sync: syncGiven, saveWords }) {
   const pin = pinGiven || createGrownUpPin();
@@ -64,8 +116,16 @@ export function setupDrive({ editor, store, saver, say, dialog, switchTo, pin: p
   /** @type {HTMLElement | null} */
   const block = document.querySelector('[data-drive]');
   // No client ID (or too old a browser): the block stays hidden and nothing
-  // ever leaves the machine.
-  if (!block || !auth.available()) return { refresh() {}, connected: () => false };
+  // ever leaves the machine. The bin question still gets safe answers, so the
+  // page never has to test for them.
+  if (!block || !auth.available()) {
+    return {
+      refresh() {},
+      connected: () => false,
+      copyOf: async () => null,
+      trashCopy: async () => ({ ok: false, message: '' }),
+    };
+  }
 
   const drive = driveGiven || createDriveApi({ getToken: () => auth.token() });
   const sync = syncGiven || createSync({ drive, store, assets: editor.assets });
@@ -345,6 +405,32 @@ export function setupDrive({ editor, store, saver, say, dialog, switchTo, pin: p
     }
   }
 
+  /**
+   * The words of the "Remove from Drive?" question, and the answer once it
+   * closes. The dialog is kept and put back if it has left the page, so it is
+   * only ever made once.
+   * @param {string} title the Drive file's name, without ".comic"
+   * @returns {Promise<'trash' | 'cancel'>}
+   */
+  function askTrash(title) {
+    const dialogEl = trashDialog();
+    if (!dialogEl.isConnected) document.body.append(dialogEl);
+    const textEl = dialogEl.querySelector('[data-text]');
+    if (textEl) {
+      textEl.textContent =
+        `Move “${title}” to Google Drive's Trash? You can get it back from drive.google.com → Trash for 30 days.`;
+    }
+    dialogEl.returnValue = '';
+    try {
+      dialogEl.showModal();
+    } catch {
+      return Promise.resolve('cancel');
+    }
+    return new Promise((resolve) => {
+      dialogEl.addEventListener('close', () => resolve(dialogEl.returnValue || 'cancel'), { once: true });
+    });
+  }
+
   /** @param {Array<{ fileId: string, title: string, modifiedTime: string, onThisLaptop: boolean, binned?: boolean }>} entries */
   function fillList(entries) {
     listEl.textContent = '';
@@ -354,6 +440,8 @@ export function setupDrive({ editor, store, saver, say, dialog, switchTo, pin: p
       listEl.append(none);
     }
     for (const entry of entries) {
+      const row = document.createElement('div');
+      row.className = 'drive-row';
       const button = document.createElement('button');
       button.type = 'button';
       button.className = 'drive-open';
@@ -362,9 +450,50 @@ export function setupDrive({ editor, store, saver, say, dialog, switchTo, pin: p
       button.textContent = `📖 ${entry.title} · ${agoText(entry.modifiedTime, Date.now())}` +
         (entry.binned ? ' · 🗑️ in the bin' : entry.onThisLaptop ? ' · 📥 on this laptop too' : '');
       button.addEventListener('click', () => openEntry(entry.fileId));
-      listEl.append(button);
+      // Only the Drive copy goes, and only as far as Drive's own Trash: the
+      // comic in this browser is never touched, and a grown-up can bring the
+      // Drive one back from drive.google.com for 30 days.
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'drive-link drive-trash';
+      remove.textContent = '🗑️ Remove from Drive';
+      remove.addEventListener('click', () => onRemoveFromDrive(entry));
+      row.append(button, remove);
+      listEl.append(row);
     }
     listEl.hidden = false;
+  }
+
+  /**
+   * Ask, then move one Drive copy to Drive's Trash and list Drive again. A
+   * failure is said plainly and leaves the list as it was.
+   * @param {{ fileId: string, title: string }} entry
+   */
+  async function onRemoveFromDrive(entry) {
+    if (busy) return;
+    if ((await askTrash(String(entry.title))) !== 'trash') return;
+    if (busy) return;
+    busy = true;
+    clearNotice();
+    whereKind = '';
+    render();
+    try {
+      if (!(await allowed())) return;
+      await drive.trash(entry.fileId);
+      // The list is asked for again, so it shows what Drive has now (a 404 for
+      // a copy already in the Trash lands here too, with the same result).
+      const entries = await sync.listRemote();
+      fillList(entries);
+      whereKind = 'list';
+      whereFolderId = readDriveState().folderId;
+      setNotice("Moved to Drive's Trash ✓");
+      noticeSoon();
+    } catch (error) {
+      failWith(error);
+    } finally {
+      busy = false;
+      render();
+    }
   }
 
   async function onOpenList() {
@@ -514,10 +643,68 @@ export function setupDrive({ editor, store, saver, say, dialog, switchTo, pin: p
     if (auth.connected()) checkNewer();
   });
 
+  /**
+   * The words for a failed bin-question answer, and a dead token is forgotten
+   * exactly as failWith does. Never throws.
+   * @param {any} error
+   * @returns {{ ok: false, message: string }}
+   */
+  function failedAnswer(error) {
+    if (error && error.code === 'auth') auth.forget();
+    return { ok: false, message: driveMessage(error, saveWords && saveWords()) };
+  }
+
+  /**
+   * The Drive copy of a comic, for the bin question in My comics (piece
+   * del-local): its file id and its title. With no live token it answers null
+   * at once — no sign-in pop-up, no PIN, no request — and it never throws.
+   * @param {string} comicId
+   * @returns {Promise<{ fileId: string, title: string } | null>}
+   */
+  async function copyOf(comicId) {
+    if (!auth.connected()) return null;
+    try {
+      const meta = await sync.findCopy(comicId);
+      if (!meta || !meta.id) return null;
+      return { fileId: String(meta.id), title: String(meta.name || '').replace(/\.comic$/i, '') };
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Move a comic's Drive copy to Drive's own Trash, for the bin question. The
+   * comic in this browser is not touched: the caller does that. Never throws
+   * and never opens a pop-up; a failure comes back as plain words.
+   * @param {string} comicId
+   * @returns {Promise<{ ok: boolean, message: string }>}
+   */
+  async function trashCopy(comicId) {
+    if (!auth.connected()) return { ok: false, message: ASK_AGAIN };
+    let meta;
+    try {
+      meta = await sync.findCopy(comicId);
+    } catch (error) {
+      return failedAnswer(error);
+    }
+    if (!meta || !meta.id) return { ok: false, message: 'There was no Drive copy to move.' };
+    try {
+      await drive.trash(meta.id);
+    } catch (error) {
+      return failedAnswer(error);
+    }
+    // Nothing on Drive holds this comic any more, so its record goes. Read the
+    // state again right before writing, so another tab's records are kept.
+    writeDriveState(withRecord(readDriveState(), comicId, null));
+    return { ok: true, message: '' };
+  }
+
   render();
 
   return {
     refresh,
     connected: () => auth.connected(),
+    copyOf,
+    trashCopy,
   };
 }
