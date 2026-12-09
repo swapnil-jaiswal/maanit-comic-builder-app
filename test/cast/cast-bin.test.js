@@ -191,9 +191,11 @@ describe('the bin of My cast', () => {
     await vi.waitFor(() => expect(btn(container, '✔️ Yes, throw them away')).not.toBe(null));
     btn(container, '✔️ Yes, throw them away').click();
 
+    // The line about what went is said once the freed pictures have been
+    // asked about, which is a turn after the record goes: wait for it.
+    await vi.waitFor(() => expect(say).toHaveBeenCalledWith('🗑️ 1 thing is gone for good.'));
     await vi.waitFor(async () => expect(await castStore.get('zap')).toBe(null));
-    expect(say).toHaveBeenCalledWith('🗑️ 1 thing is gone for good.');
-    expect(container.textContent).toContain('The bin is empty.');
+    await vi.waitFor(() => expect(container.textContent).toContain('The bin is empty.'));
   });
 });
 

@@ -8,12 +8,19 @@
  */
 
 const DB_NAME = 'comic-studio';
-const DB_VERSION = 3;
+const DB_VERSION = 4;
 const STORE = 'assets';
 /** Saved comics (src/save/projects.js). Created here so one upgrade makes both stores. */
 export const COMICS_STORE = 'comics';
 /** My cast (src/core/castStore.js): the saved characters, objects and backgrounds. */
 export const CAST_STORE = 'cast';
+/**
+ * What My cast deleted for good (src/core/castStore.js): one record per item
+ * that left the bin, so a Google Drive sync can still be told about it after
+ * the row is gone. It is written in the same transaction as the delete, so a
+ * delete can never lose its record.
+ */
+export const CAST_GONE_STORE = 'castGone';
 
 /** Said when another tab holds the database open, so the upgrade cannot run. */
 export const OPEN_BLOCKED_MESSAGE = 'Please close other Comic Studio tabs and reload.';
@@ -63,6 +70,9 @@ export function openDatabase(idb = globalThis.indexedDB) {
       // An older database only gains the store it does not have yet, so the
       // pictures and comics already in this browser are left exactly as they are.
       if (!db.objectStoreNames.contains(CAST_STORE)) db.createObjectStore(CAST_STORE, { keyPath: 'castId' });
+      // Added in version 4: the items My cast deleted for good, so a Drive
+      // sync still hears about a delete after the row has gone.
+      if (!db.objectStoreNames.contains(CAST_GONE_STORE)) db.createObjectStore(CAST_GONE_STORE, { keyPath: 'castId' });
     };
     req.onsuccess = () => {
       const db = req.result;

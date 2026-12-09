@@ -21,7 +21,7 @@
 import { assetInUse } from '../../core/assetEdits.js';
 import { discardHashes } from '../../core/castGuard.js';
 import { CAST_FULL_MESSAGE } from '../../core/castStore.js';
-import { BIN_DAYS } from '../../save/projects.js';
+import { BIN_DAYS, binClockJumped } from '../../save/projects.js';
 
 /** The words that name each kind of cast item, with the tab's own picture. */
 const KIND_WORDS = Object.freeze({
@@ -55,7 +55,6 @@ function hashesIn(row) {
  * @returns {Promise<object[]>}
  */
 async function savedComics(comicStore) {
-  if (!comicStore) return [];
   const ids = new Set();
   if (typeof comicStore.list === 'function') {
     for (const row of await comicStore.list()) if (row && row.id) ids.add(row.id);
@@ -72,6 +71,21 @@ async function savedComics(comicStore) {
 }
 
 /**
+ * Every picture a comic names in its own `assets`: the entries a comic keeps
+ * for the pictures it uses, which `assetInUse()` cannot always see.
+ * @param {Iterable<object | null>} comics
+ * @returns {Set<string>}
+ */
+function namedHashes(comics) {
+  const named = new Set();
+  for (const comic of comics) {
+    if (!comic || !comic.assets) continue;
+    for (const hash of Object.keys(comic.assets)) named.add(hash);
+  }
+  return named;
+}
+
+/**
  * Take the given pictures out of the store, but only the ones nothing wants.
  *
  * Call this AFTER the cast records that used the pictures were deleted: the
@@ -80,6 +94,13 @@ async function savedComics(comicStore) {
  * shows it anywhere, and even when its only trace is an entry in the comic's
  * own `assets` — the comic names those bytes, so they are not ours to take
  * away, and `assetInUse()` cannot see such an entry: the map is asked directly.
+ * The comic that is OPEN is asked about as well (`getOpenComic`): it is not one
+ * of the saved comics, so a picture its own `assets` names would look unwanted
+ * and be swept out from under the page the child is drawing on.
+ *
+ * The comics are read INSIDE the guard's own turn, not before it: a comic saved
+ * while this sweep is waiting for the pictures lock is a comic this run must
+ * see, or the sweep would delete a picture that has just been put on a page.
  * When the saved comics cannot be read at all the answer is "delete nothing":
  * an extra picture costs a little room, a lost one cannot be got back.
  *
@@ -88,27 +109,41 @@ async function savedComics(comicStore) {
  * save in another tab is holding, and takes only the bytes all of them agree
  * nothing wants.
  * @param {Iterable<string>} hashes
- * @param {{ assets: object, comicStore: object | null }} stores
+ * @param {{ assets: object, comicStore: object | null,
+ *   getOpenComic?: (() => object | null | Promise<object | null>) | null }} stores
  * @returns {Promise<string[]>} the hashes that were really deleted
  */
-export async function sweepFreedPictures(hashes, { assets, comicStore } = {}) {
+export async function sweepFreedPictures(hashes, { assets, comicStore, getOpenComic = null } = {}) {
   const wanted = [...new Set(hashes || [])].filter((hash) => typeof hash === 'string' && hash);
   if (!wanted.length || !assets || typeof assets.delete !== 'function') return [];
-  let comics;
-  try {
-    comics = await savedComics(comicStore);
-  } catch (e) {
-    console.warn('Could not read the saved comics, so no pictures were deleted:', e);
+  // No library to ask means no answer, and no answer means the pictures stay:
+  // reading "there are no comics" into a store we were not given would delete
+  // the pictures of every comic on the device.
+  if (!comicStore || typeof comicStore.load !== 'function') {
+    console.warn('Could not read the saved comics, so no pictures were deleted.');
     return [];
   }
-  /** Every picture a saved comic names in its own `assets`, read once for the run. */
-  const named = new Set();
-  for (const comic of comics) {
-    if (!comic || !comic.assets) continue;
-    for (const hash of Object.keys(comic.assets)) named.add(hash);
-  }
+  let open = null;
   try {
-    return await discardHashes(assets, wanted, { used: () => named, holds: (hash) => comics.some((comic) => assetInUse(comic, hash)) });
+    open = typeof getOpenComic === 'function' ? await getOpenComic() : null;
+  } catch (e) {
+    console.warn('Could not read the comic that is open, so no pictures were deleted:', e);
+    return [];
+  }
+  /** The comics as this run last read them, for the guard's per-hash question. */
+  let latest = [];
+  /** Read them again, inside the guard's turn: this is the fresh answer. */
+  const readUsed = async () => {
+    latest = await savedComics(comicStore);
+    return namedHashes(open ? [...latest, open] : latest);
+  };
+  try {
+    return await discardHashes(assets, wanted, {
+      // A function, not a set: the guard asks it in the moment it deletes.
+      used: readUsed,
+      holds: (hash) => Boolean(open && assetInUse(open, hash))
+        || latest.some((comic) => assetInUse(comic, hash)),
+    });
   } catch (e) {
     // An unanswerable question keeps the bytes.
     console.warn('Could not tell whether a picture was still wanted:', e);
@@ -123,10 +158,10 @@ export async function sweepFreedPictures(hashes, { assets, comicStore } = {}) {
  * one keeps the guard from deleting.
  * @param {object} castStore
  * @param {Iterable<string>} hashes
- * @param {{ assets: object, comicStore: object | null }} stores
+ * @param {{ assets: object, comicStore: object | null, getOpenComic?: Function | null }} stores
  * @returns {Promise<string[]>}
  */
-async function freePictures(castStore, hashes, { assets, comicStore }) {
+async function freePictures(castStore, hashes, { assets, comicStore, getOpenComic = null }) {
   let stillHeld;
   try {
     stillHeld = await castStore.usedHashes();
@@ -136,7 +171,7 @@ async function freePictures(castStore, hashes, { assets, comicStore }) {
   }
   if (!stillHeld) return [];
   const free = [...new Set(hashes)].filter((hash) => !stillHeld.has(hash));
-  return sweepFreedPictures(free, { assets, comicStore });
+  return sweepFreedPictures(free, { assets, comicStore, getOpenComic });
 }
 
 /**
@@ -148,11 +183,21 @@ async function freePictures(castStore, hashes, { assets, comicStore }) {
  * My cast still holds — so a picture shared with an item that is still in the
  * bin, or still in My cast, is never touched, whichever store happens to be
  * registered with the guard.
- * @param {{ castStore: object, assets: object, comicStore: object | null, now?: number }} stores
+ *
+ * A clock that has jumped is not trusted with the bin, exactly as My comics
+ * does not trust it (BIN_CLOCK_SLACK_MS): if this device's clock has moved
+ * further than a laptop plausibly can since the bin was last checked, every
+ * item in the bin looks 30 days old, and throwing one away cannot be undone.
+ * Nothing goes, and the next check — with a fresh baseline — does the work.
+ * @param {{ castStore: object, assets: object, comicStore: object | null,
+ *   now?: number, lastOpenedAt?: number | null, getOpenComic?: Function | null }} stores
  * @returns {Promise<string[]>} the castIds that were deleted for good
  */
-export async function purgeCastBin({ castStore, assets, comicStore, now = Date.now() } = {}) {
+export async function purgeCastBin({
+  castStore, assets, comicStore, now = Date.now(), lastOpenedAt = null, getOpenComic = null,
+} = {}) {
   if (!castStore || typeof castStore.purgeBin !== 'function') return [];
+  if (binClockJumped(lastOpenedAt, now)) return [];
   const binned = await castStore.binList({ now });
   const heldBy = new Map();
   for (const row of binned) heldBy.set(row.castId, hashesIn(row));
@@ -162,7 +207,7 @@ export async function purgeCastBin({ castStore, assets, comicStore, now = Date.n
   for (const castId of gone) {
     for (const hash of heldBy.get(castId) || []) freed.push(hash);
   }
-  await freePictures(castStore, freed, { assets, comicStore });
+  await freePictures(castStore, freed, { assets, comicStore, getOpenComic });
   return gone;
 }
 
@@ -192,6 +237,40 @@ function daysText(entry) {
 }
 
 /**
+ * Where this device keeps the time the bin was last checked, so a clock that
+ * jumped can be told apart from 30 days really going by (BIN_CLOCK_SLACK_MS,
+ * the same rule My comics keeps its own bin by).
+ */
+const BIN_SEEN_KEY = 'comic-studio.cast-bin-checked';
+
+/** When the bin was last checked here, or null when there is no history. */
+function lastBinCheck() {
+  try {
+    const raw = globalThis.localStorage ? globalThis.localStorage.getItem(BIN_SEEN_KEY) : null;
+    const at = Number(raw);
+    return raw && Number.isFinite(at) && at > 0 ? at : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Record that the bin was checked now — unless the clock jumped, in which case
+ * the baseline it was measured against is kept as it was: writing the jumped
+ * time down would let the very next check delete the items this one kept.
+ * @param {number} now
+ * @param {number | null} lastOpenedAt
+ */
+function markBinCheck(now, lastOpenedAt) {
+  try {
+    if (!globalThis.localStorage || binClockJumped(lastOpenedAt, now)) return;
+    globalThis.localStorage.setItem(BIN_SEEN_KEY, String(now));
+  } catch {
+    // No storage: no history to keep.
+  }
+}
+
+/**
  * The 🗑️ bin tab: one card per binned item with the days it has left and
  * "↩️ Put back", and "🗑️ Empty the bin" asking first.
  *
@@ -203,12 +282,17 @@ function daysText(entry) {
  * @param {object} stores.castStore the My cast store (src/core/castStore.js)
  * @param {object} [stores.assets] the picture store, for the little previews
  * @param {object} [stores.comicStore] the saved comics, so their pictures stay
+ * @param {() => object | null} [stores.getOpenComic] the comic that is open,
+ *   which is not one of the saved comics: a picture its own `assets` names must
+ *   stay, or the page the child is drawing on loses it
  * @param {() => void} [stores.onChange] called when My cast changed, so the
  *   list beside this tab can be shown again
  * @param {(text: string) => void} [stores.say] the dialog's message line
  * @returns {{ refresh: () => Promise<void> }}
  */
-export function renderCastBin(container, { castStore, assets, comicStore, onChange, say } = {}) {
+export function renderCastBin(container, {
+  castStore, assets, comicStore, onChange, say, getOpenComic = null,
+} = {}) {
   const tell = typeof say === 'function' ? say : () => {};
   const changed = typeof onChange === 'function' ? onChange : () => {};
   /** The rows as they were last read, for the buttons that act on one. */
@@ -328,23 +412,21 @@ export function renderCastBin(container, { castStore, assets, comicStore, onChan
   /**
    * The child said yes: records first, then the pictures nothing wants.
    *
-   * "Empty the bin" means everything in it, whatever its 30 days say, so each
-   * record is deleted by id — but only while it is still binned, so an item the
-   * child put back in the moment before this is not thrown away.
+   * "Empty the bin" means everything in it, whatever its 30 days say, so the
+   * rows the child was counting are passed to the store and deleted in ONE
+   * transaction that checks each one's `binnedAt` again. Reading each row here
+   * and deleting it with its own call left a window: an item put back in that
+   * window was deleted anyway, with its "Put back" already said to have worked.
    */
   async function emptyTheBin(ask) {
     asking = null;
     if (ask.isConnected) ask.remove();
-    const gone = [];
+    const agreed = rows.map((entry) => ({ castId: entry.castId, binnedAt: entry.binnedAt }));
+    const byId = new Map(rows.map((entry) => [entry.castId, entry]));
+    let gone;
     const freed = [];
     try {
-      for (const entry of rows) {
-        const row = await castStore.get(entry.castId);
-        if (!row || !row.binnedAt) continue;
-        await castStore.delete(entry.castId);
-        gone.push(entry.castId);
-        for (const hash of hashesIn(row)) freed.push(hash);
-      }
+      gone = await castStore.emptyBin(agreed);
     } catch (e) {
       console.error('Could not empty the bin of My cast:', e);
       tell('The bin could not be emptied. Please try again.');
@@ -352,7 +434,11 @@ export function renderCastBin(container, { castStore, assets, comicStore, onChan
       await refresh();
       return;
     }
-    if (gone.length) await freePictures(castStore, freed, { assets, comicStore });
+    for (const castId of gone) {
+      const entry = byId.get(castId);
+      for (const hash of hashesIn(entry || {})) freed.push(hash);
+    }
+    if (gone.length) await freePictures(castStore, freed, { assets, comicStore, getOpenComic });
     tell(gone.length
       ? `🗑️ ${gone.length === 1 ? '1 thing is' : `${gone.length} things are`} gone for good.`
       : 'The bin was already empty.');
@@ -370,7 +456,10 @@ export function renderCastBin(container, { castStore, assets, comicStore, onChan
     }
     // An item whose days are up leaves for good, even when nothing is pressed.
     try {
-      const gone = await purgeCastBin({ castStore, assets, comicStore });
+      const now = Date.now();
+      const lastChecked = lastBinCheck();
+      const gone = await purgeCastBin({ castStore, assets, comicStore, getOpenComic, now, lastOpenedAt: lastChecked });
+      markBinCheck(now, lastChecked);
       if (gone.length) changed();
     } catch (e) {
       console.warn('Could not sweep the bin of My cast:', e);

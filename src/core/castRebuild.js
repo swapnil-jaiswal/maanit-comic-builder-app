@@ -18,6 +18,8 @@
  */
 import { hashBlob } from './assets.js';
 import { CastFullError } from './castStore.js';
+import { discardHashes } from './castGuard.js';
+import { picturesStillUsed } from '../save/comicFile.js';
 import { createCastItem } from '../format/cast.js';
 import { MAX_POSES, MAX_POSE_NAME } from '../format/comic.js';
 import { MAX_NAME, cleanLabel } from '../packages/mychars/poses.js';
@@ -152,7 +154,10 @@ function shelfPictures(comic) {
  * @param {object} assets
  * @param {string} hash the hash the comic knows the picture by
  * @param {object} meta the comic's asset entry (mime, width, height)
- * @returns {Promise<{ hash: string, mime: string, width: number, height: number, bytes: number } | null>}
+ * @returns {Promise<{ hash: string, mime: string, width: number, height: number,
+ *   bytes: number, written: boolean } | null>} `written` says whether this call
+ *   put the bytes in the store, so a caller that does not keep the item can
+ *   take them back out again
  */
 async function storePicture(assets, hash, meta) {
   if (!assets || typeof assets.get !== 'function' || typeof assets.put !== 'function') return null;
@@ -175,9 +180,11 @@ async function storePicture(assets, hash, meta) {
   }
   const kept = await hashBlob(clean);
   const stored = typeof assets.has === 'function' ? await assets.has(kept) : false;
+  let written = false;
   if (!stored) {
     try {
       await assets.put(clean, { width: meta.width, height: meta.height });
+      written = true;
     } catch (e) {
       console.warn('Could not store a picture for My cast:', e);
       return null;
@@ -190,6 +197,7 @@ async function storePicture(assets, hash, meta) {
     width: meta.width,
     height: meta.height,
     bytes: Number(clean.size) > 0 ? Number(clean.size) : 0,
+    written,
   };
 }
 
@@ -199,8 +207,10 @@ async function storePicture(assets, hash, meta) {
  * @param {object} comic the comic it came from, for its asset entries
  * @param {object} assets the shared picture store
  * @param {string | number | Date | undefined} now the time to stamp
- * @returns {Promise<{ item: object, bytes: number } | null>} null when a
- *   picture cannot be used, so the item is not built at all
+ * @returns {Promise<{ item: object, bytes: number, wrote: string[] } | null>}
+ *   null when a picture cannot be used, so the item is not built at all;
+ *   `wrote` lists the pictures this call put in the store, so an item that is
+ *   then not kept can have them taken back out
  */
 async function buildItem(candidate, comic, assets, now) {
   const wanted = candidate.kind === 'character'
@@ -208,6 +218,7 @@ async function buildItem(candidate, comic, assets, now) {
     : [candidate.hash];
   /** source hash -> the picture as My cast will point at it */
   const pictures = new Map();
+  const wrote = [];
   let bytes = 0;
   for (const hash of wanted) {
     if (pictures.has(hash)) continue;
@@ -215,6 +226,7 @@ async function buildItem(candidate, comic, assets, now) {
     const picture = await storePicture(assets, hash, meta);
     if (!picture) return null;
     pictures.set(hash, picture);
+    if (picture.written) wrote.push(picture.hash);
     bytes += picture.bytes;
   }
   const assetsOf = {};
@@ -244,7 +256,7 @@ async function buildItem(candidate, comic, assets, now) {
       castId,
       now,
     });
-  return { item, bytes };
+  return { item, bytes, wrote };
 }
 
 /**
@@ -259,6 +271,31 @@ function isCastFull(error) {
 }
 
 /**
+ * Take back the pictures this rebuild stored for items it did not keep: ONE run
+ * of the guard's own delete, so each hash is asked about once and only the bytes
+ * nothing wants go. A picture a comic still names, or one My cast holds — the
+ * same stripped picture for an item that was already here — stays where it is.
+ * An unreadable answer keeps the bytes, as everywhere else.
+ * @param {Set<string>} hashes
+ * @param {{ castStore: object, assets: object, comicStore: object }} stores
+ * @returns {Promise<string[]>} the hashes that were really deleted
+ */
+async function sweepWritten(hashes, { castStore, assets, comicStore }) {
+  if (!hashes || !hashes.size || !assets || typeof assets.delete !== 'function') return [];
+  try {
+    const held = await castStore.usedHashes();
+    // A cast that cannot be read might hold any picture: nothing goes.
+    if (!held) return [];
+    const free = [...hashes].filter((hash) => !held.has(hash));
+    if (!free.length) return [];
+    return await discardHashes(assets, free, { used: () => picturesStillUsed(comicStore, null) });
+  } catch (e) {
+    console.warn('Could not take back the pictures of a skipped item:', e);
+    return [];
+  }
+}
+
+/**
  * Fill 🧺 My cast from the comics already saved on this device.
  *
  * Every comic in My comics (not the ones in the bin: those are on their way
@@ -266,6 +303,16 @@ function isCastFull(error) {
  * its shelves. Anything My cast already has — the same castId, or the same
  * kind, name and set of pictures — is skipped, so pressing the button twice
  * adds nothing the second time.
+ *
+ * The lists this reads are a snapshot: another window can add an item while the
+ * rebuild is walking the comics. So every write is asked for only when the item
+ * is still absent (`onlyIfAbsent`), and a refusal counts as skipped — a row
+ * written over another window's item would take that child's character away.
+ *
+ * A picture is stored before its item exists (stripping the location data can
+ * give it a new hash), so an item that is then skipped, refused or never fitted
+ * leaves its pictures behind. They are collected and taken back in ONE guard run
+ * at the end, which keeps any picture a comic or My cast still uses.
  *
  * My cast has room for 50 items of each kind and 50 MB of pictures. When a
  * limit is reached the walk stops where it is and says so (`full: true`): the
@@ -294,55 +341,76 @@ export async function rebuildCastFromComics({ comicStore, castStore, assets, now
     ids.add(row.castId);
     keys.add(sameItemKey(row.kind, row.name, hashesIn(row)));
   }
-  const rows = await comicStore.list();
-  for (const row of rows) {
-    if (!row || !row.id) continue;
-    const comic = await comicStore.load(row.id);
-    if (!comic) continue;
-    for (const candidate of [...pictureCharacters(comic), ...shelfPictures(comic)]) {
-      // Cheap first: a copy in a comic names the item it came from.
-      if (candidate.castId && ids.has(candidate.castId)) {
-        result.skipped += 1;
-        continue;
-      }
-      const sourceHashes = candidate.kind === 'character'
-        ? candidate.poses.map((pose) => pose.hash)
-        : [candidate.hash];
-      if (keys.has(sameItemKey(candidate.kind, castName(candidate.name, candidate.kind), sourceHashes))) {
-        result.skipped += 1;
-        continue;
-      }
-      let built;
-      try {
-        built = await buildItem(candidate, comic, assets, now);
-      } catch (e) {
-        console.warn('Could not make a cast item from a comic:', e);
-        built = null;
-      }
-      if (!built) {
-        result.skipped += 1;
-        continue;
-      }
-      const key = sameItemKey(built.item.kind, built.item.name, hashesIn(built.item));
-      if (ids.has(built.item.castId) || keys.has(key)) {
-        result.skipped += 1;
-        continue;
-      }
-      try {
-        await castStore.put(built.item, { bytes: built.bytes });
-      } catch (e) {
-        if (isCastFull(e)) {
-          result.full = true;
-          return result;
+  /** Pictures stored for a candidate that was not kept, swept when the walk ends. */
+  const orphans = new Set();
+  const orphaned = (built) => {
+    for (const hash of built.wrote || []) orphans.add(hash);
+  };
+  try {
+    const rows = await comicStore.list();
+    for (const row of rows) {
+      if (!row || !row.id) continue;
+      const comic = await comicStore.load(row.id);
+      if (!comic) continue;
+      for (const candidate of [...pictureCharacters(comic), ...shelfPictures(comic)]) {
+        // Cheap first: a copy in a comic names the item it came from.
+        if (candidate.castId && ids.has(candidate.castId)) {
+          result.skipped += 1;
+          continue;
         }
-        console.warn('Could not save a rebuild item in My cast:', e);
-        result.skipped += 1;
-        continue;
+        const sourceHashes = candidate.kind === 'character'
+          ? candidate.poses.map((pose) => pose.hash)
+          : [candidate.hash];
+        if (keys.has(sameItemKey(candidate.kind, castName(candidate.name, candidate.kind), sourceHashes))) {
+          result.skipped += 1;
+          continue;
+        }
+        let built;
+        try {
+          built = await buildItem(candidate, comic, assets, now);
+        } catch (e) {
+          console.warn('Could not make a cast item from a comic:', e);
+          built = null;
+        }
+        if (!built) {
+          result.skipped += 1;
+          continue;
+        }
+        const key = sameItemKey(built.item.kind, built.item.name, hashesIn(built.item));
+        if (ids.has(built.item.castId) || keys.has(key)) {
+          orphaned(built);
+          result.skipped += 1;
+          continue;
+        }
+        let saved;
+        try {
+          // Only when it is still absent: an item another window added while
+          // this walk was reading the comics is not written over.
+          saved = await castStore.put(built.item, { bytes: built.bytes, onlyIfAbsent: true });
+        } catch (e) {
+          if (isCastFull(e)) {
+            result.full = true;
+            orphaned(built);
+            return result;
+          }
+          console.warn('Could not save a rebuild item in My cast:', e);
+          orphaned(built);
+          result.skipped += 1;
+          continue;
+        }
+        if (!saved) {
+          // The store refused: the item appeared meanwhile, and it wins.
+          orphaned(built);
+          result.skipped += 1;
+          continue;
+        }
+        ids.add(built.item.castId);
+        keys.add(key);
+        result.added += 1;
       }
-      ids.add(built.item.castId);
-      keys.add(key);
-      result.added += 1;
     }
+  } finally {
+    await sweepWritten(orphans, { castStore, assets, comicStore });
   }
   return result;
 }
