@@ -2,7 +2,7 @@
  * Auto-save comics to IndexedDB (plan B3 and B5).
  * The comic JSON is stored as a string; its images are in the asset store.
  */
-import { COMICS_STORE } from '../core/assets.js';
+import { COMICS_STORE, transactionError } from '../core/assets.js';
 import { newId } from '../format/comic.js';
 import { chargeGrowth, guardGrowth, patchDelta, utf8Length } from '../core/sizeBudget.js';
 import { clearHistory } from '../packages/aipicture/history.js';
@@ -331,8 +331,8 @@ export class ComicStore {
       const t = this.db.transaction(COMICS_STORE, mode);
       const req = fn(t.objectStore(COMICS_STORE));
       t.oncomplete = () => resolve(req.result);
-      t.onerror = () => reject(t.error);
-      t.onabort = () => reject(t.error || new Error('Saving was interrupted.'));
+      t.onerror = (event) => reject(transactionError(t, req, event));
+      t.onabort = (event) => reject(transactionError(t, req, event));
     });
   }
 }
@@ -519,8 +519,8 @@ async function readModifyWrite(db, id, change) {
   };
   await new Promise((resolve, reject) => {
     t.oncomplete = () => resolve(undefined);
-    t.onerror = () => reject(t.error);
-    t.onabort = () => reject(t.error || new Error('Saving was interrupted.'));
+    t.onerror = (event) => reject(transactionError(t, get, event));
+    t.onabort = (event) => reject(transactionError(t, get, event));
   });
   return answer;
 }
@@ -547,8 +547,8 @@ function writeInOneTransaction(db, work) {
     const store = t.objectStore(COMICS_STORE);
     let answer = null;
     t.oncomplete = () => resolve(answer);
-    t.onerror = () => reject(t.error);
-    t.onabort = () => reject(t.error || new Error('Saving was interrupted.'));
+    t.onerror = (event) => reject(transactionError(t, null, event));
+    t.onabort = (event) => reject(transactionError(t, null, event));
     work(store, (value) => { answer = value; });
   });
 }

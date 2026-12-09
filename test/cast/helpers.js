@@ -117,6 +117,7 @@ export function memoryAssets() {
       return { hash, mime: blob.type, width, height };
     },
     async get(hash) { return rows.has(hash) ? rows.get(hash).blob : null; },
+    async getBytes(hash) { return rows.has(hash) ? rows.get(hash).blob.arrayBuffer() : null; },
     async has(hash) { return rows.has(hash); },
     async delete(hash) { rows.delete(hash); },
     async keys() { return [...rows.keys()]; },

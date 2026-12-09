@@ -374,7 +374,10 @@ export async function writeCastBackup({ castStore, assets }) {
       // name they have, and the store itself for everything already clean.
       const clean = await withoutPlaces(fileSafe(item), assets);
       blob = await writeCastFile(clean.item, {
-        get: (hash) => clean.pictures.get(hash) || assets.get(hash),
+        getBytes: async (hash) => {
+          const cleaned = clean.pictures.get(hash);
+          return cleaned ? cleaned.arrayBuffer() : assets.getBytes(hash);
+        },
       });
     } catch (e) {
       // The `.cast` writer's own words are already written for a child ("A

@@ -140,7 +140,7 @@ describe('the 8,000,000-byte edit limit', () => {
     start.pages[0].objects.push(flipbook(10, 4000));
     const comic = padTo(start, FLIP_LIMITS.maxComicBytes - 50);
     expect(validateComic(comic).ok).toBe(true);
-    const noAssets = { get: async () => null, put: async () => null };
+    const noAssets = { get: async () => null, getBytes: async () => null, put: async () => null };
     const blob = await writeComicFile(comic, noAssets);
     const back = await readComicFile(blob, noAssets);
     expect(back).toEqual(comic);
@@ -149,7 +149,7 @@ describe('the 8,000,000-byte edit limit', () => {
   it('comic.json is written compact', async () => {
     const comic = createComic('Compact');
     const { unzipSync, strFromU8 } = await import('fflate');
-    const blob = await writeComicFile(comic, { get: async () => null });
+    const blob = await writeComicFile(comic, { get: async () => null, getBytes: async () => null });
     const files = unzipSync(new Uint8Array(await blob.arrayBuffer()));
     expect(strFromU8(files['comic.json'])).toBe(JSON.stringify(comic));
   });

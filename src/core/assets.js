@@ -8,7 +8,15 @@
  */
 
 const DB_NAME = 'comic-studio';
-const DB_VERSION = 4;
+/**
+ * 4 added the castGone store.
+ * 5 changed no store: it marks the picture rows that hold bytes
+ * (`bytes` + `mime`) instead of the Blob itself (`blob`). A tab still running
+ * the older build reads such a row as a picture with nothing in it, so the
+ * version is raised on its own: watchVersionChange() then closes that tab and
+ * tells it to reload, instead of letting it show comics with missing pictures.
+ */
+const DB_VERSION = 5;
 const STORE = 'assets';
 /** Saved comics (src/save/projects.js). Created here so one upgrade makes both stores. */
 export const COMICS_STORE = 'comics';
@@ -44,14 +52,41 @@ function watchVersionChange(db) {
 }
 
 /**
+ * The SHA-256 of some bytes, as lowercase hex.
+ * @param {ArrayBuffer | Uint8Array} bytes
+ * @returns {Promise<string>}
+ */
+async function hashBytes(bytes) {
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  let hex = '';
+  for (const b of new Uint8Array(digest)) hex += b.toString(16).padStart(2, '0');
+  return hex;
+}
+
+/**
  * @param {Blob} blob
  * @returns {Promise<string>} lowercase SHA-256 hex
  */
 export async function hashBlob(blob) {
-  const digest = await crypto.subtle.digest('SHA-256', await blob.arrayBuffer());
-  let hex = '';
-  for (const b of new Uint8Array(digest)) hex += b.toString(16).padStart(2, '0');
-  return hex;
+  return hashBytes(await blob.arrayBuffer());
+}
+
+/**
+ * The error a failed transaction should be rejected with — never null.
+ *
+ * The error the transaction carries is not always the error that happened:
+ * WebKit leaves `request.error` set and `transaction.error` null when a put is
+ * refused, so a rejection built from the transaction alone would hand the
+ * caller `null` instead of a reason. Every transaction that rejects calls this,
+ * so no caller has to guard against a missing error.
+ * @param {IDBTransaction | null} t
+ * @param {IDBRequest | null | undefined} request the request the transaction ran
+ * @param {Event | null | undefined} [event] the error or abort event, if there was one
+ * @returns {Error}
+ */
+export function transactionError(t, request, event) {
+  const fromEvent = event && event.target && event.target.error ? event.target.error : null;
+  return (t && t.error) || (request && request.error) || fromEvent || new Error('Storage was interrupted.');
 }
 
 /** @returns {Promise<IDBDatabase>} */
@@ -115,12 +150,14 @@ export class AssetStore {
     if (blob.type !== 'image/png' && blob.type !== 'image/jpeg') {
       throw new Error('Only PNG and JPEG pictures can be stored.');
     }
-    const hash = await hashBlob(blob);
+    // The bytes are read ONCE and both hashed and stored: reading a picked
+    // picture twice costs a phone a second copy in memory for nothing.
+    const bytes = await blob.arrayBuffer();
+    const hash = await hashBytes(bytes);
     // The bytes, not the Blob itself: WebKit will not store a Blob in
     // IndexedDB (it fails the put with UnknownError, "Error preparing
     // Blob/File data to be stored in object store"), and a picture that cannot
     // be stored is a picture the child loses.
-    const bytes = await blob.arrayBuffer();
     await this.tx('readwrite', (store) => store.put({ hash, mime: blob.type, width, height, bytes }));
     return { hash, mime: blob.type, width, height };
   }
@@ -135,8 +172,29 @@ export class AssetStore {
     const row = await this.tx('readonly', (store) => store.get(hash));
     if (!row) return null;
     if (row.blob) return row.blob;
-    if (!row.bytes) return null;
+    if (!row.bytes) {
+      console.warn('picture row has no bytes:', hash);
+      return null;
+    }
     return new Blob([row.bytes], { type: row.mime || 'application/octet-stream' });
+  }
+
+  /**
+   * A picture's bytes, without making a Blob of them: a file writer can put
+   * them straight into its zip. Rows an older version wrote (the Blob itself)
+   * are read out of that Blob; rows written now are the stored bytes.
+   * @param {string} hash
+   * @returns {Promise<ArrayBuffer | null>}
+   */
+  async getBytes(hash) {
+    const row = await this.tx('readonly', (store) => store.get(hash));
+    if (!row) return null;
+    if (row.blob) return row.blob.arrayBuffer();
+    if (!row.bytes) {
+      console.warn('picture row has no bytes:', hash);
+      return null;
+    }
+    return row.bytes;
   }
 
   /** @param {string} hash @returns {Promise<boolean>} */
@@ -190,23 +248,9 @@ export class AssetStore {
     return new Promise((resolve, reject) => {
       const t = this.db.transaction(STORE, mode);
       const req = fn(t.objectStore(STORE));
-      // The error the transaction carries is not always the error that
-      // happened: WebKit leaves `request.error` set and `transaction.error`
-      // null when a put is refused, so a rejection built from the transaction
-      // alone would hand the caller `null` instead of a reason.
-      let requestError = null;
-      if (req && typeof req.addEventListener === 'function') {
-        req.addEventListener('error', () => {
-          requestError = req.error || null;
-        });
-      }
-      const failed = (event) => {
-        const fromEvent = event && event.target && event.target.error ? event.target.error : null;
-        return t.error || requestError || fromEvent || new Error('Storage was interrupted.');
-      };
       t.oncomplete = () => resolve(req.result);
-      t.onerror = (event) => reject(failed(event));
-      t.onabort = (event) => reject(failed(event));
+      t.onerror = (event) => reject(transactionError(t, req, event));
+      t.onabort = (event) => reject(transactionError(t, req, event));
     });
   }
 }

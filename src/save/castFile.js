@@ -192,7 +192,7 @@ function castDate(iso) {
  * hash order, so the same item always gives the same bytes. That makes a
  * resumed Drive upload safe to compare by size.
  * @param {object} item
- * @param {{ get: (hash: string) => Promise<Blob | null> }} assets
+ * @param {{ getBytes: (hash: string) => Promise<ArrayBuffer | null> }} assets
  * @param {{ maxBytes?: number }} [options] the size the file may reach
  * @returns {Promise<Blob>}
  * @throws {Error} when the zip comes out past the budget
@@ -207,9 +207,9 @@ export async function writeCastFile(item, assets, { maxBytes = MAX_CAST_FILE_BYT
   const files = { [CAST_JSON]: strToU8(json) };
   for (const hash of Object.keys(kept.assets || {}).sort()) {
     const entry = kept.assets[hash];
-    const blob = await assets.get(hash);
-    if (!blob) throw new Error('A picture in this cast item is missing, so the file cannot be made.');
-    files[`images/${hash}.${EXT[entry.mime]}`] = [new Uint8Array(await blob.arrayBuffer()), { level: 0 }];
+    const bytes = await assets.getBytes(hash);
+    if (!bytes) throw new Error('A picture in this cast item is missing, so the file cannot be made.');
+    files[`images/${hash}.${EXT[entry.mime]}`] = [new Uint8Array(bytes), { level: 0 }];
   }
   const zipped = zipSync(files, { level: 6, mtime });
   // The reader's cap and the writer's cap are the same number, so this file

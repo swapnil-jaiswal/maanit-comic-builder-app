@@ -51,7 +51,7 @@ describe('the record of the items My cast deleted for good', () => {
     old.close();
 
     const db = await openDatabase(idb);
-    expect(db.version).toBe(4);
+    expect(db.version).toBe(5);
     expect([...db.objectStoreNames]).toContain(CAST_GONE_STORE);
     const cast = new CastStore(db);
     // Nothing was lost on the way up, and the new store can be used at once.

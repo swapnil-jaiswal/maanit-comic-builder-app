@@ -147,7 +147,7 @@ function memoryStorage() {
   };
 }
 
-const noAssets = { get: async () => null, put: async () => ({}) };
+const noAssets = { get: async () => null, getBytes: async () => null, put: async () => ({}) };
 
 function comicAt(title, updatedAt, id) {
   const comic = createComic(title);

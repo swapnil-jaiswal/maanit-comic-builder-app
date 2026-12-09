@@ -21,7 +21,7 @@
  * to readCastFile() in src/save/castFile.js) for the protections they are
  * described as having; wave 2 wires them up in the app.
  */
-import { CAST_GONE_STORE, CAST_STORE, openDatabase } from './assets.js';
+import { CAST_GONE_STORE, CAST_STORE, openDatabase, transactionError } from './assets.js';
 import { claimHashes, CLAIM_GRACE_MS, withPicturesLock } from './castGuard.js';
 import { MAX_POSES } from '../format/comic.js';
 import { binDaysLeft, binExpired } from '../save/projects.js';
@@ -392,8 +392,8 @@ export class CastStore {
         written = row;
       };
       t.oncomplete = () => resolve();
-      t.onerror = () => reject(t.error);
-      t.onabort = () => (absent ? resolve() : reject(refused || t.error || new Error('Saving was interrupted.')));
+      t.onerror = (event) => reject(transactionError(t, rows, event));
+      t.onabort = (event) => (absent ? resolve() : reject(refused || transactionError(t, rows, event)));
     });
     return written;
   }
@@ -450,8 +450,8 @@ export class CastStore {
         putGone(t, castId, at);
       };
       t.oncomplete = () => resolve();
-      t.onerror = () => reject(t.error);
-      t.onabort = () => reject(t.error || new Error('Saving was interrupted.'));
+      t.onerror = (event) => reject(transactionError(t, req, event));
+      t.onabort = (event) => reject(transactionError(t, req, event));
     }));
   }
 
@@ -573,8 +573,8 @@ export class CastStore {
         wrote = true;
       };
       t.oncomplete = () => resolve();
-      t.onerror = () => reject(t.error);
-      t.onabort = () => reject(refused || t.error || new Error('Saving was interrupted.'));
+      t.onerror = (event) => reject(transactionError(t, rows, event));
+      t.onabort = (event) => reject(refused || transactionError(t, rows, event));
     });
     return wrote;
   }
@@ -627,8 +627,8 @@ export class CastStore {
         cursor.continue();
       };
       t.oncomplete = () => resolve(gone);
-      t.onerror = () => reject(t.error);
-      t.onabort = () => reject(t.error || new Error('Cleaning up was interrupted.'));
+      t.onerror = (event) => reject(transactionError(t, rows, event));
+      t.onabort = (event) => reject(transactionError(t, rows, event));
     }));
   }
 
@@ -672,8 +672,8 @@ export class CastStore {
         cursor.continue();
       };
       t.oncomplete = () => resolve(gone);
-      t.onerror = () => reject(t.error);
-      t.onabort = () => reject(t.error || new Error('Cleaning up was interrupted.'));
+      t.onerror = (event) => reject(transactionError(t, rows, event));
+      t.onabort = (event) => reject(transactionError(t, rows, event));
     }));
   }
 
@@ -764,8 +764,8 @@ export class CastStore {
         store.put(row);
       };
       t.oncomplete = () => resolve(answer);
-      t.onerror = () => reject(t.error);
-      t.onabort = () => reject(t.error || new Error('Saving was interrupted.'));
+      t.onerror = (event) => reject(transactionError(t, req, event));
+      t.onabort = (event) => reject(transactionError(t, req, event));
     });
   }
 
@@ -780,8 +780,8 @@ export class CastStore {
       const t = this.db.transaction(storeName, mode);
       const req = fn(t.objectStore(storeName));
       t.oncomplete = () => resolve(req.result);
-      t.onerror = () => reject(t.error);
-      t.onabort = () => reject(t.error || new Error('Saving was interrupted.'));
+      t.onerror = (event) => reject(transactionError(t, req, event));
+      t.onabort = (event) => reject(transactionError(t, req, event));
     });
   }
 }
