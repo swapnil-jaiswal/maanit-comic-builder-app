@@ -511,15 +511,57 @@ describe('setupMobileShell', () => {
     expect(onDraw, 'nothing could ever say the page is there, so it is answered now').toHaveBeenCalledTimes(1);
   });
 
-  it('answers a press at once when the browser has no MutationObserver (item 4)', () => {
+  it('holds a press for the strip’s word when the browser has no MutationObserver (item 1)', () => {
     vi.stubGlobal('MutationObserver', undefined);
     buildPage({ drawn: false });
-    start();
+    const editor = start();
     const asked = vi.fn();
     window.addEventListener('comic:open-pages', asked);
     document.getElementById('mob-pages').click();
-    expect(asked, 'nothing could ever say the page is there, so it is answered now').toHaveBeenCalledTimes(1);
+    // There is still a stage, so a canvas and a strip will still come: the
+    // press waits for the strip's own word instead of being answered at once
+    // into a tray that is not built yet, which lost it.
+    expect(asked, 'the strip has not said it is built').not.toHaveBeenCalled();
+    // src/main.js: the canvas, the strip, and the shell's word that it is built.
+    drawPage(editor);
+    expect(asked, 'the kept press is answered on the strip’s word').toHaveBeenCalledTimes(1);
     window.removeEventListener('comic:open-pages', asked);
+  });
+
+  it('keeps one held Pages press per hold, so the tray opens once and stays open (item 2)', () => {
+    // A child who presses 📄 Pages twice while the page is still coming
+    // asked for the tray once. Two held presses flushed as two toggles opened
+    // it and shut it again, and the child saw nothing happen.
+    const phonelike = (query) => ({
+      media: query,
+      matches: true,
+      onchange: null,
+      addListener() {},
+      removeListener() {},
+      addEventListener() {},
+      removeEventListener() {},
+      dispatchEvent() { return false; },
+    });
+    window.matchMedia = phonelike;
+    try {
+      buildPage({ drawn: false });
+      const editor = start();
+      document.getElementById('mob-pages').click();
+      document.getElementById('mob-pages').click();
+      // src/main.js: the canvas, the real strip, the shell's word that it is built.
+      const stage = document.getElementById('stage');
+      stage.append(document.createElement('canvas'));
+      const el = document.getElementById('pages');
+      const strip = new PageStrip(editor, { stage, thumbnail: () => '' }, el);
+      shell.stripReady();
+      expect(strip.open, 'one held press, one toggle: the tray is open').toBe(true);
+      expect(el.dataset.open).toBe('true');
+      // A press made once the page is up is still one press, one toggle.
+      document.getElementById('mob-pages').click();
+      expect(strip.open, 'and the next press shuts it, as one press always did').toBe(false);
+    } finally {
+      delete window.matchMedia;
+    }
   });
 
   it('keeps ◂ and ▸ made before the page is drawn, and steps it once it is (item 3)', async () => {
