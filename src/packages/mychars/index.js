@@ -1176,6 +1176,8 @@ function showPictureStep(mode, character = null, startingBlob = null) {
     busy: false,
     /** true when a refresh was asked for while one was already running */
     pending: false,
+    /** the last tap or Undo still being turned into a picture, if any */
+    encoding: null,
   };
   title.textContent = mode === 'new' ? '➕ New character from a picture'
     : mode === 'pose' ? `➕ Add a pose to ${character.name}`
@@ -1326,11 +1328,26 @@ function showPictureStep(mode, character = null, startingBlob = null) {
   async function encodeWork() {
     const work = step.work;
     if (!work) return;
-    const blob = await toPng(work);
-    // A newer picture was made while this one was encoding: it wins.
-    if (step.work !== work) return;
-    step.blob = blob;
-    step.image = { width: work.width, height: work.height };
+    // Save waits for this one: the picture on the way is not the one to keep.
+    saveButton.disabled = true;
+    const run = (async () => {
+      const blob = await toPng(work);
+      // A newer picture was made while this one was encoding: it wins.
+      if (step.work !== work) return;
+      step.blob = blob;
+      step.image = { width: work.width, height: work.height };
+    })();
+    step.encoding = run;
+    try {
+      await run;
+    } finally {
+      // Only the newest encode lifts the wait: a slow older one must not make
+      // saving possible while a newer picture is still being made.
+      if (step.encoding === run) step.encoding = null;
+    }
+    // Save is usable again only once the picture has settled and no wand run
+    // is making one of its own.
+    if (!step.busy && !step.encoding && saveButton.isConnected) saveButton.disabled = false;
   }
 
   /**
@@ -1445,6 +1462,9 @@ function showPictureStep(mode, character = null, startingBlob = null) {
   }
 
   async function savePicture() {
+    // A tap or an Undo that is still turning into a picture is the newest
+    // picture: wait for it, so a Save pressed at once never keeps the old one.
+    while (step.encoding) await step.encoding;
     if (!current || !step.blob || step.busy) return;
     const comic = editor.comic;
     const pageId = editor.currentPageId;
@@ -1597,14 +1617,24 @@ export function setup(editor) {
     if (bar) bar.remove();
     bar = null;
   };
+  const boxOf = (character, name) => {
+    const pose = (character.poses || []).find((p) => p.name === name) || null;
+    return pose ? poseBoxFor(character, pose, editor.comic.assets, editor.comic.page) : null;
+  };
   const change = (object, character, expression) => {
-    const pose = (character.poses || []).find((p) => p.name === expression) || null;
-    // Every pose is drawn the same height, so the box changes with the pose:
-    // the figure keeps its feet where they were and stays in the middle.
-    const box = pose ? poseBoxFor(character, pose, editor.comic.assets, editor.comic.page) : null;
-    const props = box && object.w > 0 && object.h > 0
-      ? { expression, w: box.w, h: box.h, x: object.x + (object.w - box.w) / 2, y: object.y + (object.h - box.h) }
-      : { expression };
+    // Every pose is drawn the same height, so the box changes with the pose.
+    // The new box is applied to the figure as a RATIO of the box it had: a
+    // child who made the character small keeps it small in the new pose, where
+    // taking the box's own size would put it back to the size it was placed at.
+    const box = boxOf(character, expression);
+    const was = object.w > 0 && object.h > 0 ? boxOf(character, object.expression) : null;
+    let props = { expression };
+    if (box && was && was.w > 0 && was.h > 0) {
+      const w = Math.max(1, Math.round(object.w * (box.w / was.w)));
+      const h = Math.max(1, Math.round(object.h * (box.h / was.h)));
+      // Feet stay on the same spot and the figure stays in the middle.
+      props = { expression, w, h, x: object.x + (object.w - w) / 2, y: object.y + (object.h - h) };
+    }
     editor.stack.sealLast();
     editor.stack.execute(updateObject(editor.comic, editor.currentPageId, object.id, props, 'pose'));
     editor.stack.sealLast();

@@ -470,7 +470,23 @@ export async function updateSaved(editor, castStore, castId) {
     hashes.add(pose.hash);
     added.push(castPose({ ...pose, name }, hash));
   }
-  if (!added.length) return { added: 0 };
+  if (!added.length) {
+    // An item saved by an earlier version kept the picture's cleaned hash and
+    // never recorded the comic's own hash, so the same pose read as new every
+    // time and "🔄 Update the saved one" never settled. Now that the cleaned
+    // picture is known, record the comic's hash on it, so the badge goes.
+    let settled = false;
+    for (const { pose } of candidates) {
+      const kept = byHash.get(pose.hash);
+      if (!kept) continue;
+      const match = poses.find((saved) => saved && (saved.hash === kept.hash || saved.hash === pose.hash));
+      if (!match || match.source === pose.hash) continue;
+      match.source = pose.hash;
+      settled = true;
+    }
+    if (settled) await castStore.put({ ...item, poses }, { bytes: Number(item.bytes) || 0 });
+    return { added: 0 };
+  }
   const next = {
     ...item,
     poses: [...poses, ...added],

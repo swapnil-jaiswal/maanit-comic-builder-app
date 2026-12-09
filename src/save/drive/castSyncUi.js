@@ -165,6 +165,8 @@ export function renderCastSyncButton(container, { getApi, castStore, assets, com
   noBtn.textContent = REBUILD_NO;
 
   let busy = false;
+  /** True once the tab that held this button is gone: nothing may wait again. */
+  let gone = false;
   /** @type {((yes: boolean) => void) | null} */
   let answer = null;
 
@@ -209,7 +211,7 @@ export function renderCastSyncButton(container, { getApi, castStore, assets, com
   }
 
   async function run() {
-    if (busy) return;
+    if (busy || gone) return;
     const api = getApi();
     if (!api) {
       renderProgress(CONNECT_FIRST);
@@ -251,14 +253,27 @@ export function renderCastSyncButton(container, { getApi, castStore, assets, com
   noBtn.addEventListener('click', () => { if (answer) answer(false); });
   runBtn.addEventListener('click', () => { run(); });
 
+  /**
+   * The tab that held this button is gone. A question left open would keep its
+   * sync waiting for ever, and every sync after it would queue behind it: the
+   * answer is "no", so the run finishes and the next one can start.
+   */
+  function destroy() {
+    if (gone) return;
+    gone = true;
+    if (answer) answer(false);
+  }
+
   render();
   refreshBadge();
 
   return {
     refresh: async () => {
+      if (gone) return;
       render();
       await refreshBadge();
     },
     running: () => busy,
+    destroy,
   };
 }

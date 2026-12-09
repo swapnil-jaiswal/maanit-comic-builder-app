@@ -372,6 +372,9 @@ export function renderCastTab(container, { editor, castStore, comicStore = null,
   function destroy() {
     if (destroyed) return;
     destroyed = true;
+    // A sync still waiting on its first-upload question is answered "no", so
+    // it finishes here instead of waiting for a button that no longer exists.
+    if (mounted.sync && typeof mounted.sync.destroy === 'function') mounted.sync.destroy();
     keepOnly(new Set());
     for (const node of made) node.remove();
     made = [];

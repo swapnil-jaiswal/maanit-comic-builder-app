@@ -202,8 +202,12 @@ describe('the 🎭 My cast panel', () => {
 
   it('says so when nothing is saved yet', async () => {
     open({ cast: true });
-    await vi.waitFor(() => expect(panel().querySelector('.mychars-empty')).not.toBe(null));
-    expect(panel().querySelector('.mychars-empty').textContent).toContain('Nothing saved yet');
+    // The 🌿 bin under the tools has an empty line of its own ("The bin is
+    // empty."), so this waits for the cast's own line, not just any empty one.
+    const castEmpty = () => [...panel().querySelectorAll('.mychars-empty')]
+      .find((node) => node.textContent.includes('Nothing saved yet'));
+    await vi.waitFor(() => expect(castEmpty()).toBeDefined());
+    expect(castEmpty().textContent).toContain('Nothing saved yet');
   });
 
   it('draws a card per kind, oldest sections in one order', async () => {
