@@ -288,10 +288,25 @@ describe('the Drive copy tick box', () => {
   });
 
   it('ticked: the Drive copy goes to the Trash after the comic is binned', async () => {
-    let binnedFirst = false;
+    // The two things that have to happen in order, recorded as each one really
+    // finishes: the bin's own write committing, and the Drive block being
+    // handed the comic. `toHaveBeenCalled` is true the moment the app calls the
+    // mock, before its body's read of the store has answered, so asserting on a
+    // value that body sets raced it — the check passed or failed on who came
+    // first (CI, under load, this was the flake).
+    const order = [];
     const { dialog, store, newest } = await askAbout(true, { fileId: 'f1', title: 'Space Cats' });
+    const realBin = store.bin.bind(store);
+    store.bin = async (id, options) => {
+      const stamp = await realBin(id, options);
+      if (stamp) order.push('bin');
+      return stamp;
+    };
     driveStub.trashCopy = vi.fn(async (id) => {
-      binnedFirst = (await binnedIds(store)).includes(id);
+      // Asked only after the bin's write has committed, and by then the comic
+      // really is in the bin: the same read the app's own bin list makes.
+      const inBin = (await binnedIds(store)).includes(id);
+      order.push(inBin ? 'trash' : 'trash-before-bin');
       return { ok: true, message: '' };
     });
     await vi.waitFor(() => expect(tickBox(dialog)).not.toBeNull());
@@ -299,9 +314,11 @@ describe('the Drive copy tick box', () => {
     tickBox(dialog).dispatchEvent(new Event('change'));
     dialog.close('delete');
 
-    await vi.waitFor(() => expect(driveStub.trashCopy).toHaveBeenCalledWith(newest.id));
+    // Both events, in that order — waited for, because each one lands a few
+    // turns after the press.
+    await vi.waitFor(() => expect(order).toEqual(['bin', 'trash']), { timeout: 2000 });
+    expect(driveStub.trashCopy).toHaveBeenCalledWith(newest.id);
     expect(driveStub.trashCopy).toHaveBeenCalledTimes(1);
-    expect(binnedFirst).toBe(true);
   });
 
   it('left unticked: the Drive copy is not touched', async () => {

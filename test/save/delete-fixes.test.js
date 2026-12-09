@@ -1131,7 +1131,11 @@ describe('a throw once the comic is in the bin (round 4, fix 1)', () => {
     // from My comics) and the focus did not fall to the page.
     expect(editor.comic.id).not.toBe(newest.id);
     expect(rowOf('Space Cats')).toBeNull();
-    expect(document.activeElement).not.toBe(document.body);
+    // The focus is put back on a control that is still there only once the
+    // lists have been built again — DOM work that finishes after the line is
+    // said, so it is waited for, not read the moment the line appears (CI,
+    // under load, this was the flake).
+    await vi.waitFor(() => expect(document.activeElement).not.toBe(document.body));
   });
 });
 
