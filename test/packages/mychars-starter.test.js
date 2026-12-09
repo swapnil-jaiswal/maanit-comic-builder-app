@@ -271,7 +271,8 @@ describe('the ⭐ Starter tab of 🧺 My stuff', () => {
     registry.get('mychars').activate(editor);
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(document.querySelector('#mychars-tab-starter')).toBe(null);
-    expect(document.querySelectorAll('dialog.mychars-dialog .mychars-tab')).toHaveLength(3);
+    // The four fixed tabs (🎭 My cast first), and no ⭐ Starter among them.
+    expect(document.querySelectorAll('dialog.mychars-dialog .mychars-tab')).toHaveLength(4);
     document.querySelectorAll('dialog.mychars-dialog').forEach((d) => d.remove());
   });
 

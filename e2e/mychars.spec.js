@@ -298,7 +298,7 @@ test('an object picture loses its background and goes on the page', async ({ pag
   await expect(dialog).toBeVisible();
   await expect(dialog.locator('.mychars-title')).toHaveText('🧺 My stuff');
   const tablist = dialog.getByRole('tablist');
-  await expect(tablist.getByRole('tab')).toHaveCount(3);
+  await expect(tablist.getByRole('tab')).toHaveCount(4);
   const characters = tablist.getByRole('tab', { name: '🧑‍🎨 Characters' });
   const objects = tablist.getByRole('tab', { name: '📦 Objects' });
   await expect(objects).toBeVisible();

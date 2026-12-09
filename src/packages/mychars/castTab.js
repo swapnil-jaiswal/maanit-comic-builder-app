@@ -1,7 +1,7 @@
 /**
- * The 🎭 My cast panel of 🧺 My stuff (reached from the button in the dialog's
- * head, src/packages/mychars/index.js): the characters, objects and backgrounds
- * a child saved, kept on this device and reused in every comic.
+ * The 🎭 My cast tab of 🧺 My stuff — the first of its tabs, drawn by
+ * src/packages/mychars/index.js: the characters, objects and backgrounds a
+ * child saved, kept on this device and reused in every comic.
  *
  * Three sections (Characters, Objects, Backgrounds) of cards, newest first. A
  * card is a picture, the item's name, "Use" and "🗑️ Put in the bin"; the note

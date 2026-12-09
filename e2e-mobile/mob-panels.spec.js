@@ -232,3 +232,96 @@ for (const size of SIZES) {
     }
   });
 }
+
+/**
+ * 🧺 My stuff's tabs on a phone (piece "mob-panels", My cast wave 2): 🎭 My
+ * cast is the first tab, and the four of them fit across the phone — or the
+ * strip scrolls — without covering the head above it or the panel below.
+ */
+const MY_STUFF_SIZES = [
+  { name: 'phone portrait 390x844', width: 390, height: 844 },
+  { name: 'phone portrait 412x915', width: 412, height: 915 },
+];
+
+for (const size of MY_STUFF_SIZES) {
+  test.describe(`My stuff tabs, ${size.name}`, () => {
+    test.use({ viewport: { width: size.width, height: size.height }, hasTouch: true, isMobile: false });
+
+    test('the four tabs fit or scroll, and My cast is first', async ({ page }) => {
+      const errors = [];
+      page.on('pageerror', (e) => errors.push(e.message));
+      await ready(page);
+      await openTool(page, 'mychars');
+      await expect(page.locator('dialog.mychars-dialog')).toBeVisible();
+
+      const found = await page.evaluate(() => {
+        const dialog = document.querySelector('dialog.mychars-dialog');
+        const tablist = dialog.querySelector('.mychars-tabs');
+        const head = dialog.querySelector('.mychars-head');
+        const body = dialog.querySelector('#mychars-panel');
+        const box = (node) => {
+          const r = node.getBoundingClientRect();
+          return {
+            left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height,
+          };
+        };
+        const tabs = [...tablist.querySelectorAll('[role="tab"]')];
+        const strip = window.getComputedStyle(tablist);
+        // A strip that overflows must be one the thumb can push: no scrollbar
+        // is drawn, but `overflow-x` other than visible is what makes it move.
+        const scrolls = strip.overflowX !== 'visible' || strip.overflowY !== 'visible';
+        // Push it to its end, the way a thumb would, and see the last tab.
+        if (tablist.scrollWidth > tablist.clientWidth + 1) tablist.scrollLeft = tablist.scrollWidth;
+        return {
+          order: tabs.map((b) => (b.textContent || '').trim().split(/[\s]+/u).slice(-1)[0]),
+          labels: tabs.map((b) => (b.textContent || '').trim()),
+          roles: tabs.map((b) => b.getAttribute('role')),
+          selected: tabs.filter((b) => b.getAttribute('aria-selected') === 'true').map((b) => b.id),
+          boxes: tabs.map(box),
+          tablist: box(tablist),
+          head: box(head),
+          body: box(body),
+          scrollWidth: tablist.scrollWidth,
+          clientWidth: tablist.clientWidth,
+          scrolls,
+          viewport: { width: window.innerWidth, height: window.innerHeight },
+        };
+      });
+
+      // My cast is the first tab, and all four are tabs in one tablist.
+      expect(found.roles).toEqual(['tab', 'tab', 'tab', 'tab']);
+      expect(found.labels[0]).toContain('🎭 My cast');
+      expect(found.labels[1]).toContain('Characters');
+      expect(found.selected).toEqual(['mychars-tab-characters']);
+
+      // The strip is on the screen, not hanging off it sideways.
+      expect(found.tablist.left).toBeGreaterThanOrEqual(-1);
+      expect(found.tablist.right).toBeLessThanOrEqual(found.viewport.width + 1);
+      // Either the four fit, or the strip scrolls: one of the two, never
+      // four tabs running off the edge of a strip that cannot move.
+      if (found.scrollWidth > found.clientWidth + 1) expect(found.scrolls).toBe(true);
+
+      for (const [i, b] of found.boxes.entries()) {
+        // Every tab is a finger target.
+        expect(b.height, `tab ${i} is not a finger target`).toBeGreaterThanOrEqual(43.5);
+        // And it is inside the strip's own screen: a tab scrolled past the end
+        // is unreachable.
+        expect(b.right).toBeGreaterThanOrEqual(-1);
+        expect(b.right).toBeLessThanOrEqual(found.viewport.width + 1);
+      }
+      // Nothing covers anything: head, then the strip, then the panel.
+      expect(found.head.bottom).toBeLessThanOrEqual(found.tablist.top + 1);
+      expect(found.tablist.bottom).toBeLessThanOrEqual(found.body.top + 1);
+
+      // Choosing My cast shows the cast panel, as a tab does.
+      await page.getByRole('tab', { name: '🎭 My cast' }).click();
+      const cast = page.locator('#mychars-panel');
+      await expect(page.getByRole('tab', { name: '🎭 My cast' })).toHaveAttribute('aria-selected', 'true');
+      await expect(page.getByRole('tab', { name: '🧑‍🎨 Characters' })).toHaveAttribute('aria-selected', 'false');
+      await expect(cast).toHaveAttribute('aria-labelledby', 'mychars-tab-cast');
+      await expect(cast).toContainText('Saved in this browser');
+
+      expect(errors).toEqual([]);
+    });
+  });
+}

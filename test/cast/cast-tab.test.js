@@ -83,8 +83,8 @@ const panel = () => document.querySelector('#mychars-panel');
 const message = () => document.querySelector('.mychars-message');
 const tabs = () => [...document.querySelectorAll('dialog.mychars-dialog .mychars-tab')];
 const tab = (words) => tabs().find((b) => b.textContent.includes(words));
-/** The head's 🎭 My cast button: My cast is a view, not a fourth tab. */
-const castButton = () => document.querySelector('#mychars-cast-button');
+/** The 🎭 My cast tab, the first of the four. */
+const castTab = () => tab('🎭 My cast');
 
 /**
  * Open 🧺 My stuff on a fresh comic, and go to the tab named.
@@ -95,7 +95,7 @@ function open({ tab: wanted = '', cast = false, comic = createComic('test') } = 
   const editor = new Editor({ comic, assets });
   registry.get('mychars').activate(editor);
   if (wanted) tab(wanted).click();
-  if (cast) castButton().click();
+  if (cast) castTab().click();
   return editor;
 }
 
@@ -127,22 +127,69 @@ async function saved({ kind = 'character', name = 'Zap', poses, hash, bytes = 10
 const cardButtons = (words) => [...panel().querySelectorAll('button')].filter((b) => b.textContent.includes(words));
 
 describe('the 🎭 My cast panel', () => {
-  it('My cast is a button in the head, and the three tabs stay as they were', () => {
+  it('My cast is the first tab, and the dialog still opens on Characters', () => {
     open();
-    // The strip is the three tabs the protected browser tests count: My cast
-    // is a view of the body, reached from the button beside Close.
+    // Four tabs, My cast first, and no button in the head any more.
     expect(tabs().map((b) => b.id)).toEqual([
-      'mychars-tab-characters', 'mychars-tab-object', 'mychars-tab-background',
+      'mychars-tab-cast', 'mychars-tab-characters', 'mychars-tab-object', 'mychars-tab-background',
     ]);
-    expect(castButton().textContent).toContain('🎭 My cast');
-    expect(castButton().getAttribute('aria-pressed')).toBe('false');
+    expect(castTab().textContent).toContain('🎭 My cast');
+    for (const b of tabs()) {
+      expect(b.getAttribute('role')).toBe('tab');
+      expect(b.getAttribute('aria-controls')).toBe('mychars-panel');
+    }
+    expect(document.querySelector('#mychars-cast-button')).toBe(null);
 
-    castButton().click();
-    expect(castButton().getAttribute('aria-pressed')).toBe('true');
-    expect(tabs().every((b) => b.getAttribute('aria-selected') === 'false')).toBe(true);
-    // Going back to a tab lets the button go.
+    // First in order, not the default: the dialog opens where it always did.
+    expect(document.querySelector('#mychars-tab-characters').getAttribute('aria-selected')).toBe('true');
+    expect(panel().getAttribute('aria-labelledby')).toBe('mychars-tab-characters');
+
+    // Choosing it is choosing a tab: aria-selected moves, the panel follows.
+    castTab().click();
+    expect(castTab().getAttribute('aria-selected')).toBe('true');
+    expect(tabs().filter((b) => b.getAttribute('aria-selected') === 'true')).toHaveLength(1);
+    expect(panel().getAttribute('aria-labelledby')).toBe('mychars-tab-cast');
+    expect(panel().getAttribute('aria-label')).toBe(null);
+
+    // And back again.
     tab('🧑‍🎨 Characters').click();
-    expect(castButton().getAttribute('aria-pressed')).toBe('false');
+    expect(castTab().getAttribute('aria-selected')).toBe('false');
+    expect(document.querySelector('#mychars-tab-characters').getAttribute('aria-selected')).toBe('true');
+  });
+
+  it('the keyboard walks all four tabs, and Home and End take the ends', () => {
+    open();
+    const dialog = document.querySelector('dialog.mychars-dialog');
+    const selected = () => tabs().filter((b) => b.getAttribute('aria-selected') === 'true').map((b) => b.id);
+    const press = (key) => {
+      const at = document.activeElement;
+      at.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }));
+    };
+
+    // The arrows walk the strip from wherever the open tab is, all the way round.
+    document.querySelector('#mychars-tab-characters').focus();
+    expect(selected()).toEqual(['mychars-tab-characters']);
+    press('ArrowRight');
+    expect(selected()).toEqual(['mychars-tab-object']);
+    press('ArrowRight');
+    expect(selected()).toEqual(['mychars-tab-background']);
+    press('ArrowRight');
+    expect(selected()).toEqual(['mychars-tab-cast']);
+    press('ArrowRight');
+    expect(selected()).toEqual(['mychars-tab-characters']);
+    press('ArrowLeft');
+    expect(selected()).toEqual(['mychars-tab-cast']);
+
+    // Home and End are the ends of the strip, My cast and Backgrounds.
+    press('End');
+    expect(selected()).toEqual(['mychars-tab-background']);
+    press('Home');
+    expect(selected()).toEqual(['mychars-tab-cast']);
+
+    // The key that moved the strip also moved the focus's tab: the open tab is
+    // the one the keyboard lands on, as every tablist does.
+    expect(document.querySelector('#mychars-tab-cast').getAttribute('aria-selected')).toBe('true');
+    expect(dialog).not.toBe(null);
   });
 
   it('the tab leaves a tools slot', async () => {

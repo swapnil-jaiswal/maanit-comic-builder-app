@@ -46,13 +46,14 @@ const CHATGPT_TIP = 'Need a new picture? Press ✨ Make with ChatGPT on the tool
 /**
  * The tabs of "🧺 My stuff", in the order they are shown.
  *
- * 🎭 My cast is NOT one of them: the strip is exactly the three tabs it always
- * was (a child who learned it finds it unchanged, and the protected browser
- * tests count three `role="tab"`s), and My cast — the one view of what this
- * browser keeps rather than what the site ships — is reached from the button
- * in the dialog's head (see showCastView()).
+ * 🎭 My cast is the FIRST tab, before the three the site ships: it is the one
+ * view of what this browser keeps rather than what the site ships, so it is
+ * the first thing a child finds when they look through their own things. First
+ * in order, but not the tab the dialog opens on: the dialog still opens on
+ * 🧑‍🎨 Characters, or on the tab the child last used (see openTab).
  */
 const TABS = Object.freeze([
+  Object.freeze({ id: 'cast', label: '🎭 My cast' }),
   Object.freeze({ id: 'characters', label: '🧑‍🎨 Characters' }),
   Object.freeze({ id: 'object', label: '📦 Objects' }),
   Object.freeze({ id: 'background', label: '🏞️ Backgrounds' }),
@@ -78,8 +79,8 @@ async function loadStarterManifest() {
 }
 
 /**
- * The ids of the tabs this dialog shows right now: the three fixed ones, plus
- * ⭐ Starter when the site's manifest has good pictures in it.
+ * The ids of the tabs this dialog shows right now: the four fixed ones (🎭 My
+ * cast first), plus ⭐ Starter when the site's manifest has good pictures in it.
  * @returns {string[]}
  */
 function tabIds() {
@@ -490,11 +491,7 @@ function openDialog(editor) {
   const title = document.createElement('h2');
   title.className = 'mychars-title';
   const close = button('✖️ Close', () => closeDialog());
-  // 🎭 My cast: a button in the head, not a fourth tab — see TABS.
-  const castButton = button('🎭 My cast', () => showCastView());
-  castButton.id = 'mychars-cast-button';
-  castButton.setAttribute('aria-pressed', 'false');
-  head.append(title, castButton, close);
+  head.append(title, close);
   const message = document.createElement('p');
   message.className = 'mychars-message';
   message.setAttribute('role', 'status');
@@ -528,7 +525,6 @@ function openDialog(editor) {
     message,
     tablist,
     tabButtons,
-    castButton,
     body,
     /** the shelf of the open tab, when it is a shelf tab */
     shelf: '',
@@ -541,18 +537,25 @@ function openDialog(editor) {
   };
   dialog.addEventListener('cancel', (e) => { e.preventDefault(); closeDialog(); });
   dialog.addEventListener('keydown', (e) => {
-    // The tabs are a tablist: the left and right arrows walk it, as a child
-    // who has learned to use the keyboard expects.
-    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+    // The tabs are a tablist: the left and right arrows walk it, and Home and
+    // End jump to its ends, as a child who has learned to use the keyboard
+    // expects.
+    // Only while a tab has the focus: Home and End in a text box keep theirs.
     if (!tablist.contains(document.activeElement)) return;
+    if (e.key === 'Home' || e.key === 'End') {
+      const ids = tabIds();
+      showTab(e.key === 'Home' ? ids[0] : ids[ids.length - 1]);
+      e.preventDefault();
+      return;
+    }
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
     const ids = tabIds();
     const at = ids.indexOf(openTab);
     const step = e.key === 'ArrowRight' ? 1 : ids.length - 1;
     showTab(ids[(at + step) % ids.length]);
     e.preventDefault();
   });
-  if (openTab === 'cast') showCastView();
-  else showTab(openTab);
+  showTab(openTab);
   if (typeof dialog.showModal === 'function') dialog.showModal();
   else dialog.setAttribute('open', '');
   // ⭐ Starter is the one tab that is not known up front: its pictures come
@@ -590,7 +593,7 @@ let tabGeneration = 0;
 
 /**
  * Show one tab: mark it as open (aria-selected) and build its body.
- * @param {string} tabId 'characters', 'object', 'background' or 'starter'
+ * @param {string} tabId 'cast', 'characters', 'object', 'background' or 'starter'
  */
 function showTab(tabId) {
   if (!current) return;
@@ -603,15 +606,18 @@ function showTab(tabId) {
   openTab = known || tabId === 'starter' ? tabId : wanted;
   releaseStep();
   tabGeneration += 1;
-  const { body, tabButtons, castButton } = current;
+  const { body, tabButtons } = current;
   body.setAttribute('aria-labelledby', `mychars-tab-${wanted}`);
   body.removeAttribute('aria-label');
-  if (castButton) castButton.setAttribute('aria-pressed', 'false');
   for (const [id, b] of tabButtons) {
     b.setAttribute('aria-selected', String(id === wanted));
     b.setAttribute('tabindex', id === wanted ? '0' : '-1');
   }
   say('');
+  if (wanted === 'cast') {
+    showCast();
+    return;
+  }
   if (wanted === 'characters') {
     current.shelf = '';
     showLibrary();
@@ -624,32 +630,6 @@ function showTab(tabId) {
   }
   current.shelf = wanted;
   showShelf(wanted);
-}
-
-/**
- * Show 🎭 My cast, the panel the head's button opens.
- *
- * It is a view of the dialog's body, not a fourth tab: the three tabs keep
- * their tablist exactly as it was (the protected browser tests count three
- * `role="tab"`s), and the button says which view is on with `aria-pressed`.
- */
-function showCastView() {
-  if (!current) return;
-  openTab = 'cast';
-  // Bumped before the panel is read: work that finishes late must not draw on
-  // whatever is shown by then (showCast() takes this value).
-  tabGeneration += 1;
-  const { body, tabButtons, castButton } = current;
-  // The body is the tabs' tabpanel; while My cast is shown it is a labelled
-  // region of its own instead, so no tab claims a panel that is not its own.
-  body.removeAttribute('aria-labelledby');
-  body.setAttribute('aria-label', 'My cast');
-  if (castButton) castButton.setAttribute('aria-pressed', 'true');
-  for (const [, b] of tabButtons) {
-    b.setAttribute('aria-selected', 'false');
-    b.setAttribute('tabindex', '-1');
-  }
-  showCast();
 }
 
 /**
