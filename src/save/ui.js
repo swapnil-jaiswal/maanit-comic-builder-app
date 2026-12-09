@@ -5,7 +5,7 @@ import { createComic } from '../format/comic.js';
 import { nextEpisodeComic } from '../packages/export/episode.js';
 import { createShapeChooser } from '../packages/shapes/chooser.js';
 import { writeComicFile, readComicFile, comicFileName, discardPicturesWrittenBy } from './comicFile.js';
-import { autoSave, prepareImport, renameComic, binClockJumped, BIN_DAYS, MAX_TITLE_CHARS } from './projects.js';
+import { autoSave, prepareImport, renameComic, BIN_DAYS, MAX_TITLE_CHARS } from './projects.js';
 import { keepCopy, saveNewComic } from './backup.js';
 import { setupDrive } from './drive/ui.js';
 import { readDriveState } from './drive/syncState.js';
@@ -671,7 +671,11 @@ function lastBinCheck() {
  * @returns {number | null} the baseline after this open
  */
 export function nextBinCheck(lastOpenedAt, now) {
-  return binClockJumped(lastOpenedAt, now) ? lastOpenedAt : now;
+  // A jump still moves the baseline on. The open that saw the jump keeps its
+  // items (the bin's own guard skipped the delete), but a baseline left at the
+  // old time would look like a jump for ever after, and the bin would never be
+  // emptied again.
+  return now;
 }
 
 /**

@@ -399,7 +399,11 @@ export async function readCastFile(file, assets, { store = null, comic = null } 
       continue;
     }
     if (clean.hash !== hash) swaps.set(hash, clean.hash);
-    checked.push({ hash: clean.hash, blob: clean.blob, size });
+    // The size recorded is the one the CLEAN bytes have, not the one the file
+    // declared: it is this picture, as it is about to be stored, that the
+    // store's own record is made from.
+    const cleanSize = pictureSize(new Uint8Array(await clean.blob.arrayBuffer())) || size;
+    checked.push({ hash: clean.hash, blob: clean.blob, size: cleanSize });
   }
   // Only the item's names change: what it holds is the same picture, cleaned.
   if (swaps.size) renamePictures(kept, swaps);

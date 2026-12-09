@@ -274,20 +274,27 @@ export class CastStore {
    *
    * @param {object} item the cast item (src/format/cast.js)
    * @param {{ bytes?: number, takeOutOfBin?: boolean, clearRemoved?: boolean,
-   *   onlyIfAbsent?: boolean }} [options]
+   *   onlyIfAbsent?: boolean, expectUpdatedAt?: string }} [options]
    *   `bytes` is the size of the item's pictures, counted towards the 50 MB
    *   budget; leaving it out keeps the size already charged for the item.
    *   `onlyIfAbsent` writes the row only when My cast does not have it yet: it
    *   is the rebuild's way of never writing over an item another window added
    *   while the rebuild was reading the comics.
+   *   `expectUpdatedAt` writes the row only while the row that is here still
+   *   has this `updatedAt`, checked INSIDE the write transaction: a save from
+   *   another window that landed since this row was read (a Drive sync re-reads
+   *   its row before writing, but the save may come after that re-read) is not
+   *   written over. A refusal writes nothing and returns null, so the caller can
+   *   keep both versions instead.
    * @returns {Promise<object | null>} the row that was written, or null when
-   *   `onlyIfAbsent` found the item already here (nothing was written)
+   *   `onlyIfAbsent` found the item already here, or `expectUpdatedAt` found a
+   *   newer row (nothing was written either way)
    * @throws {CastFullError} when the kind is full, or the bytes budget would be passed
    * @throws {CastPictureGoneError} when a picture the row names is not in the store
    * @throws {TypeError} when `bytes` is not a count of bytes
    * @throws {Error} when the kind is not one of CAST_KINDS, or a character has too many poses
    */
-  async put(item, { bytes, takeOutOfBin = false, clearRemoved = false, onlyIfAbsent = false } = {}) {
+  async put(item, { bytes, takeOutOfBin = false, clearRemoved = false, onlyIfAbsent = false, expectUpdatedAt } = {}) {
     const row = castRow(item);
     // `null` means the same as leaving the size out: keep the charge it has.
     if (bytes !== undefined && bytes !== null) checkedBytes(bytes);
@@ -305,7 +312,7 @@ export class CastStore {
       // writes.
       saved = await withPicturesLock(async () => {
         await this.requirePictures(row);
-        return this.#write(row, { bytes, takeOutOfBin, clearRemoved, onlyIfAbsent });
+        return this.#write(row, { bytes, takeOutOfBin, clearRemoved, onlyIfAbsent, expectUpdatedAt });
       });
       return saved;
     } finally {
@@ -328,9 +335,9 @@ export class CastStore {
    * @returns {Promise<object | null>} the row that was written, or null when
    *   `onlyIfAbsent` found the item already here
    */
-  async #write(item, { bytes, takeOutOfBin, clearRemoved, onlyIfAbsent }) {
+  async #write(item, { bytes, takeOutOfBin, clearRemoved, onlyIfAbsent, expectUpdatedAt }) {
     let written = null;
-    /** `onlyIfAbsent` said no: nothing was written, and that is no error. */
+    /** The store said no and nothing was written — and that is no error. */
     let absent = false;
     await new Promise((resolve, reject) => {
       const t = this.db.transaction(this.#stores(), 'readwrite');
@@ -339,6 +346,16 @@ export class CastStore {
       let refused = null;
       rows.onsuccess = () => {
         const before = rows.result.find((other) => other.castId === item.castId) || null;
+        // A caller that read this row and is writing it back (a Drive sync)
+        // says which version it read. The compare happens HERE, inside the
+        // write transaction: a save from another window that landed between
+        // the caller's re-read and this write would otherwise be overwritten.
+        if (expectUpdatedAt !== undefined && expectUpdatedAt !== null
+          && String((before && before.updatedAt) || '') !== String(expectUpdatedAt)) {
+          absent = true;
+          t.abort();
+          return;
+        }
         // A rebuild asks for the row only when it is not here yet. Another
         // window may have added it while the rebuild was reading the comics,
         // and a row written over it would take that child's item away, so the

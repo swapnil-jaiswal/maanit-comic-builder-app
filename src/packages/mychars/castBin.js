@@ -123,17 +123,19 @@ export async function sweepFreedPictures(hashes, { assets, comicStore, getOpenCo
     console.warn('Could not read the saved comics, so no pictures were deleted.');
     return [];
   }
-  let open = null;
-  try {
-    open = typeof getOpenComic === 'function' ? await getOpenComic() : null;
-  } catch (e) {
-    console.warn('Could not read the comic that is open, so no pictures were deleted:', e);
-    return [];
-  }
   /** The comics as this run last read them, for the guard's per-hash question. */
   let latest = [];
-  /** Read them again, inside the guard's turn: this is the fresh answer. */
+  /** The comic that is open as the guard's turn last read it. */
+  let open = null;
+  /**
+   * Read the comics again, inside the guard's turn: this is the fresh answer.
+   * The comic that is OPEN is read here too, on every run and every retry: it
+   * is not one of the saved comics, and a comic opened while this sweep waited
+   * for the pictures lock would otherwise lose the picture its own `assets`
+   * names.
+   */
   const readUsed = async () => {
+    open = typeof getOpenComic === 'function' ? await getOpenComic() : null;
     latest = await savedComics(comicStore);
     return namedHashes(open ? [...latest, open] : latest);
   };
@@ -255,15 +257,15 @@ function lastBinCheck() {
 }
 
 /**
- * Record that the bin was checked now — unless the clock jumped, in which case
- * the baseline it was measured against is kept as it was: writing the jumped
- * time down would let the very next check delete the items this one kept.
+ * Record that the bin was checked now, even when the clock jumped: the purge
+ * itself is skipped for a jump (purgeCastBin), but the baseline moves on, or
+ * every later check compares against a stale time, looks like a jump for ever
+ * and the bin is never emptied again.
  * @param {number} now
- * @param {number | null} lastOpenedAt
  */
-function markBinCheck(now, lastOpenedAt) {
+function markBinCheck(now) {
   try {
-    if (!globalThis.localStorage || binClockJumped(lastOpenedAt, now)) return;
+    if (!globalThis.localStorage) return;
     globalThis.localStorage.setItem(BIN_SEEN_KEY, String(now));
   } catch {
     // No storage: no history to keep.
@@ -399,10 +401,19 @@ export function renderCastBin(container, {
   /** Show the question, with the count, before anything is thrown away. */
   function askEmpty() {
     if (!rows.length || asking) return;
+    // What the child is looking at when the question goes up, frozen here: a
+    // refresh can land while the question is on screen (another tab bins an
+    // item, or this one is shown again), and the answer is about the rows that
+    // were COUNTED, not about whatever is in the bin when the yes is pressed.
+    const agreed = rows.map((entry) => ({
+      castId: entry.castId,
+      binnedAt: entry.binnedAt,
+      hashes: [...hashesIn(entry)],
+    }));
     const ask = labelled('div', 'mychars-ask mychars-row');
     ask.append(
       labelled('span', 'mychars-note', `Throw away ${rows.length === 1 ? 'this thing' : `all ${rows.length} things`} for good?`),
-      actionButton('✔️ Yes, throw them away', () => emptyTheBin(ask)),
+      actionButton('✔️ Yes, throw them away', () => emptyTheBin(ask, agreed)),
       actionButton('✖️ No', () => { asking = null; ask.remove(); }),
     );
     asking = ask;
@@ -412,21 +423,22 @@ export function renderCastBin(container, {
   /**
    * The child said yes: records first, then the pictures nothing wants.
    *
-   * "Empty the bin" means everything in it, whatever its 30 days say, so the
-   * rows the child was counting are passed to the store and deleted in ONE
-   * transaction that checks each one's `binnedAt` again. Reading each row here
-   * and deleting it with its own call left a window: an item put back in that
-   * window was deleted anyway, with its "Put back" already said to have worked.
+   * "Empty the bin" means everything the child was asked about, whatever its
+   * 30 days say, so the frozen list taken when the question was asked is
+   * passed to the store and deleted in ONE transaction that checks each one's
+   * `binnedAt` again. Reading the bin again here would throw away an item that
+   * was binned after the question went up and was never counted.
+   * @param {HTMLElement} ask the question that was answered
+   * @param {{ castId: string, binnedAt: string, hashes: string[] }[]} agreed the rows as they were counted
    */
-  async function emptyTheBin(ask) {
+  async function emptyTheBin(ask, agreed = []) {
     asking = null;
     if (ask.isConnected) ask.remove();
-    const agreed = rows.map((entry) => ({ castId: entry.castId, binnedAt: entry.binnedAt }));
-    const byId = new Map(rows.map((entry) => [entry.castId, entry]));
+    const counted = agreed.map((entry) => ({ castId: entry.castId, binnedAt: entry.binnedAt }));
     let gone;
     const freed = [];
     try {
-      gone = await castStore.emptyBin(agreed);
+      gone = await castStore.emptyBin(counted);
     } catch (e) {
       console.error('Could not empty the bin of My cast:', e);
       tell('The bin could not be emptied. Please try again.');
@@ -434,9 +446,10 @@ export function renderCastBin(container, {
       await refresh();
       return;
     }
+    const byId = new Map(agreed.map((entry) => [entry.castId, entry]));
     for (const castId of gone) {
       const entry = byId.get(castId);
-      for (const hash of hashesIn(entry || {})) freed.push(hash);
+      for (const hash of (entry ? entry.hashes : [])) freed.push(hash);
     }
     if (gone.length) await freePictures(castStore, freed, { assets, comicStore, getOpenComic });
     tell(gone.length
@@ -459,7 +472,7 @@ export function renderCastBin(container, {
       const now = Date.now();
       const lastChecked = lastBinCheck();
       const gone = await purgeCastBin({ castStore, assets, comicStore, getOpenComic, now, lastOpenedAt: lastChecked });
-      markBinCheck(now, lastChecked);
+      markBinCheck(now);
       if (gone.length) changed();
     } catch (e) {
       console.warn('Could not sweep the bin of My cast:', e);

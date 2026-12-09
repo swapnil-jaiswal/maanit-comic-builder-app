@@ -208,11 +208,49 @@ function withTail(name, tail) {
  * @returns {Promise<{ sent: number, received: number, keptBoth: number, removed: number, failed: number }>}
  */
 export async function runCastSync(options = {}) {
+  // The grown-up's first-upload question is asked BEFORE the lock: it can wait
+  // a long time for an answer, and a second tab's sync must not sit behind a
+  // question that is only ever answered once. Planning and every write happen
+  // inside the lock, which is all the lock has to cover.
+  const preasked = await askFirst(options);
   // Two syncs must never run over the same items at once: a tab's own button,
   // a sync on connect and a second tab all meet here. The browser's own lock
   // covers every tab of this site; where there is none (an old browser, a
   // unit test) a promise chain keeps this tab's syncs one after another.
-  return withSyncLock(() => runSync(options));
+  return withSyncLock(() => runSync({ ...options, preasked }));
+}
+
+/**
+ * Ask the first-upload question without holding the sync lock, and run the
+ * rebuild the grown-up agreed to. The same question runSync() asks, worked out
+ * from a read of both sides that is thrown away: the plan that is acted on is
+ * made again inside the lock, from fresh lists.
+ * @param {object} options the options runCastSync() was given
+ * @returns {Promise<boolean>} whether the question was asked
+ */
+async function askFirst({ api, castStore, rebuild, ask, storage } = {}) {
+  if (!api || !castStore || typeof rebuild !== 'function' || typeof ask !== 'function') return false;
+  try {
+    const before = readCastSyncState(storageOf(storage));
+    if (before.firstUploadDone) return false;
+    const local = await allRows(castStore);
+    const remote = (await api.listByApp(CAST_APP)).map((meta) => ({ fileId: meta.id, appProperties: meta.appProperties, name: meta.name }));
+    const plan = planCastSync({ local, remote, last: before.last });
+    if (!plan.some((action) => action.type === 'upload')) return false;
+    const yes = await ask({ count: null });
+    if (yes) {
+      try {
+        await rebuild();
+      } catch {
+        // A rebuild that cannot finish must not stop the items that are here.
+      }
+    }
+    return true;
+  } catch {
+    // A question that cannot be worked out is not asked here: the sync inside
+    // the lock does its own reading and asks nothing, exactly as before.
+    return false;
+  }
 }
 
 /**
@@ -244,7 +282,7 @@ function withSyncLock(run) {
  * @param {object} options the options runCastSync() was given
  */
 async function runSync({
-  api, castStore, assets, comicsStore = null, comic = null, rebuild, onProgress, ask, storage, now = Date.now(),
+  api, castStore, assets, comicsStore = null, comic = null, rebuild, onProgress, ask, storage, now = Date.now(), preasked = false,
 } = {}) {
   if (!api) throw new Error('A My cast sync needs a Drive client.');
   if (!castStore) throw new Error('A My cast sync needs the My cast store.');
@@ -264,8 +302,8 @@ async function runSync({
   // Before this laptop's very first upload: offer to take what the comics
   // already hold. The grown-up's answer is asked for, never assumed, and the
   // plan is worked out again afterwards so what was added goes up as well.
-  let asked = false;
-  if (!before.firstUploadDone && plan.some((action) => action.type === 'upload') && typeof rebuild === 'function') {
+  let asked = Boolean(preasked);
+  if (!preasked && !before.firstUploadDone && plan.some((action) => action.type === 'upload') && typeof rebuild === 'function') {
     asked = true;
     const yes = typeof ask === 'function' ? await ask({ count: null }) : false;
     if (yes) {
@@ -355,9 +393,10 @@ async function runSync({
    * `comicsStore` and `comic` are what the sweep asks before it deletes
    * anything.
    */
-  const saveRead = async (item) => {
+  const saveRead = async (item, expectUpdatedAt) => {
+    let saved;
     try {
-      await castStore.put(item, { bytes: await itemBytes(item, assets) });
+      saved = await castStore.put(item, { bytes: await itemBytes(item, assets), expectUpdatedAt });
     } catch (e) {
       try {
         await discardCastPicturesWrittenBy(assets, comicsStore, item, comic);
@@ -366,6 +405,9 @@ async function runSync({
       }
       throw e;
     }
+    // A store that found a newer row writes nothing: the caller keeps both
+    // versions, so this item's pictures stay claimed until it does.
+    if (!saved) return null;
     releaseCastPictures(item);
     written.add(item.castId);
     return item;
@@ -399,8 +441,21 @@ async function runSync({
     }
     releaseCastPictures(theirs);
     written.add(copy.castId);
-    const renamed = { ...mine, name: withTail(mine.name, 'copy 2') };
-    await castStore.put(renamed, { bytes: await itemBytes(renamed, assets) });
+    // The row is read again just before it is renamed: this laptop's copy may
+    // have been saved again since the plan, and the rename must not put an
+    // older body back over it.
+    const fresh = typeof castStore.get === 'function' ? await castStore.get(mine.castId) : null;
+    const current = fresh || mine;
+    const renamed = { ...current, name: withTail(current.name, 'copy 2') };
+    try {
+      await castStore.put(renamed, { bytes: await itemBytes(renamed, assets) });
+    } catch (e) {
+      // The Drive copy is already in the store: remember it NOW, or the next
+      // sync reads it as an item Drive has never seen and makes another
+      // "(from Drive)" copy of it.
+      last[copy.castId] = { updatedAt: String(copy.updatedAt || ''), fileId: '' };
+      throw e;
+    }
     written.add(renamed.castId);
     const back = await sendItem(renamed, fileId);
     const made = await sendItem(copy, undefined);
@@ -431,7 +486,27 @@ async function runSync({
         if (here && String(here.updatedAt || '') !== planned) {
           await keepBothRead(theirs, here, action.fileId);
         } else {
-          const item = await saveRead(theirs);
+          // The re-read above is only a moment in time: another tab's save (or
+          // the editor's) can land between it and the write. The store checks
+          // the row's `updatedAt` again inside the write transaction, and a
+          // refusal is read back here so the two versions are kept side by
+          // side instead of the newer one being written over.
+          let item = await saveRead(theirs, planned);
+          if (!item) {
+            const newer = typeof castStore.get === 'function' ? await castStore.get(action.castId) : null;
+            if (newer) {
+              await keepBothRead(theirs, newer, action.fileId);
+            } else {
+              // The row went: nothing here is written over, so the Drive copy
+              // is simply saved.
+              item = await saveRead(theirs);
+              if (!item) throw new Error('The item could not be saved.');
+              last[action.castId] = { updatedAt: String(item.updatedAt || ''), fileId: action.fileId };
+              counts.received += 1;
+              step(`Getting ${nameOf(item)}`);
+            }
+            continue;
+          }
           last[action.castId] = { updatedAt: String(item.updatedAt || ''), fileId: action.fileId };
           counts.received += 1;
           step(`Getting ${nameOf(item)}`);
@@ -482,6 +557,22 @@ async function runSync({
         const verb = action.type === 'download' || action.type === 'binLocal' ? 'fetch' : 'send';
         onProgress({ done: Math.min(done, total), total, label: `Could not ${verb} ${nameIn(action)}` });
       }
+    }
+  }
+
+  // A delete record that produced no action is settled: the item was never
+  // uploaded (nothing on Drive to mark), or its file was already marked
+  // removed. Keeping the record would make every later sync look at it again
+  // for nothing, so it is forgotten here.
+  const touched = new Set(plan.map((action) => action.castId));
+  for (const record of goneRows) {
+    const castId = record && typeof record === 'object' ? String(record.castId || '') : String(record || '');
+    if (!castId || touched.has(castId)) continue;
+    if (typeof castStore.forgetGone !== 'function') continue;
+    try {
+      await castStore.forgetGone(castId);
+    } catch {
+      /* the record is only a reminder: a store that will not forget is fine */
     }
   }
 

@@ -368,8 +368,11 @@ describe('the "last opened" time the clock guard is measured against', () => {
     expect(nextBinCheck(null, now)).toBe(now);
   });
 
-  it('is not moved by a clock that jumped, so the next open is not fooled either', () => {
+  it('moves on even when the clock jumped, so the bin is not stuck for ever', () => {
     const before = Date.parse('2026-12-01T00:00:00.000Z');
-    expect(nextBinCheck(before, now)).toBe(before);
+    // The open that sees the jump keeps its items (the guard skipped the
+    // delete), but the baseline moves on: left behind, it would look like a
+    // jump at every later open, and the bin would never empty again.
+    expect(nextBinCheck(before, now)).toBe(now);
   });
 });

@@ -24,6 +24,7 @@ import { createCastItem } from '../format/cast.js';
 import { MAX_POSES, MAX_POSE_NAME } from '../format/comic.js';
 import { MAX_NAME, cleanLabel } from '../packages/mychars/poses.js';
 import { shelfOf } from '../packages/mychars/shelf.js';
+import { assetInUse } from './assetEdits.js';
 import { stripLocationFromBlob } from './stripLocation.js';
 
 /** A cast id is a file name on the way into a backup, so it is safe letters only. */
@@ -276,11 +277,17 @@ function isCastFull(error) {
  * nothing wants go. A picture a comic still names, or one My cast holds — the
  * same stripped picture for an item that was already here — stays where it is.
  * An unreadable answer keeps the bytes, as everywhere else.
+ *
+ * The comics and the comic that is OPEN are read INSIDE the guard's turn (and
+ * again on every retry it runs): a comic saved, or opened, while this sweep was
+ * waiting for the pictures lock is a comic this run must see, or it would delete
+ * a picture that has just been put on a page.
  * @param {Set<string>} hashes
- * @param {{ castStore: object, assets: object, comicStore: object }} stores
+ * @param {{ castStore: object, assets: object, comicStore: object,
+ *   getOpenComic?: (() => object | null | Promise<object | null>) | null }} stores
  * @returns {Promise<string[]>} the hashes that were really deleted
  */
-async function sweepWritten(hashes, { castStore, assets, comicStore }) {
+async function sweepWritten(hashes, { castStore, assets, comicStore, getOpenComic = null }) {
   if (!hashes || !hashes.size || !assets || typeof assets.delete !== 'function') return [];
   try {
     const held = await castStore.usedHashes();
@@ -288,7 +295,17 @@ async function sweepWritten(hashes, { castStore, assets, comicStore }) {
     if (!held) return [];
     const free = [...hashes].filter((hash) => !held.has(hash));
     if (!free.length) return [];
-    return await discardHashes(assets, free, { used: () => picturesStillUsed(comicStore, null) });
+    let open = null;
+    const readUsed = async () => {
+      open = typeof getOpenComic === 'function' ? await getOpenComic() : null;
+      return picturesStillUsed(comicStore, open);
+    };
+    return await discardHashes(assets, free, {
+      used: readUsed,
+      // The comic that is open may show a picture without naming it in its own
+      // `assets`: asked per hash, in the same fresh turn.
+      holds: getOpenComic ? (hash) => Boolean(open && assetInUse(open, hash)) : null,
+    });
   } catch (e) {
     console.warn('Could not take back the pictures of a skipped item:', e);
     return [];
@@ -324,9 +341,11 @@ async function sweepWritten(hashes, { castStore, assets, comicStore }) {
  * @param {object} stores.castStore the My cast store
  * @param {object} stores.assets the shared picture store
  * @param {number | Date} [stores.now] the time to stamp, for a test
+ * @param {() => object | null | Promise<object | null>} [stores.getOpenComic]
+ *   the comic that is open, asked inside the sweep's own turn
  * @returns {Promise<{ added: number, skipped: number, full: boolean }>}
  */
-export async function rebuildCastFromComics({ comicStore, castStore, assets, now } = {}) {
+export async function rebuildCastFromComics({ comicStore, castStore, assets, now, getOpenComic = null } = {}) {
   if (!comicStore || !castStore || !assets) {
     throw new Error('My cast cannot be filled in right now. Please try again in a moment.');
   }
@@ -410,7 +429,7 @@ export async function rebuildCastFromComics({ comicStore, castStore, assets, now
       }
     }
   } finally {
-    await sweepWritten(orphans, { castStore, assets, comicStore });
+    await sweepWritten(orphans, { castStore, assets, comicStore, getOpenComic });
   }
   return result;
 }
