@@ -9,8 +9,10 @@
  * zip's end record is read before anything is unpacked, every entry has a
  * declared size budget, the bytes that really came out are counted, and each
  * picture is checked to be the PNG or JPEG its entry says it is and to hash to
- * the name it was stored under. Only the entry filter differs: this file keeps
- * `cast.json`, never `comic.json`.
+ * the name it was stored under, and then the place a photo was taken is taken
+ * out of it before it is stored (src/core/stripLocation.js), so a file from a
+ * phone never puts a GPS spot into My cast. Only the entry filter differs: this
+ * file keeps `cast.json`, never `comic.json`.
  *
  * The pictures of a read are held and swept with the same care, and that care
  * only works when the caller says what to look in: callers must pass
@@ -25,6 +27,7 @@ import { claimHashes, discardHashes } from '../core/castGuard.js';
 import { assetInUse } from '../core/assetEdits.js';
 import { utf8Length } from '../core/sizeBudget.js';
 import { validateCastItem } from '../format/cast.js';
+import { hasLocation, stripLocation } from '../core/stripLocation.js';
 import {
   MAX_IMAGE_BYTES,
   MAX_JSON_BYTES,
@@ -131,6 +134,46 @@ function fileSafe(item) {
 
 /** The first date a zip can hold: 1980-01-01, in this device's own day. */
 const ZIP_EPOCH = new Date(1980, 0, 1);
+
+/**
+ * The picture with any location data taken out, as a Blob with the type it came
+ * in with. Null when there is nothing to take out.
+ *
+ * A picture read from a file was checked to be the PNG or JPEG it says it is a
+ * moment ago, so bytes the stripper cannot walk are a damaged file rather than
+ * a picture with a place in it.
+ * @param {Blob} blob
+ * @param {string} mime
+ * @returns {Promise<{ hash: string, blob: Blob } | null>}
+ */
+async function withoutPlace(blob, mime) {
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  let clean;
+  try {
+    if (!hasLocation(bytes, mime)) return null;
+    clean = stripLocation(bytes, mime);
+  } catch (e) {
+    throw new Error('This My cast file is damaged.', { cause: e });
+  }
+  const stripped = new Blob([clean], { type: mime });
+  return { hash: await hashBlob(stripped), blob: stripped };
+}
+
+/**
+ * Point an item at the names its clean pictures have. Only the names change:
+ * the sizes and types a picture was declared with stay as they were.
+ * @param {object} item
+ * @param {Map<string, string>} swaps the name in the file, then the clean name
+ */
+function renamePictures(item, swaps) {
+  const assets = {};
+  for (const [hash, entry] of Object.entries(item.assets)) assets[swaps.get(hash) || hash] = entry;
+  item.assets = assets;
+  if (typeof item.hash === 'string') item.hash = swaps.get(item.hash) || item.hash;
+  if (Array.isArray(item.poses)) {
+    item.poses = item.poses.map((pose) => ({ ...pose, hash: swaps.get(pose.hash) || pose.hash }));
+  }
+}
 
 /** A valid zip mtime from the item's updatedAt, never before 1980. */
 function castDate(iso) {
@@ -324,6 +367,8 @@ export async function readCastFile(file, assets, { store = null, comic = null } 
 
   /** @type {{ hash: string, blob: Blob, size: { width: number, height: number } }[]} */
   const checked = [];
+  /** @type {Map<string, string>} the name in the file, then the name the clean bytes have */
+  const swaps = new Map();
   for (const [hash, entry] of Object.entries(kept.assets)) {
     const pic = entries[`images/${hash}.${EXT[entry.mime]}`];
     if (!pic) throw new Error('A picture is missing from this My cast file.');
@@ -340,9 +385,28 @@ export async function readCastFile(file, assets, { store = null, comic = null } 
       throw new Error('A picture in this My cast file is the wrong size.');
     }
     const blob = new Blob([pic], { type: entry.mime });
+    // The name the file gives a picture is the hash of the bytes it holds, so
+    // they are checked as they came out of the zip, before anything is taken
+    // out of them.
     if ((await hashBlob(blob)) !== hash) throw new Error('A picture in this My cast file is damaged.');
-    checked.push({ hash, blob, size });
+    // A picture can still carry the place it was taken: a phone writes it into
+    // the first bytes, and a `.cast` file was not always made by this version.
+    // My cast never keeps a place, so the bytes are cleaned before they are
+    // hashed and stored, and the item is pointed at the name they now have.
+    const clean = await withoutPlace(blob, entry.mime);
+    if (!clean) {
+      checked.push({ hash, blob, size });
+      continue;
+    }
+    if (clean.hash !== hash) swaps.set(hash, clean.hash);
+    // The size recorded is the one the CLEAN bytes have, not the one the file
+    // declared: it is this picture, as it is about to be stored, that the
+    // store's own record is made from.
+    const cleanSize = pictureSize(new Uint8Array(await clean.blob.arrayBuffer())) || size;
+    checked.push({ hash: clean.hash, blob: clean.blob, size: cleanSize });
   }
+  // Only the item's names change: what it holds is the same picture, cleaned.
+  if (swaps.size) renamePictures(kept, swaps);
   // Every picture is good: only now is anything written. The pictures are held
   // before the first one goes in, so a sweep that answered "nothing wants this"
   // a moment ago cannot take them while they are written.

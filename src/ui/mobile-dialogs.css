@@ -24,6 +24,35 @@
     -webkit-overflow-scrolling: touch;
   }
 
+  /* My stuff (the 🎭 My cast dialog): its head, with ✖️ Close, and its row of
+     tabs stay pinned at the top of the sheet, and only the body below them
+     scrolls. Without this the whole dialog scrolled, and a body full of tools
+     carried ✖️ Close above the top of a 390 px tall screen. Layout only. */
+  dialog.mychars-dialog[open] {
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  dialog.mychars-dialog[open] > .mychars-head,
+  dialog.mychars-dialog[open] > .mychars-tabs,
+  dialog.mychars-dialog[open] > .mychars-message {
+    flex: none;
+  }
+  dialog.mychars-dialog[open] > .mychars-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    max-height: none;
+  }
+
+  /* ☁️ Sync My cast shows itself only while Drive is connected (its button is
+     marked hidden otherwise); on a phone its two hint lines would then be a
+     113 px empty tail under the tools, and scrolling to the last tool would
+     carry "🔁 Rebuild my cast from my comics" up behind the tabs. Hiding the
+     empty tool leaves the tools that are really there in one screenful. */
+  dialog.mychars-dialog [data-cast-tool='sync']:has([data-cast-sync-run][hidden]) {
+    display: none;
+  }
+
   /* While the keyboard is up, the visible strip is the only room there is.
      (keyboard.js also sets this as an inline max-height; this is the fallback
      for a browser that never reports a visual viewport.) */

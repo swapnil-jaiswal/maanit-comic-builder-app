@@ -21,7 +21,7 @@
  * to readCastFile() in src/save/castFile.js) for the protections they are
  * described as having; wave 2 wires them up in the app.
  */
-import { CAST_STORE, openDatabase } from './assets.js';
+import { CAST_GONE_STORE, CAST_STORE, openDatabase } from './assets.js';
 import { claimHashes, CLAIM_GRACE_MS, withPicturesLock } from './castGuard.js';
 import { MAX_POSES } from '../format/comic.js';
 import { binDaysLeft, binExpired } from '../save/projects.js';
@@ -170,6 +170,20 @@ function hashesOf(row, used) {
   return used;
 }
 
+/**
+ * Say that an item is gone for good, in the transaction that takes its row
+ * away. The record is only written when the database has the store for it (a
+ * database made before version 4 has not), so an older database keeps working
+ * exactly as it did.
+ * @param {IDBTransaction} t
+ * @param {string} castId
+ * @param {string} at an ISO stamp
+ */
+function putGone(t, castId, at) {
+  if (!t.db.objectStoreNames.contains(CAST_GONE_STORE)) return;
+  t.objectStore(CAST_GONE_STORE).put({ castId, at });
+}
+
 export class CastStore {
   /**
    * @param {IDBDatabase} db
@@ -183,6 +197,17 @@ export class CastStore {
   constructor(db, { assets = null } = {}) {
     this.db = db;
     this.assets = assets && typeof assets.has === 'function' ? assets : null;
+  }
+
+  /**
+   * The object stores one change to My cast writes: its own row, and — in a
+   * database made by version 4 or later — the record that an item is gone for
+   * good. A database made before that store existed is written exactly as it
+   * used to be, so an older page and this one can still share it.
+   * @returns {string[]}
+   */
+  #stores() {
+    return this.db.objectStoreNames.contains(CAST_GONE_STORE) ? [CAST_STORE, CAST_GONE_STORE] : [CAST_STORE];
   }
 
   /**
@@ -248,16 +273,28 @@ export class CastStore {
    * restore(), markRemoved() and the options below change those stamps.
    *
    * @param {object} item the cast item (src/format/cast.js)
-   * @param {{ bytes?: number, takeOutOfBin?: boolean, clearRemoved?: boolean }} [options]
+   * @param {{ bytes?: number, takeOutOfBin?: boolean, clearRemoved?: boolean,
+   *   onlyIfAbsent?: boolean, expectUpdatedAt?: string }} [options]
    *   `bytes` is the size of the item's pictures, counted towards the 50 MB
-   *   budget; leaving it out keeps the size already charged for the item
-   * @returns {Promise<object>} the row that was written
+   *   budget; leaving it out keeps the size already charged for the item.
+   *   `onlyIfAbsent` writes the row only when My cast does not have it yet: it
+   *   is the rebuild's way of never writing over an item another window added
+   *   while the rebuild was reading the comics.
+   *   `expectUpdatedAt` writes the row only while the row that is here still
+   *   has this `updatedAt`, checked INSIDE the write transaction: a save from
+   *   another window that landed since this row was read (a Drive sync re-reads
+   *   its row before writing, but the save may come after that re-read) is not
+   *   written over. A refusal writes nothing and returns null, so the caller can
+   *   keep both versions instead.
+   * @returns {Promise<object | null>} the row that was written, or null when
+   *   `onlyIfAbsent` found the item already here, or `expectUpdatedAt` found a
+   *   newer row (nothing was written either way)
    * @throws {CastFullError} when the kind is full, or the bytes budget would be passed
    * @throws {CastPictureGoneError} when a picture the row names is not in the store
    * @throws {TypeError} when `bytes` is not a count of bytes
    * @throws {Error} when the kind is not one of CAST_KINDS, or a character has too many poses
    */
-  async put(item, { bytes, takeOutOfBin = false, clearRemoved = false } = {}) {
+  async put(item, { bytes, takeOutOfBin = false, clearRemoved = false, onlyIfAbsent = false, expectUpdatedAt } = {}) {
     const row = castRow(item);
     // `null` means the same as leaving the size out: keep the charge it has.
     if (bytes !== undefined && bytes !== null) checkedBytes(bytes);
@@ -275,7 +312,7 @@ export class CastStore {
       // writes.
       saved = await withPicturesLock(async () => {
         await this.requirePictures(row);
-        return this.#write(row, { bytes, takeOutOfBin, clearRemoved });
+        return this.#write(row, { bytes, takeOutOfBin, clearRemoved, onlyIfAbsent, expectUpdatedAt });
       });
       return saved;
     } finally {
@@ -294,18 +331,40 @@ export class CastStore {
    * is about to name. `#write` is a real private method: no caller outside this
    * class can reach it, not even through the instance.
    * @param {object} item a checked cast item
-   * @param {{ bytes?: number, takeOutOfBin: boolean, clearRemoved: boolean }} options
-   * @returns {Promise<object>} the row that was written
+   * @param {{ bytes?: number, takeOutOfBin: boolean, clearRemoved: boolean, onlyIfAbsent: boolean }} options
+   * @returns {Promise<object | null>} the row that was written, or null when
+   *   `onlyIfAbsent` found the item already here
    */
-  async #write(item, { bytes, takeOutOfBin, clearRemoved }) {
+  async #write(item, { bytes, takeOutOfBin, clearRemoved, onlyIfAbsent, expectUpdatedAt }) {
     let written = null;
+    /** The store said no and nothing was written — and that is no error. */
+    let absent = false;
     await new Promise((resolve, reject) => {
-      const t = this.db.transaction(CAST_STORE, 'readwrite');
+      const t = this.db.transaction(this.#stores(), 'readwrite');
       const store = t.objectStore(CAST_STORE);
       const rows = store.getAll();
       let refused = null;
       rows.onsuccess = () => {
         const before = rows.result.find((other) => other.castId === item.castId) || null;
+        // A caller that read this row and is writing it back (a Drive sync)
+        // says which version it read. The compare happens HERE, inside the
+        // write transaction: a save from another window that landed between
+        // the caller's re-read and this write would otherwise be overwritten.
+        if (expectUpdatedAt !== undefined && expectUpdatedAt !== null
+          && String((before && before.updatedAt) || '') !== String(expectUpdatedAt)) {
+          absent = true;
+          t.abort();
+          return;
+        }
+        // A rebuild asks for the row only when it is not here yet. Another
+        // window may have added it while the rebuild was reading the comics,
+        // and a row written over it would take that child's item away, so the
+        // whole write goes (the transaction is aborted: nothing is written).
+        if (onlyIfAbsent && before) {
+          absent = true;
+          t.abort();
+          return;
+        }
         const row = { ...item, bytes: bytes === undefined || bytes === null ? rowBytes(before) : checkedBytes(bytes) };
         // A stale copy of the item carries stamps the store no longer has (or
         // not the ones it has): the row that is really here wins.
@@ -326,11 +385,15 @@ export class CastStore {
           return;
         }
         store.put(row);
+        // The item is here again, so nothing about it is gone any more: a
+        // stale record would tell a Drive sync to delete the file for an item
+        // this child has just saved.
+        if (t.db.objectStoreNames.contains(CAST_GONE_STORE)) t.objectStore(CAST_GONE_STORE).delete(item.castId);
         written = row;
       };
       t.oncomplete = () => resolve();
       t.onerror = () => reject(t.error);
-      t.onabort = () => reject(refused || t.error || new Error('Saving was interrupted.'));
+      t.onabort = () => (absent ? resolve() : reject(refused || t.error || new Error('Saving was interrupted.')));
     });
     return written;
   }
@@ -365,10 +428,31 @@ export class CastStore {
    * The row goes under the pictures lock, like every other change to My cast: a
    * sweep in another tab cannot be reading My cast while its last reference to
    * a picture is removed, and this holds nothing the lock's owner would take.
+   *
+   * A delete for good is recorded as gone in the SAME transaction (see gone()),
+   * so a Drive sync still hears about an item whose row has gone: reading the
+   * ids and deleting them in two steps could lose the record of the delete, and
+   * the next sync would bring the file back.
    * @param {string} castId
    */
   async delete(castId) {
-    await withPicturesLock(() => this.tx('readwrite', (store) => store.delete(castId)));
+    const at = new Date().toISOString();
+    await withPicturesLock(() => new Promise((resolve, reject) => {
+      const t = this.db.transaction(this.#stores(), 'readwrite');
+      const store = t.objectStore(CAST_STORE);
+      const req = store.get(castId);
+      req.onsuccess = () => {
+        // Nothing is here, so nothing is gone either: a record for an item
+        // this device never had would ask a sync to delete a file it cannot
+        // know about.
+        if (!req.result) return;
+        store.delete(castId);
+        putGone(t, castId, at);
+      };
+      t.oncomplete = () => resolve();
+      t.onerror = () => reject(t.error);
+      t.onabort = () => reject(t.error || new Error('Saving was interrupted.'));
+    }));
   }
 
   /**
@@ -528,7 +612,8 @@ export class CastStore {
    */
   async purgeBin(now = Date.now()) {
     return withPicturesLock(() => new Promise((resolve, reject) => {
-      const t = this.db.transaction(CAST_STORE, 'readwrite');
+      const t = this.db.transaction(this.#stores(), 'readwrite');
+      const at = new Date(now).toISOString();
       const gone = [];
       const rows = t.objectStore(CAST_STORE).openCursor();
       rows.onsuccess = () => {
@@ -536,6 +621,7 @@ export class CastStore {
         if (!cursor) return;
         if (binExpired(cursor.value.binnedAt, now)) {
           cursor.delete();
+          putGone(t, cursor.value.castId, at);
           gone.push(cursor.value.castId);
         }
         cursor.continue();
@@ -544,6 +630,79 @@ export class CastStore {
       t.onerror = () => reject(t.error);
       t.onabort = () => reject(t.error || new Error('Cleaning up was interrupted.'));
     }));
+  }
+
+  /**
+   * Empty the bin: throw away every binned item, whether or not its 30 days
+   * are up. The child is asked first, and passes the rows they agreed to
+   * (`confirmed`): each one is deleted only while it is still binned with the
+   * SAME `binnedAt` stamp, checked again in ONE readwrite transaction under the
+   * pictures lock.
+   *
+   * That single transaction is the whole point. Reading the rows here and
+   * deleting them one call at a time left a window in another window's hands: a
+   * child who put an item back in that window, or binned it again, was deleted
+   * anyway by this one, and the "Put back" that had just said it worked was a
+   * lie.
+   *
+   * @param {{ castId: string, binnedAt: string }[] | null} [confirmed] the rows
+   *   the child said yes to, as they were counted; `null` means every binned item
+   * @param {{ now?: number }} [options]
+   * @returns {Promise<string[]>} the castIds that were deleted for good (their
+   *   pictures are swept by the caller, once it knows nothing else uses them)
+   */
+  async emptyBin(confirmed = null, { now = Date.now() } = {}) {
+    const wanted = confirmed
+      ? new Map(confirmed.filter((entry) => entry && entry.castId).map((entry) => [entry.castId, entry.binnedAt]))
+      : null;
+    const doomed = (row) => Boolean(row.binnedAt) && (wanted ? wanted.get(row.castId) === row.binnedAt : true);
+    const at = new Date(now).toISOString();
+    return withPicturesLock(() => new Promise((resolve, reject) => {
+      const t = this.db.transaction(this.#stores(), 'readwrite');
+      const gone = [];
+      const rows = t.objectStore(CAST_STORE).openCursor();
+      rows.onsuccess = () => {
+        const cursor = rows.result;
+        if (!cursor) return;
+        if (doomed(cursor.value)) {
+          gone.push(cursor.value.castId);
+          cursor.delete();
+          putGone(t, cursor.value.castId, at);
+        }
+        cursor.continue();
+      };
+      t.oncomplete = () => resolve(gone);
+      t.onerror = () => reject(t.error);
+      t.onabort = () => reject(t.error || new Error('Cleaning up was interrupted.'));
+    }));
+  }
+
+  /**
+   * The items this device deleted for good, oldest first: one `{ castId, at }`
+   * record per delete, written in the transaction that took the row away.
+   *
+   * A Google Drive sync reads these to send its own copy of the delete: without
+   * them, emptying the bin (or the 30 days passing) would leave the file on
+   * Drive, and the next sync would bring the item back. `forgetGone()` is the
+   * caller saying the delete has been told.
+   * @returns {Promise<{ castId: string, at: string }[]>}
+   */
+  async gone() {
+    if (!this.db.objectStoreNames.contains(CAST_GONE_STORE)) return [];
+    const rows = await this.tx('readonly', (store) => store.getAll(), CAST_GONE_STORE);
+    return rows
+      .map(({ castId, at }) => ({ castId, at }))
+      .sort((a, b) => (String(a.at) < String(b.at) ? -1 : 1));
+  }
+
+  /**
+   * Stop carrying the record of one item's delete: it has been told to Drive.
+   * @param {string} castId
+   * @returns {Promise<void>}
+   */
+  async forgetGone(castId) {
+    if (!this.db.objectStoreNames.contains(CAST_GONE_STORE)) return;
+    await this.tx('readwrite', (store) => store.delete(castId), CAST_GONE_STORE);
   }
 
   /**
@@ -613,11 +772,13 @@ export class CastStore {
   /**
    * @param {IDBTransactionMode} mode
    * @param {(store: IDBObjectStore) => IDBRequest} fn
+   * @param {string} [storeName] the store to read or write: My cast's own, unless
+   *   the caller names the record of the items that are gone
    */
-  tx(mode, fn) {
+  tx(mode, fn, storeName = CAST_STORE) {
     return new Promise((resolve, reject) => {
-      const t = this.db.transaction(CAST_STORE, mode);
-      const req = fn(t.objectStore(CAST_STORE));
+      const t = this.db.transaction(storeName, mode);
+      const req = fn(t.objectStore(storeName));
       t.oncomplete = () => resolve(req.result);
       t.onerror = () => reject(t.error);
       t.onabort = () => reject(t.error || new Error('Saving was interrupted.'));

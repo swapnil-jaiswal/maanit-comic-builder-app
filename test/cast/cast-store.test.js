@@ -1,7 +1,7 @@
 import { IDBFactory } from 'fake-indexeddb';
 import { readFileSync } from 'node:fs';
 import { describe, it, expect, afterEach } from 'vitest';
-import { openDatabase, COMICS_STORE, AssetStore } from '../../src/core/assets.js';
+import { openDatabase, COMICS_STORE, CAST_GONE_STORE, AssetStore } from '../../src/core/assets.js';
 import {
   CAST_STORE, CAST_KINDS, CAST_LIMITS, CAST_FULL_MESSAGE, CAST_PICTURE_GONE_MESSAGE,
   CAST_ROW_GONE, CastFullError, CastPictureGoneError, CastStore,
@@ -65,7 +65,7 @@ describe('My cast database upgrade', () => {
     old.close();
 
     const db = await openDatabase(idb);
-    expect([...db.objectStoreNames].sort()).toEqual(['assets', CAST_STORE, COMICS_STORE].sort());
+    expect([...db.objectStoreNames].sort()).toEqual(['assets', CAST_STORE, CAST_GONE_STORE, COMICS_STORE].sort());
     expect(db.version).toBeGreaterThan(2);
     expect((await get(db, 'assets', H(1))).width).toBe(1);
     expect((await get(db, COMICS_STORE, 'c1')).title).toBe('Old comic');

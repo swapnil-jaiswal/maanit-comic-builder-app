@@ -166,7 +166,8 @@ function oldestFirst(metas) {
  * @param {number} [options.chunkBytes] a positive multiple of 256 KB
  * @param {number} [options.retries] retries per failed chunk
  * @param {(ms: number) => Promise<void>} [options.wait] the backoff
- * @returns {object} findFolder, ensureFolder, list, getMeta, findByComicId, trash, download, upload
+ * @returns {object} findFolder, ensureFolder, list, getMeta, findByComicId,
+ *   patchMeta, listByApp, createFolder, trash, download, upload
  */
 export function createDriveApi({
   getToken,
@@ -337,6 +338,69 @@ export function createDriveApi({
     // survivor is the one later saves update.
     const metas = await queryPages(q, { pageSize: 10, orderBy: 'modifiedTime desc' });
     return newestFirst(metas)[0] || null;
+  }
+
+  /**
+   * Change a file's own details — its appProperties, and its name when asked —
+   * without sending any bytes. Used for the My cast "removed" mark: a delete on
+   * one laptop is a mark on the file, so Drive keeps the item and the other
+   * laptop can move it to its own bin.
+   *
+   * Drive merges the appProperties it is given: keys that are named change,
+   * and the ones it already holds (app, castId, kind, updatedAt, deviceId) stay.
+   * There is no `alt=media` here and no upload session: this request carries
+   * metadata only.
+   * @param {string} fileId
+   * @param {{ appProperties?: object, name?: string }} changes
+   * @returns {Promise<object>} the file meta as Drive now holds it
+   */
+  async function patchMeta(fileId, { appProperties, name } = {}) {
+    /** @type {Record<string, unknown>} */
+    const body = {};
+    if (appProperties && typeof appProperties === 'object') body.appProperties = { ...appProperties };
+    if (typeof name === 'string' && name) body.name = name;
+    const res = await call(`${DRIVE_API}/files/${encodeURIComponent(fileId)}?fields=${encodeURIComponent(META_FIELDS)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json; charset=UTF-8' },
+      body: JSON.stringify(body),
+    });
+    if (res.status === 404) throw new DriveError('not-found', 404);
+    if (res.status !== 200) throw failure(res);
+    return readMeta(res);
+  }
+
+  /**
+   * Every file the app tagged with one `appProperties.app` value, newest first.
+   * The My cast folders are told apart by their own tag (so they are found
+   * without knowing which folder holds them), and the `.cast` files by
+   * CAST_APP. Paging is the same list helper the comics use.
+   * @param {string} appTag
+   * @param {{ pageSize?: number, orderBy?: string }} [options]
+   * @returns {Promise<Array<object>>}
+   */
+  async function listByApp(appTag, { pageSize = 100, orderBy = '' } = {}) {
+    const q = `appProperties has { key='app' and value='${quoted(appTag)}' } and trashed=false`;
+    return newestFirst((await queryPages(q, { pageSize, orderBy })).filter((meta) => !meta.trashed));
+  }
+
+  /**
+   * Make a folder, as ensureFolder() does for the one Comic Studio folder, but
+   * named and placed by the caller: My cast lives in "Comic Studio/My cast".
+   * @param {{ name: string, parentId?: string, appProperties?: object }} folder
+   * @returns {Promise<object>} the new folder's meta
+   */
+  async function createFolder({ name, parentId, appProperties } = {}) {
+    /** @type {Record<string, unknown>} */
+    const body = { name: String(name || FOLDER_NAME), mimeType: FOLDER_MIME };
+    if (parentId) body.parents = [parentId];
+    if (appProperties && typeof appProperties === 'object') body.appProperties = { ...appProperties };
+    const res = await call(`${DRIVE_API}/files?fields=${encodeURIComponent(META_FIELDS)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json; charset=UTF-8' },
+      body: JSON.stringify(body),
+    });
+    if (res.status !== 200 && res.status !== 201) throw failure(res);
+    return readMeta(res);
   }
 
   /**
@@ -544,5 +608,5 @@ export function createDriveApi({
     throw failure(res);
   }
 
-  return { findFolder, ensureFolder, list, getMeta, findByComicId, trash, download, upload };
+  return { findFolder, ensureFolder, list, getMeta, findByComicId, patchMeta, listByApp, createFolder, trash, download, upload };
 }

@@ -49,6 +49,13 @@ export const CHARACTER_STYLES = Object.freeze(['blocky', 'cartoon', 'picture', '
 export const MAX_POSES = 12;
 /** The longest pose name, in characters (the same rule the dialog applies). */
 export const MAX_POSE_NAME = 24;
+/**
+ * The smallest and largest `pose.scale`: how much bigger a pose's picture is
+ * drawn than the plain fit, so a wide pose keeps the figure height of the
+ * character's first pose. A pose without one is drawn at 1.
+ */
+export const POSE_SCALE_MIN = 0.25;
+export const POSE_SCALE_MAX = 4;
 export const OBJECT_TYPES = Object.freeze([
   'bubble',
   'caption',
@@ -245,6 +252,13 @@ export function validateComic(doc) {
             if (typeof pose.name === 'string') checkPoseName(pose.name, where, seen, err);
             if (typeof pose.hash !== 'string' || !HASH_RE.test(pose.hash)) err(`${p}.poses[${j}].hash`, 'must be a picture hash');
             else if (!isObj(doc.assets) || !doc.assets[pose.hash]) err(`${p}.poses[${j}].hash`, 'picture missing from assets');
+            // Optional, and absent when it is 1: how much bigger this pose's
+            // picture is drawn than the plain fit, so a wide pose keeps the
+            // figure height of the first pose. A file without it draws the
+            // pose exactly as it did before the field existed.
+            if (pose.scale !== undefined && !(isNum(pose.scale) && pose.scale >= POSE_SCALE_MIN && pose.scale <= POSE_SCALE_MAX)) {
+              err(`${p}.poses[${j}].scale`, `must be ${POSE_SCALE_MIN} to ${POSE_SCALE_MAX}`);
+            }
           });
         }
       } else if (c.poses !== undefined) err(`${p}.poses`, 'only picture characters have poses');

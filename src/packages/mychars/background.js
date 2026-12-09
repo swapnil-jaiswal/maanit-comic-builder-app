@@ -31,6 +31,23 @@ const BOTTOM = 2;
 const LEFT = 4;
 const RIGHT = 8;
 
+/**
+ * The three strengths of the wand, as the colour distance a fill accepts.
+ * `normal` is the old default, so a picture cleaned up before this choice
+ * existed looks exactly the same afterwards; `little` and `lot` sit either
+ * side of it for a child whose picture came off too much or not enough.
+ */
+export const WAND_STRENGTHS = { little: 20, normal: DEFAULT_TOLERANCE, lot: 70 };
+
+/** What each strength is called on screen, in plain words. */
+export const WAND_LABELS = { little: 'a little', normal: 'normal', lot: 'a lot' };
+
+/** The wand's strengths in the order they are offered. */
+export const WAND_ORDER = ['little', 'normal', 'lot'];
+
+/** How many taps the undo of the tap-to-remove can take back. */
+export const MAX_TAPS = 20;
+
 /** The messages the wand gives a child when it cannot do a good job. */
 export const NO_BACKGROUND_MESSAGE = 'The background could not come off that picture. Try a plain white background, or switch the wand off.';
 export const PHOTO_MESSAGE = 'That looks like a photo. Switching the wand off may look better.';
@@ -325,4 +342,124 @@ export function trimTransparent(data, width, height) {
   }
   if (maxX < 0) return null;
   return { x: minX, y: minY, w: maxX - minX + 1, h: maxY - minY + 1 };
+}
+
+/**
+ * Take away the patch of colour a child tapped, and nothing else.
+ *
+ * The wand reads the border and can only guess; a child knows what is
+ * background, so a tap is the way to clear the bit that was left behind.
+ * Everything within `tolerance` of the colour under the finger goes
+ * see-through, and the fill stops at the character's outline on its own.
+ *
+ * The picture handed in is never changed: a new array comes back, so the
+ * caller can keep the old one and give it back on Undo. See tapHistory().
+ *
+ * @param {Uint8ClampedArray | Uint8Array} data RGBA bytes, 4 per pixel
+ * @param {number} width
+ * @param {number} height
+ * @param {number} x the pixel tapped
+ * @param {number} y
+ * @param {{ tolerance?: number }} [options]
+ * @returns {{ data: Uint8ClampedArray, changed: number }} the new picture, and
+ *   how many pixels it cleared; a tap on a pixel that is already see-through,
+ *   or off the picture, changes nothing
+ */
+export function tapRemove(data, width, height, x, y, { tolerance = DEFAULT_TOLERANCE } = {}) {
+  const w = Math.floor(Number(width));
+  const h = Math.floor(Number(height));
+  const total = w * h;
+  if (!data || !(w > 0) || !(h > 0)) return { data: new Uint8ClampedArray(0), changed: 0 };
+  if (data.length < total * 4) throw new Error('The picture data is smaller than its size.');
+  const out = new Uint8ClampedArray(data);
+
+  const at = Math.floor(Number(x));
+  const down = Math.floor(Number(y));
+  if (!(at >= 0) || !(at < w) || !(down >= 0) || !(down < h)) return { data: out, changed: 0 };
+  const start = down * w + at;
+  // A tap on the empty part of the picture has nothing to take away, and its
+  // colour (often 0,0,0) would eat the character's black outline.
+  if (out[start * 4 + 3] <= TRIM_ALPHA) return { data: out, changed: 0 };
+
+  const r0 = out[start * 4];
+  const g0 = out[start * 4 + 1];
+  const b0 = out[start * 4 + 2];
+  const limit = Math.max(0, Number(tolerance) || 0) ** 2;
+  /** 1 once a pixel has been looked at, so each one is queued at most once. */
+  const seen = new Uint8Array(total);
+  const queue = new Int32Array(total);
+  let head = 0;
+  let tail = 0;
+  let changed = 0;
+  seen[start] = 1;
+  queue[tail++] = start;
+
+  /** Take a neighbour in, if it is the colour the tap started on. */
+  const visit = (n) => {
+    if (seen[n]) return;
+    const p = n * 4;
+    if (out[p + 3] <= TRIM_ALPHA) {
+      // See-through space has no colour to compare: the fill just crosses it,
+      // the way removeBackground() does, so a patch split by an earlier cut
+      // is cleared in one tap.
+      seen[n] = 1;
+      queue[tail++] = n;
+      return;
+    }
+    const dr = out[p] - r0;
+    const dg = out[p + 1] - g0;
+    const db = out[p + 2] - b0;
+    if (dr * dr + dg * dg + db * db > limit) return;
+    seen[n] = 1;
+    queue[tail++] = n;
+  };
+
+  while (head < tail) {
+    const i = queue[head++];
+    const p = i * 4;
+    if (out[p + 3] > TRIM_ALPHA) {
+      out[p + 3] = 0;
+      changed++;
+    }
+    const px = i % w;
+    if (px > 0) visit(i - 1);
+    if (px < w - 1) visit(i + 1);
+    if (i >= w) visit(i - w);
+    if (i + w < total) visit(i + w);
+  }
+
+  return { data: out, changed };
+}
+
+/**
+ * The undo of tap-to-remove: the pictures as they were before the last taps.
+ *
+ * Only the arrays themselves are kept, never a copy of them, so a tap costs
+ * nothing beyond the new picture it already made. The oldest tap falls off
+ * once MAX_TAPS are held: a child tapping away at a big photo would otherwise
+ * hold every one of them in memory.
+ *
+ * @param {number} [max] how many taps to remember (MAX_TAPS by default)
+ * @returns {{ push(data: Uint8ClampedArray): void,
+ *   undo(): Uint8ClampedArray | null, size: number }}
+ */
+export function tapHistory(max = MAX_TAPS) {
+  const keep = Math.max(1, Math.floor(Number(max)) || MAX_TAPS);
+  const kept = [];
+  return {
+    /** Remember the picture as it was before a tap. */
+    push(data) {
+      if (!data) return;
+      kept.push(data);
+      if (kept.length > keep) kept.shift();
+    },
+    /** The picture to go back to, or null when there is no tap to undo. */
+    undo() {
+      return kept.length ? kept.pop() : null;
+    },
+    /** How many taps can be undone. */
+    get size() {
+      return kept.length;
+    },
+  };
 }

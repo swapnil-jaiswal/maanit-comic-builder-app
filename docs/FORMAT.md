@@ -22,7 +22,7 @@ comic
 ├── format, version, id, title, createdAt, updatedAt
 ├── page: { width, height }          // one of the three sizes above
 ├── credits: [nickname, ...]
-├── characters: [{ id, name, style: blocky|cartoon|picture|modern|blockworld, parts: { slot: "<pack>/<item>" }, colors: { name: #rrggbb }, poses? }]
+├── characters: [{ id, name, style: blocky|cartoon|picture|modern|blockworld, parts: { slot: "<pack>/<item>" }, colors: { name: #rrggbb }, poses?: [{ name, hash, scale? }], castId? }]
 ├── assets: { <sha256>: { hash, mime: image/png|image/jpeg, width, height, shelf?, label?, shelvedAt? } }
 └── pages: [{
       id, kind: cover|credits|story|recap,
@@ -57,13 +57,17 @@ A drawing's points are not page units: each x and y is from 0 to 1000 across the
 
 The text fields are `text`, `font` (`"<pack>/<item>"`, default `core/comic-body`), `fontSize` (`null` means "shrink to fit the box", otherwise 8 to 400), `color`, `align` (left, center or right), `fill` and `stroke`. Colours are `#rrggbb` strings.
 
-A **picture character** (`style: "picture"`) is one made outside the packs: in any AI tool, drawn on paper or drawn in the app. It has `parts: {}`, `colors: {}` and `poses: [{ name, hash }]` (1 to 12), where each `hash` names a picture in `assets`. A picture used by a pose counts as in use, and the next episode copies it.
+A **picture character** (`style: "picture"`) is one made outside the packs: in any AI tool, drawn on paper or drawn in the app. It has `parts: {}`, `colors: {}` and `poses: [{ name, hash, scale? }]` (1 to 12), where each `hash` names a picture in `assets`. A picture used by a pose counts as in use, and the next episode copies it.
 
 A **modern character** (`style: "modern"`, pack `modern-basic`) has 13 layered parts. Each part is a 300 x 900 SVG drawn in one shared frame, painted back to front in the order `hair-back`, `body`, `bottoms`, `shoes`, `shirt`, `ears`, `head`, `eyes`, `eyebrows`, `nose`, `mouth`, `hair-front`, `glasses`. A character's colours are `skin`, `hair`, `shirt`, `pants` and `shoes`. In the art `#ff00ff` is the part's own colour and `#00ffff` is skin showing inside another part (a shirt neckline). A face part has an item `<base>-<expression>` for each expression; the base item itself is the happy face.
 
 A new modern character is placed on a page at **250 x 750** (`MODERN_PLACE`, 1 : 3 like the 300 x 900 frame), not 300 x 600 like a blocky kid. The figure stands in the middle of its frame (the ink covers 695 of the frame's 900 rows, `MODERN_INK_HEIGHT`), so 250 x 750 puts the *figure* at 695 / 900 x 750 = 579 page units: about the 588 a blocky kid's art covers of its 600-high box. Choosing a size by the frame instead of the ink would make a modern kid look noticeably smaller next to a blocky one. Crossing the modern boundary with "Change look" resizes the placed object by the same ratio (250 x 750 <-> 300 x 600), keeping its bottom-centre point (its feet) fixed.
 
 A pose `name` is the label the child types in the My characters dialog, and a file must be as strict as the dialog: 1 to 24 characters (the field's own limit), no control characters, not blank after the spaces are tidied, and no two poses of one character with the same name once case and the spaces around it are ignored (`Standing` and ` standing ` clash). The object's `expression` holds the name of the pose it shows.
+
+**The same size in every pose (`pose.scale`).** A pose may carry an optional `scale`, a number from 0.25 to 4 that is absent when it is 1. It is how much bigger than the plain fit that pose's picture has to be drawn so the figure keeps the height it has in the character's **first pose**: a picture with the arms out is wider than a standing one, so fitting it into the same box would make the child look smaller, and a `scale` above 1 gives it a box of the same height that is wider by the same amount. The first pose is the one the other poses are measured against, so it never carries one, and a pose that becomes first (its predecessor was removed) loses its own. `poseScale(baseEntry, poseEntry)` works the value out when a pose is added, `withPose` keeps it, `placeSize` takes it, and `poseBox(pose, assets, page)` gives the box an object showing that pose should have — which `libraryPlacement` uses, so a character placed from My cast in a wide pose arrives the height of its first pose. A pose without `scale` is drawn exactly as before, so an older file opens and looks the same; `src/packages/mychars/poses.js` holds all of this and `validateComic` checks the field only when it is there. Like the My stuff fields below, it is an optional field and **not a format version of its own** (the version stayed 5).
+
+A character **copied out of 🎭 My cast** also carries `castId`, the id of the saved item it came from (`src/format/cast.js`, the same id a `.cast` file holds). It is never needed to draw the character: it is how the app finds the saved item again. A comic made before My cast has no `castId` on any character, which is fine and stays that way; nothing rewrites it.
 
 **🧺 My stuff (optional asset fields).** A picture kept on one of My stuff's shelves is an ordinary `assets` entry with three extra fields:
 
