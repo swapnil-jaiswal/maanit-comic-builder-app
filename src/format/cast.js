@@ -1,6 +1,6 @@
 /**
- * The My cast item: a saved character, object or background (comic format
- * v1 cast, plan B7).
+ * The My cast item: a saved character, object, background or sticker (comic
+ * format v1 cast, plan B7).
  *
  * A cast item holds no picture bytes of its own. It names each picture by the
  * SHA-256 hash of its bytes, which is how the shared image store already keys
@@ -17,7 +17,13 @@ import { MAX_NAME, cleanLabel, characterNameProblem, poseNameProblem } from '../
 /** The cast item shape this version reads and writes. */
 export const CAST_ITEM_VERSION = 1;
 /** What a cast item may be saved as. */
-export const CAST_KINDS = Object.freeze(['character', 'object', 'background']);
+export const CAST_KINDS = Object.freeze(['character', 'object', 'background', 'sticker']);
+/** How a one-picture item is named in a complaint a child reads. */
+const ONE_PICTURE = Object.freeze({
+  object: 'An object',
+  background: 'A background',
+  sticker: 'A sticker',
+});
 /** The two picture types the image store holds. */
 const MIMES = Object.freeze(['image/png', 'image/jpeg']);
 /**
@@ -53,16 +59,18 @@ function wholePixels(value) {
  * The item is built, not checked: a caller that passes a bad name gets an item
  * that validateCastItem() reports on, so the dialog can show the reason.
  * @param {object} props
- * @param {'character' | 'object' | 'background'} props.kind
+ * @param {'character' | 'object' | 'background' | 'sticker'} props.kind
  * @param {string} props.name 1 to 40 letters
  * @param {{ name: string, hash: string, scale?: number }[]} [props.poses] characters only
- * @param {string} [props.hash] the one picture, for an object or a background
+ * @param {string} [props.hash] the one picture, for an object, a background or a sticker
+ * @param {number} [props.width] the picture's width in pixels, for a sticker
+ * @param {number} [props.height] the picture's height in pixels, for a sticker
  * @param {Record<string, { mime: string, width: number, height: number }>} props.assets
  * @param {string} [props.castId] keep an existing id (a copy gives a new one)
  * @param {Date | number | string} [props.now] the time to stamp, for a test
  * @returns {object}
  */
-export function createCastItem({ kind, name, poses, hash, assets, castId, now } = {}) {
+export function createCastItem({ kind, name, poses, hash, width, height, assets, castId, now } = {}) {
   const when = isoTime(now);
   const item = {
     version: CAST_ITEM_VERSION,
@@ -81,6 +89,12 @@ export function createCastItem({ kind, name, poses, hash, assets, castId, now } 
     }));
   } else if (hash !== undefined) {
     item.hash = hash;
+  }
+  // A sticker keeps the size of its one picture on the item itself, so a card
+  // can be laid out without opening the picture store. Nothing else does.
+  if (kind === 'sticker') {
+    if (width !== undefined) item.width = width;
+    if (height !== undefined) item.height = height;
   }
   return item;
 }
@@ -140,7 +154,7 @@ function poseProblems(item, assets) {
  */
 export function validateCastItem(item) {
   if (!item || typeof item !== 'object' || Array.isArray(item)) {
-    return ['A cast item must be a saved character, object or background.'];
+    return ['A cast item must be a saved character, object, background or sticker.'];
   }
   const problems = [];
   if (item.version !== CAST_ITEM_VERSION) {
@@ -150,7 +164,7 @@ export function validateCastItem(item) {
     problems.push('A cast item needs an id of safe letters and numbers.');
   }
   const kindOK = CAST_KINDS.includes(item.kind);
-  if (!kindOK) problems.push(`A cast item must be a ${CAST_KINDS.join(', a ')}.`);
+  if (!kindOK) problems.push('A cast item must be a character, an object, a background or a sticker.');
   const nameProblem = characterNameProblem(item.name);
   if (nameProblem) problems.push(nameProblem);
 
@@ -182,11 +196,18 @@ export function validateCastItem(item) {
   if (kindOK && item.kind === 'character') {
     problems.push(...poseProblems(item, assets));
   } else if (kindOK) {
-    // An object and a background are one picture and nothing else.
+    // An object, a background and a sticker are one picture and nothing else.
     if (typeof item.hash !== 'string' || !HASH_RE.test(item.hash) || !assets || !assets[item.hash]) {
-      problems.push(`A${item.kind === 'object' ? 'n object' : ' background'} needs its one picture.`);
+      problems.push(`${ONE_PICTURE[item.kind] || 'That'} needs its one picture.`);
     }
     if (item.poses !== undefined && item.poses !== null) problems.push('Only a character has poses.');
+    // A sticker says how big its picture is, and a size that is not whole
+    // pixels would place it nowhere: it is refused rather than rounded.
+    if (item.kind === 'sticker'
+      && ((item.width !== undefined && !wholePixels(item.width))
+        || (item.height !== undefined && !wholePixels(item.height)))) {
+      problems.push('A sticker needs its picture size in whole pixels.');
+    }
   }
   return problems;
 }

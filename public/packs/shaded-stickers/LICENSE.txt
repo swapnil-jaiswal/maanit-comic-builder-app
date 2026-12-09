@@ -1,0 +1,12 @@
+3D stickers — pack "shaded-stickers"
+Licence: CC0-1.0 (https://creativecommons.org/publicdomain/zero/1.0/)
+Author: Comic Studio contributors, 2026-12
+
+The stickers in this folder are original artwork: round cartoon animals, foods
+and vehicles drawn as plain SVG shapes for a child's comic. They are not copied
+from, traced from or based on any other game's, brand's or show's art.
+
+Each sticker is drawn in one style: a light from the top left, the main body in
+the recolour key colour (#ff00ff, swapped by recolour()), a darkening towards
+the bottom right and a soft highlight towards the top left, thin dark outlines
+and a small white shine spot.

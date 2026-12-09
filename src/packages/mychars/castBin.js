@@ -28,6 +28,7 @@ const KIND_WORDS = Object.freeze({
   character: '🧑‍🎨 Character',
   object: '📦 Object',
   background: '🏞️ Background',
+  sticker: '🌟 Sticker',
 });
 
 /**

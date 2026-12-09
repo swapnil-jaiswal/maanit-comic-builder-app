@@ -81,8 +81,8 @@ describe('My cast database upgrade', () => {
 });
 
 describe('CastStore', () => {
-  it('knows the three kinds and the agreed limits', () => {
-    expect(CAST_KINDS).toEqual(['character', 'object', 'background']);
+  it('knows the four kinds and the agreed limits', () => {
+    expect(CAST_KINDS).toEqual(['character', 'object', 'background', 'sticker']);
     expect(CAST_LIMITS.perKind).toBe(50);
     expect(CAST_LIMITS.maxPoses).toBe(MAX_POSES);
     expect(CAST_LIMITS.maxBytes).toBe(50 * 1024 * 1024);

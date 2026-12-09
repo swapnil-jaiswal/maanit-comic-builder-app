@@ -8,8 +8,8 @@ Code: `src/format/comic.js` (`createComic`, `createPage`, `createObject`, `valid
 
 - The comic is plain JSON. It does not depend on Fabric.js, so the canvas library can change without changing saved files.
 - Every position and size is in **page units**. A page is one of three sizes: **Tall** 1240 x 1754 (A4 at 150 dpi, the default and the only size v1 and v2 have), **Wide** 1760 x 990 (16:9, made for the old laptop's screen and for printing landscape) or **Square** 1240 x 1240. The canvas view scales these units to the screen; nothing else in the format depends on the size.
-- `format` is `"comic-studio"` and `version` is the whole number `5`. A file from a newer version is refused with a friendly message. Format 4 adds only optional looks and sounds, and format 5 only optional flipbook actors (last two sections); a comic that uses none of them saves the same bytes it did in version 3.
-- A version 1, 2, 3 or 4 file still opens: `migrateComic` upgrades it **in place** (it raises `version` 1 → 2 → 3 → 4 → 5 and returns the same document), which is what `Editor.loadComic` and `readComicFile` rely on. No existing object is reinterpreted and no field is rewritten, so an old Tall comic behaves exactly as before.
+- `format` is `"comic-studio"` and `version` is the whole number `6`. A file from a newer version is refused with a friendly message. Format 4 adds only optional looks and sounds, format 5 only optional flipbook actors, and format 6 only two optional sticker turns (last three sections); a comic that uses none of them saves the same bytes it did in version 3.
+- A version 1, 2, 3, 4 or 5 file still opens: `migrateComic` upgrades it **in place** (it raises `version` 1 → 2 → 3 → 4 → 5 → 6 and returns the same document), which is what `Editor.loadComic` and `readComicFile` rely on. No existing object is reinterpreted and no field is rewritten, so an old Tall comic behaves exactly as before.
 - **Older app, newer file.** A comic saved by this version — Tall too — does not open in an older copy of the app until that copy updates, and updating needs a network connection. The older build refuses with the existing "This comic was made with a newer version of the app" message and changes nothing, including a copy it syncs. This is the accepted cost of one format version for all three shapes.
 - `createdAt` and `updatedAt` are ISO date-time strings.
 - Art from a pack is referenced as `"<pack-id>/<item-id>"` (for example `"blocky-basic/head-01"`), because item ids are only unique inside one pack. Fonts are pack items too.
@@ -45,7 +45,7 @@ Every object has `id`, `type`, `x`, `y`, `w`, `h`, `rotation` (degrees), `flipX`
 | `sfx` | the text fields and the sound-word fields of section 6 |
 | `image` | `assetHash` |
 | `character` | `characterId`, `expression` (for a picture character: the name of one of its poses) |
-| `sticker` | `assetRef` (`"<pack>/<item>"`), `tint` (`null` or a colour) |
+| `sticker` | one of `assetRef` (`"<pack>/<item>"`, a pack item) or `assetHash` (a picture in the comic's assets, the child's own sticker), `tint` (`null` or a colour, ignored by a picture sticker), and from format 6 `turnY` and `tipX` (see *Format 6*) |
 | `drawing` | `strokes: [{ color, width, points: [x1, y1, x2, y2, ...], fill? }]` |
 | `flipbook` | `fps` (2, 3, 4, 6, 8, 10 or 12; a new flipbook starts at 12), `loop` (default `true`), `frames: [{ id, hold, strokes: [{ color, width, points }] }]`, and optionally `pingpong` and `actors` (section 7) |
 
@@ -68,6 +68,8 @@ A pose `name` is the label the child types in the My characters dialog, and a fi
 **The same size in every pose (`pose.scale`).** A pose may carry an optional `scale`, a number from 0.25 to 4 that is absent when it is 1. It is how much bigger than the plain fit that pose's picture has to be drawn so the figure keeps the height it has in the character's **first pose**: a picture with the arms out is wider than a standing one, so fitting it into the same box would make the child look smaller, and a `scale` above 1 gives it a box of the same height that is wider by the same amount. The first pose is the one the other poses are measured against, so it never carries one, and a pose that becomes first (its predecessor was removed) loses its own. `poseScale(baseEntry, poseEntry)` works the value out when a pose is added, `withPose` keeps it, `placeSize` takes it, and `poseBox(pose, assets, page)` gives the box an object showing that pose should have — which `libraryPlacement` uses, so a character placed from My cast in a wide pose arrives the height of its first pose. A pose without `scale` is drawn exactly as before, so an older file opens and looks the same; `src/packages/mychars/poses.js` holds all of this and `validateComic` checks the field only when it is there. Like the My stuff fields below, it is an optional field and **not a format version of its own** (the version stayed 5).
 
 A character **copied out of 🎭 My cast** also carries `castId`, the id of the saved item it came from (`src/format/cast.js`, the same id a `.cast` file holds). It is never needed to draw the character: it is how the app finds the saved item again. A comic made before My cast has no `castId` on any character, which is fine and stays that way; nothing rewrites it.
+
+**🎭 My cast keeps four kinds of thing** (`CAST_KINDS` in `src/format/cast.js`): a `character` (one or more poses), an `object`, a `background` and a `sticker`. The first three were in the first My cast; the fourth — the child's own picture, kept from ✨ Make with ChatGPT ("🌟 Keep as my sticker") or from a `{ type: 'sticker', assetHash }` object on a page — is the same item shape with one picture, and it also records that picture's `width` and `height` so a card can be laid out without opening the picture store. A cast item is not part of `comic.json`: it is one record in the device's My cast, and using it COPIES it into the comic (its picture becomes an `assets` entry, and a sticker lands as a `sticker` object with `assetHash`). Being a fourth kind needed no new format version, and a reader that does not know a sticker treats it as it treats any item it cannot use.
 
 **🧺 My stuff (optional asset fields).** A picture kept on one of My stuff's shelves is an ordinary `assets` entry with three extra fields:
 
@@ -273,3 +275,63 @@ character the flipbook still shows.
 
 Actors hold no ink: the frame and flipbook point limits count drawn strokes only. Sprites are never
 stored in the comic; a publication carries one PNG per actor and pose.
+
+## Format 6: turning a sticker
+
+Code: `src/format/comic.js` (`FORMAT_VERSION`, `STICKER_TURNS`, `STICKER_TURN_LIMIT`,
+`STICKER_TURN_STEP`, and the check inside `checkObjectFields`); the art is drawn by
+`turnStickerPart` in `src/packages/characters/index.js`.
+
+Format 6 adds two optional fields to a **sticker**, and to nothing else. Both are degrees, both are
+absent when the sticker is flat, so a sticker that never turned saves the same bytes it did, and a
+version 5 comic opens unchanged and is raised to 6 in place.
+
+| Field | Rule |
+| --- | --- |
+| `turnY` | -60 to 60 degrees, around the up-down line: the sticker turns to the left or the right, as a door does. |
+| `tipX` | -60 to 60 degrees, forwards or backwards: the sticker tips away from the child or towards them, as a picture on a table does. |
+
+- Both are numbers and finite; a value outside the range is refused, and either field on any other
+  object type is refused too (a bubble's words would read sideways).
+- `absent` and `0` mean the same thing: flat. The app never writes `0`, so "Flat again" removes the
+  field again (`src/packages/objects/ops.js`, `turnPatch`).
+- One press of the object bar's Turn or Tip buttons moves a sticker by `STICKER_TURN_STEP` (15
+  degrees), and each press is one Undo.
+- The turns are drawn **inside** the sticker's own `w` x `h` box, about its middle: the art is
+  scaled to `cos(turnY)` across and `cos(tipX)` down and leans by a small skew when only one of the
+  two is set. The box itself never changes, so the selection, snapping, panel order, thumbnails, the
+  flipbook and every export (PDF, DOCX, the reader, the GIF) keep the same rectangle.
+- `flipX` (format 1) and `flipY` mirror the whole sticker; a turn and a mirror are different things
+  and may be combined.
+- An actor made from a page sticker keeps its `tint`, its mirrors and its two turns, so the flipbook
+  moves the sticker the child turned. The sprite cache names a turned sticker's pictures separately
+  (`artTurnKey` in `src/packages/flipbook/sprites.js`), so a turn never draws the old picture.
+
+### A sticker that holds the child's own picture
+
+"🌟 My sticker" — a picture the child made with ChatGPT and the app cleaned, trimmed to sticker size
+and edged in white — is a **sticker**, not an image: it flips, turns, tips, acts in a flipbook and is
+copied like every other sticker. It carries `assetHash` (a picture in the comic's assets, named the
+way an image object names one) **in place of** `assetRef`:
+
+| Field | Rule |
+| --- | --- |
+| `assetRef` | a pack item, `"<pack>/<item>"`. Empty or absent when the sticker holds a picture. |
+| `assetHash` | a key of `assets`. Absent on a pack sticker. |
+| `tint` | kept only for pack art; a picture sticker ignores it, because its colours are its own. |
+
+- Exactly one of `assetRef` and `assetHash` names the art: a sticker with both, or with neither, is
+  refused (`checkObjectBody` in `src/format/comic.js`). An empty `assetRef` counts as absent, which is
+  what `createObject('sticker', { assetHash })` leaves behind.
+- Still format 6: no version was raised for it, because a pack sticker saves exactly the bytes it did.
+- The picture is drawn by the sticker renderer (`buildSticker` in `src/packages/characters/index.js`)
+  inside the same inner part that applies `turnY` and `tipX`, so Turn, Tip and the mirrors work the
+  same, and the outer box is unchanged.
+- The picture is counted as used wherever an image object's picture is: the clean-up
+  (`assetInUse` in `src/core/assetEdits.js`, including a flipbook actor that shows it), the copy and
+  paste between comics (`clipboardNeeds`, `pastedUses`, `pasteable` in
+  `src/packages/objects/ops.js`), the next episode (`collectAssets` in
+  `src/packages/export/episode.js`), and every export that goes through `buildObject` — so the
+  picture is in the saved file's `images/` folder and the PDF, DOCX, reader and GIF show it.
+- An actor made from a page sticker keeps its `assetHash` with its size, colour, mirrors and turns.
+

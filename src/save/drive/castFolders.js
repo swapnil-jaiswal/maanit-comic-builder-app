@@ -1,6 +1,6 @@
 /**
  * The folders My cast keeps its files in: "Comic Studio/My cast/{Characters,
- * Objects,Backgrounds}" (plan B7, wave 2).
+ * Objects,Backgrounds,Stickers}" (plan B7, wave 2; stickers wave 2).
  *
  * Every folder carries its own `appProperties.app` tag, so it is found by what
  * it is rather than by where it sits: a child who moves a folder inside Drive
@@ -19,6 +19,7 @@ export const CAST_FOLDER_TAGS = Object.freeze({
   character: 'comic-studio-cast-characters',
   object: 'comic-studio-cast-objects',
   background: 'comic-studio-cast-backgrounds',
+  sticker: 'comic-studio-cast-stickers',
 });
 
 /** What each folder is called in Drive. Plain words a grown-up reads there. */
@@ -27,10 +28,11 @@ export const CAST_FOLDER_NAMES = Object.freeze({
   character: 'Characters',
   object: 'Objects',
   background: 'Backgrounds',
+  sticker: 'Stickers',
 });
 
-/** The three kinds, in the order My cast shows them. */
-const KINDS = Object.freeze(['character', 'object', 'background']);
+/** The four kinds, in the order My cast shows them. */
+const KINDS = Object.freeze(['character', 'object', 'background', 'sticker']);
 
 /**
  * The oldest folder with one tag, or null. A folder in Drive's bin is not the
@@ -65,13 +67,14 @@ async function ensureTaggedFolder(api, tag, name, parentId) {
 }
 
 /**
- * The four folder ids My cast syncs into, making whichever are missing.
+ * The folder ids My cast syncs into, making whichever are missing.
  *
  * The grown-up's Drive keeps one "Comic Studio" folder already (it holds the
  * comics), and My cast lives inside it, so nothing appears at the top level
  * beside it.
  * @param {object} api a Drive client (src/save/drive/api.js) or the fake
- * @returns {Promise<{ root: string, character: string, object: string, background: string }>}
+ * @returns {Promise<{ root: string, character: string, object: string,
+ *   background: string, sticker: string }>}
  */
 export async function ensureCastFolders(api) {
   const comics = await api.ensureFolder();
@@ -81,13 +84,21 @@ export async function ensureCastFolders(api) {
   for (const kind of KINDS) {
     ids[kind] = await ensureTaggedFolder(api, CAST_FOLDER_TAGS[kind], CAST_FOLDER_NAMES[kind], root);
   }
-  return { root: ids.root, character: ids.character, object: ids.object, background: ids.background };
+  return {
+    root: ids.root,
+    character: ids.character,
+    object: ids.object,
+    background: ids.background,
+    sticker: ids.sticker,
+  };
 }
 
 /**
  * Folder ids to `.cast` files: what a plan or a list needs to know which folder
  * a kind of item goes in. Kept here so the tag and the kind cannot drift apart.
- * @param {{ character: string, object: string, background: string }} folders
+ * A kind with no folder of its own (a file from a newer version) goes in the
+ * root, which every one of our folders is under.
+ * @param {{ root: string, character: string, object: string, background: string, sticker: string }} folders
  * @param {string} kind
  * @returns {string}
  */

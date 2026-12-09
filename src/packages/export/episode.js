@@ -5,7 +5,7 @@
  * away the pages, so episode 2 starts with the same cast and a fresh cover.
  * Everything here is plain data work, so it runs in unit tests without a DOM.
  */
-import { createComic } from '../../format/comic.js';
+import { createComic, objectPictureHashes } from '../../format/comic.js';
 import { shapeOf } from '../../format/shapes.js';
 
 /**
@@ -55,8 +55,10 @@ export function collectAssets(comic, objects) {
   const out = {};
   const table = (comic && comic.assets) || {};
   for (const object of objects || []) {
-    if (object && object.type === 'image' && object.assetHash && table[object.assetHash]) {
-      out[object.assetHash] = { ...table[object.assetHash] };
+    // An object can show more than one picture: a flipbook's actors may hold
+    // picture stickers or images of their own.
+    for (const hash of objectPictureHashes(object)) {
+      if (table[hash]) out[hash] = { ...table[hash] };
     }
   }
   return out;

@@ -6,10 +6,10 @@
 import { registry } from '../../core/registry.js';
 import { renderers } from '../../core/renderers.js';
 import { addObject, updateObject, putCharacter } from '../../core/edits.js';
-import { createObject, newId } from '../../format/comic.js';
+import { createObject, newId, STICKER_TURN_LIMIT } from '../../format/comic.js';
 import { loadPack, svgText, recolour, findItem } from '../../assets/packs.js';
 import {
-  partBoxes, partRef, starterCharacters, blankCharacter, packFor, EXPRESSIONS, SLOT_COLOURS, STYLE_PACKS,
+  partBoxes, partRef, starterCharacters, blankCharacter, packFor, EXPRESSIONS, SLOT_COLOURS,
   crossesFrames, placedSize, placeCharacterOnPage, resizedAcrossStyles, nearestFrame, standingInFrame,
   figureScale, figureFloorGap,
 } from './parts.js';
@@ -252,14 +252,19 @@ async function buildCharacter(object, ctx) {
  * The colour a recolourable sticker has before the child picks one: the art
  * marks the recolourable area with the recolour key, which is never shown.
  */
-const STICKER_COLOURS = {
+export const STICKER_COLOURS = {
   'blocky-basic/star': '#ffd600',
   'blocky-basic/heart': '#e53935',
   'cartoon-basic/balloon': '#e53935',
 };
 
-/** @param {string} ref @param {string | null} tint */
-function stickerColour(ref, tint) {
+/**
+ * The colour a recolourable sticker is drawn in: the child's tint, or the
+ * sticker's own colour. Shared with the sticker library.
+ * @param {string} ref "<pack>/<item>"
+ * @param {string | null} tint
+ */
+export function stickerColour(ref, tint) {
   return tint || STICKER_COLOURS[ref] || '#e53935';
 }
 
@@ -280,10 +285,169 @@ export function stickerSize(item) {
   return { w: STICKER_WIDTH, h: Math.max(1, Math.round(STICKER_WIDTH * ratio)) };
 }
 
+/** How far the art leans, in degrees, when only one of the two turns is set. */
+export const STICKER_TURN_SKEW = 10;
+
+/**
+ * A turn as the art draws it: a number in range, and 0 when it is absent.
+ * The saved range is the format's (format v6), so a hand-made file cannot
+ * fold a sticker in half.
+ * @param {unknown} value
+ * @returns {number} degrees
+ */
+export function stickerAngle(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return 0;
+  return Math.max(-STICKER_TURN_LIMIT, Math.min(STICKER_TURN_LIMIT, n));
+}
+
+/**
+ * How a turned sticker's art is drawn: `turnY` (around the up-down line)
+ * foreshortens the width, `tipX` (forwards/back) foreshortens the height, and
+ * one turn on its own leans the art a little, so a lean reads as a lean and
+ * not as a narrow sticker.
+ * @param {object} object a sticker object
+ * @returns {{ turnY: number, tipX: number, scaleX: number, scaleY: number, skewX: number }}
+ */
+export function stickerTurn(object) {
+  const turnY = stickerAngle(object && object.turnY);
+  const tipX = stickerAngle(object && object.tipX);
+  const rad = Math.PI / 180;
+  let skewX = 0;
+  if (turnY && !tipX) skewX = STICKER_TURN_SKEW * Math.sin(rad * turnY);
+  else if (tipX && !turnY) skewX = -STICKER_TURN_SKEW * Math.sin(rad * tipX);
+  return { turnY, tipX, scaleX: Math.cos(rad * turnY), scaleY: Math.cos(rad * tipX), skewX };
+}
+
+/**
+ * Turn a sticker's art inside its own box.
+ *
+ * The art is scaled about the middle of the w x h box and leans with a small
+ * skew; the box itself is untouched, so the selection handles, snapping, panel
+ * order, thumbnails, the flipbook place and every export (PDF, DOCX, the
+ * reader, the GIF) keep the same rectangle and get the turn for free.
+ * @param {object} part the art, already fitted to (0, 0)-(w, h)
+ * @param {object} object the sticker
+ * @returns {object} the same part
+ */
+export function turnStickerPart(part, object) {
+  const turn = stickerTurn(object);
+  const base = baseOf(part);
+  if (!turn.turnY && !turn.tipX) {
+    // Flat: an art that was never turned is left exactly as it was made.
+    if (part.stickerTurned !== true) return part;
+    // The child pressed Flat again: put the art back where it was made, from
+    // the base and not from the last turn, so a second press of Turn starts
+    // from the flat art rather than from the turned one.
+    part.set({
+      originX: 'left',
+      originY: 'top',
+      left: base.left,
+      top: base.top,
+      scaleX: base.scaleX,
+      scaleY: base.scaleY,
+      skewX: base.skewX,
+    });
+    part.stickerTurned = false;
+    if (typeof part.setCoords === 'function') part.setCoords();
+    return part;
+  }
+  part.set({
+    originX: 'center',
+    originY: 'center',
+    left: Math.max(0, Number(object.w) || 0) / 2,
+    top: Math.max(0, Number(object.h) || 0) / 2,
+    scaleX: base.scaleX * turn.scaleX,
+    scaleY: base.scaleY * turn.scaleY,
+    skewX: base.skewX + turn.skewX,
+  });
+  part.stickerTurned = true;
+  if (typeof part.setCoords === 'function') part.setCoords();
+  return part;
+}
+
+/**
+ * The art as it was made, before any turn: a turn is always worked out from
+ * this, so pressing Turn twice moves the art one step further and never
+ * compounds the scale (a sticker would shrink away otherwise).
+ * @param {object} part the art fitted to the box
+ * @returns {{ left: number, top: number, scaleX: number, scaleY: number, skewX: number }}
+ */
+function baseOf(part) {
+  if (part.stickerBase) return part.stickerBase;
+  return {
+    left: Number(part.left) || 0,
+    top: Number(part.top) || 0,
+    scaleX: Number(part.scaleX) || 1,
+    scaleY: Number(part.scaleY) || 1,
+    skewX: Number(part.skewX) || 0,
+  };
+}
+
+/**
+ * Remember the art as it was made, so turnStickerPart can always work from it.
+ * @param {object} part the art, fitted to the sticker's box and not yet turned
+ * @returns {object} the same part
+ */
+function rememberBase(part) {
+  part.stickerBase = baseOf(part);
+  return part;
+}
+
 async function buildSticker(object, ctx) {
+  // A picture sticker (the child's own, made with ChatGPT and cleaned by the
+  // app) shows a picture from the comic's assets, the way an image object does.
+  // It goes inside the same turned part, so Turn/Tip and the flips work the
+  // same; its colours are its own, so `tint` is not offered and not used.
+  if (typeof object.assetHash === 'string' && object.assetHash) {
+    const part = await buildStickerPicture(object, ctx);
+    return part ? [turnStickerPart(rememberBase(part), object)] : [];
+  }
   const svg = recolour(await svgText(object.assetRef), stickerColour(object.assetRef, object.tint));
   const part = await svgInBox(ctx.fabric, svg, { x: 0, y: 0, w: object.w, h: object.h });
-  return part ? [part] : [];
+  return part ? [turnStickerPart(rememberBase(part), object)] : [];
+}
+
+/**
+ * What this sticker's art was drawn from: the pack item or the picture, its
+ * colour, and the box. A turn is not in it — only turnY and tipX changed means
+ * the same art, so the group is kept and only the turn is applied again.
+ * @param {object} object the sticker
+ * @returns {string}
+ */
+function stickerArtKey(object) {
+  return [
+    Math.round(Number(object.w) || 0),
+    Math.round(Number(object.h) || 0),
+    typeof object.assetRef === 'string' ? object.assetRef : '',
+    typeof object.assetHash === 'string' ? object.assetHash : '',
+    typeof object.tint === 'string' ? object.tint : '',
+  ].join('|');
+}
+
+/**
+ * The child's own sticker as one picture, fitted to the sticker's w x h box.
+ * Fabric's width and height on an image are a crop of its pixels, not a size,
+ * so the picture keeps its own pixels and is scaled into the box.
+ * @param {object} object the picture sticker
+ * @param {import('../../core/renderers.js').RenderContext} ctx
+ * @returns {Promise<object | null>} the image part, or null when it cannot be read
+ */
+async function buildStickerPicture(object, ctx) {
+  const w = Math.max(1, Math.round(Number(object.w) || 1));
+  const h = Math.max(1, Math.round(Number(object.h) || 1));
+  let element = null;
+  try {
+    element = await loadPicture(ctx.assets, object.assetHash);
+  } catch (e) {
+    console.error(`Could not load picture ${object.assetHash}:`, e);
+  }
+  if (!element) return null;
+  const image = new ctx.fabric.FabricImage(element, { left: 0, top: 0, objectCaching: false });
+  const naturalW = element.naturalWidth || element.width || w;
+  const naturalH = element.naturalHeight || element.height || h;
+  image.set({ width: naturalW, height: naturalH, cropX: 0, cropY: 0, scaleX: w / naturalW, scaleY: h / naturalH });
+  return image;
 }
 
 /**
@@ -355,7 +519,29 @@ renderers.register({
 renderers.register({
   type: 'sticker',
   async create(object, ctx) {
-    return ctx.fixedGroup(await buildSticker(object, ctx), object.w, object.h, { objectCaching: true });
+    // The turns are drawn inside this group (turnStickerPart), so the group
+    // is still exactly w x h and nothing outside the sticker has to know.
+    const group = ctx.fixedGroup(await buildSticker(object, ctx), object.w, object.h, { objectCaching: true });
+    // What the group was drawn from, and the art inside it, so update() can
+    // tell a turn from new art.
+    group.stickerPart = group.getObjects ? group.getObjects()[0] : null;
+    group.stickerKey = stickerArtKey(object);
+    return group;
+  },
+  /**
+   * A press of Turn or Tip changes neither the pack item nor the picture, so
+   * the group is kept and its art is turned again in place: a picture sticker
+   * is not read and decoded from the store for nothing (it is the slowest
+   * sticker there is). New art, a new colour or a new box means a new part, so
+   * the core rebuilds the group.
+   */
+  update(view, object) {
+    const part = view && view.stickerPart;
+    if (!part || view.stickerKey !== stickerArtKey(object)) return 'rebuild';
+    turnStickerPart(part, object);
+    // The group keeps a cache of its own drawing, so it must be made again.
+    view.dirty = true;
+    return undefined;
   },
 });
 
@@ -701,52 +887,18 @@ registry.register({
   shortcut: 'k',
   oneShot: true,
   async activate(editor) {
-    const packs = [];
-    for (const id of Object.values(STYLE_PACKS)) {
-      try {
-        packs.push(await loadPack(id));
-      } catch (e) {
-        console.warn(e);
-      }
-    }
-    openPopover('Add a sticker', (el) => {
-      el.classList.add('characters-grid');
-      for (const pack of packs) for (const item of pack.items.filter((i) => i.kind === 'sticker')) {
-        const b = button('', () => {
-          // Sized from the item: a prop's own shape, not a 220 x 220 square
-          // that stretches it.
-          placeOnPage(editor, createObject('sticker', { assetRef: `${pack.id}/${item.id}`, ...stickerSize(item) }));
-          closePopover();
-        });
-        const img = document.createElement('img');
-        const ref = `${pack.id}/${item.id}`;
-        // Recolourable art is shown in its usual colour, not the recolour key.
-        const file = `${import.meta.env.BASE_URL}packs/${pack.id}/${item.file}`;
-        if (item.recolourable) {
-          // Never show the raw file: its recolour key is a loud magenta.
-          // The picture appears once it has its usual colour.
-          img.style.visibility = 'hidden';
-          svgText(ref).then((svg) => {
-            img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(recolour(svg, stickerColour(ref, null)))}`;
-            img.style.visibility = '';
-          }).catch(() => {
-            img.alt = `${item.id.replace(/-/g, ' ')} (could not load)`;
-          });
-        } else {
-          img.src = file;
-        }
-        img.alt = item.id.replace(/-/g, ' ');
-        b.append(img);
-        b.setAttribute('aria-label', img.alt);
-        el.append(b);
-      }
-    }, '⭐ Stickers');
+    // One sticker library for both rail tiles: ⭐ lands on the art style's own
+    // stickers, 🧊 (src/packages/stickers) lands on the block pack. Imported
+    // here, not at the top of the file, because the library imports this
+    // module's colours and a top-level import both ways would be a cycle.
+    const { openLibrary } = await import('../stickers/index.js');
+    openLibrary(editor, 'style');
   },
 });
 
 /** While one character is selected, offer its expressions. */
-/** Colours a recolourable sticker can take. */
-const TINTS = ['#e53935', '#fb8c00', '#fdd835', '#43a047', '#2f6fdf', '#8e24aa', '#ff69b4', '#212121'];
+/** Colours a recolourable sticker can take; the sticker library reuses them. */
+export const TINTS = ['#e53935', '#fb8c00', '#fdd835', '#43a047', '#2f6fdf', '#8e24aa', '#ff69b4', '#212121'];
 
 /**
  * While one character is selected, offer its expressions and "Change look";

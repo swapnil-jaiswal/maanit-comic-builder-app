@@ -1,5 +1,5 @@
 /**
- * Comic format v5: the saved shape of a comic.
+ * Comic format v6: the saved shape of a comic.
  *
  * The format is plain JSON in page coordinates and does not depend on
  * Fabric.js. Image bytes are never stored inside the JSON: an image object
@@ -11,11 +11,13 @@
  * sounds: four more bubble styles, joined and curved-tail bubbles, bold/italic
  * letters, a letter outline, a box line and box shape, sound-word art, a second
  * fill and a sound, and a fill on a closed drawing stroke. Version 5 adds actor
- * puppets to a flipbook: `pingpong` and `actors`. Every version 5 field is
- * optional and absent at its default, so no existing object is reinterpreted
- * and an old comic keeps its bytes. A version 1, 2, 3 or 4 comic is upgraded in
- * place by migrateComic; the rules of the new fields are in look.js and
- * flipbook.js.
+ * puppets to a flipbook: `pingpong` and `actors`. Version 6 adds two more turns
+ * to a sticker, `turnY` and `tipX`: degrees around the up-down line and
+ * forwards/back, so a sticker can lean and tip as well as be mirrored. Every
+ * version 6 field is optional and absent at its default (flat), so no existing
+ * object is reinterpreted and an old comic keeps its bytes. A version 1, 2, 3,
+ * 4 or 5 comic is upgraded in place by migrateComic; the rules of the new
+ * fields are in look.js and flipbook.js.
  */
 
 import {
@@ -29,7 +31,16 @@ import { validateLook, validateJoins, validateFill } from './look.js';
 export { SHAPES, PAGE_SIZES, shapeOf, isKnownPageSize, pageSizeChoices };
 
 export const FORMAT_NAME = 'comic-studio';
-export const FORMAT_VERSION = 5;
+export const FORMAT_VERSION = 6;
+/**
+ * The two extra turns a sticker can have (format 6), in degrees: `turnY` is
+ * around the up-down line and `tipX` is forwards/back. Absent means flat.
+ */
+export const STICKER_TURNS = Object.freeze(['turnY', 'tipX']);
+/** The most a sticker may turn or tip either way, in degrees. */
+export const STICKER_TURN_LIMIT = 60;
+/** One press of the Turn or Tip button moves a sticker by this many degrees. */
+export const STICKER_TURN_STEP = 15;
 
 /**
  * The default page size in page units (A4 at 150 dpi), kept under its old name
@@ -68,6 +79,46 @@ export const OBJECT_TYPES = Object.freeze([
 ]);
 
 export const TEXT_ALIGNS = Object.freeze(['left', 'center', 'right']);
+
+/**
+ * The picture an object shows, when it shows one of the comic's own assets: an
+ * image object, or a sticker holding the child's own sticker (`assetHash`,
+ * format v6). Everything that collects used pictures — the paste, the clean-up,
+ * the export, the next episode — asks this, so a picture sticker counts exactly
+ * like a picture.
+ * @param {object} object
+ * @returns {string | null} the hash, or null when the object shows no picture
+ */
+export function pictureHash(object) {
+  if (!object) return null;
+  if (object.type !== 'image' && object.type !== 'sticker') return null;
+  const hash = object.assetHash;
+  return typeof hash === 'string' && hash ? hash : null;
+}
+
+/**
+ * EVERY picture one object uses: its own (an image, or a picture sticker) and
+ * the picture of each of a flipbook's actors (`actor.obj` may be an image or a
+ * picture sticker too). One helper, so a copy, a paste, the clean-up and the
+ * export cannot disagree about what an object needs — a flipbook whose actor
+ * is a picture sticker used to look like an object with no picture at all, so
+ * its picture was left behind and the pasted comic would not validate.
+ * @param {object} object
+ * @returns {string[]} the hashes, in the order they are drawn
+ */
+export function objectPictureHashes(object) {
+  const out = [];
+  const own = pictureHash(object);
+  if (own) out.push(own);
+  if (object && object.type === 'flipbook' && Array.isArray(object.actors)) {
+    for (const actor of object.actors) {
+      const hash = pictureHash(actor && actor.obj);
+      if (hash) out.push(hash);
+    }
+  }
+  return out;
+}
+
 export const PART_SLOTS = Object.freeze(['head', 'eyes', 'mouth', 'body', 'legs', 'accessory', 'hair-back', 'bottoms', 'shoes', 'shirt', 'ears', 'eyebrows', 'nose', 'hair-front', 'glasses', 'back', 'arms', 'neck', 'hat', 'held']);
 
 /** The bundled font used when a text object does not name one. */
@@ -405,6 +456,18 @@ export function checkObjectFields(o, q, err, ctx) {
   if (typeof o.flipY !== 'boolean') err(`${q}.flipY`, 'must be true or false');
   if (typeof o.locked !== 'boolean') err(`${q}.locked`, 'must be true or false');
   if (o.panelId !== null && !ctx.panelIds.has(o.panelId)) err(`${q}.panelId`, 'must be null or a panel on this page');
+  // Version 6: two more turns, and stickers only. Both are absent when the
+  // sticker is flat, so a sticker that never turned saves exactly as it did.
+  for (const key of STICKER_TURNS) {
+    if (o[key] === undefined) continue;
+    if (o.type !== 'sticker') {
+      err(`${q}.${key}`, 'only a sticker turns this way');
+    } else if (!isNum(o[key])) {
+      err(`${q}.${key}`, 'must be a number');
+    } else if (o[key] < -STICKER_TURN_LIMIT || o[key] > STICKER_TURN_LIMIT) {
+      err(`${q}.${key}`, `must be between -${STICKER_TURN_LIMIT} and ${STICKER_TURN_LIMIT} degrees`);
+    }
+  }
 }
 
 /**
@@ -443,10 +506,32 @@ export function checkObjectBody(o, q, err, ctx) {
       if (!ctx.characterIds.has(o.characterId)) err(`${q}.characterId`, 'unknown character');
       checkStr(o.expression, `${q}.expression`, err);
       break;
-    case 'sticker':
-      checkRef(o.assetRef, `${q}.assetRef`, err);
+    case 'sticker': {
+      // A sticker holds either a pack item (`assetRef`) or the child's own
+      // picture (`assetHash`, a picture in this comic's assets, the same way an
+      // image object names its picture) — exactly one of the two. This is
+      // format v6 with no new version, because a pack sticker saves exactly the
+      // bytes it did.
+      const hasRef = typeof o.assetRef === 'string' && o.assetRef !== '';
+      const hasHash = typeof o.assetHash === 'string' && o.assetHash !== '';
+      if (o.assetHash !== undefined && typeof o.assetHash !== 'string') {
+        err(`${q}.assetHash`, 'must name an entry in assets');
+      }
+      if (hasRef && hasHash) {
+        err(`${q}.assetHash`, 'a sticker has a pack item or a picture, not both');
+      } else if (!hasRef && !hasHash) {
+        err(`${q}.assetRef`, 'must name a pack item or a picture in assets');
+      } else if (hasRef) {
+        checkRef(o.assetRef, `${q}.assetRef`, err);
+      } else if (!HASH_RE.test(o.assetHash) || !isObj(ctx.assets) ||
+          !Object.prototype.hasOwnProperty.call(ctx.assets, o.assetHash)) {
+        err(`${q}.assetHash`, 'must name an entry in assets');
+      }
+      // Recolour is pack art only: a picture sticker ignores `tint`, but a
+      // bad colour is still a mistake in the file.
       if (o.tint !== null) checkColor(o.tint, `${q}.tint`, err);
       break;
+    }
     case 'drawing': {
       if (!Array.isArray(o.strokes)) { err(`${q}.strokes`, 'must be an array'); break; }
       if (o.strokes.length > LIMITS.maxStrokesPerDrawing) {
@@ -490,7 +575,8 @@ export function checkObjectBody(o, q, err, ctx) {
  * because no added version reinterprets an existing field: v2 added the
  * flipbook type (new objects only), v3 added page shapes (the page size was
  * already saved, and a Tall page keeps its size), v4 added optional looks and
- * sounds and v5 optional flipbook actors, both absent at their defaults.
+ * sounds, v5 optional flipbook actors, and v6 optional sticker turns, all
+ * absent at their defaults.
  * @param {object} doc
  * @returns {object} the same document
  */
@@ -504,7 +590,33 @@ export function migrateComic(doc) {
   if (doc.version < 3) doc.version = 3;
   if (doc.version < 4) doc.version = 4;
   if (doc.version < 5) doc.version = 5;
+  if (doc.version < 6) doc.version = 6;
+  // A turn of 0 is flat, and the app never saves a flat turn (turnPatch takes
+  // the field off again at 0). A hand-made or older file that keeps the 0
+  // would otherwise save different bytes for the same picture, so the 0 goes
+  // here and every file reads the same as a fresh one.
+  for (const page of Array.isArray(doc.pages) ? doc.pages : []) {
+    const objects = page && Array.isArray(page.objects) ? page.objects : [];
+    for (const object of objects) flattenTurns(object);
+  }
   return doc;
+}
+
+/**
+ * Take the flat (0) turns off one object, and off every flipbook actor's own
+ * object: an actor is a real object, so it follows the same rule.
+ * @param {object} object
+ * @returns {object} the same object
+ */
+function flattenTurns(object) {
+  if (!object || typeof object !== 'object') return object;
+  for (const key of STICKER_TURNS) {
+    if (object[key] === 0) delete object[key];
+  }
+  if (object.type === 'flipbook' && Array.isArray(object.actors)) {
+    for (const actor of object.actors) flattenTurns(actor && actor.obj);
+  }
+  return object;
 }
 
 function isObj(v) {

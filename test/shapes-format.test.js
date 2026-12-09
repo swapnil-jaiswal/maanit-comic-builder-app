@@ -48,7 +48,7 @@ describe('page shapes (format v3)', () => {
     expect(createComic('x', 'square').page).toEqual({ width: 1240, height: 1240 });
     expect(createComic('x').page).toEqual({ width: 1240, height: 1754 });
     expect(createComic('x', 'wide').version).toBe(FORMAT_VERSION);
-    expect(FORMAT_VERSION).toBe(5);
+    expect(FORMAT_VERSION).toBe(6);
   });
 
   it('accepts all three sizes and names them when the size is wrong', () => {
@@ -125,10 +125,10 @@ describe('migrateComic to version 3', () => {
     expect(withoutVersion(comic)).toEqual(withoutVersion(before));
   });
 
-  it('refuses a version 6 comic with the friendly message', () => {
+  it('refuses a version 7 comic with the friendly message', () => {
     const comic = createComic('New');
-    comic.version = 6;
+    comic.version = 7;
     expect(() => migrateComic(comic)).toThrow(/newer version/);
-    expect(comic.version).toBe(6);
+    expect(comic.version).toBe(7);
   });
 });

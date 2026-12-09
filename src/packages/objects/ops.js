@@ -6,7 +6,7 @@
  * The package's index.js turns the results into commands from
  * src/core/edits.js; nothing in this file changes a comic by itself.
  */
-import { PAGE_SIZE, newId } from '../../format/comic.js';
+import { PAGE_SIZE, newId, objectPictureHashes, STICKER_TURNS, STICKER_TURN_LIMIT, STICKER_TURN_STEP } from '../../format/comic.js';
 import { actorCharacterIds } from '../../format/flipbook.js';
 import { LOOK_LIMITS } from '../../format/look.js';
 
@@ -218,6 +218,39 @@ export function flipPatch(object) {
 }
 
 /**
+ * The patch that turns an object upside-down, or null if it cannot be turned
+ * that way. Only a sticker tips: the owner approved ↕️ for stickers, and for
+ * anything else an upside-down mirror is a mistake (a figure, a picture or a
+ * page of a cartoon would read as broken), so the object bar hides the button
+ * for them.
+ * @param {object} object
+ * @returns {object | null}
+ */
+export function flipVPatch(object) {
+  if (!object || object.type !== 'sticker') return null;
+  return { flipY: !object.flipY };
+}
+
+/**
+ * The patch for one press of Turn or Tip: a sticker's `turnY` (around the
+ * up-down line) or `tipX` (forwards/back) moves by one step, and the field is
+ * taken off again when it lands back at flat, so a sticker that never turned
+ * saves exactly as it did.
+ * @param {object} object
+ * @param {'turnY' | 'tipX'} key
+ * @param {1 | -1} direction
+ * @returns {object | null} null when this object cannot turn that way, or is already as far as it goes
+ */
+export function turnPatch(object, key, direction) {
+  if (!object || object.type !== 'sticker' || !STICKER_TURNS.includes(key)) return null;
+  const now = Number(object[key]) || 0;
+  const step = direction < 0 ? -STICKER_TURN_STEP : STICKER_TURN_STEP;
+  const next = Math.max(-STICKER_TURN_LIMIT, Math.min(STICKER_TURN_LIMIT, Math.round((now + step) / STICKER_TURN_STEP) * STICKER_TURN_STEP));
+  if (next === now) return null; // already at the limit: nothing to do
+  return { [key]: next === 0 ? undefined : next };
+}
+
+/**
  * The characters a list of objects needs: the ones they show, and the ones a
  * flipbook's actors move. One place, so a paste and a picture's poses agree.
  * @param {object[]} objects
@@ -248,7 +281,14 @@ export function pastedCharacterIds(objects) {
  */
 export function clipboardNeeds(objects, comic) {
   const characterIds = pastedCharacterIds(objects);
-  const hashes = new Set(objects.filter((o) => o.type === 'image').map((o) => o.assetHash));
+  // A picture sticker shows a picture just like an image object, so its
+  // asset comes along with the paste (format v6). A flipbook's actors are
+  // objects too, so the picture a picture-sticker actor shows comes along
+  // (a 🌟 sticker moved by a flipbook used to be left behind).
+  const hashes = new Set();
+  for (const object of objects || []) {
+    for (const hash of objectPictureHashes(object)) hashes.add(hash);
+  }
   const characters = comic.characters.filter((c) => characterIds.has(c.id));
   for (const character of characters) collectPoseHashes(character, hashes);
   return JSON.parse(JSON.stringify({
@@ -280,7 +320,7 @@ export function collectPoseHashes(character, hashes) {
  * @returns {boolean}
  */
 export function pastedUses(pasted, characters, hash) {
-  if (pasted.some((o) => o.type === 'image' && o.assetHash === hash)) return true;
+  if (pasted.some((o) => objectPictureHashes(o).includes(hash))) return true;
   // A picture character may be on the page or moving as a flipbook actor.
   const ids = pastedCharacterIds(pasted);
   return (characters || []).some((c) => ids.has(c.id)
@@ -295,6 +335,9 @@ export function pastedUses(pasted, characters, hash) {
  */
 export function pasteable(object, characterIds, hashes) {
   if (object.type === 'character') return characterIds.has(object.characterId);
-  if (object.type === 'image') return hashes.has(object.assetHash);
+  // Every picture the object uses, actors of a flipbook included: a pasted
+  // flipbook whose actor's picture is missing could not be valid.
+  const pictures = objectPictureHashes(object);
+  if (pictures.length) return pictures.every((hash) => hashes.has(hash));
   return true;
 }

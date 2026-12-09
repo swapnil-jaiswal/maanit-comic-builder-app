@@ -21,6 +21,11 @@ import { OBJECT_IDEAS, SCENE_IDEAS } from './ideas.js';
 import { addToHistory, clearHistory, readHistory, removeFromHistory } from './history.js';
 import { panelForPaste, rememberPanel, rememberedPanel } from '../images/paste.js';
 import { MAX_PROMPT_FIELD, POSES, STYLES } from '../mychars/prompt.js';
+import { makeStickerFromPicture } from '../stickers/makeSticker.js';
+import { forgetLastDrop, placePictureSticker } from '../stickers/pictureSticker.js';
+import { saveToCast } from '../mychars/cast.js';
+import { CastStore } from '../../core/castStore.js';
+import { MAX_NAME } from '../mychars/poses.js';
 
 /** Where the child pastes the words. A real link, drawn as a button. */
 const CHATGPT_URL = 'https://chatgpt.com/';
@@ -33,7 +38,7 @@ const TIPS = [
 ];
 
 /** The emoji a past request shows, one per mode. */
-const MODE_EMOJI = { scene: '🏞️', panel: '🎬', character: '🧑', object: '📦' };
+const MODE_EMOJI = { scene: '🏞️', panel: '🎬', character: '🧑', object: '📦', sticker: '⭐' };
 
 /** The words the "What is it?" box suggests for a kind, from ./request.js. */
 function exampleFor(kindId) {
@@ -126,6 +131,12 @@ function injectStyle() {
 .aipic-message { margin: 0; font-size: 18px; color: #a31515; }
 .aipic-tip { margin: 0; font-size: 15px; color: #555; }
 .aipic-history { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: .5rem; }
+/* The sticker the app just made, shown on a white card so the child can see
+   its white edge before saying yes. */
+.aipic-sticker-preview { display: flex; flex-direction: column; gap: .5rem; align-items: flex-start; }
+.aipic-sticker-pic { width: 200px; height: 200px; object-fit: contain; background: #fff;
+  border: 2px solid #1d1d1d; border-radius: 12px; }
+.aipic-sticker-choose { display: flex; flex-wrap: wrap; gap: .4rem; }
 .aipic-row { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; padding: .35rem;
   border: 2px solid #e6e2d8; border-radius: 12px; background: #fff; }
 .aipic-row-emoji { font-size: 20px; }
@@ -335,6 +346,46 @@ function selectWords(box, text) {
   }
 }
 
+// -------------------------------------------------------------- stickers ---
+
+/**
+ * Put a made sticker on the page as a sticker of the child's own — one picture
+ * with a white edge, `{ type: 'sticker', assetHash }`, longest side 200 page
+ * units in the middle of the panel the child is working in. The picture, its
+ * asset entry and the object go in as one undo step (./pictureSticker.js), so
+ * one Ctrl+Z takes the sticker away whole.
+ *
+ * The returned object's `assetHash` is what "🌟 Keep as my sticker" hands to My
+ * cast: the bytes are already in the comic by then.
+ * @param {import('../../core/editor.js').Editor} editor
+ * @param {{ blob: Blob, width: number, height: number }} made from makeStickerFromPicture
+ * @returns {Promise<object | null>} the new object, or null when the comic or
+ *   page changed while the picture was being saved
+ */
+export async function placeSticker(editor, made) {
+  return placePictureSticker(editor, { blob: made.blob, width: made.width, height: made.height });
+}
+
+/** The My cast store, opened once per page by this dialog. */
+let castOpening = null;
+
+/**
+ * My cast, opened beside the pictures it names. A refused open is not
+ * remembered, so the next press may work.
+ * @param {import('../../core/editor.js').Editor} editor
+ * @returns {Promise<CastStore>}
+ */
+function castStoreFor(editor) {
+  if (!castOpening) {
+    castOpening = CastStore.open(undefined, { assets: editor ? editor.assets : null })
+      .catch((error) => {
+        castOpening = null;
+        throw error;
+      });
+  }
+  return castOpening;
+}
+
 // ---------------------------------------------------------------- dialog ---
 
 /** The one open dialog, or null. */
@@ -380,6 +431,16 @@ function openDialog(editor) {
     pose: POSES[0],
     style: STYLES[0],
     kind: 'other',
+    /** the sticker the app just made: { blob, width, height, url } or null */
+    sticker: null,
+    /** where the sticker was put: { hash, width, height } or null */
+    placed: null,
+    /** what My cast said when the sticker was kept, or '' */
+    kept: '',
+    /** what went wrong making the sticker, in words a child can read */
+    stickerProblem: '',
+    /** true while the app is cutting the picture down */
+    stickerBusy: false,
     sceneOpen: false,
     ideasOpen: false,
     /** a key of LIGHTS, or null for just the realism sentence */
@@ -414,6 +475,13 @@ function openDialog(editor) {
   // Held from here on, not at the end: a failure while the rest of the dialog
   // is built still leaves closeDialog something to take away.
   current = { dialog, offs };
+  // A sticker left in the preview holds a picture in memory; it goes with the
+  // dialog, and so does where the last sticker landed.
+  offs.push(() => {
+    if (state.sticker && state.sticker.url) URL.revokeObjectURL(state.sticker.url);
+    state.sticker = null;
+  });
+  forgetLastDrop(editor);
 
   const head = el('div', 'aipic-head');
   head.append(el('h1', 'aipic-title', '✨ Make with ChatGPT'), button('✖️ Close', () => closeDialog()));
@@ -536,6 +604,7 @@ function openDialog(editor) {
     }));
     cards.append(card('🧑', 'A character', 'someone for My stuff', () => startRequest('character')));
     cards.append(card('📦', 'An object', 'a cave, house, tree, car, animal…', () => startRequest('object')));
+    cards.append(card('⭐', 'A sticker', 'one thing with a white edge', () => startRequest('sticker')));
     frag.append(cards);
 
     if (state.sceneOpen) {
@@ -768,6 +837,156 @@ function openDialog(editor) {
     return out;
   }
 
+  /**
+   * The sticker step: what the sticker is. The picture itself comes back later,
+   * through the file picker under the words.
+   * @returns {HTMLElement[]}
+   */
+  function stickerFields() {
+    const out = [el('p', 'aipic-question', '⭐ A sticker')];
+    out.push(field('What is your sticker?', textInput(state.what, MAX_WHAT, 'a happy dragon', (value) => {
+      state.what = value;
+      refreshWords();
+    })));
+    out.push(el('p', 'aipic-tip', "Don't type real names, your school or where you live."));
+    return out;
+  }
+
+  /**
+   * Hold the made sticker, letting go of the last preview's picture so a child
+   * who tries five pictures does not keep five of them in memory.
+   * @param {{ blob: Blob, width: number, height: number, url: string } | null} next
+   */
+  function setSticker(next) {
+    if (state.sticker && state.sticker.url) URL.revokeObjectURL(state.sticker.url);
+    state.sticker = next;
+    // A new picture (or none) is a new sticker: nothing is placed or kept yet.
+    state.placed = null;
+    state.kept = '';
+  }
+
+  /**
+   * A picked picture becomes a sticker: the app cuts the white away, shrinks it
+   * to sticker size and adds the white edge, then shows it for a yes or a no.
+   * @param {File} file
+   */
+  async function takeStickerFile(file) {
+    state.stickerProblem = '';
+    state.stickerBusy = true;
+    setSticker(null);
+    render();
+    try {
+      const made = await makeStickerFromPicture(file);
+      if (!current || current.dialog !== dialog) return;
+      setSticker({ ...made, url: URL.createObjectURL(made.blob) });
+    } catch (error) {
+      if (!current || current.dialog !== dialog) return;
+      state.stickerProblem = error && error.message
+        ? error.message
+        : 'That picture could not be made into a sticker. Please try another one.';
+    }
+    state.stickerBusy = false;
+    render();
+  }
+
+  /**
+   * Yes: the sticker goes onto the page where the child is working, as one
+   * undo step. The dialog stays for a moment to offer "🌟 Keep as my sticker":
+   * the sticker is on the page already, so the child may also be done.
+   */
+  async function useThisSticker() {
+    const made = state.sticker;
+    if (!made) return;
+    state.stickerProblem = '';
+    try {
+      const object = await placeSticker(editor, made);
+      if (!current || current.dialog !== dialog) return;
+      if (!object) { setSticker(null); closeDialog(); return; }
+      state.placed = { hash: object.assetHash, width: made.width, height: made.height };
+      render();
+    } catch (error) {
+      if (!current || current.dialog !== dialog) return;
+      state.stickerProblem = error && error.message
+        ? error.message
+        : 'The sticker could not be put on the page. Please try again in a moment.';
+      render();
+    }
+  }
+
+  /**
+   * "🌟 Keep as my sticker": the sticker that was just placed is saved in My
+   * cast as a sticker of its own, named after the words the child asked for —
+   * so it is in the library's 🌟 tab next time, in every comic.
+   *
+   * The words are cut to the name limit here, and My cast cleans them again.
+   * When 50 stickers are already kept, My cast's own words are what the child
+   * reads: nothing was saved.
+   */
+  async function keepThisSticker() {
+    const placed = state.placed;
+    if (!placed) return;
+    state.kept = '';
+    try {
+      const store = await castStoreFor(editor);
+      const name = String(state.what || '').trim().slice(0, MAX_NAME);
+      await saveToCast(editor, store, { kind: 'sticker', id: placed.hash, name });
+      if (!current || current.dialog !== dialog) return;
+      state.kept = 'Kept in 🌟 My stickers.';
+    } catch (error) {
+      if (!current || current.dialog !== dialog) return;
+      state.kept = error && error.message
+        ? error.message
+        : 'That sticker could not be kept just now. Please try again in a moment.';
+    }
+    render();
+  }
+
+  /**
+   * What the sticker step shows under the words: the picture the app made,
+   * with its yes and no, or the line saying what went wrong.
+   * @returns {DocumentFragment}
+   */
+  function stickerPreview() {
+    const frag = document.createDocumentFragment();
+    if (state.stickerBusy) {
+      frag.append(el('p', 'aipic-tip', 'Making your sticker…'));
+      return frag;
+    }
+    if (state.stickerProblem) frag.append(el('p', 'aipic-message', state.stickerProblem));
+    if (!state.sticker) return frag;
+
+    const wrap = el('div', 'aipic-sticker-preview');
+    const img = /** @type {HTMLImageElement} */ (el('img', 'aipic-sticker-pic'));
+    img.src = state.sticker.url;
+    img.alt = 'The sticker the app made';
+    if (state.placed) {
+      // The sticker is on the page: offer to keep it in My cast, or be done.
+      wrap.append(el('p', 'aipic-question', 'Your sticker is on the page.'), img);
+      if (state.kept) {
+        wrap.append(el('p', 'aipic-message', state.kept));
+      } else {
+        const keep = el('div', 'aipic-sticker-choose');
+        keep.append(button('🌟 Keep as my sticker', () => { void keepThisSticker(); }));
+        wrap.append(keep);
+      }
+      const done = button('✅ Done, back to my comic', () => closeDialog());
+      done.classList.add('aipic-done');
+      wrap.append(done);
+      frag.append(wrap);
+      return frag;
+    }
+    const choose = el('div', 'aipic-sticker-choose');
+    choose.append(button('✔️ Use this sticker', () => { void useThisSticker(); }));
+    choose.append(button('✖️ Not this one', () => {
+      setSticker(null);
+      state.stickerProblem = '';
+      render();
+    }));
+    wrap.append(el('p', 'aipic-question', 'Is this your sticker?'), img, choose);
+    frag.append(wrap);
+    return frag;
+  }
+
   /** What the history keeps as the child's own words, per mode. */
   function historyWhat() {
     return state.mode === 'character' ? state.who : state.what;
@@ -838,10 +1057,12 @@ function openDialog(editor) {
     const frag = document.createDocumentFragment();
     if (state.mode === 'character') for (const node of characterFields()) frag.append(node);
     else if (state.mode === 'object') for (const node of objectFields()) frag.append(node);
+    else if (state.mode === 'sticker') for (const node of stickerFields()) frag.append(node);
     else for (const node of sceneFields()) frag.append(node);
 
     frag.append(el('p', 'aipic-question', 'The words to give ChatGPT:'), wordsBox);
     refreshWords();
+    if (state.mode === 'sticker') frag.append(stickerPreview());
 
     const actions = el('div', 'aipic-actions');
     const status = el('div', 'aipic-status');
@@ -850,6 +1071,22 @@ function openDialog(editor) {
       const text = wordsBox.value;
       copyRequest(event, wordsBox, text, state.mode, historyWhat(), status);
     }));
+    if (state.mode === 'sticker') {
+      // The picker lives beside the words it belongs to: make the picture in
+      // ChatGPT, save it, then bring it back in here.
+      const picker = /** @type {HTMLInputElement} */ (el('input'));
+      picker.type = 'file';
+      picker.accept = 'image/*';
+      picker.hidden = true;
+      picker.setAttribute('aria-hidden', 'true');
+      picker.className = 'aipic-sticker-file';
+      picker.addEventListener('change', () => {
+        const file = picker.files && picker.files[0];
+        if (file) void takeStickerFile(file);
+        picker.value = '';
+      });
+      actions.append(picker, button('⭐ Bring in my sticker', () => picker.click()));
+    }
     actions.append(button('🕘 My past requests', () => {
       state.step = 'history';
       state.confirmingClear = false;

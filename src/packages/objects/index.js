@@ -2,8 +2,9 @@
  * Object tools (package "objects", plan item B4; plan B3 "Objects" row).
  *
  * A floating bar of big buttons appears while one or more objects are
- * selected: copy, flip, bring forward, send back, lock, snap to a panel and
- * delete. Copy and paste also answer Ctrl+C, Ctrl+V and Ctrl+D.
+ * selected: copy, flip (left to right, and upside-down), turn a sticker,
+ * bring forward, send back, lock, snap to a panel and delete. Copy and paste
+ * also answer Ctrl+C, Ctrl+V and Ctrl+D.
  *
  * Every change goes through editor.stack.execute() with commands from
  * src/core/edits.js, inside one stack.transaction() per press, so one Ctrl+Z
@@ -15,7 +16,7 @@
 import { addObject, removeObject, reorderObject, updateObject, putCharacter } from '../../core/edits.js';
 import { addAssetCommand } from '../../core/assetEdits.js';
 import { registry } from '../../core/registry.js';
-import { duplicateObjects, pasteObjects, snapToPanel, flipPatch, clipboardNeeds, pasteable, pastedUses, pastedCharacterIds } from './ops.js';
+import { duplicateObjects, pasteObjects, snapToPanel, flipPatch, flipVPatch, turnPatch, clipboardNeeds, pasteable, pastedUses, pastedCharacterIds } from './ops.js';
 import { APP_MARKER_PREFIX, clipboardPicture, hasAppMarker, noteObjectsFallbackPasted } from '../images/paste.js';
 // A panel colour is a locked drawing that belongs to its panel, not to the
 // child's selection: Select all leaves it alone so the bar's buttons never
@@ -81,6 +82,16 @@ const STYLES = `
 .objects-button:hover { background: #e6f0ff; }
 .objects-button[hidden] { display: none; }
 .objects-button[aria-pressed='true'] { background: #ffe680; }
+.objects-button:disabled { opacity: 0.45; cursor: default; }
+.objects-turn {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+}
+.objects-turn[hidden] { display: none; }
+.objects-turn .objects-button { min-width: 44px; }
 `.trim();
 
 /** The stylesheet goes in once, however often setup() runs. */
@@ -127,6 +138,8 @@ export function setup(editor) {
   let pastedByFallback = false;
   /** Clears pastedByFallback a moment after the fallback pasted (0 when none). */
   let fallbackSettleTimer = 0;
+  /** The Turn pop-up's four turn buttons, so refresh() can close the ends. */
+  const turnButtons = [];
 
   /**
    * The selected objects of the current page, in stacking order, so the
@@ -236,6 +249,61 @@ export function setup(editor) {
     // drops the next copy 30 units further instead of exactly on top.
     const page = editor.currentPage;
     clipboard = JSON.parse(JSON.stringify(page.objects.filter((object) => copies.includes(object.id))));
+  }
+
+  /**
+   * Show or hide the Turn pop-up. Closing it puts the focus back on its
+   * button, so the keyboard stays where the child left it.
+   * @param {boolean} open
+   */
+  function setTurnOpen(open) {
+    turnPop.hidden = !open;
+    turnButton.setAttribute('aria-expanded', String(!!open));
+    if (open) refreshTurnButtons();
+    else if (turnPop.contains(document.activeElement)) turnButton.focus();
+    place();
+  }
+
+  /** Lay every selected sticker flat again, as one undo step. */
+  function flatAgain() {
+    const page = editor.currentPage;
+    act('flat again', () => {
+      editor.stack.transaction('flat again', () => {
+        for (const object of selected().filter((o) => !o.locked)) { // locked things stay put
+          if (object.type !== 'sticker') continue;
+          if (object.turnY === undefined && object.tipX === undefined) continue;
+          editor.stack.execute(updateObject(editor.comic, page.id, object.id, { turnY: undefined, tipX: undefined }, 'flat again'));
+        }
+      });
+    });
+    refresh();
+  }
+
+  /** Turn each selected sticker by one step, or tip it, as one undo step. */
+  function turnSelection(key, direction) {
+    const page = editor.currentPage;
+    act('turn', () => {
+      editor.stack.transaction('turn', () => {
+        for (const object of selected().filter((o) => !o.locked)) { // locked things stay put
+          const patch = turnPatch(object, key, direction);
+          if (patch) editor.stack.execute(updateObject(editor.comic, page.id, object.id, patch, 'turn'));
+        }
+      });
+    });
+    refresh();
+  }
+
+  /** Turn each selected object upside-down (a sticker leans the other way). */
+  function flipVertical() {
+    const page = editor.currentPage;
+    act('flip', () => {
+      editor.stack.transaction('flip', () => {
+        for (const object of selected().filter((o) => !o.locked)) { // locked things stay put
+          const patch = flipVPatch(object);
+          if (patch) editor.stack.execute(updateObject(editor.comic, page.id, object.id, patch, 'flip'));
+        }
+      });
+    });
   }
 
   /** Mirror each selected object left to right. */
@@ -357,11 +425,53 @@ export function setup(editor) {
 
   addButton('📄 Make a copy', duplicateSelection);
   const flipButton = addButton('↔️ Flip', flipSelection);
+  const flipUpButton = addButton('↕️ Flip', flipVertical);
+  const turnButton = addButton('🔄 Turn', () => setTurnOpen(turnPop.hidden));
   addButton('⬆️ Forward', () => stepOrder(1));
   addButton('⬇️ Backward', () => stepOrder(-1));
   lockButton = addButton('🔒 Lock', toggleLock);
   snapButton = addButton('🧲 Snap', snapSelection);
   addButton('🗑️ Delete', deleteSelection);
+
+  /**
+   * The Turn pop-up: ⬅️ ➡️ turn the sticker, ⬆️ ⬇️ tip it, and one way back to
+   * flat. It lives inside the bar, so it is placed with it and on a phone it
+   * wraps rather than covering the page strip's bar.
+   */
+  const turnPop = document.createElement('div');
+  turnPop.className = 'objects-turn';
+  turnPop.setAttribute('role', 'group');
+  turnPop.setAttribute('aria-label', 'Turn and tip the sticker');
+  turnPop.hidden = true;
+  turnPop.id = 'objects-turn';
+  turnButton.setAttribute('aria-controls', 'objects-turn');
+  turnButton.setAttribute('aria-expanded', 'false');
+  for (const [label, title, key, direction] of [
+    ['⬅️', 'Turn it to the left', 'turnY', -1],
+    ['➡️', 'Turn it to the right', 'turnY', 1],
+    ['⬆️', 'Tip it backwards', 'tipX', -1],
+    ['⬇️', 'Tip it forwards', 'tipX', 1],
+  ]) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'objects-button objects-turn-button';
+    button.textContent = label;
+    button.title = title;
+    button.setAttribute('aria-label', title);
+    button.dataset.turn = key;
+    button.dataset.direction = String(direction);
+    button.addEventListener('click', () => turnSelection(key, direction));
+    turnPop.append(button);
+    turnButtons.push(button);
+  }
+  const flatButton = document.createElement('button');
+  flatButton.type = 'button';
+  flatButton.className = 'objects-button objects-turn-button';
+  flatButton.textContent = 'Flat again';
+  flatButton.title = 'Lay the sticker flat again';
+  flatButton.addEventListener('click', flatAgain);
+  turnPop.append(flatButton);
+  bar.append(turnPop);
 
   document.body.append(bar);
 
@@ -410,6 +520,20 @@ export function setup(editor) {
     bar.style.top = `${Math.round(top)}px`;
   }
 
+  /**
+   * Close the ends of the Turn buttons (a sticker at ±60 cannot go further)
+   * and Flat when every chosen sticker is already flat.
+   */
+  function refreshTurnButtons() {
+    const chosen = selected().filter((o) => o.type === 'sticker');
+    for (const button of turnButtons) {
+      const key = button.dataset.turn;
+      const direction = Number(button.dataset.direction);
+      button.disabled = !chosen.some((o) => !o.locked && turnPatch(o, key, direction));
+    }
+    if (flatButton) flatButton.disabled = !chosen.some((o) => !o.locked && (o.turnY !== undefined || o.tipX !== undefined));
+  }
+
   /** Show, hide and label the bar from the current selection. */
   function refresh() {
     const chosen = selected();
@@ -427,6 +551,11 @@ export function setup(editor) {
     if (snapButton) snapButton.hidden = !(page.panels && page.panels.length > 0);
     // Words are never mirrored, so captions and sound effects cannot flip.
     flipButton.hidden = !chosen.some((object) => flipPatch(object));
+    flipUpButton.hidden = !chosen.some((object) => flipVPatch(object));
+    // Turn and Tip are for stickers: a bubble's words would read sideways.
+    turnButton.hidden = !chosen.some((object) => object.type === 'sticker');
+    if (turnButton.hidden && !turnPop.hidden) setTurnOpen(false);
+    refreshTurnButtons();
     bar.hidden = false;
     place();
   }
@@ -434,6 +563,12 @@ export function setup(editor) {
   /** Ctrl+C, Ctrl+V and Ctrl+D, guarded like the shortcuts in src/main.js. */
   function onKeyDown(event) {
     if (keysBlocked(event.target)) return;
+    // Escape closes the Turn pop-up, as every other small panel does.
+    if (event.key === 'Escape' && !turnPop.hidden) {
+      event.preventDefault();
+      setTurnOpen(false);
+      return;
+    }
     if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
     const key = event.key.toLowerCase();
     if (key === 'c') {

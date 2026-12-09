@@ -25,6 +25,32 @@ import { posterSize } from './draw.js';
 export const SPRITE_MAX_SIDE = 256;
 
 /**
+ * The extra name a sticker's drawn art carries: its two turns (format v6) and,
+ * for the child's own picture sticker (`{ type: 'sticker', assetHash }`), the
+ * hash of the picture it shows. A sticker turned on the page draws different
+ * pixels for the same pose, so a picture drawn before the turn must not be
+ * handed out after it; and two picture stickers whose boxes and turns match
+ * must never share one drawn picture. A pack sticker's flat art adds nothing,
+ * and so does a sticker that never turned, so their names are what they were.
+ * @param {object} obj the actor's comic object
+ * @returns {string}
+ */
+export function artTurnKey(obj) {
+  if (!obj || obj.type !== 'sticker') return '';
+  const turn = Math.round(Number(obj.turnY) || 0);
+  const tip = Math.round(Number(obj.tipX) || 0);
+  const turned = turn || tip ? `@t${turn}x${tip}` : '';
+  // A sticker's own mirrors are drawn into the sprite (the actor bar copies
+  // them off the page sticker), so a mirrored sticker's pixels differ from the
+  // same sticker unmirrored. A lone flip and both flips are told apart too.
+  const flip = obj.flipX === true || obj.flipY === true
+    ? `@f${obj.flipX === true ? 1 : 0}${obj.flipY === true ? 1 : 0}`
+    : '';
+  const hash = typeof obj.assetHash === 'string' && obj.assetHash ? `#${obj.assetHash}` : '';
+  return `${turned}${flip}${hash}`;
+}
+
+/**
  * The name one book's picture has in the cache: the flipbook object's own id,
  * then the name actorSprite() gives the pose (`obj_1f2a~actor_9c:happy`).
  *
@@ -118,13 +144,17 @@ export function createSprites({ editor, maxSide = SPRITE_MAX_SIDE, fabric = fabr
     const size = sizeFor(obj);
     // A copy: the comic's own object must never be touched (its x, y and flips
     // are ignored by the format; here they would move the picture off-screen).
+    // A sticker's own mirrors are the exception: an actor keeps them, and the
+    // painter's key.flipX is the animation's, so the sticker's flip has to be
+    // drawn into the picture or a mirrored sticker comes out unmirrored.
+    const sticker = obj.type === 'sticker';
     const copy = {
       ...JSON.parse(JSON.stringify(obj)),
       x: 0,
       y: 0,
       rotation: 0,
-      flipX: false,
-      flipY: false,
+      flipX: sticker && obj.flipX === true,
+      flipY: sticker && obj.flipY === true,
       w: size.width,
       h: size.height,
     };
@@ -328,14 +358,19 @@ export function createSprites({ editor, maxSide = SPRITE_MAX_SIDE, fabric = fabr
     return out;
   }
 
+  /** A wanted picture's name in the cache, turned art and all. */
+  function cacheName(scope, want, actor) {
+    return `${scopedSpriteName(scope, want.key)}${artTurnKey(actor && actor.obj)}`;
+  }
+
   async function drawWanted(book) {
     if (disposed) return;
     const scope = scopeOfBook(book);
     for (const want of wants(book)) {
       if (disposed) return; // the studio closed: draw nothing more
-      const name = scopedSpriteName(scope, want.key);
-      if (cache.has(name)) continue; // already drawn: nothing twice
       const actor = actorFor(book, want);
+      const name = cacheName(scope, want, actor);
+      if (cache.has(name)) continue; // already drawn: nothing twice
       if (!actor) continue; // the actor went away while warming
       try {
         const canvas = await rasterise(actor, want.expression);
@@ -368,16 +403,25 @@ export function createSprites({ editor, maxSide = SPRITE_MAX_SIDE, fabric = fabr
     /** The picture for one actor and pose, or null until it has been drawn. */
     get(actor, expression) {
       if (disposed) return null;
-      return cache.get(scopedSpriteName(scopeOfActor(actor), actorSprite(actor, expression))) || null;
+      const name = actorSprite(actor, expression);
+      const scope = scopeOfActor(actor);
+      return cache.get(`${scopedSpriteName(scope, name)}${artTurnKey(actor && actor.obj)}`) || null;
     },
 
     /** What draw.js's paintAt wants for `sprites`: a name to a picture. */
     lookup(book) {
       const scope = scopeOfBook(book);
       const names = new Set(wants(book).map((want) => want.key));
+      // The same wanted picture drawn with a different turn is a different
+      // cache name, so the turned art is found by the actor it belongs to.
+      const cacheNames = new Map();
+      for (const want of wants(book)) {
+        const actor = actorFor(book, want);
+        if (!cacheNames.has(want.key)) cacheNames.set(want.key, cacheName(scope, want, actor));
+      }
       return (spriteKey) => {
         if (disposed || !names.has(spriteKey)) return null;
-        return cache.get(scopedSpriteName(scope, spriteKey)) || null;
+        return cache.get(cacheNames.get(spriteKey)) || null;
       };
     },
 
