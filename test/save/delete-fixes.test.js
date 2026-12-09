@@ -48,6 +48,65 @@ const HIDE_MOB_MORE = (() => {
   return `html[data-phone='portrait'] #mob-more {${rule[1]}}`;
 })();
 
+/**
+ * A <style> a test puts in the page, remembered so `afterEach` takes it out
+ * again: a rule left behind changes the tests that run after it, and the page
+ * itself is only rebuilt from the body (review round 4, fix 5).
+ */
+const stylesAdded = [];
+/** @param {string} text */
+function addStyle(text) {
+  const style = document.createElement('style');
+  style.textContent = text;
+  document.head.append(style);
+  stylesAdded.push(style);
+  return style;
+}
+
+/**
+ * Anything a test puts on a prototype (jsdom has no `checkVisibility`), undone
+ * after it: a stand-in left on Element.prototype answers for every window the
+ * file shares.
+ */
+const restores = [];
+/** @param {(this: Element, options?: object) => boolean} fn */
+function stubCheckVisibility(fn) {
+  const proto = Element.prototype;
+  const had = Object.getOwnPropertyDescriptor(proto, 'checkVisibility');
+  /** @type {any} */ (proto).checkVisibility = fn;
+  restores.push(() => {
+    if (had) Object.defineProperty(proto, 'checkVisibility', had);
+    else delete /** @type {any} */ (proto).checkVisibility;
+  });
+}
+
+/**
+ * The header the real shell has (index.html: `header.topbar` >
+ * `div.topbar-actions`), with these controls in it, so a test folds a control
+ * away the way the page does — through something above it.
+ * @param {...HTMLElement} controls
+ * @returns {HTMLElement} the header, already in the page
+ */
+function addTopbar(...controls) {
+  const topbar = document.createElement('header');
+  topbar.className = 'topbar';
+  const actions = document.createElement('div');
+  actions.className = 'topbar-actions';
+  for (const control of controls) actions.append(control);
+  topbar.append(actions);
+  document.body.prepend(topbar);
+  return topbar;
+}
+
+/** The top bar's ⋯ More, as src/ui/mobileShell.js builds it. */
+function topMoreButton() {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.id = 'top-more';
+  button.textContent = '⋯ More';
+  return button;
+}
+
 /** The Drive block as piece del-drive hands it to src/save/ui.js. */
 const driveStub = vi.hoisted(() => ({
   refresh() {},
@@ -194,6 +253,20 @@ beforeAll(async () => {
   // Let main() run as far as the start-up that never finishes, and stay there.
   await new Promise((resolve) => { setTimeout(resolve, 0); });
 });
+
+/**
+ * A say that records every call — the words and the options, so a test can take
+ * the Undo button off it — and still says the line for real, because some tests
+ * read the status line the app builds.
+ */
+function recordingSay() {
+  const calls = [];
+  const say = (text, options) => {
+    calls.push([text, options]);
+    return realSay(text, options);
+  };
+  return { say, calls };
+}
 
 /** jsdom has no <dialog> methods: stand in for the browser's own. */
 function stubDialogs() {
@@ -394,6 +467,10 @@ beforeEach(() => {
 
 afterEach(() => {
   globalThis.BroadcastChannel = realChannel;
+  // A rule put in the page by one test is not left for the next one, and
+  // neither is a stand-in left on a prototype.
+  for (const style of stylesAdded.splice(0)) style.remove();
+  for (const restore of restores.splice(0)) restore();
 });
 
 describe('a comic open in another window (fix 1)', () => {
@@ -892,15 +969,10 @@ describe('the ⋯ More the shell is really showing (round 3, fix 1)', () => {
     // The shell's OWN rule, in the page: in portrait it folds the bottom bar's
     // ⋯ More away with `display: none`, not with the `hidden` attribute
     // (src/ui/mobile-shell.css), so the attribute says nothing about which
-    // button the child can press.
-    const style = document.createElement('style');
-    style.textContent = HIDE_MOB_MORE;
-    document.head.append(style);
-    const topMore = document.createElement('button');
-    topMore.type = 'button';
-    topMore.id = 'top-more';
-    topMore.textContent = '⋯ More';
-    document.body.append(topMore);
+    // button the child can press. The rule comes out again after the test.
+    addStyle(HIDE_MOB_MORE);
+    const topMore = topMoreButton();
+    addTopbar(topMore);
     const mobMore = document.getElementById('mob-more');
     expect(mobMore.hidden).toBe(false);
     expect(getComputedStyle(mobMore).display).toBe('none');
@@ -1028,5 +1100,150 @@ describe('a store that throws while the editor is away (round 3, fix 3)', () => 
     // The lists were built again, and the focus did not fall to the page.
     expect(rowOf('Space Cats')).not.toBeNull();
     expect(document.activeElement).not.toBe(document.body);
+  });
+});
+
+describe('a throw once the comic is in the bin (round 4, fix 1)', () => {
+  it('says the comic is in the bin, and where to take it back from', async () => {
+    // The line the child is owed is the LAST thing said after the bin, and a
+    // page can fail it (the status line is DOM work). Whatever throws after the
+    // bin, the child must never be told the comic is still here when it is not.
+    const lines = [];
+    const say = (text, options) => {
+      lines.push(text);
+      if (/^Moved to the bin/.test(text)) throw new Error('the line could not be said');
+      return realSay(text, options);
+    };
+    const { store, editor, newest } = await start(['Space Cats'], { say });
+    await openMyComics();
+    listButton('🗑️ Put this comic in the bin').click();
+    (await question()).close('delete');
+
+    await vi.waitFor(() => expect(statusText.textContent).toBe(
+      'It is in the bin. You can take it back from the bin in 📚 My comics.',
+    ));
+    // Sticky: the child has to read it, and it is the truth — the comic is in
+    // the bin.
+    expect(statusClose.hidden).toBe(false);
+    expect(await binnedIds(store)).toEqual([newest.id]);
+    expect(lines).not.toContain('That comic could not be put in the bin. Please try again.');
+    // The editor left the comic, the lists were built again (its row is gone
+    // from My comics) and the focus did not fall to the page.
+    expect(editor.comic.id).not.toBe(newest.id);
+    expect(rowOf('Space Cats')).toBeNull();
+    expect(document.activeElement).not.toBe(document.body);
+  });
+});
+
+describe('Undo whose switch back fails (round 4, fix 2)', () => {
+  it('keeps the blank in My comics, and says where the comic is', async () => {
+    const { say, calls } = recordingSay();
+    const { store, editor, newest } = await start(['Space Cats'], { say });
+    await openMyComics();
+    listButton('🗑️ Put this comic in the bin').click();
+    (await question()).close('delete');
+
+    let undone = null;
+    await vi.waitFor(async () => {
+      expect(await binnedIds(store)).toEqual([newest.id]);
+      undone = calls.find(([text]) => text === 'Moved to the bin. Undo?');
+      expect(undone).toBeTruthy();
+    });
+    // The editor is on the blank made for the move.
+    const blankId = editor.comic.id;
+    expect(blankId).not.toBe(newest.id);
+    // The editor takes the comic and THEN throws on the way in, as the real one
+    // does (loadComic sets the comic before it draws it, src/core/editor.js):
+    // the switch reports a failure, and the blank is no longer the editor's —
+    // which is exactly when it must not be binned for a switch that failed.
+    editor.loadComic = (next) => {
+      editor.comic = next;
+      if (next.id === newest.id) throw new Error('the page would not draw');
+    };
+
+    await undone[1].action.run();
+
+    await vi.waitFor(() => expect(statusText.textContent).toBe(
+      'That comic could not be opened. It is in 📚 My comics.',
+    ));
+    expect(statusClose.hidden).toBe(false);
+    // Still in My comics and never in the bin: nothing was taken away for a
+    // switch that did not work. The comic itself came out of the bin.
+    expect(await listedIds(store)).toContain(blankId);
+    expect(await binnedIds(store)).toEqual([]);
+    expect(document.activeElement).not.toBe(document.body);
+  });
+});
+
+describe('the way back at a switch the store refuses (round 4, fix 3)', () => {
+  it('is said once: the return\'s own line, not the switch\'s too', async () => {
+    const { say, calls } = recordingSay();
+    const { store, newest } = await start(['Space Cats'], { say });
+    await openMyComics();
+    // The bin takes nothing, and the save that would put the editor back on the
+    // child's comic is refused after it: switchTo fails on its way through.
+    const realSave = store.save.bind(store);
+    const realBin = store.bin.bind(store);
+    let refuse = false;
+    store.save = async (comic, options) => {
+      if (refuse && comic.id === newest.id) throw new Error('the store said no');
+      return realSave(comic, options);
+    };
+    store.bin = async (id, options) => {
+      if (id !== newest.id) return realBin(id, options);
+      refuse = true;
+      return null;
+    };
+
+    listButton('🗑️ Put this comic in the bin').click();
+    (await question()).close('delete');
+
+    await vi.waitFor(() => expect(statusText.textContent).toBe(
+      'That comic could not be opened. It is still in My comics.',
+    ));
+    // ONE line said in all — the reason — so a screen reader announces one
+    // story, not switchTo's "please try again" under it.
+    expect(calls.filter(([text]) => text && text.trim()).map(([text]) => text)).toEqual([
+      'That comic could not be opened. It is still in My comics.',
+    ]);
+  });
+});
+
+describe('a ⋯ More an ancestor folds away (round 4, fix 4)', () => {
+  it('is not where the focus goes: the one still on the page is', async () => {
+    // The shell has two ⋯ More buttons and shows one: the bottom bar's comes
+    // first in the list, so a window that thinks it is on the page sends the
+    // focus there. jsdom has no layout and no checkVisibility (and refuses the
+    // focus outright for anything inside `display: none`, which hides this
+    // case), so the test gives the page the window's own answer: a control
+    // inside a closed <details> — the example checkVisibility documents — is
+    // not visible, and everything else is. The real page's case is the
+    // landscape header, folded with a rule of its own.
+    stubCheckVisibility(function checkVisibility() {
+      return !this.closest('details:not([open])');
+    });
+    document.documentElement.dataset.phone = 'portrait';
+    const sheet = document.createElement('details');
+    const mobMore = document.getElementById('mob-more');
+    sheet.append(mobMore);
+    document.body.prepend(sheet);
+    const topMore = topMoreButton();
+    addTopbar(topMore);
+    expect(mobMore.checkVisibility({ checkVisibilityCSS: true })).toBe(false);
+    expect(topMore.checkVisibility({ checkVisibilityCSS: true })).toBe(true);
+
+    const { store, editor, newest } = await start(['Space Cats']);
+    await openMyComics();
+    listButton('🗑️ Put this comic in the bin').click();
+    (await question()).close('delete');
+    await vi.waitFor(async () => expect(await binnedIds(store)).toEqual([newest.id]));
+    await vi.waitFor(() => expect(statusAction().hidden).toBe(false));
+
+    statusAction().click();
+    await vi.waitFor(() => expect(editor.comic.id).toBe(newest.id));
+    // The ⋯ More the shell is showing, never the one its ancestor folded away,
+    // and never the page.
+    await vi.waitFor(() => expect(document.activeElement).toBe(topMore));
+    expect(document.activeElement).not.toBe(mobMore);
   });
 });
