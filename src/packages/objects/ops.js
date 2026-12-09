@@ -16,6 +16,12 @@ export const DUPLICATE_OFFSET = 30;
 /** Free space left between a snapped object and the panel frame. */
 export const SNAP_MARGIN = 16;
 
+/** How much one press of ➕ Bigger, or ➖ Smaller, changes a sticker. */
+export const SIZE_STEP = 1.25;
+
+/** The smallest a sticker may be made, in page units: its shorter side. */
+export const STICKER_MIN_SIDE = 40;
+
 /**
  * A deep copy of plain JSON data, so a copy never shares arrays or objects
  * with its original (a bubble's `tail` would otherwise move both bubbles).
@@ -248,6 +254,79 @@ export function turnPatch(object, key, direction) {
   const next = Math.max(-STICKER_TURN_LIMIT, Math.min(STICKER_TURN_LIMIT, Math.round((now + step) / STICKER_TURN_STEP) * STICKER_TURN_STEP));
   if (next === now) return null; // already at the limit: nothing to do
   return { [key]: next === 0 ? undefined : next };
+}
+
+/**
+ * The panel a sticker is kept inside while it is resized: the panel it is
+ * snapped to, or the one it sits over most, or null when the page has none.
+ *
+ * A panel from the page layout is drawn, not saved, and has no id (the
+ * stickers package places into one with `panelId: null`), so an id only
+ * chooses the panel when the sticker really names one; otherwise the panel it
+ * covers most of says where it is.
+ * @param {object} object
+ * @param {{ id: string | null, x: number, y: number, w: number, h: number }[]} panels
+ * @returns {{ id: string | null, x: number, y: number, w: number, h: number } | null}
+ */
+export function panelAround(object, panels) {
+  if (!Array.isArray(panels) || panels.length === 0) return null;
+  const named = typeof object.panelId === 'string' ? object.panelId : null;
+  const own = named ? panels.find((panel) => panel && panel.id === named) : null;
+  return own || bestPanel(object, panels);
+}
+
+/**
+ * The patch for one press of ➕ Bigger (+1) or ➖ Smaller (-1) on a sticker.
+ *
+ * The sticker grows or shrinks about its centre and keeps its shape: both
+ * sides are scaled by the same factor and rounded to whole page units. Two
+ * limits bend the step rather than refuse it, so a press never overshoots:
+ *
+ *   - the panel it is in (the whole page when the page has no panels), which
+ *     may shrink the step to just fit the nearest edge;
+ *   - STICKER_MIN_SIDE on its shorter side, which may shrink the step to land
+ *     exactly there instead of under it.
+ *
+ * A press with nowhere to go returns null, which the bar shows as a disabled
+ * button. A sticker turned with Turn or Tip is measured by the box the format
+ * stores for it (unrotated), as snapping measures it, and keeps its turn.
+ * @param {object} object a format v1 object
+ * @param {1 | -1} direction +1 grows it, -1 shrinks it
+ * @param {{ id: string | null, x: number, y: number, w: number, h: number }[]} panels `page.panels`, or the layout's own frames
+ * @param {{ width: number, height: number }} [page] the comic's page size
+ * @returns {{ x: number, y: number, w: number, h: number } | null} null when it cannot move that way
+ */
+export function sizePatch(object, direction, panels, page = PAGE_SIZE) {
+  if (!object || object.type !== 'sticker') return null;
+  const w = Number(object.w);
+  const h = Number(object.h);
+  if (!(w > 0) || !(h > 0)) return null;
+  const short = Math.min(w, h);
+  const frame = panelAround(object, panels) || { x: 0, y: 0, w: (page || PAGE_SIZE).width, h: (page || PAGE_SIZE).height };
+  const cx = Number(object.x) + w / 2;
+  const cy = Number(object.y) + h / 2;
+  let factor = direction > 0 ? SIZE_STEP : 1 / SIZE_STEP;
+  if (direction > 0) {
+    // How far it may grow before an edge leaves the panel: twice the room
+    // left of the centre, over the side with the least of it.
+    const roomX = (2 * Math.min(cx - frame.x, frame.x + frame.w - cx)) / w;
+    const roomY = (2 * Math.min(cy - frame.y, frame.y + frame.h - cy)) / h;
+    factor = Math.min(factor, roomX, roomY);
+  } else {
+    if (short <= STICKER_MIN_SIDE) return null; // already as small as it goes
+    factor = Math.max(factor, STICKER_MIN_SIDE / short);
+  }
+  const nw = Math.round(w * factor);
+  const nh = Math.round(h * factor);
+  if (nw < 1 || nh < 1) return null;
+  // Nothing left to give at this edge: the button closes instead of nudging.
+  if (direction > 0 ? (nw <= w || nh <= h) : (nw >= w || nh >= h)) return null;
+  let x = Math.round(cx - nw / 2);
+  let y = Math.round(cy - nh / 2);
+  // Rounding may put a rounded corner half a unit over an edge it just fit.
+  if (nw <= frame.w) x = Math.round(Math.min(Math.max(x, frame.x), frame.x + frame.w - nw));
+  if (nh <= frame.h) y = Math.round(Math.min(Math.max(y, frame.y), frame.y + frame.h - nh));
+  return { x, y, w: nw, h: nh };
 }
 
 /**

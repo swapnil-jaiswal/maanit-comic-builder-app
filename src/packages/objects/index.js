@@ -3,8 +3,8 @@
  *
  * A floating bar of big buttons appears while one or more objects are
  * selected: copy, flip (left to right, and upside-down), turn a sticker,
- * bring forward, send back, lock, snap to a panel and delete. Copy and paste
- * also answer Ctrl+C, Ctrl+V and Ctrl+D.
+ * make a sticker bigger or smaller, bring forward, send back, lock, snap to a
+ * panel and delete. Copy and paste also answer Ctrl+C, Ctrl+V and Ctrl+D.
  *
  * Every change goes through editor.stack.execute() with commands from
  * src/core/edits.js, inside one stack.transaction() per press, so one Ctrl+Z
@@ -16,12 +16,15 @@
 import { addObject, removeObject, reorderObject, updateObject, putCharacter } from '../../core/edits.js';
 import { addAssetCommand } from '../../core/assetEdits.js';
 import { registry } from '../../core/registry.js';
-import { duplicateObjects, pasteObjects, snapToPanel, flipPatch, flipVPatch, turnPatch, clipboardNeeds, pasteable, pastedUses, pastedCharacterIds } from './ops.js';
+import { duplicateObjects, pasteObjects, snapToPanel, flipPatch, flipVPatch, turnPatch, sizePatch, clipboardNeeds, pasteable, pastedUses, pastedCharacterIds } from './ops.js';
 import { APP_MARKER_PREFIX, clipboardPicture, hasAppMarker, noteObjectsFallbackPasted } from '../images/paste.js';
 // A panel colour is a locked drawing that belongs to its panel, not to the
 // child's selection: Select all leaves it alone so the bar's buttons never
 // offer to move, copy or delete it, and Backward never sends anything under it.
 import { isPanelColour } from '../panels/isColour.js';
+// A page with no saved panels draws its layout's own frames; a sticker placed
+// into one of them saves `panelId: null`, so the frames say where it lives.
+import { effectivePanels } from '../panels/effective.js';
 import { currentDock } from '../../ui/dock.js';
 
 /** Page units a copy is moved by when it is duplicated or pasted. */
@@ -330,6 +333,29 @@ export function setup(editor) {
     refresh();
   }
 
+  /**
+   * Grow (+1) or shrink (-1) each selected sticker by one step, about its
+   * centre, as one undo step. Bigger and Smaller are for stickers only, as
+   * Turn is: a picture, a figure or a bubble is placed at its own size.
+   * @param {1 | -1} direction
+   */
+  function sizeSelection(direction) {
+    const page = editor.currentPage;
+    const panels = effectivePanels(editor.comic, page);
+    const size = editor.comic.page;
+    const label = direction > 0 ? 'bigger' : 'smaller';
+    act(label, () => {
+      editor.stack.transaction(label, () => {
+        for (const object of selected()) {
+          if (object.locked || object.type !== 'sticker') continue; // locked things stay as they are
+          const patch = sizePatch(object, direction, panels, size);
+          if (patch) editor.stack.execute(updateObject(editor.comic, page.id, object.id, patch, label));
+        }
+      });
+    });
+    refresh();
+  }
+
   /** Turn each selected object upside-down (a sticker leans the other way). */
   function flipVertical() {
     const page = editor.currentPage;
@@ -464,6 +490,14 @@ export function setup(editor) {
   const flipButton = addButton('↔️ Flip sideways', flipSelection);
   const flipUpButton = addButton('↕️ Flip upside-down', flipVertical);
   const turnButton = addButton('🔄 Turn', () => setTurnOpen(turnPop.hidden));
+  // Bigger and Smaller sit beside Turn (round 2): a sticker grows or shrinks
+  // a step at a time, never leaving its panel and never smaller than a thumb.
+  const biggerButton = addButton('➕ Bigger', () => sizeSelection(1));
+  biggerButton.title = 'Make the sticker bigger';
+  biggerButton.setAttribute('aria-label', 'Make the sticker bigger');
+  const smallerButton = addButton('➖ Smaller', () => sizeSelection(-1));
+  smallerButton.title = 'Make the sticker smaller';
+  smallerButton.setAttribute('aria-label', 'Make the sticker smaller');
   addButton('⬆️ Forward', () => stepOrder(1));
   addButton('⬇️ Backward', () => stepOrder(-1));
   lockButton = addButton('🔒 Lock', toggleLock);
@@ -609,6 +643,18 @@ export function setup(editor) {
     if (flatButton) flatButton.disabled = !chosen.some((o) => !o.locked && (o.turnY !== undefined || o.tipX !== undefined));
   }
 
+  /**
+   * Close ➕ Bigger at the edge of the panel and ➖ Smaller at the smallest
+   * size, so a button that could only nudge or overshoot is never offered.
+   */
+  function refreshSizeButtons() {
+    const size = editor.comic.page;
+    const panels = effectivePanels(editor.comic, editor.currentPage);
+    const chosen = selected().filter((o) => o.type === 'sticker');
+    biggerButton.disabled = !chosen.some((o) => !o.locked && sizePatch(o, 1, panels, size));
+    smallerButton.disabled = !chosen.some((o) => !o.locked && sizePatch(o, -1, panels, size));
+  }
+
   /** Show, hide and label the bar from the current selection. */
   function refresh() {
     const chosen = selected();
@@ -628,9 +674,14 @@ export function setup(editor) {
     flipButton.hidden = !chosen.some((object) => flipPatch(object));
     flipUpButton.hidden = !chosen.some((object) => flipVPatch(object));
     // Turn and Tip are for stickers: a bubble's words would read sideways.
-    turnButton.hidden = !chosen.some((object) => object.type === 'sticker');
+    // Bigger and Smaller are for stickers too, and sit beside Turn.
+    const anySticker = chosen.some((object) => object.type === 'sticker');
+    turnButton.hidden = !anySticker;
+    biggerButton.hidden = !anySticker;
+    smallerButton.hidden = !anySticker;
     if (turnButton.hidden && !turnPop.hidden) setTurnOpen(false);
     refreshTurnButtons();
+    refreshSizeButtons();
     bar.hidden = false;
     place();
   }

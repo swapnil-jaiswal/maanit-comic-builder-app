@@ -3,9 +3,11 @@
  *
  * A child places a block sticker, flips it upside-down with ↕️, turns it twice
  * and tips it once with 🔄 Turn, lays it flat again and takes that back with
- * Undo. Every step is checked against the comic the app really saves, not
- * against a picture of the screen, and the Turn pad must sit inside the screen
- * with a 44 px finger target on each button.
+ * Undo; another sticker grows twice with ➕ Bigger, shrinks once with
+ * ➖ Smaller and takes that back with Undo. Every step is checked against the
+ * comic the app really saves, not against a picture of the screen, and the
+ * Turn pad must sit inside the screen with a 44 px finger target on each
+ * button.
  *
  * The pad is one labelled row per axis — "Turn" with its two arrows and the
  * angle it shows, "Tip" with its own two arrows and its angle, then "Flat
@@ -353,6 +355,63 @@ for (const size of SIZES) {
       expect(change.box.w).toBeLessThan(change.width * 0.6);
       expect(change.box.h).toBeLessThan(change.height * 0.6);
       console.log(`[15° turn] ${change.count} px changed, strongest ${change.strongest}/255, box ${change.box.w}x${change.box.h} of ${change.width}x${change.height}`);
+    });
+
+    test('a block sticker grows twice, shrinks once, and Undo takes that back', async ({ page }) => {
+      const errors = [];
+      page.on('pageerror', (e) => errors.push(e.message));
+      await ready(page);
+      const ref = await placeSticker(page);
+      const start = (await savedSticker(page, ref)).sticker;
+
+      // ➕ Bigger and ➖ Smaller sit right after 🔄 Turn, 44 px tall each, and
+      // both inside the phone's screen.
+      const bigger = barButton(page, '➕ Bigger');
+      const smaller = barButton(page, '➖ Smaller');
+      await expect(bigger).toBeVisible();
+      await expect(smaller).toBeVisible();
+      const labels = await page.locator('.objects-bar > .objects-button').evaluateAll((buttons) => buttons.map((b) => b.textContent));
+      expect(labels.indexOf('➕ Bigger')).toBe(labels.indexOf('🔄 Turn') + 1);
+      expect(labels.indexOf('➖ Smaller')).toBe(labels.indexOf('🔄 Turn') + 2);
+      const windowSize = await page.evaluate(() => ({ w: innerWidth, h: innerHeight }));
+      for (const button of [bigger, smaller]) {
+        expect(await button.evaluate((b) => b.className)).toBe('objects-button');
+        const box = await button.boundingBox();
+        expect(box.height).toBeGreaterThanOrEqual(44);
+        expect(box.x).toBeGreaterThanOrEqual(0);
+        expect(box.x + box.width).toBeLessThanOrEqual(windowSize.w + 0.5);
+        expect(box.y + box.height).toBeLessThanOrEqual(windowSize.h + 0.5);
+      }
+
+      // A press is a quarter bigger, about the centre, in the comic it saves.
+      await bigger.click();
+      const once = (await savedSticker(page, ref)).sticker;
+      expect(once.w).toBe(Math.round(start.w * 1.25));
+      expect(once.h).toBe(Math.round(start.h * 1.25));
+      expect(once.x + once.w / 2).toBeCloseTo(start.x + start.w / 2, 0);
+      expect(once.y + once.h / 2).toBeCloseTo(start.y + start.h / 2, 0);
+
+      await bigger.click();
+      const twice = (await savedSticker(page, ref)).sticker;
+      expect(twice.w).toBe(Math.round(once.w * 1.25));
+      expect(twice.h).toBe(Math.round(once.h * 1.25));
+
+      // ➖ Smaller is one step back, and one Undo is the second Bigger undone.
+      await smaller.click();
+      const shrunk = (await savedSticker(page, ref)).sticker;
+      expect(shrunk.w).toBe(Math.round(twice.w / 1.25));
+      expect(shrunk.h).toBe(Math.round(twice.h / 1.25));
+
+      await undoButton(page).click();
+      const undone = (await savedSticker(page, ref)).sticker;
+      expect(undone.w).toBe(twice.w);
+      expect(undone.h).toBe(twice.h);
+      expect(undone.x).toBe(twice.x);
+      expect(undone.y).toBe(twice.y);
+
+      // The shape is the shape it was placed with, all the way through.
+      expect(undone.w / undone.h).toBeCloseTo(start.w / start.h, 1);
+      expect(errors).toEqual([]);
     });
 
     test('Escape closes the Turn pad and leaves the sticker as it was', async ({ page }) => {
