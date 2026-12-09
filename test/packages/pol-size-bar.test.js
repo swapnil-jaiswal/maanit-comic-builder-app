@@ -176,6 +176,50 @@ describe('growing and shrinking', () => {
   });
 });
 
+describe('a sticker dragged to another panel', () => {
+  /** A page whose two panels are saved, so each has an id a sticker can name. */
+  function twoSavedPanels(objects) {
+    const comic = createComic('Test');
+    const page = createPage('story', '2');
+    page.panels = [
+      { id: 'pn_top', x: 40, y: 40, w: 1160, h: 822 },
+      { id: 'pn_low', x: 40, y: 892, w: 1160, h: 822 },
+    ];
+    page.objects.push(...objects);
+    comic.pages.push(page);
+    const editor = new Editor({ comic });
+    editor.setCurrentPage(page.id);
+    const stop = setup(editor);
+    running.push(stop);
+    return { editor, page };
+  }
+
+  it('grows and shrinks where it now sits, not in the panel it was saved in', () => {
+    // Placed into the top panel, then dragged into the bottom one: a drag
+    // never rewrites panelId, so it still says pn_top.
+    const obj = sticker({ x: 500, y: 1000, w: 200, h: 200, panelId: 'pn_top' });
+    const { editor, page } = twoSavedPanels([obj]);
+    editor.select([obj.id]);
+    expect(button('➕ Bigger').disabled).toBe(false); // was stuck closed
+    press('➕ Bigger');
+    expect(box(page)).toEqual({ x: 475, y: 975, w: 250, h: 250 });
+    press('➖ Smaller');
+    // Back where it started, still over the bottom panel, not across the page.
+    expect(box(page)).toEqual({ x: 500, y: 1000, w: 200, h: 200 });
+    expect(box(page).y).toBeGreaterThanOrEqual(892);
+  });
+
+  it('leaves a sticker that hangs over an edge alone, scaling it in place', () => {
+    const obj = sticker({ x: 500, y: 800, w: 200, h: 200, panelId: 'pn_top' });
+    const { editor, page } = twoSavedPanels([obj]);
+    editor.select([obj.id]);
+    press('➖ Smaller');
+    // Centre (600, 900) kept, and the bottom of it is still over the edge.
+    expect(box(page)).toEqual({ x: 520, y: 820, w: 160, h: 160 });
+    expect(box(page).y + box(page).h).toBeGreaterThan(862);
+  });
+});
+
 describe('nowhere left to go', () => {
   it('leaves a locked sticker alone and closes both buttons for it', () => {
     const obj = sticker({ locked: true });
@@ -210,6 +254,19 @@ describe('nowhere left to go', () => {
     expect(box(page).w).toBe(1160);
     expect(box(page).h).toBe(400);
     expect(button('➕ Bigger').disabled).toBe(true);
+  });
+
+  it('opens no undo step for a press that would change nothing', () => {
+    // A sticker that fills its panel: Bigger is closed, and a press on it
+    // must not leave an empty step for Undo to walk back through.
+    const obj = sticker({ x: 40, y: 40, w: 1160, h: 400 });
+    const { editor, page } = make([obj]);
+    editor.select([obj.id]);
+    expect(button('➕ Bigger').disabled).toBe(true);
+    press('➕ Bigger');
+    expect(box(page)).toEqual({ x: 40, y: 40, w: 1160, h: 400 });
+    expect(editor.stack.canUndo).toBe(false);
+    expect(editor.stack.undoLabel).toBeNull();
   });
 
   it('never lets a growing sticker leave its panel', () => {

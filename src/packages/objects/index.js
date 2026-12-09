@@ -337,6 +337,10 @@ export function setup(editor) {
    * Grow (+1) or shrink (-1) each selected sticker by one step, about its
    * centre, as one undo step. Bigger and Smaller are for stickers only, as
    * Turn is: a picture, a figure or a bubble is placed at its own size.
+   *
+   * The patches are worked out first: if nothing would change (every sticker
+   * locked, or already as big or small as it goes) no undo step is opened, so
+   * Undo never walks back through a press that did nothing.
    * @param {1 | -1} direction
    */
   function sizeSelection(direction) {
@@ -344,12 +348,17 @@ export function setup(editor) {
     const panels = effectivePanels(editor.comic, page);
     const size = editor.comic.page;
     const label = direction > 0 ? 'bigger' : 'smaller';
+    const patches = [];
+    for (const object of selected()) {
+      if (object.locked || object.type !== 'sticker') continue; // locked things stay as they are
+      const patch = sizePatch(object, direction, panels, size);
+      if (patch) patches.push([object, patch]);
+    }
+    if (patches.length === 0) return;
     act(label, () => {
       editor.stack.transaction(label, () => {
-        for (const object of selected()) {
-          if (object.locked || object.type !== 'sticker') continue; // locked things stay as they are
-          const patch = sizePatch(object, direction, panels, size);
-          if (patch) editor.stack.execute(updateObject(editor.comic, page.id, object.id, patch, label));
+        for (const [object, patch] of patches) {
+          editor.stack.execute(updateObject(editor.comic, page.id, object.id, patch, label));
         }
       });
     });

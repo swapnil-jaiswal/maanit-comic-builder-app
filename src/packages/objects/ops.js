@@ -257,22 +257,43 @@ export function turnPatch(object, key, direction) {
 }
 
 /**
- * The panel a sticker is kept inside while it is resized: the panel it is
- * snapped to, or the one it sits over most, or null when the page has none.
+ * Is this box wholly inside the panel, with no side hanging over its frame?
+ * @param {{ x: number, y: number, w: number, h: number }} object
+ * @param {{ x: number, y: number, w: number, h: number }} panel
+ * @returns {boolean}
+ */
+function sitsInside(object, panel) {
+  const x = Number(object.x);
+  const y = Number(object.y);
+  const w = Number(object.w);
+  const h = Number(object.h);
+  if (!(w > 0) || !(h > 0)) return false;
+  return x >= panel.x && y >= panel.y
+    && x + w <= panel.x + panel.w && y + h <= panel.y + panel.h;
+}
+
+/**
+ * The panel a sticker is measured against while it is resized: the panel it
+ * covers most right now, or null when the page has none.
+ *
+ * A sticker's saved `panelId` is deliberately not consulted. It is written
+ * when the sticker is placed, and a drag never updates it, so it can name a
+ * panel the sticker left long ago. Measuring against that stale panel is what
+ * left ➕ Bigger stuck (no room in a panel the sticker was no longer in) and
+ * let ➖ Smaller jump the sticker back across the page. Where the sticker is
+ * now is where its edges are.
  *
  * A panel from the page layout is drawn, not saved, and has no id (the
- * stickers package places into one with `panelId: null`), so an id only
- * chooses the panel when the sticker really names one; otherwise the panel it
- * covers most of says where it is.
+ * stickers package places into one with `panelId: null`), so no id can answer
+ * for those either way.
  * @param {object} object
  * @param {{ id: string | null, x: number, y: number, w: number, h: number }[]} panels
  * @returns {{ id: string | null, x: number, y: number, w: number, h: number } | null}
  */
 export function panelAround(object, panels) {
   if (!Array.isArray(panels) || panels.length === 0) return null;
-  const named = typeof object.panelId === 'string' ? object.panelId : null;
-  const own = named ? panels.find((panel) => panel && panel.id === named) : null;
-  return own || bestPanel(object, panels);
+  if (!object || typeof object !== 'object') return null;
+  return bestPanel(object, panels);
 }
 
 /**
@@ -282,8 +303,12 @@ export function panelAround(object, panels) {
  * sides are scaled by the same factor and rounded to whole page units. Two
  * limits bend the step rather than refuse it, so a press never overshoots:
  *
- *   - the panel it is in (the whole page when the page has no panels), which
- *     may shrink the step to just fit the nearest edge;
+ *   - the panel it sits in — the one it covers most right now, never the
+ *     panel id it was saved with (see panelAround) — which may shrink the
+ *     step to just fit the nearest edge. That limit only applies to a sticker
+ *     that already sat wholly inside that panel: a sticker left hanging over
+ *     an edge on purpose just scales about its centre, where the child put it.
+ *     On a page with no panel under it, the page frame is the limit instead;
  *   - STICKER_MIN_SIDE on its shorter side, which may shrink the step to land
  *     exactly there instead of under it.
  *
@@ -302,16 +327,22 @@ export function sizePatch(object, direction, panels, page = PAGE_SIZE) {
   const h = Number(object.h);
   if (!(w > 0) || !(h > 0)) return null;
   const short = Math.min(w, h);
-  const frame = panelAround(object, panels) || { x: 0, y: 0, w: (page || PAGE_SIZE).width, h: (page || PAGE_SIZE).height };
+  const panel = panelAround(object, panels);
+  // The frame the sticker is kept inside, or null when it is free to grow
+  // past a panel edge it was already over.
+  const frame = (panel && sitsInside(object, panel) ? panel : null)
+    || (panel ? null : { x: 0, y: 0, w: (page || PAGE_SIZE).width, h: (page || PAGE_SIZE).height });
   const cx = Number(object.x) + w / 2;
   const cy = Number(object.y) + h / 2;
   let factor = direction > 0 ? SIZE_STEP : 1 / SIZE_STEP;
   if (direction > 0) {
-    // How far it may grow before an edge leaves the panel: twice the room
-    // left of the centre, over the side with the least of it.
-    const roomX = (2 * Math.min(cx - frame.x, frame.x + frame.w - cx)) / w;
-    const roomY = (2 * Math.min(cy - frame.y, frame.y + frame.h - cy)) / h;
-    factor = Math.min(factor, roomX, roomY);
+    if (frame) {
+      // How far it may grow before an edge leaves the panel: twice the room
+      // left of the centre, over the side with the least of it.
+      const roomX = (2 * Math.min(cx - frame.x, frame.x + frame.w - cx)) / w;
+      const roomY = (2 * Math.min(cy - frame.y, frame.y + frame.h - cy)) / h;
+      factor = Math.min(factor, roomX, roomY);
+    }
   } else {
     if (short <= STICKER_MIN_SIDE) return null; // already as small as it goes
     factor = Math.max(factor, STICKER_MIN_SIDE / short);
@@ -324,8 +355,8 @@ export function sizePatch(object, direction, panels, page = PAGE_SIZE) {
   let x = Math.round(cx - nw / 2);
   let y = Math.round(cy - nh / 2);
   // Rounding may put a rounded corner half a unit over an edge it just fit.
-  if (nw <= frame.w) x = Math.round(Math.min(Math.max(x, frame.x), frame.x + frame.w - nw));
-  if (nh <= frame.h) y = Math.round(Math.min(Math.max(y, frame.y), frame.y + frame.h - nh));
+  if (frame && nw <= frame.w) x = Math.round(Math.min(Math.max(x, frame.x), frame.x + frame.w - nw));
+  if (frame && nh <= frame.h) y = Math.round(Math.min(Math.max(y, frame.y), frame.y + frame.h - nh));
   return { x, y, w: nw, h: nh };
 }
 

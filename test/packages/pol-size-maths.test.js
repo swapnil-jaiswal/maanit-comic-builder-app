@@ -4,7 +4,11 @@
  * A press scales a sticker about its centre by SIZE_STEP (or 1/SIZE_STEP),
  * keeps its shape, shrinks the step to stay inside its panel and stops at
  * STICKER_MIN_SIDE; a press with nowhere to go is null, which the bar shows
- * as a disabled button. Everything here is plain data, no DOM.
+ * as a disabled button. The panel is the one the sticker covers most right
+ * now — never the panelId it was saved with, because a drag does not update
+ * it — and it only holds a sticker that already sat wholly inside it: one
+ * left hanging over an edge on purpose just scales about its centre.
+ * Everything here is plain data, no DOM.
  */
 import { describe, expect, it } from 'vitest';
 import { PAGE_SIZES } from '../../src/format/comic.js';
@@ -149,13 +153,15 @@ describe('the panel it stays in', () => {
     expect(object.y).toBeGreaterThanOrEqual(892);
   });
 
-  it('finds the panel a sticker was snapped to by its id', () => {
+  it('follows the sticker: a dragged sticker is measured by the panel it is over now', () => {
     const panels = [
       { id: 'pn_a', x: 0, y: 0, w: 400, h: 400 },
       { id: 'pn_b', x: 500, y: 0, w: 400, h: 400 },
     ];
-    const away = sticker({ x: 600, y: 100, w: 100, h: 100, panelId: 'pn_a' });
-    expect(panelAround(away, panels).id).toBe('pn_a');
+    // A sticker placed into pn_a and then dragged onto pn_b: a drag never
+    // rewrites panelId, so the saved id still says pn_a.
+    const away = sticker({ x: 550, y: 100, w: 200, h: 200, panelId: 'pn_a' });
+    expect(panelAround(away, panels).id).toBe('pn_b');
   });
 
   it('uses the panel it covers most when it names none', () => {
@@ -170,6 +176,67 @@ describe('the panel it stays in', () => {
   it('has no panel to name on an empty list', () => {
     expect(panelAround(sticker(), [])).toBeNull();
     expect(panelAround(sticker(), undefined)).toBeNull();
+  });
+});
+
+describe('a sticker dragged to another panel', () => {
+  const PANELS = [
+    { id: 'pn_a', x: 0, y: 0, w: 400, h: 400 },
+    { id: 'pn_b', x: 500, y: 0, w: 400, h: 400 },
+  ];
+
+  /** Placed into pn_a, then dragged onto pn_b. A drag keeps the old panelId. */
+  const moved = sticker({ x: 550, y: 100, w: 200, h: 200, panelId: 'pn_a' });
+
+  it('grows where it is now, in one whole step, instead of Bigger closing', () => {
+    const patch = sizePatch(moved, 1, PANELS, PAGE_SIZES.tall);
+    // Measured against pn_a this press had no room at all and came back null.
+    expect(patch).toEqual({ x: 525, y: 75, w: 250, h: 250 });
+    expect(patch.x + patch.w / 2).toBe(650); // the centre has not moved
+    expect(patch.y + patch.h / 2).toBe(200);
+  });
+
+  it('shrinks where it is now, instead of jumping back to the old panel', () => {
+    const patch = sizePatch(moved, -1, PANELS, PAGE_SIZES.tall);
+    expect(patch).toEqual({ x: 570, y: 120, w: 160, h: 160 });
+    expect(patch.x).toBeGreaterThanOrEqual(500); // still over pn_b
+    expect(patch.x + patch.w / 2).toBe(650);
+  });
+
+  it('still keeps a sticker that sat inside its panel inside it', () => {
+    const home = sticker({ x: 50, y: 50, w: 300, h: 300, panelId: 'pn_a' });
+    const patch = sizePatch(home, 1, PANELS, PAGE_SIZES.tall);
+    expect(patch).toEqual({ x: 13, y: 13, w: 375, h: 375 });
+    expect(patch.x + patch.w).toBeLessThanOrEqual(400); // pn_a's right edge
+    expect(patch.y + patch.h).toBeLessThanOrEqual(400);
+  });
+});
+
+describe('a sticker left hanging over an edge', () => {
+  const PANELS = [{ id: 'pn_1', x: 100, y: 100, w: 600, h: 600 }];
+
+  /**
+   * Deliberately half over the panel's left edge, at x 40: its centre is at
+   * 140, so scaling about the centre may leave it outside the panel.
+   */
+  const over = sticker({ x: 40, y: 300, w: 200, h: 200 });
+
+  it('shrinks about its centre, and is not tucked into the panel', () => {
+    const patch = sizePatch(over, -1, PANELS, PAGE_SIZES.tall);
+    expect(patch).toEqual({ x: 60, y: 320, w: 160, h: 160 });
+    expect(patch.x + patch.w / 2).toBe(140); // centre kept, still over the edge
+    expect(patch.x).toBeLessThan(100);
+  });
+
+  it('grows about its centre too, past the frame it was already over', () => {
+    const patch = sizePatch(over, 1, PANELS, PAGE_SIZES.tall);
+    expect(patch).toEqual({ x: 15, y: 275, w: 250, h: 250 });
+    expect(patch.x + patch.w / 2).toBe(140);
+  });
+
+  it('is still held to the smallest size while it hangs over', () => {
+    const tiny = sticker({ x: 40, y: 300, w: 40, h: 40 });
+    expect(sizePatch(tiny, -1, PANELS, PAGE_SIZES.tall)).toBeNull();
   });
 });
 
