@@ -442,17 +442,24 @@ export async function updateSaved(editor, castStore, castId) {
   }
   const names = new Set(poses.map((pose) => cleanLabel(pose.name).toLowerCase()));
   const room = MAX_POSES - poses.length;
-  const candidates = [];
+  /** Every pose of the comic this item does not hold by either of its hashes. */
+  const unknown = [];
   for (const pose of Array.isArray(character.poses) ? character.poses : []) {
-    if (candidates.length >= room) break;
     if (!pose || typeof pose.hash !== 'string' || hashes.has(pose.hash)) continue;
     const entry = comic.assets ? comic.assets[pose.hash] : null;
     if (!entry) continue;
-    candidates.push({ pose, entry });
+    unknown.push({ pose, entry });
   }
-  if (!candidates.length) return { added: 0 };
+  /** The ones there is room for: a full item gains no pose. */
+  const candidates = room > 0 ? unknown.slice(0, room) : [];
+  if (!unknown.length) return { added: 0 };
 
-  const { byHash, bytes } = await storedPictures(editor, candidates.map(({ pose, entry }) => ({ hash: pose.hash, entry })));
+  // A FULL item still has work to do: the pictures are looked at even when none
+  // can join it, so an item that already holds a pose under the picture's
+  // cleaned hash can record the comic's own hash on it below. Returning early on
+  // "no room" left "🔄 Update the saved one" on screen for ever (finding 6).
+  const looked = candidates.length ? candidates : unknown;
+  const { byHash, bytes } = await storedPictures(editor, looked.map(({ pose, entry }) => ({ hash: pose.hash, entry })));
   const assets = { ...(item.assets || {}) };
   for (const kept of byHash.values()) {
     assets[kept.hash] = { mime: kept.mime, width: kept.width, height: kept.height };
@@ -470,20 +477,22 @@ export async function updateSaved(editor, castStore, castId) {
     hashes.add(pose.hash);
     added.push(castPose({ ...pose, name }, hash));
   }
+  // The source repair, for every picture that was looked at: an item saved by an
+  // earlier version kept the picture's cleaned hash and never recorded the
+  // comic's own hash, so the same pose read as new every time and "🔄 Update the
+  // saved one" never settled. Now that the cleaned picture is known, record the
+  // comic's hash on it, so the badge goes — whether or not a pose was added, and
+  // whether or not there was room for one (finding 6).
+  let settled = false;
+  for (const { pose } of looked) {
+    const kept = byHash.get(pose.hash);
+    if (!kept) continue;
+    const match = poses.find((saved) => saved && (saved.hash === kept.hash || saved.hash === pose.hash));
+    if (!match || match.source === pose.hash) continue;
+    match.source = pose.hash;
+    settled = true;
+  }
   if (!added.length) {
-    // An item saved by an earlier version kept the picture's cleaned hash and
-    // never recorded the comic's own hash, so the same pose read as new every
-    // time and "🔄 Update the saved one" never settled. Now that the cleaned
-    // picture is known, record the comic's hash on it, so the badge goes.
-    let settled = false;
-    for (const { pose } of candidates) {
-      const kept = byHash.get(pose.hash);
-      if (!kept) continue;
-      const match = poses.find((saved) => saved && (saved.hash === kept.hash || saved.hash === pose.hash));
-      if (!match || match.source === pose.hash) continue;
-      match.source = pose.hash;
-      settled = true;
-    }
     if (settled) await castStore.put({ ...item, poses }, { bytes: Number(item.bytes) || 0 });
     return { added: 0 };
   }

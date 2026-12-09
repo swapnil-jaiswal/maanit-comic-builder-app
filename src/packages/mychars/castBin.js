@@ -21,7 +21,7 @@
 import { assetInUse } from '../../core/assetEdits.js';
 import { discardHashes } from '../../core/castGuard.js';
 import { CAST_FULL_MESSAGE } from '../../core/castStore.js';
-import { BIN_DAYS, binClockJumped } from '../../save/projects.js';
+import { BIN_CLOCK_SLACK_MS, BIN_DAYS, BIN_MS } from '../../save/projects.js';
 
 /** The words that name each kind of cast item, with the tab's own picture. */
 const KIND_WORDS = Object.freeze({
@@ -188,18 +188,32 @@ async function freePictures(castStore, hashes, { assets, comicStore, getOpenComi
  *
  * A clock that has jumped is not trusted with the bin, exactly as My comics
  * does not trust it (BIN_CLOCK_SLACK_MS): if this device's clock has moved
- * further than a laptop plausibly can since the bin was last checked, every
- * item in the bin looks 30 days old, and throwing one away cannot be undone.
- * Nothing goes, and the next check — with a fresh baseline — does the work.
+ * further than a laptop plausibly can since the bin was last checked — forward
+ * or back — every item in the bin looks 30 days old, and throwing one away
+ * cannot be undone. Nothing goes.
+ *
+ * A jump FORWARD also starts a `hold` (see binCheckStep): the check that saw the
+ * jump cannot tell yesterday's binned item from a 30-day-old one, so neither can
+ * the check after it, and nothing is purged until the hold has run out. A jump
+ * back starts no hold, so the bin is never stuck by it.
+ *
+ * `lastOpenedAt` and `holdUntil` are what the caller read with readBinCheck();
+ * left out, the stamps this device keeps are read here, so a caller that forgets
+ * them cannot undo the protection.
  * @param {{ castStore: object, assets: object, comicStore: object | null,
- *   now?: number, lastOpenedAt?: number | null, getOpenComic?: Function | null }} stores
+ *   now?: number, lastOpenedAt?: number | null, holdUntil?: number,
+ *   getOpenComic?: Function | null }} stores
  * @returns {Promise<string[]>} the castIds that were deleted for good
  */
 export async function purgeCastBin({
-  castStore, assets, comicStore, now = Date.now(), lastOpenedAt = null, getOpenComic = null,
+  castStore, assets, comicStore, now = Date.now(), lastOpenedAt, holdUntil,
+  getOpenComic = null,
 } = {}) {
   if (!castStore || typeof castStore.purgeBin !== 'function') return [];
-  if (binClockJumped(lastOpenedAt, now)) return [];
+  const seen = lastOpenedAt === undefined || holdUntil === undefined ? readBinCheck() : null;
+  const at = lastOpenedAt === undefined ? seen.at : lastOpenedAt;
+  const hold = holdUntil === undefined ? seen.hold : holdUntil;
+  if (!binCheckStep(at, now, hold).mayPurge) return [];
   const binned = await castStore.binList({ now });
   const heldBy = new Map();
   for (const row of binned) heldBy.set(row.castId, hashesIn(row));
@@ -245,10 +259,55 @@ function daysText(entry) {
  */
 const BIN_SEEN_KEY = 'comic-studio.cast-bin-checked';
 
-/** When the bin was last checked here, or null when there is no history. */
-function lastBinCheck() {
+/**
+ * What one check of the bin may do, and what to keep for the next one
+ * (finding 1). The same rule My comics keeps its own bin by (src/save/ui.js):
+ * the two bins are emptied by the same clock on the same laptop.
+ *
+ * A clock that has moved further than a laptop plausibly can is never trusted
+ * with a delete, forward or back. The dangerous one is a jump FORWARD by D:
+ * every item binned before it is stamped with the old clock, so on the jumped
+ * clock those items look D days older than they really are, and a purge on the
+ * very next check would throw away an item binned yesterday. A baseline that
+ * leapt with the clock cannot stop that — it no longer looks like a jump — so
+ * the jump also starts a `hold`: BIN_MS of the jumped clock must pass before
+ * anything is purged. From the moment of the jump the clock ticks at the same
+ * pace as real time, so by the end of the hold every item binned before the
+ * jump really is 30 days old, whenever it was binned.
+ *
+ * A jump BACK cannot make anything look 30 days old (a stamp in the future is
+ * never expired), so it starts no hold and drops a running one: a clock that was
+ * put back does not leave the bin stuck for ever.
+ * @param {number | null} lastOpenedAt the baseline before this check
+ * @param {number} now
+ * @param {number} [holdUntil] the hold the last check left, in milliseconds
+ * @returns {{ mayPurge: boolean, jumped: boolean, at: number, hold: number }}
+ */
+export function binCheckStep(lastOpenedAt, now, holdUntil = 0) {
+  const known = typeof lastOpenedAt === 'number' && Number.isFinite(lastOpenedAt);
+  const moved = known ? now - lastOpenedAt : 0;
+  const forward = moved > BIN_CLOCK_SLACK_MS;
+  const backward = moved < -BIN_CLOCK_SLACK_MS;
+  const kept = typeof holdUntil === 'number' && Number.isFinite(holdUntil) && holdUntil > 0 ? holdUntil : 0;
+  const hold = forward ? Math.max(kept, now + BIN_MS) : backward ? 0 : kept;
+  return { mayPurge: !forward && !backward && now >= hold, jumped: forward || backward, at: now, hold };
+}
+
+/**
+ * Where the time before which nothing may be purged is kept, beside the time of
+ * the last check.
+ */
+const BIN_HOLD_KEY = 'comic-studio.cast-bin-hold';
+
+/**
+ * One stamp from this device's own storage, as a moment in milliseconds, or null
+ * for a key this browser has never written (or cannot read).
+ * @param {string} key
+ * @returns {number | null}
+ */
+function storedTime(key) {
   try {
-    const raw = globalThis.localStorage ? globalThis.localStorage.getItem(BIN_SEEN_KEY) : null;
+    const raw = globalThis.localStorage ? globalThis.localStorage.getItem(key) : null;
     const at = Number(raw);
     return raw && Number.isFinite(at) && at > 0 ? at : null;
   } catch {
@@ -257,16 +316,32 @@ function lastBinCheck() {
 }
 
 /**
- * Record that the bin was checked now, even when the clock jumped: the purge
- * itself is skipped for a jump (purgeCastBin), but the baseline moves on, or
- * every later check compares against a stale time, looks like a jump for ever
- * and the bin is never emptied again.
- * @param {number} now
+ * Every stamp this device keeps about the bin: when it was last checked, and the
+ * time before which nothing may be purged. Both are the time alone, so a stamp
+ * this file wrote before the hold existed is still a baseline.
+ * @returns {{ at: number | null, hold: number }}
  */
-function markBinCheck(now) {
+function readBinCheck() {
+  return { at: storedTime(BIN_SEEN_KEY), hold: storedTime(BIN_HOLD_KEY) || 0 };
+}
+
+/**
+ * Record what this check taught: the time it was taken at, and the hold a clock
+ * that jumped started. Both are kept — the baseline alone cannot protect the bin
+ * across a jump (binCheckStep), and a baseline left behind would look like a
+ * jump for ever and the bin would never be emptied again. The hold is written
+ * first: a storage that took only one of them must not lose the protection.
+ * @param {number} now
+ * @param {number | null} [lastOpenedAt] the baseline before this check
+ * @param {number} [holdUntil] the hold before this check
+ */
+function markBinCheck(now, lastOpenedAt = null, holdUntil = 0) {
+  const step = binCheckStep(lastOpenedAt, now, holdUntil);
   try {
     if (!globalThis.localStorage) return;
-    globalThis.localStorage.setItem(BIN_SEEN_KEY, String(now));
+    if (step.hold) globalThis.localStorage.setItem(BIN_HOLD_KEY, String(step.hold));
+    else globalThis.localStorage.removeItem(BIN_HOLD_KEY);
+    globalThis.localStorage.setItem(BIN_SEEN_KEY, String(step.at));
   } catch {
     // No storage: no history to keep.
   }
@@ -470,9 +545,11 @@ export function renderCastBin(container, {
     // An item whose days are up leaves for good, even when nothing is pressed.
     try {
       const now = Date.now();
-      const lastChecked = lastBinCheck();
-      const gone = await purgeCastBin({ castStore, assets, comicStore, getOpenComic, now, lastOpenedAt: lastChecked });
-      markBinCheck(now);
+      const seen = readBinCheck();
+      const gone = await purgeCastBin({
+        castStore, assets, comicStore, getOpenComic, now, lastOpenedAt: seen.at, holdUntil: seen.hold,
+      });
+      markBinCheck(now, seen.at, seen.hold);
       if (gone.length) changed();
     } catch (e) {
       console.warn('Could not sweep the bin of My cast:', e);
