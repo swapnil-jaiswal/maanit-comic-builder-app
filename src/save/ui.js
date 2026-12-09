@@ -301,9 +301,12 @@ async function saveOnce() {
     // A press that gave up waiting for the start-up has had its answer: the
     // next press starts over, so it says "Getting your comic ready…" again
     // rather than waiting a second time in silence.
-    if (e.message === NOT_READY_NOTICE) readyNoticeSaid = false;
-    if (savers) savers.say(e.message, { sticky: true });
-    else announce(e.message);
+    if (e && e.message === NOT_READY_NOTICE) readyNoticeSaid = false;
+    // A storage error can arrive with no message at all (WebKit rejects some
+    // transactions with a null error), and the child still needs an answer.
+    const message = (e && e.message) || 'The comic could not be saved. Please try again.';
+    if (savers) savers.say(message, { sticky: true });
+    else announce(message);
   }
 }
 
@@ -371,8 +374,9 @@ openInput.addEventListener('change', async () => {
   } catch (e) {
     // Nothing to say it on yet (the 20 s wait above gave up before the app
     // started): the message line hears it, the same way a press of Save says it.
-    if (savers) savers.say(e.message, { sticky: true });
-    else announce(e.message);
+    const message = (e && e.message) || 'That file could not be opened. Please try again.';
+    if (savers) savers.say(message, { sticky: true });
+    else announce(message);
   }
 });
 

@@ -116,14 +116,27 @@ export class AssetStore {
       throw new Error('Only PNG and JPEG pictures can be stored.');
     }
     const hash = await hashBlob(blob);
-    await this.tx('readwrite', (store) => store.put({ hash, mime: blob.type, width, height, blob }));
+    // The bytes, not the Blob itself: WebKit will not store a Blob in
+    // IndexedDB (it fails the put with UnknownError, "Error preparing
+    // Blob/File data to be stored in object store"), and a picture that cannot
+    // be stored is a picture the child loses.
+    const bytes = await blob.arrayBuffer();
+    await this.tx('readwrite', (store) => store.put({ hash, mime: blob.type, width, height, bytes }));
     return { hash, mime: blob.type, width, height };
   }
 
-  /** @param {string} hash @returns {Promise<Blob | null>} */
+  /**
+   * Rows written by an older version hold the Blob itself (`blob`), rows
+   * written now hold its bytes (`bytes`) and its type; both still load.
+   * @param {string} hash
+   * @returns {Promise<Blob | null>}
+   */
   async get(hash) {
     const row = await this.tx('readonly', (store) => store.get(hash));
-    return row ? row.blob : null;
+    if (!row) return null;
+    if (row.blob) return row.blob;
+    if (!row.bytes) return null;
+    return new Blob([row.bytes], { type: row.mime || 'application/octet-stream' });
   }
 
   /** @param {string} hash @returns {Promise<boolean>} */
@@ -177,9 +190,23 @@ export class AssetStore {
     return new Promise((resolve, reject) => {
       const t = this.db.transaction(STORE, mode);
       const req = fn(t.objectStore(STORE));
+      // The error the transaction carries is not always the error that
+      // happened: WebKit leaves `request.error` set and `transaction.error`
+      // null when a put is refused, so a rejection built from the transaction
+      // alone would hand the caller `null` instead of a reason.
+      let requestError = null;
+      if (req && typeof req.addEventListener === 'function') {
+        req.addEventListener('error', () => {
+          requestError = req.error || null;
+        });
+      }
+      const failed = (event) => {
+        const fromEvent = event && event.target && event.target.error ? event.target.error : null;
+        return t.error || requestError || fromEvent || new Error('Storage was interrupted.');
+      };
       t.oncomplete = () => resolve(req.result);
-      t.onerror = () => reject(t.error);
-      t.onabort = () => reject(t.error || new Error('Storage was interrupted.'));
+      t.onerror = (event) => reject(failed(event));
+      t.onabort = (event) => reject(failed(event));
     });
   }
 }

@@ -1516,10 +1516,14 @@ function showPictureStep(mode, character = null, startingBlob = null) {
       // the ones this save wrote, and only while nothing shows them and 🧺 My
       // cast does not hold them or is not saving them right now.
       if (entry && fresh) discardIfUnused(editor.assets, entry.hash, comic, editor.comic).catch(() => false);
-      say(e.message || 'The character could not be saved. Please try again.');
-      saveButton.disabled = false;
+      say((e && e.message) || 'The character could not be saved. Please try again.');
     } finally {
+      // However the save ended, ✔️ Keep it is pressable again: a button left
+      // disabled is a dead end. (WebKit used to land here: the store refused
+      // the Blob, the rejection carried no error at all, and reading
+      // `e.message` threw before the button came back.)
       step.busy = false;
+      saveButton.disabled = false;
     }
   }
 
