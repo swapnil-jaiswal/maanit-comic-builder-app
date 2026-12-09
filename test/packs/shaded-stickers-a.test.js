@@ -145,4 +145,47 @@ describe('3D sticker pack', () => {
       expect(recolour(svg, null), item.id).toBe(svg);
     }
   });
+
+  it('shades with flat plain shapes, not gradients (flat-a)', () => {
+    for (const item of readPack().items) {
+      const svg = read(item.file);
+
+      // Nothing left that needs a <defs>: no gradient, no clip, no mask, no
+      // filter, no blend mode.
+      for (const token of ['Gradient', 'url(#', 'clipPath', 'mask', 'filter', 'mix-blend', '<defs']) {
+        expect(svg, `${item.id}: ${token}`).not.toContain(token);
+      }
+      expect(svg, item.id).not.toContain('<stop');
+
+      // The shading is a few plain shapes: one dark for the bottom right, one
+      // light for the top left, both kept inside the sticker's own body.
+      const opacities = (colour) =>
+        [...svg.matchAll(new RegExp(`(?:fill|stroke)="${colour}" (?:fill|stroke)-opacity="(\\.[0-9]+)"`, 'g'))]
+          .map((m) => Number(m[1]));
+      const dark = opacities('#000000');
+      const light = opacities('#ffffff');
+      expect(dark.length, `${item.id}: dark shape`).toBeGreaterThan(0);
+      expect(light.length, `${item.id}: light shape`).toBeGreaterThan(0);
+      for (const o of dark) {
+        expect(o, item.id).toBeGreaterThanOrEqual(0.15);
+        expect(o, item.id).toBeLessThanOrEqual(0.28);
+      }
+      for (const o of light) {
+        expect(o, item.id).toBeGreaterThanOrEqual(0.25);
+        expect(o, item.id).toBeLessThanOrEqual(0.5);
+      }
+    }
+  });
+
+  it('still recolours the flat-shaded body (flat-a)', () => {
+    for (const item of readPack().items) {
+      const svg = read(item.file);
+      expect(svg, item.id).toContain(RECOLOUR_KEY);
+      const tinted = recolour(svg, '#3aa0ff');
+      expect(tinted, item.id).toContain('#3aa0ff');
+      expect(tinted.toLowerCase(), item.id).not.toContain(RECOLOUR_KEY.toLowerCase());
+      // Only the key colour moves: same elements, same shading.
+      expect(elementNames(env.parse(tinted)), item.id).toEqual(elementNames(env.parse(svg)));
+    }
+  });
 });
