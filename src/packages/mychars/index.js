@@ -1516,10 +1516,23 @@ function showPictureStep(mode, character = null, startingBlob = null) {
       // the ones this save wrote, and only while nothing shows them and 🧺 My
       // cast does not hold them or is not saving them right now.
       if (entry && fresh) discardIfUnused(editor.assets, entry.hash, comic, editor.comic).catch(() => false);
-      say(e.message || 'The character could not be saved. Please try again.');
-      saveButton.disabled = false;
+      say((e && e.message) || 'The character could not be saved. Please try again.');
     } finally {
+      // However the save ended, saving is over. ✔️ Keep it is pressable again
+      // only while this step is still the one on screen: a dialog that was
+      // closed, or replaced by another step, must not have its old button
+      // woken up. (WebKit used to land here with a button left disabled for
+      // good: the store refused the Blob, the rejection carried no error at
+      // all, and reading `e.message` threw before the button came back.)
       step.busy = false;
+      const stillHere = Boolean(current && current.dialog.contains(body));
+      if (stillHere) saveButton.disabled = false;
+      // A wand change asked for while this save was running could only mark
+      // itself pending: run it now, so the picture shown is the one the
+      // controls say it is. Only while this step is the one on screen — a save
+      // that showed a tab has taken this step's body away, and a refresh then
+      // would draw into the tab that replaced it.
+      if (step.pending && saveButton.isConnected) refreshPicture();
     }
   }
 

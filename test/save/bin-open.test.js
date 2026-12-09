@@ -19,7 +19,7 @@ import { createComic, createPage, createObject } from '../../src/format/comic.js
 import { nextBinCheck } from '../../src/save/ui.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-const noAssets = { get: async () => null, put: async () => ({}) };
+const noAssets = { get: async () => null, getBytes: async () => null, put: async () => ({}) };
 
 /** A ComicStore on a database of its own, so one test cannot see another's rows. @param {string} name */
 async function openStore(name) {

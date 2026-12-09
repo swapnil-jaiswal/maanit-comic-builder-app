@@ -157,10 +157,10 @@ export async function writeComicFile(comic, assets) {
   const files = { 'comic.json': strToU8(json) };
   for (const hash of Object.keys(comic.assets).sort()) {
     const entry = comic.assets[hash];
-    const blob = await assets.get(hash);
-    if (!blob) throw new Error('A picture in this comic is missing, so the file cannot be made.');
+    const bytes = await assets.getBytes(hash);
+    if (!bytes) throw new Error('A picture in this comic is missing, so the file cannot be made.');
     // Images are already compressed, so store them without zipping again.
-    files[`images/${hash}.${EXT[entry.mime]}`] = [new Uint8Array(await blob.arrayBuffer()), { level: 0 }];
+    files[`images/${hash}.${EXT[entry.mime]}`] = [new Uint8Array(bytes), { level: 0 }];
   }
   return new Blob([zipSync(files, { level: 6, mtime })], { type: 'application/zip' });
 }
