@@ -682,8 +682,10 @@ describe('the focus never falls to the page (fix 5)', () => {
 
     statusAction().click();
     await vi.waitFor(() => expect(editor.comic.id).toBe(newest.id));
-    await vi.waitFor(() => expect(document.activeElement).toBe(document.getElementById('mob-more')));
-    expect(document.activeElement).not.toBe(document.body);
+    await vi.waitFor(() => {
+      expect(document.activeElement).toBe(document.getElementById('mob-more'));
+      expect(document.activeElement).not.toBe(document.body);
+    }, { timeout: 2000 });
   });
 
   it('on a laptop, after Undo, goes to 📚 My comics', async () => {
@@ -908,8 +910,10 @@ describe('the focus after Undo, on every way out (round 2, fix 4)', () => {
 
     statusAction().click();
     await vi.waitFor(() => expect(editor.comic.id).toBe(newest.id));
-    await vi.waitFor(() => expect(document.activeElement).toBe(topMore));
-    expect(document.activeElement).not.toBe(document.body);
+    await vi.waitFor(() => {
+      expect(document.activeElement).toBe(topMore);
+      expect(document.activeElement).not.toBe(document.body);
+    }, { timeout: 2000 });
   });
 
   it('builds the list again and moves the focus when the store refuses to read the comic', async () => {
@@ -936,10 +940,12 @@ describe('the focus after Undo, on every way out (round 2, fix 4)', () => {
     await vi.waitFor(() => expect(say).toHaveBeenCalledWith(
       'That comic could not come back. Please try again.', { sticky: true },
     ));
-    // It is out of the bin and back in the list, and the focus is on a control.
+    // It is out of the bin and back in the list, and the focus is on a control
+    // — waited for: it is put back after the lists are built again, which is
+    // DOM work that finishes after the line is said.
     expect(await binnedIds(store)).toEqual([]);
     expect(rowOf('Space Cats')).not.toBeNull();
-    expect(document.activeElement).not.toBe(document.body);
+    await vi.waitFor(() => expect(document.activeElement).not.toBe(document.body), { timeout: 2000 });
     expect(editor.comic.id).not.toBe(newest.id);
   });
 });
@@ -1004,8 +1010,10 @@ describe('the ⋯ More the shell is really showing (round 3, fix 1)', () => {
     await vi.waitFor(() => expect(editor.comic.id).toBe(newest.id));
     // The one the shell is showing, not the one CSS folded away — and not the
     // ➕ Add button that stood in for it.
-    await vi.waitFor(() => expect(document.activeElement).toBe(topMore));
-    expect(document.activeElement).not.toBe(document.body);
+    await vi.waitFor(() => {
+      expect(document.activeElement).toBe(topMore);
+      expect(document.activeElement).not.toBe(document.body);
+    }, { timeout: 2000 });
   });
 });
 
@@ -1113,9 +1121,11 @@ describe('a store that throws while the editor is away (round 3, fix 3)', () => 
       'That comic could not be put in the bin. Please try again.',
     ));
     expect(statusClose.hidden).toBe(false);
-    // The lists were built again, and the focus did not fall to the page.
+    // The lists were built again, and the focus did not fall to the page —
+    // waited for: the focus is put back after the lists are built, DOM work
+    // that lands after the line is said.
     expect(rowOf('Space Cats')).not.toBeNull();
-    expect(document.activeElement).not.toBe(document.body);
+    await vi.waitFor(() => expect(document.activeElement).not.toBe(document.body), { timeout: 2000 });
   });
 });
 
@@ -1147,7 +1157,15 @@ describe('a throw once the comic is in the bin (round 4, fix 1)', () => {
     // from My comics) and the focus did not fall to the page.
     expect(editor.comic.id).not.toBe(newest.id);
     expect(rowOf('Space Cats')).toBeNull();
-    expect(document.activeElement).not.toBe(document.body);
+    // The focus is put back on a control that is still there only once the
+    // lists have been built again — DOM work that finishes after the line is
+    // said, so it is waited for, not read the moment the line appears (CI,
+    // under load, this was the flake). The control also has to still be on the
+    // page: the focus left on a node the rebuild threw away is no focus at all.
+    await vi.waitFor(() => {
+      expect(document.activeElement).not.toBe(document.body);
+      expect(/** @type {HTMLElement} */ (document.activeElement).isConnected).toBe(true);
+    }, { timeout: 2000 });
   });
 });
 
@@ -1187,7 +1205,9 @@ describe('Undo whose switch back fails (round 4, fix 2)', () => {
     // switch that did not work. The comic itself came out of the bin.
     expect(await listedIds(store)).toContain(blankId);
     expect(await binnedIds(store)).toEqual([]);
-    expect(document.activeElement).not.toBe(document.body);
+    // Waited for: the lists are built again after the line is said, and the
+    // focus goes back on a control once they are.
+    await vi.waitFor(() => expect(document.activeElement).not.toBe(document.body), { timeout: 2000 });
   });
 });
 

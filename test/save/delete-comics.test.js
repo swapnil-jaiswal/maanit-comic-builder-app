@@ -288,10 +288,32 @@ describe('the Drive copy tick box', () => {
   });
 
   it('ticked: the Drive copy goes to the Trash after the comic is binned', async () => {
-    let binnedFirst = false;
+    // The two things that have to happen in order, recorded as each one really
+    // finishes: the bin's own write committing, and the Drive block being
+    // handed the comic. `toHaveBeenCalled` is true the moment the app calls the
+    // mock, before its body's read of the store has answered, so asserting on a
+    // value that body sets raced it — the check passed or failed on who came
+    // first (CI, under load, this was the flake).
+    const order = [];
+    let foundInBin = false;
     const { dialog, store, newest } = await askAbout(true, { fileId: 'f1', title: 'Space Cats' });
+    const realBin = store.bin.bind(store);
+    store.bin = async (id, options) => {
+      const stamp = await realBin(id, options);
+      if (stamp) order.push('bin');
+      return stamp;
+    };
     driveStub.trashCopy = vi.fn(async (id) => {
-      binnedFirst = (await binnedIds(store)).includes(id);
+      // Recorded BEFORE any await, and before this stub reads the store: an app
+      // that starts the bin's write without waiting for it still reaches the
+      // Drive block, and IndexedDB would queue this read behind that write — so
+      // a read that finds the comic in the bin proves nothing about the order.
+      // Only what has already finished counts.
+      const binDone = order.includes('bin');
+      order.push(binDone ? 'trash' : 'trash-before-bin');
+      // A second check, not the ordering one: by now the comic really is in the
+      // bin, as the app's own bin list will read it.
+      foundInBin = (await binnedIds(store)).includes(id);
       return { ok: true, message: '' };
     });
     await vi.waitFor(() => expect(tickBox(dialog)).not.toBeNull());
@@ -299,9 +321,15 @@ describe('the Drive copy tick box', () => {
     tickBox(dialog).dispatchEvent(new Event('change'));
     dialog.close('delete');
 
-    await vi.waitFor(() => expect(driveStub.trashCopy).toHaveBeenCalledWith(newest.id));
+    // Both events, in that order — waited for, because each one lands a few
+    // turns after the press.
+    await vi.waitFor(() => expect(order).toEqual(['bin', 'trash']), { timeout: 2000 });
+    await vi.waitFor(() => expect(foundInBin).toBe(true), { timeout: 2000 });
+    expect(driveStub.trashCopy).toHaveBeenCalledWith(newest.id);
+    // A few turns more, so a second call landing late is still seen.
+    await new Promise((r) => setTimeout(r, 20));
     expect(driveStub.trashCopy).toHaveBeenCalledTimes(1);
-    expect(binnedFirst).toBe(true);
+    expect(order).toEqual(['bin', 'trash']);
   });
 
   it('left unticked: the Drive copy is not touched', async () => {
