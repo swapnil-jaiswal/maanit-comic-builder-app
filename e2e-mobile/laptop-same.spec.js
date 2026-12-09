@@ -274,8 +274,17 @@ async function openApp(page, url, errors) {
  */
 const SAME_AS_MAIN = { maxDiffPixels: 0, threshold: 0 };
 
+/*
+ * The page pictures inside the bottom strip are the second approved difference
+ * (2026-12-10, owner's OK): on this branch they are sized to fit the strip at
+ * 1366x768 instead of running past its lower edge. Only the <img> inside each
+ * strip button is hidden, with `visibility` so nothing moves; the buttons, their
+ * borders and the rest of the strip are still compared pixel for pixel, and
+ * mob-laptop-strip.spec.js measures that the pictures now fit. Once main has
+ * the fitted strip this line can go again.
+ */
 async function picture(page) {
-  await page.addStyleTag({ content: '.topbar-actions { visibility: hidden !important; }' });
+  await page.addStyleTag({ content: '.topbar-actions, .page-thumb img { visibility: hidden !important; }' });
   return page.screenshot({ animations: 'disabled', caret: 'hide' });
 }
 
