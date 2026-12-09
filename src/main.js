@@ -237,6 +237,42 @@ async function main() {
 
   let activeTool = null;
   /**
+   * A tool whose start needs the page's canvas (its `needsCanvas`), picked
+   * from the Add grid in the moment before the view exists.
+   *
+   * The phone shell is set up before the save code runs (see setupMobileShell
+   * below), so on a phone the Add grid - the laptop's own tool rail, moved
+   * into the sheet - is on the screen for a moment when there is no canvas
+   * yet. Draw's tool draws on the live canvas and refuses to start without
+   * one, but it had already been marked active: the tile showed Draw pressed,
+   * nothing drew, and a second press did nothing either, because setActive()
+   * saw its own tool already on. So the press is held here instead and started
+   * the moment the view is made, the same way the shell holds its own Draw
+   * press (piece phone_boot2, item 1).
+   * @type {object | null}
+   */
+  let heldTool = null;
+  /**
+   * The comic that press was made on (its id).
+   *
+   * A different comic on screen is a different page: if one is loaded while
+   * the press is still held (the recovery box was answered, or a file was
+   * opened), the press was made for the comic the child was looking at and is
+   * dropped rather than started on the new one when the view arrives. The same
+   * comic loaded again is not a different one - it is the one the child was
+   * looking at - so the press is kept (piece phone_boot4, item 1).
+   * @type {string | null}
+   */
+  let heldFor = null;
+  editor.on('comic', (comic) => {
+    if (!heldTool) return;
+    const id = (comic && comic.id) || editor.comic.id;
+    if (id !== heldFor) {
+      heldTool = null;
+      heldFor = null;
+    }
+  });
+  /**
    * The last one-shot tool. It leaves no pressed tile behind, but it may leave
    * something open over the page (Panel colour's colours, the Layout popover),
    * so it is remembered here and put away when another tool starts (review 20).
@@ -255,6 +291,17 @@ async function main() {
   }
 
   function setActive(tool) {
+    // A tool that draws on the page's canvas cannot start before there is one.
+    // Held, not lost, and not marked active: a lit tile that does nothing is
+    // exactly what the child saw when the press was refused (see heldTool).
+    if (tool && tool.needsCanvas && !editor.view) {
+      heldTool = tool;
+      heldFor = editor.comic.id;
+      return;
+    }
+    // Any other pick - a tool, or Escape's `null` - answers this one.
+    heldTool = null;
+    heldFor = null;
     // A one-shot tool (like "add a bubble") runs each time and never stays pressed.
     if (tool && tool.oneShot) {
       // Leave a mode such as drawing first, so the new bubble or picture can be picked up.
@@ -472,8 +519,10 @@ async function main() {
   // code is done; the shell follows them (it listens for the editor's own
   // events and asks the strip for the page count once it is there), and a press
   // on its Draw or Pages button in the moment before they exist is kept and
-  // answered when the page is drawn.
-  setupMobileShell(editor);
+  // answered when the page is drawn. A tool picked from the Add grid in that
+  // same moment is kept too, by setActive() above: Draw's tool needs the canvas
+  // and the tile must not show it pressed before it can start (item 1).
+  const shell = setupMobileShell(editor);
 
   if (assets) {
     await setupSaving(editor, new ComicStore(assets.db), { say });
@@ -483,8 +532,18 @@ async function main() {
   }
 
   const view = new CanvasView(editor, /** @type {HTMLElement} */ (document.getElementById('stage')));
+  // Draw, picked from the Add grid in the moment before this view, waited for
+  // it: the canvas is made, so the held press starts the tool now (item 1).
+  // setActive() answers the hold itself, so nothing is left behind.
+  if (heldTool) setActive(heldTool);
   new PageStrip(editor, view, /** @type {HTMLElement} */ (document.getElementById('pages')));
   setupZoom(view);
+  // The page is there and the bar's own buttons have something to act on: the
+  // strip is built (listeners wired, first render done) and the phone's ◂ Pages ▸
+  // can step and count with it. The shell counts the pages and answers every
+  // press kept for the page on this word alone - the strip says nothing to the
+  // editor for it, so a start draws the page once (piece phone_boot5).
+  shell.stripReady();
   // The first-run note about the home-screen app and the browser keeping two
   // piles of comics (piece "mob-home"). It draws nothing on a 1366x768 laptop.
   initInstallNote();

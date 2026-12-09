@@ -1056,6 +1056,11 @@ registry.register({
   group: 'draw',
   shortcut: 'd',
   order: 10,
+  // Drawing mode lives on the page's own Fabric canvas (canvasOf() above): it
+  // cannot start before the canvas core has made one. src/main.js holds a
+  // press made before then and starts the tool the moment the view exists
+  // (piece phone_boot2, item 1).
+  needsCanvas: true,
   activate(editor) {
     enterDrawing(editor);
   },
