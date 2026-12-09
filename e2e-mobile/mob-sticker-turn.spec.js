@@ -376,6 +376,9 @@ for (const size of SIZES) {
       const windowSize = await page.evaluate(() => ({ w: innerWidth, h: innerHeight }));
       for (const button of [bigger, smaller]) {
         expect(await button.evaluate((b) => b.className)).toBe('objects-button');
+        // A sideways phone's tools bar scrolls; the button must be reachable
+        // there and then sit wholly on the screen.
+        await button.scrollIntoViewIfNeeded();
         const box = await button.boundingBox();
         expect(box.height).toBeGreaterThanOrEqual(44);
         expect(box.x).toBeGreaterThanOrEqual(0);

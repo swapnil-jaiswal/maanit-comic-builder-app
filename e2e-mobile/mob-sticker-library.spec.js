@@ -476,15 +476,26 @@ test('a colour picked in the colour row shows on the 3-D thumbnails', async ({ p
   await expect(thumbsOf.first()).toBeVisible({ timeout: 20000 });
   await expect(panel.locator('.stickers-colours')).toBeVisible();
 
+  /** Each 3-D sticker's own colour, from its pack (red where it gives none). */
+  const PACK3D = JSON.parse(readFileSync(new URL('../public/packs/shaded-stickers/pack.json', import.meta.url), 'utf8'));
+  const ownColour = (id) => {
+    const item = PACK3D.items.find((it) => it.id === id);
+    return ((item && item.colour) || '#e53935').toLowerCase();
+  };
+  /** Each thumbnail drawn in its own sticker's colour (Original). */
+  const inOwnColours = () => panel.locator('.stickers-grid:not([hidden]) button[data-item]').evaluateAll(
+    (buttons) => buttons.map((b) => [b.dataset.item, decodeURIComponent((b.querySelector('img') || {}).getAttribute?.('src') || '')]),
+  ).then((rows) => rows.length > 0 && rows.every(([id, src]) => src.toLowerCase().includes(ownColour(id))));
+
   /** The colours the recolourable pictures are really drawn in. */
   const colours = () => thumbsOf.evaluateAll((imgs) => imgs.map((img) => {
     const src = img.getAttribute('src') || '';
     return src.startsWith('data:') ? decodeURIComponent(src) : src;
   }));
 
-  // Before a colour is picked they are the pack's own colour (the raw file's
-  // magenta recolour key is never what a child sees).
-  await expect.poll(async () => (await colours()).every((src) => src.includes('#e53935'))).toBe(true);
+  // Before a colour is picked each is its own sticker's colour (a fox is not
+  // a cat), never the raw file's magenta recolour key.
+  await expect.poll(inOwnColours, { message: 'each thumbnail in its own colour' }).toBe(true);
 
   await panel.locator('.stickers-colour[aria-label="Colour #2f6fdf"]').click();
   await expect(panel.locator('.stickers-colour[aria-label="Colour #2f6fdf"]')).toHaveAttribute('aria-pressed', 'true');
@@ -492,9 +503,9 @@ test('a colour picked in the colour row shows on the 3-D thumbnails', async ({ p
     { message: 'every recolourable thumbnail is drawn in the colour picked' }).toBe(true);
   await page.screenshot({ path: 'test-results/mob-sticker-tint.png' });
 
-  // ↩️ Original is the pack's colour again.
+  // ↩️ Original is each sticker's own colour again.
   await panel.locator('.stickers-colour').first().click();
-  await expect.poll(async () => (await colours()).every((src) => src.includes('#e53935'))).toBe(true);
+  await expect.poll(inOwnColours, { message: 'Original brings back each own colour' }).toBe(true);
 
   // What a tap places is the colour the picture showed.
   await panel.locator('.stickers-colour[aria-label="Colour #43a047"]').click();
