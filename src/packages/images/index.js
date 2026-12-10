@@ -28,6 +28,7 @@ import { saveToCast } from '../mychars/cast.js';
 import { castStoreFor, ensureMycharsStyles, openPictureStep } from '../mychars/index.js';
 import { cardModel, renderPasteCard } from './pasteCard.js';
 import { openRecentTray } from '../mychars/recentTray.js';
+import { openBatchDialog, pictureFiles, isBatchOpen, addToOpenBatch } from './batchDialog.js';
 import { isTouchView } from '../../core/shareFile.js';
 
 /** How much the "Clean paper" button whitens the paper. */
@@ -378,6 +379,9 @@ function createUi(editor) {
   const input = document.createElement('input');
   input.type = 'file';
   input.accept = 'image/png,image/jpeg';
+  // Several pictures at once: one tray, one undo step (shortcut #7). One
+  // picture is still the picture tool the child already knows.
+  input.multiple = true;
   input.hidden = true;
 
   // --- the dialog --------------------------------------------------------
@@ -741,7 +745,26 @@ function createUi(editor) {
     openFile(file);
   }
 
-  input.addEventListener('change', () => pickedFile(input.files && input.files[0], input));
+  /**
+   * One or more picked files. Two or more pictures open the tray (one undo
+   * step for the lot); one picture goes through the single door exactly as it
+   * always has, so the picture tool never changes for a single picture.
+   * @param {FileList | null} list
+   * @param {HTMLInputElement} from the input it came from
+   */
+  function pickedFiles(list, from) {
+    const pictures = pictureFiles(list);
+    if (pictures.length > 1) {
+      from.value = '';
+      closePopover();
+      if (openBatch(editor, pictures)) return;
+      // Fewer than two are usable: the single door says why, in its own words.
+    }
+    const [first] = pictures;
+    pickedFile(first || (list && list[0]), from);
+  }
+
+  input.addEventListener('change', () => pickedFiles(input.files, input));
 
   // The phone's own camera app, through an input with `capture`.
   photoButton.addEventListener('click', () => {
@@ -1233,6 +1256,20 @@ function middleOf(frame) {
 }
 
 /**
+ * The batch tray's door. The paste card goes first, so the tray never opens on
+ * top of a card (and a paste while the tray is open goes into the tray, never
+ * into a card): the two are never on the screen at once.
+ * @param {import('../../core/editor.js').Editor} editor
+ * @param {File[]} files
+ * @param {{ x: number, y: number } | null} [point]
+ * @returns {boolean} true when the tray opened
+ */
+function openBatch(editor, files, point = null) {
+  closeCard();
+  return openBatchDialog(editor, point ? { files, point } : { files });
+}
+
+/**
  * Show the bar for the just-pasted picture, or take it away when that picture
  * is not on the page or not the one selected any more.
  * @param {import('../../core/editor.js').Editor} editor
@@ -1374,6 +1411,15 @@ export function setup(editor) {
    */
   function onPaste(event) {
     if (isTyping(event.target)) return;
+    // The batch tray owns the paste key while it is open: a picture pasted now
+    // joins the batch, so a paste card never opens on top of the tray.
+    if (isBatchOpen()) {
+      const data = event.clipboardData;
+      if (!pictureFiles(data).length || hasAppMarker(data)) return; // a field's or the objects package's paste
+      event.preventDefault();
+      addToOpenBatch(data);
+      return;
+    }
     if (document.querySelector('dialog[open]')) return; // keys belong to the open dialog
     // The objects package's 100 ms fallback already answered this Ctrl+V:
     // no picture goes on top of the objects it just pasted.
@@ -1382,6 +1428,10 @@ export function setup(editor) {
     const file = clipboardPicture(data);
     if (!file || hasAppMarker(data)) return; // not a picture: the objects package or a field has it
     event.preventDefault();
+    // Two or more pictures are a batch: one tray, one undo step (shortcut #7).
+    // One picture keeps the smart paste exactly as it was.
+    const many = pictureFiles(data);
+    if (many.length > 1 && openBatch(editor, many)) return;
     pasteFromClipboard(editor, file).catch((e) => {
       console.warn('The pasted picture did not go in:', e);
       tell(typeof e === 'object' && e && typeof e.message === 'string' && e.message
@@ -1436,6 +1486,12 @@ export function setup(editor) {
   function onDrop(event) {
     if (!dragsFiles(event)) return;
     if (!event.defaultPrevented) event.preventDefault(); // never open the file in the tab
+    // A drop while the batch tray is open joins the batch, wherever it lands:
+    // the tray is the one door, so no paste card opens over it.
+    if (isBatchOpen()) {
+      addToOpenBatch(event.dataTransfer);
+      return;
+    }
     if (!onStage(event)) return; // off the stage: the file is taken, not used
     if (document.querySelector('dialog[open]')) return; // keys belong to the open dialog
     const file = clipboardPicture(event.dataTransfer);
@@ -1444,6 +1500,10 @@ export function setup(editor) {
     const point = view && typeof view.screenToPage === 'function'
       ? view.screenToPage({ x: event.clientX, y: event.clientY })
       : null;
+    // A drop of several pictures is a batch: one tray, then one undo step.
+    // One picture lands where it was let go, exactly as before.
+    const many = pictureFiles(event.dataTransfer);
+    if (many.length > 1 && openBatch(editor, many, point)) return;
     pasteFromClipboard(editor, file, point).catch((e) => {
       console.warn('The dropped picture did not go in:', e);
       tell('That picture could not be pasted.');
