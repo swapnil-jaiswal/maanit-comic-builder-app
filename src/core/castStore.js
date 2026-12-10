@@ -24,7 +24,7 @@
 import { CAST_GONE_STORE, CAST_STORE, openDatabase, transactionError } from './assets.js';
 import { claimHashes, CLAIM_GRACE_MS, withPicturesLock } from './castGuard.js';
 import { MAX_POSES } from '../format/comic.js';
-import { binDaysLeft, binExpired } from '../save/projects.js';
+import { binAboutToGo, binBaselineOf, binDaysInLeft, binSeenMsOf, binSeenStep } from '../save/projects.js';
 
 export { CAST_STORE };
 
@@ -377,6 +377,10 @@ export class CastStore {
           else row[key] = value;
         };
         keep('binnedAt', takeOutOfBin);
+        // The time it has counted in the bin belongs to the bin: a stale copy
+        // written from memory must not restart its 30 days, and a copy taken
+        // out of the bin (an explicit open) starts them again from nothing.
+        keep('binSeenMs', takeOutOfBin);
         keep('removedAt', clearRemoved);
         try {
           checkRoom(rows.result, before, row);
@@ -475,6 +479,8 @@ export class CastStore {
       // Already binned: keeping the first stamp keeps its 30 days honest.
       if (!row.binnedAt || !Number.isFinite(Date.parse(row.binnedAt))) {
         row.binnedAt = new Date(now).toISOString();
+        // It has just gone in, so it has counted no time in the bin yet.
+        delete row.binSeenMs;
       }
       return row.binnedAt;
     }));
@@ -565,6 +571,9 @@ export class CastStore {
         const back = { ...before };
         delete back.binnedAt;
         delete back.removedAt;
+        // Out of the bin, so the time it counted there goes too: put it in
+        // again tomorrow and it has its whole 30 days, not what was left.
+        delete back.binSeenMs;
         try {
           checkRoom(rows.result, before, back);
         } catch (e) {
@@ -584,50 +593,71 @@ export class CastStore {
 
   /**
    * The items in the bin, most recently binned first, with the whole days each
-   * one has left.
-   * @param {{ now?: number }} [options]
+   * one has left — from the time it has really counted in the bin (`binSeenMs`),
+   * not from its stamp: a leapt clock must not make an item look older than the
+   * checks it was there for. `clockWrong` is what this check made of the
+   * laptop's clock; while it could not be trusted, every row is shown as
+   * waiting rather than with a count it cannot stand behind.
+   * @param {{ clockWrong?: boolean }} [options]
    * @returns {Promise<{ castId: string, kind: string, name: string,
-   *   binnedAt: string, daysLeft: number, waiting: boolean }[]>}
+   *   binnedAt: string, binSeenMs: number, daysLeft: number, waiting: boolean }[]>}
    */
-  async binList({ now = Date.now() } = {}) {
+  async binList({ clockWrong = false } = {}) {
     const rows = await this.tx('readonly', (store) => store.getAll());
     return rows
       .filter((row) => Boolean(row.binnedAt))
       .map((row) => {
-        const daysLeft = binDaysLeft(row.binnedAt, now);
-        return { ...row, daysLeft, waiting: daysLeft === 0 };
+        const binSeenMs = binSeenMsOf(row);
+        const daysLeft = binDaysInLeft(binSeenMs);
+        return { ...row, binSeenMs, daysLeft, waiting: clockWrong || daysLeft === 0 };
       })
       .sort((a, b) => (a.binnedAt < b.binnedAt ? 1 : -1));
   }
 
   /**
-   * Throw away the records of the items that have been in the bin for BIN_DAYS
-   * days. A stamp this app wrote is always ISO, and a damaged or future stamp
-   * is never a reason to delete: deleting cannot be undone.
+   * Count this check against every item in the bin, and throw away the records
+   * of the ones whose time in it is really up (see ComicStore.purgeBin, the same
+   * rule: each row's `binSeenMs` plus this check's capped step, and its stamp a
+   * whole period behind this clock). A stamp this app wrote is always ISO, and a
+   * damaged or future stamp is never a reason to delete: deleting cannot be
+   * undone.
+   *
+   * `lastOpenedAt` is when the bin was last checked. Left out (a browser that
+   * keeps no storage), the count starts from the newest stamp in the store, so a
+   * bin this device never saw is not emptied on a guess.
    *
    * The sweep runs under the pictures lock: a restore that is reading its row
    * right now finishes first, so an item is never purged in the moment it is
    * being taken back (the restore then finds no row and says so, rather than
    * reporting an item that is gone).
    * @param {number} [now]
+   * @param {{ lastOpenedAt?: number | null }} [options]
    * @returns {Promise<string[]>} the castIds that were deleted (their pictures
    *   are swept by the caller, once it knows nothing else uses them)
    */
-  async purgeBin(now = Date.now()) {
+  async purgeBin(now = Date.now(), { lastOpenedAt = null } = {}) {
+    const known = typeof lastOpenedAt === 'number' && Number.isFinite(lastOpenedAt);
+    const step = binSeenStep(lastOpenedAt, now);
     return withPicturesLock(() => new Promise((resolve, reject) => {
       const t = this.db.transaction(this.#stores(), 'readwrite');
       const at = new Date(now).toISOString();
       const gone = [];
-      const rows = t.objectStore(CAST_STORE).openCursor();
+      const store = t.objectStore(CAST_STORE);
+      const rows = store.getAll();
       rows.onsuccess = () => {
-        const cursor = rows.result;
-        if (!cursor) return;
-        if (binExpired(cursor.value.binnedAt, now)) {
-          cursor.delete();
-          putGone(t, cursor.value.castId, at);
-          gone.push(cursor.value.castId);
+        const add = known ? step : binSeenStep(binBaselineOf(rows.result), now);
+        for (const row of rows.result) {
+          if (!row || !row.binnedAt) continue;
+          if (binAboutToGo(row, add, now)) {
+            store.delete(row.castId);
+            putGone(t, row.castId, at);
+            gone.push(row.castId);
+          } else if (add > 0) {
+            // Every binned item counts this check: the time went by for it too,
+            // and taking it back clears the count along with the stamp.
+            store.put({ ...row, binSeenMs: binSeenMsOf(row) + add });
+          }
         }
-        cursor.continue();
       };
       t.oncomplete = () => resolve(gone);
       t.onerror = (event) => reject(transactionError(t, rows, event));
@@ -743,6 +773,8 @@ export class CastStore {
       row.removedAt = at;
       if (!row.binnedAt || !Number.isFinite(Date.parse(row.binnedAt))) {
         row.binnedAt = new Date().toISOString();
+        // It has just gone in: its time in the bin starts from nothing here.
+        delete row.binSeenMs;
       }
     }));
   }

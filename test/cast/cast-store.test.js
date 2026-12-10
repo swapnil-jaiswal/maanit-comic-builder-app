@@ -8,7 +8,7 @@ import {
 } from '../../src/core/castStore.js';
 import { isClaimed, withPicturesLock, PICTURES_LOCK } from '../../src/core/castGuard.js';
 import { MAX_POSES } from '../../src/format/comic.js';
-import { BIN_DAYS } from '../../src/save/projects.js';
+import { BIN_DAYS, BIN_MS } from '../../src/save/projects.js';
 import { png } from './helpers.js';
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -128,7 +128,7 @@ describe('CastStore', () => {
     await expect(cast.put(character('big'), { bytes: CAST_LIMITS.maxBytes })).resolves.toBeTruthy();
   });
 
-  it('bins an item for 30 days, can restore it, and purges it after', async () => {
+  it('bins an item for 30 days, can restore it, and purges it once that time is counted', async () => {
     const cast = await CastStore.open(new IDBFactory());
     await cast.put(character('a'), { bytes: 5 });
     const now = Date.parse('2026-12-08T12:00:00Z');
@@ -140,7 +140,11 @@ describe('CastStore', () => {
     await cast.restore('a');
     expect((await cast.list()).map((r) => r.castId)).toEqual(['a']);
     await cast.bin('a', { now });
+    // Its stamp alone does not empty it: the checks it lived through count the
+    // time it was really there (owner's OK 2026-12-10).
     expect(await cast.purgeBin(now + (BIN_DAYS - 1) * DAY)).toEqual([]);
+    expect(await cast.purgeBin(now + (BIN_DAYS + 1) * DAY)).toEqual([]);
+    await cast.change('a', (row) => { row.binSeenMs = BIN_MS; });
     expect(await cast.purgeBin(now + (BIN_DAYS + 1) * DAY)).toEqual(['a']);
     expect(await cast.get('a')).toBeNull();
   });
@@ -549,6 +553,8 @@ describe('the row-gone code', () => {
     const second = new CastStore(await openDatabase(idb));
     await first.put(character('row-went'), { bytes: 1 });
     await first.bin('row-went', { now: LONG_AGO });
+    // The checks it lived through counted the whole period for it.
+    await first.change('row-went', (row) => { row.binSeenMs = BIN_MS; });
     const restoring = first.restore('row-went');
     expect(await second.purgeBin(AFTER_THE_BIN)).toEqual(['row-went']);
     const err = await restoring.catch((e) => e);
@@ -571,6 +577,7 @@ describe('a row takes the one pictures lock away between a restore\'s read and i
     const { first, second } = await twoTabs();
     await first.put(character('a'), { bytes: 1 });
     await first.bin('a', { now: LONG_AGO });
+    await first.change('a', (row) => { row.binSeenMs = BIN_MS; });
     const restoring = first.restore('a');
     const purging = second.purgeBin(AFTER_THE_BIN);
     expect(await purging).toEqual(['a']);

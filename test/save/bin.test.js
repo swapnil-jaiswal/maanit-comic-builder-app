@@ -158,23 +158,41 @@ describe('taking a comic back', () => {
 });
 
 describe('comics leave the bin for good', () => {
-  it('deletes a comic after thirty days, and only then', async () => {
+  const DAY_MS = 24 * 60 * 60 * 1000;
+
+  /**
+   * A child who opens My comics once a day from `from` to `to`: every check
+   * counts that day against what is in the bin, exactly as ui.js does.
+   * @param {ComicStore} store
+   * @param {number} from
+   * @param {number} to
+   * @returns {Promise<string[]>} every id the checks deleted
+   */
+  async function openDaily(store, from, to) {
+    const gone = [];
+    for (let at = from + DAY_MS; at <= to; at += DAY_MS) {
+      vi.setSystemTime(new Date(at));
+      gone.push(...(await store.purgeBin(at, { lastOpenedAt: at - DAY_MS })));
+    }
+    return gone;
+  }
+
+  it('deletes a comic once its thirty days in the bin have been counted, and only then', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
-    vi.setSystemTime(new Date('2026-12-01T00:00:00.000Z'));
+    const start = Date.parse('2026-12-01T00:00:00.000Z');
+    vi.setSystemTime(new Date(start));
     const store = await openStore('expiry');
     const comic = realComic('Old news');
     await store.save(comic);
     await store.bin(comic.id);
 
     // Day 29: still in the bin, with a day to go.
-    vi.setSystemTime(new Date('2026-12-30T00:00:00.000Z'));
-    expect(await store.purgeBin()).toEqual([]);
-    expect((await store.binList())[0]).toMatchObject({ id: comic.id, daysLeft: 1 });
+    expect(await openDaily(store, start, start + 29 * DAY_MS)).toEqual([]);
+    expect((await store.binList())[0]).toMatchObject({ id: comic.id, daysLeft: 1, binSeenMs: 29 * DAY_MS });
     expect(await store.load(comic.id)).not.toBeNull();
 
     // Day 30: deleted for good.
-    vi.setSystemTime(new Date('2026-12-31T00:00:00.000Z'));
-    expect(await store.purgeBin()).toEqual([comic.id]);
+    expect(await openDaily(store, start + 29 * DAY_MS, start + 30 * DAY_MS)).toEqual([comic.id]);
     expect(await store.load(comic.id)).toBeNull();
     expect(await store.binList()).toEqual([]);
     // Nothing came back to My comics either.
@@ -183,18 +201,21 @@ describe('comics leave the bin for good', () => {
 
   it('leaves the comics that still have days to go', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
-    vi.setSystemTime(new Date('2026-12-01T00:00:00.000Z'));
+    const start = Date.parse('2026-12-01T00:00:00.000Z');
+    const later = Date.parse('2026-12-11T00:00:00.000Z');
+    const end = Date.parse('2026-12-31T00:00:00.000Z');
+    vi.setSystemTime(new Date(start));
     const store = await openStore('expiry-mixed');
     const old = createComic('Older');
     const fresh = createComic('Newer');
     await store.save(old);
     await store.save(fresh);
     await store.bin(old.id);
-    vi.setSystemTime(new Date('2026-12-11T00:00:00.000Z'));
+    expect(await openDaily(store, start, later)).toEqual([]);
+    vi.setSystemTime(new Date(later));
     await store.bin(fresh.id);
 
-    vi.setSystemTime(new Date('2026-12-31T00:00:00.000Z'));
-    expect(await store.purgeBin()).toEqual([old.id]);
+    expect(await openDaily(store, later, end)).toEqual([old.id]);
     expect((await store.binList())[0]).toMatchObject({ id: fresh.id, daysLeft: 10 });
   });
 
@@ -329,9 +350,11 @@ describe('a save from another window', () => {
 });
 
 describe('a clock that jumps', () => {
-  it('keeps the bin when the clock jumps forward, and empties it on the next open', async () => {
+  it('counts at most two days a check, so a leapt clock cannot make a comic look old', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
-    vi.setSystemTime(new Date('2026-12-01T00:00:00.000Z'));
+    const start = Date.parse('2026-12-01T00:00:00.000Z');
+    const DAY_MS = 24 * 60 * 60 * 1000;
+    vi.setSystemTime(new Date(start));
     const store = await openStore('clock-jump');
     const comic = realComic('A year older');
     await store.save(comic);
@@ -339,25 +362,24 @@ describe('a clock that jumps', () => {
 
     // My comics was opened the next day. Then the laptop's clock jumps a year.
     vi.setSystemTime(new Date('2027-12-01T00:00:00.000Z'));
-    expect(await store.purgeBin(Date.now(), { lastOpenedAt: Date.parse('2026-12-02T00:00:00.000Z') })).toEqual([]);
+    expect(await store.purgeBin(Date.now(), { lastOpenedAt: start + DAY_MS })).toEqual([]);
     expect(await store.load(comic.id)).not.toBeNull();
+    // It counted its two days for that year, not a year: the bin says so.
+    expect((await store.binList())[0]).toMatchObject({ daysLeft: BIN_DAYS - 2, binSeenMs: 2 * DAY_MS });
 
-    // The next open records its own time, so the comics really are old: the
-    // 30 days passed before the last open, and nothing was lost to a bad clock.
+    // The next open is measured from this one, so nothing looks any older: the
+    // comic keeps the twenty-eight days it really has left, and goes when those
+    // are counted.
     vi.setSystemTime(new Date('2027-12-02T00:00:00.000Z'));
-    expect(await store.purgeBin(Date.now(), { lastOpenedAt: Date.parse('2027-12-01T00:00:00.000Z') })).toEqual([comic.id]);
-  });
-
-  it('still deletes on a normal day, so an untouched bin never keeps a comic for ever', async () => {
-    vi.useFakeTimers({ toFake: ['Date'] });
-    vi.setSystemTime(new Date('2026-12-01T00:00:00.000Z'));
-    const store = await openStore('clock-normal');
-    const comic = createComic('Old but trusted');
-    await store.save(comic);
-    await store.bin(comic.id);
-
-    vi.setSystemTime(new Date('2026-12-31T00:00:00.000Z'));
-    expect(await store.purgeBin(Date.now(), { lastOpenedAt: Date.parse('2026-12-30T00:00:00.000Z') })).toEqual([comic.id]);
+    expect(await store.purgeBin(Date.now(), { lastOpenedAt: Date.parse('2027-12-01T00:00:00.000Z') })).toEqual([]);
+    expect(await store.load(comic.id)).not.toBeNull();
+    const from = Date.parse('2027-12-02T00:00:00.000Z');
+    const gone = [];
+    for (let at = from + DAY_MS; at <= from + 28 * DAY_MS; at += DAY_MS) {
+      vi.setSystemTime(new Date(at));
+      gone.push(...(await store.purgeBin(at, { lastOpenedAt: at - DAY_MS })));
+    }
+    expect(gone).toEqual([comic.id]);
   });
 
   it('never throws away a comic whose stamp is in the future', async () => {

@@ -2,26 +2,26 @@
 /**
  * The bin and a clock that jumps (finding 1).
  *
- * A laptop clock that leaps forward makes every item in the bin look older than
- * it is, and emptying the bin cannot be undone. The guard used to refuse the
- * check that saw the jump and then write the jumped time down as the new
- * baseline, so the NEXT check looked normal and deleted an item binned
- * yesterday. A jump now also starts a hold — nothing is purged until 30 days of
- * the jumped clock have gone by, by which time anything binned before the jump
- * really is 30 days old — and a jump back starts none, so the bin is never stuck.
+ * A laptop clock that leaps forward makes every stamp in the bin look older than
+ * it is, and deleting a comic cannot be undone. The stamp alone is therefore not
+ * trusted: each row carries the time it has really counted in the bin
+ * (`binSeenMs`), every check adds the gap since the last one — cut to two days —
+ * and a row goes only when BOTH its count and its stamp say a whole 30 days. A
+ * leapt clock can only ever MISS time, never add it.
  *
- * Both bins keep the same rule, as ONE function in src/save/projects.js that
- * both import (src/save/ui.js for My comics, src/packages/mychars/castBin.js
- * for My cast), so the two bins cannot disagree.
+ * The clock is still judged, because the child is told when it looks wrong, and
+ * that verdict is the one thing the two bins share: ONE function in
+ * src/save/projects.js, imported by src/save/ui.js (My comics) and
+ * src/packages/mychars/castBin.js (My cast), so they cannot disagree.
  */
 import { IDBFactory } from 'fake-indexeddb';
 import { describe, it, expect } from 'vitest';
 import { openDatabase } from '../../src/core/assets.js';
 import { CastStore } from '../../src/core/castStore.js';
 import { setCastSource } from '../../src/core/castGuard.js';
-import { binCheckStep, BIN_MS, ComicStore } from '../../src/save/projects.js';
-import { purgeCastBin } from '../../src/packages/mychars/castBin.js';
-import { nextBinCheck, nextBinCheckHold } from '../../src/save/ui.js';
+import { binAboutToGo, binBaselineOf, binCheckStep, binDaysInLeft, binSeenStep, BIN_MS, ComicStore } from '../../src/save/projects.js';
+import { purgeCastBin, readBinCheck, markBinCheck } from '../../src/packages/mychars/castBin.js';
+import { nextBinCheck } from '../../src/save/ui.js';
 
 const DAY = 24 * 60 * 60 * 1000;
 const MINUTE = 60 * 1000;
@@ -60,90 +60,93 @@ async function stores() {
   return { castStore: new CastStore(db), comicStore: new ComicStore(db), assets: fakeAssets() };
 }
 
-describe('what one check of the bin may do about the clock (finding 1)', () => {
+describe('what one check counts, and what it refuses', () => {
   const now = Date.parse('2026-12-08T12:00:00Z');
 
-  it('purges on a clock that only moved a little, so an ordinary day is unchanged', () => {
-    const step = binCheckStep(now - 2 * MINUTE, now);
-    expect(step.jumped).toBe(false);
-    expect(step.mayPurge).toBe(true);
-    expect(step.hold).toBe(0);
-
-    // The first check on a laptop has nothing to compare with.
-    expect(binCheckStep(null, now).mayPurge).toBe(true);
+  it('counts the gap since the last check, and never more than two days of it', () => {
+    expect(binSeenStep(now - MINUTE, now)).toBe(MINUTE);
+    expect(binSeenStep(now - 2 * DAY, now)).toBe(2 * DAY);
+    // A leap of forty days is two days' worth of time in the bin, not forty.
+    expect(binSeenStep(now - 40 * DAY, now)).toBe(2 * DAY);
+    // Nothing is counted when the clock went back, or when there is no last
+    // open to count from: never a negative amount.
+    expect(binSeenStep(now + 40 * DAY, now)).toBe(0);
+    expect(binSeenStep(now, now)).toBe(0);
+    expect(binSeenStep(null, now)).toBe(0);
   });
 
-  it('trusts nothing on a check far from the baseline, in either direction', () => {
-    expect(binCheckStep(now - 40 * DAY, now).mayPurge).toBe(false);
-    expect(binCheckStep(now + 40 * DAY, now).mayPurge).toBe(false);
+  it('says the clock looks wrong only when it moved further than a laptop can', () => {
+    expect(binCheckStep(now - 2 * MINUTE, now).jumped).toBe(false);
+    expect(binCheckStep(now - 2 * DAY, now).jumped).toBe(false);
+    expect(binCheckStep(now - 10 * DAY, now).jumped).toBe(true);
+    expect(binCheckStep(now + 3 * DAY, now).jumped).toBe(true);
+    // The first open on a laptop has nothing to compare with, and says nothing.
+    expect(binCheckStep(null, now).jumped).toBe(false);
   });
 
-  it('holds every check for 30 days after a forward jump, and then lets the bin work', () => {
-    // My comics was opened yesterday; then the clock jumps 40 days.
-    const first = binCheckStep(now - DAY, now + 40 * DAY);
-    expect(first.jumped).toBe(true);
-    expect(first.mayPurge).toBe(false);
-    expect(first.hold).toBe(now + 40 * DAY + BIN_MS);
-
-    // The very next check — one minute later, on the jumped clock — looks
-    // normal against the baseline it just wrote, and must still not delete.
-    const next = binCheckStep(first.at, first.at + MINUTE, first.hold);
-    expect(next.jumped).toBe(false);
-    expect(next.mayPurge).toBe(false);
-    expect(next.hold).toBe(first.hold);
-
-    // The child keeps opening the app while the clock stays jumped: each open
-    // moves the baseline on, and the hold refuses every one of them.
-    let state = next;
-    let when = next.at;
-    while (when + DAY < first.hold) {
-      when += DAY;
-      state = binCheckStep(when - DAY, when, state.hold);
-      expect(state.mayPurge).toBe(false);
-      expect(state.hold).toBe(first.hold);
-    }
-
-    // The first open after the hold has run out does the work, by which time an
-    // item binned before the jump really is 30 days old.
-    expect(binCheckStep(when, first.hold + 1, state.hold).mayPurge).toBe(true);
+  it('says a row\'s days come from the time it has counted, not from its stamp', () => {
+    expect(binDaysInLeft(0)).toBe(30);
+    expect(binDaysInLeft(DAY)).toBe(29);
+    expect(binDaysInLeft(29 * DAY + 1000)).toBe(1);
+    expect(binDaysInLeft(BIN_MS)).toBe(0);
+    expect(binDaysInLeft(BIN_MS + 40 * DAY)).toBe(0);
   });
 
-  it('starts a new hold when the app is next opened long after the last one, so nothing is judged by a stale clock', () => {
-    // The hold had already run out on the jumped clock, and the laptop was not
-    // opened in between: that open is a clock that moved further than a laptop
-    // can, so it is refused, and the protection starts again from it. Nothing
-    // is ever deleted on a guess (a bin that waits is only a bin that waits).
-    const first = binCheckStep(now - DAY, now + 40 * DAY, 0);
-    const late = binCheckStep(first.at, first.hold + 40 * DAY, first.hold);
-    expect(late.mayPurge).toBe(false);
-    expect(late.hold).toBe(first.hold + 40 * DAY + BIN_MS);
+  it('wants both halves before it lets a row go', () => {
+    const binnedAt = new Date(now - 40 * DAY).toISOString();
+    // Its stamp is old, but nothing has been counted for it: it stays.
+    expect(binAboutToGo({ binnedAt }, 2 * DAY, now)).toBe(false);
+    // Its count is up, but its stamp is not 30 days behind this clock: it stays.
+    expect(binAboutToGo({ binnedAt: new Date(now - DAY).toISOString(), binSeenMs: BIN_MS }, 0, now)).toBe(false);
+    // Both: it may go.
+    expect(binAboutToGo({ binnedAt, binSeenMs: BIN_MS }, 0, now)).toBe(true);
+    // Not binned at all: never.
+    expect(binAboutToGo({ binSeenMs: BIN_MS }, 0, now)).toBe(false);
   });
 
-  it('does not leave the bin stuck after a backward jump', () => {
-    // The clock is put back 40 days: nothing can look 30 days old, and no hold
-    // is started, so the bin is not frozen until the clock climbs back.
-    const back = binCheckStep(now + 40 * DAY, now, 0);
-    expect(back.jumped).toBe(true);
-    expect(back.mayPurge).toBe(false);
-    expect(back.hold).toBe(0);
-
-    // A minute later the clock is steady again: the bin works as it always did.
-    const next = binCheckStep(back.at, back.at + MINUTE, back.hold);
-    expect(next.mayPurge).toBe(true);
-    expect(next.hold).toBe(0);
+  it('counts from the newest stamp in the store when the device has no record', () => {
+    const binnedAt = new Date(now - 40 * DAY).toISOString();
+    expect(binBaselineOf([{ binnedAt, updatedAt: new Date(now - 3 * DAY).toISOString() }]))
+      .toBe(now - 3 * DAY);
+    expect(binBaselineOf([{ binnedAt }])).toBe(now - 40 * DAY);
+    expect(binBaselineOf([])).toBe(null);
   });
 
   it('is the rule My comics keeps too, through its own entry points', () => {
-    // The stamps My comics writes: the baseline moves on, and the hold is what
-    // protects the bin.
+    // The baseline moves on with the clock, so a jump is not relived at every
+    // later open; the count on the rows is what keeps the bin safe.
     expect(nextBinCheck(now - DAY, now)).toBe(now);
-    expect(nextBinCheckHold(now - DAY, now)).toBe(0);
-    expect(nextBinCheckHold(now - DAY, now + 40 * DAY)).toBe(now + 40 * DAY + BIN_MS);
-    // A gap inside the two-day slack starts no hold, and a hold that has run
-    // out is dropped rather than kept or renewed.
-    expect(nextBinCheckHold(now - DAY, now, now - DAY)).toBe(0);
-    // A gap past the slack waits a period (the protected clock-guard test).
-    expect(nextBinCheckHold(now - 3 * DAY, now)).toBe(now + BIN_MS);
+  });
+});
+
+describe('the device\'s own record of the last check', () => {
+  it('is one key of JSON, and the old pair is read once and then removed', () => {
+    localStorage.clear();
+    const old = Date.parse('2026-12-01T00:00:00Z');
+    // The two keys this file kept before it kept one.
+    localStorage.setItem('comic-studio.cast-bin-checked', String(old));
+    localStorage.setItem('comic-studio.cast-bin-hold', String(old + BIN_MS));
+    expect(readBinCheck().at).toBe(old);
+
+    markBinCheck(old + MINUTE, old);
+    expect(JSON.parse(localStorage.getItem('comic-studio.cast-bin-check'))).toEqual({ at: old + MINUTE });
+    expect(localStorage.getItem('comic-studio.cast-bin-checked')).toBe(null);
+    expect(localStorage.getItem('comic-studio.cast-bin-hold')).toBe(null);
+    expect(readBinCheck().at).toBe(old + MINUTE);
+    // A baseline from before the clock cannot hide a leap: the earlier moment
+    // wins while both are there.
+    localStorage.setItem('comic-studio.cast-bin-checked', String(old));
+    expect(readBinCheck().at).toBe(old);
+    localStorage.clear();
+  });
+
+  it('cannot be left half written, so a broken record cannot freeze the bin', () => {
+    localStorage.clear();
+    // Half of the old pair on its own — the hold with no baseline — used to be
+    // a check with nothing to measure itself against.
+    localStorage.setItem('comic-studio.cast-bin-hold', String(Date.parse('2026-12-30T00:00:00Z')));
+    expect(readBinCheck().at).toBe(null);
+    localStorage.clear();
   });
 });
 
@@ -159,45 +162,42 @@ describe('the item binned yesterday, when the clock jumps 40 days (finding 1)', 
 
     // Yesterday the bin was checked. Then the clock leaps 40 days forward.
     const jumped = now + 40 * DAY;
-    const first = binCheckStep(now - DAY, jumped, 0);
     expect(await purgeCastBin({
-      castStore, assets, comicStore, now: jumped, lastOpenedAt: now - DAY, holdUntil: 0,
+      castStore, assets, comicStore, now: jumped, lastOpenedAt: now - DAY,
     })).toEqual([]);
 
     // The next check is a minute after the baseline the jump wrote, so it looks
-    // like an ordinary day — and must still delete nothing, because the item was
-    // binned only a day and a minute ago.
-    const next = binCheckStep(first.at, first.at + MINUTE, first.hold);
-    expect(next.mayPurge).toBe(false);
+    // like an ordinary day — and must still delete nothing, because the item has
+    // counted two days and a minute, not thirty.
     expect(await purgeCastBin({
-      castStore, assets, comicStore, now: first.at + MINUTE, lastOpenedAt: first.at, holdUntil: first.hold,
+      castStore, assets, comicStore, now: jumped + MINUTE, lastOpenedAt: jumped,
     })).toEqual([]);
     expect(await castStore.get('kept')).not.toBe(null);
     expect(assets.rows.has(item.hash)).toBe(true);
+    expect((await castStore.get('kept')).binSeenMs).toBe(2 * DAY + MINUTE);
 
     // A caller that does not pass the stamps still gets the protection: the
     // device's own record is read instead.
-    localStorage.setItem('comic-studio.cast-bin-checked', String(first.at));
-    localStorage.setItem('comic-studio.cast-bin-hold', String(first.hold));
-    expect(await purgeCastBin({ castStore, assets, comicStore, now: first.at + 2 * MINUTE })).toEqual([]);
+    localStorage.setItem('comic-studio.cast-bin-checked', String(jumped + MINUTE));
+    expect(await purgeCastBin({ castStore, assets, comicStore, now: jumped + 2 * MINUTE })).toEqual([]);
     expect(await castStore.get('kept')).not.toBe(null);
     localStorage.clear();
   });
 
-  it('goes for good once the hold has run out, so the bin is not frozen for ever', async () => {
+  it('goes for good once its own thirty days have been counted', async () => {
     const { castStore, comicStore, assets } = await stores();
     const now = Date.parse('2026-12-08T12:00:00Z');
     const item = castItem('old');
     await castStore.put(item, { bytes: 10 });
     assets.rows.set(item.hash, new Blob(['x'], { type: 'image/png' }));
-    await castStore.bin('old', { now: now - DAY });
+    await castStore.bin('old', { now: now - 31 * DAY });
+    // The checks it lived through counted the whole period (a child who opens
+    // the app every few days, each check adding its two days).
+    await castStore.change('old', (row) => { row.binSeenMs = BIN_MS; });
     setCastSource(castStore);
 
-    const jumped = now + 40 * DAY;
-    const first = binCheckStep(now - DAY, jumped, 0);
-    const atTheEnd = first.hold + 1;
     expect(await purgeCastBin({
-      castStore, assets, comicStore, now: atTheEnd, lastOpenedAt: first.hold, holdUntil: first.hold,
+      castStore, assets, comicStore, now, lastOpenedAt: now - 3 * DAY,
     })).toEqual(['old']);
     expect(await castStore.get('old')).toBe(null);
   });

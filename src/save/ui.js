@@ -857,51 +857,93 @@ function sizeText(bytes) {
   return `about ${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-/** Where the time My comics was last opened is kept, for the bin's clock check. */
-const BIN_SEEN_KEY = 'comic-studio:bin-seen';
-
+/**
+ * Where the time My comics was last opened is kept, for the bin's clock check.
+ *
+ * ONE key holding JSON, not a pair of keys: a storage that took the first write
+ * of a pair and not the second left a baseline with no protection behind it (or
+ * the other way round), and a bin judged against half a record can wait for
+ * ever. One `setItem` of one value either happened or it did not.
+ */
+export const BIN_CHECK_KEY = 'comic-studio:bin-check';
 
 /**
- * Where the time before which nothing may be purged is kept, beside the time My
- * comics was last opened.
+ * The two keys this file kept before it kept one, read once so a device that
+ * has just upgraded — or the protected e2e, which writes the old key by hand —
+ * still says when My comics was last opened.
  */
+const BIN_SEEN_KEY = 'comic-studio:bin-seen';
 const BIN_HOLD_KEY = 'comic-studio:bin-hold';
 
 /**
- * One stamp from this device's own storage (the laptop's, not one window's: a
- * clock that jumps is the laptop's fault, and every window should see the same
- * times — review fix 5), as a moment in milliseconds, or null for a key this
- * browser has never written or cannot read.
- * @param {string} key
+ * What the last check of the bin made of the laptop's clock, so the list it
+ * built next can say "waiting" instead of a count it cannot stand behind.
+ */
+let binClockWrong = false;
+
+/** This device's own storage, or null when the browser blocks it. */
+function binStorage() {
+  try {
+    return globalThis.localStorage || null;
+  } catch {
+    // Touching localStorage throws when the browser blocks it.
+    return null;
+  }
+}
+
+/**
+ * One moment this device wrote down, in milliseconds, or null for anything that
+ * is not one (a key never written, storage that cannot be read, junk).
+ * @param {unknown} raw
  * @returns {number | null}
  */
-function storedTime(key) {
+function storedTime(raw) {
+  const at = Number(raw);
+  return raw !== null && raw !== '' && Number.isFinite(at) && at > 0 ? at : null;
+}
+
+/** One JSON object from this device's storage, or null. */
+function storedJson(storage, key) {
   try {
-    const raw = globalThis.localStorage ? globalThis.localStorage.getItem(key) : null;
-    const at = Number(raw);
-    return raw && Number.isFinite(at) && at > 0 ? at : null;
+    const raw = storage.getItem(key);
+    const value = raw ? JSON.parse(raw) : null;
+    return value && typeof value === 'object' ? value : null;
   } catch {
     return null;
   }
 }
 
 /**
- * Every stamp this device keeps about the bin: when My comics was last opened,
- * and the time before which nothing may be purged. Both are the time alone, so a
- * laptop that has only the first (written before the hold existed) keeps its
- * history.
- * @returns {{ at: number | null, hold: number }}
+ * Every stamp this device keeps about the bin: when My comics was last opened.
+ *
+ * The one key is read first. The two keys written before it existed are still
+ * read (an upgrade, or the protected clock-guard test setting the old key by
+ * hand), and where both are there the EARLIER moment is the baseline: two
+ * records of one check that disagree mean one of them is stale, and trusting
+ * the later one is what hides a clock that leapt.
+ * @returns {{ at: number | null }}
  */
-function readBinCheck() {
-  return { at: storedTime(BIN_SEEN_KEY), hold: storedTime(BIN_HOLD_KEY) || 0 };
+export function readBinCheck() {
+  const storage = binStorage();
+  if (!storage) return { at: null };
+  const value = storedJson(storage, BIN_CHECK_KEY);
+  const stored = storedTime(value && value.at);
+  let legacy = null;
+  try {
+    legacy = storedTime(storage.getItem(BIN_SEEN_KEY));
+  } catch {
+    // A key it cannot read is no baseline.
+  }
+  const at = stored === null ? legacy : legacy === null ? stored : Math.min(stored, legacy);
+  return { at };
 }
 
 /**
  * The time to keep as the "last opened" baseline after My comics opens
  * (finding 1): this open's own time. A jump still moves the baseline on, because
- * one left at the old time would look like a jump at every later open and the
- * bin would never be emptied again — which is exactly why the baseline alone
- * cannot protect the bin, and `binCheckStep`'s hold does.
+ * one left at the old time would look like a jump at every later open — what
+ * keeps the bin safe across a jump is each row's own count of time in the bin
+ * (`binSeenMs`), not this stamp.
  * @param {number | null} lastOpenedAt the baseline before this open
  * @param {number} now
  * @returns {number | null} the baseline after this open
@@ -911,34 +953,22 @@ export function nextBinCheck(lastOpenedAt, now) {
 }
 
 /**
- * The hold to keep as the "no purge before" time after My comics opens
- * (finding 1), the second half of what `binCheckStep` decided.
- * @param {number | null} lastOpenedAt the baseline before this open
- * @param {number} now
- * @param {number} [holdUntil] the hold before this open
- * @returns {number}
- */
-export function nextBinCheckHold(lastOpenedAt, now, holdUntil = 0) {
-  return binCheckStep(lastOpenedAt, now, holdUntil).hold;
-}
-
-/**
- * Record what this open taught: the time it was taken at, and the hold a clock
- * that jumped started. A blocked or full storage only costs the clock check its
- * history: the bin then behaves as it always did. The hold is written first: a
- * storage that took only one of the two must not lose the protection.
+ * Record what this open taught: when it was taken. One key of JSON, written in
+ * one go, and the pair this file used to keep is removed — a stale `bin-seen`
+ * left beside it would look like the clock had leapt at every check. A blocked
+ * or full storage only costs the clock check its history: the bin then counts
+ * from the newest comic it holds.
  * @param {number} [now]
  * @param {number | null} [lastOpenedAt] the baseline before this open
- * @param {number} [holdUntil] the hold before this open
  */
-function markBinCheck(now = Date.now(), lastOpenedAt = null, holdUntil = 0) {
+export function markBinCheck(now = Date.now(), lastOpenedAt = null) {
   const at = nextBinCheck(lastOpenedAt, now);
-  const hold = nextBinCheckHold(lastOpenedAt, now, holdUntil);
+  const storage = binStorage();
+  if (!storage || typeof at !== 'number') return;
   try {
-    if (!globalThis.localStorage || typeof at !== 'number') return;
-    if (hold) globalThis.localStorage.setItem(BIN_HOLD_KEY, String(hold));
-    else globalThis.localStorage.removeItem(BIN_HOLD_KEY);
-    globalThis.localStorage.setItem(BIN_SEEN_KEY, String(at));
+    storage.setItem(BIN_CHECK_KEY, JSON.stringify({ at }));
+    storage.removeItem(BIN_SEEN_KEY);
+    storage.removeItem(BIN_HOLD_KEY);
   } catch {
     // No storage: no history to keep.
   }
@@ -2278,7 +2308,7 @@ function setupMyComics(editor, store, saver, say, openComics) {
     let usage = { count: 0, bytes: 0 };
     try {
       saved = await store.list();
-      binned = await store.binList();
+      binned = await store.binList({ clockWrong: binClockWrong });
       usage = await store.binUsage();
     } catch (e) {
       console.error(e);
@@ -2297,40 +2327,41 @@ function setupMyComics(editor, store, saver, say, openComics) {
     } catch (e) {
       console.error(e);
     }
-    // Comics whose 30 days are up leave for good the moment My comics opens,
-    // whether or not the bin itself is opened. The time of this open is kept
-    // either way, so a laptop clock that jumped cannot empty the bin in one go
-    // (review fix 5): a jump is refused now, and — because a baseline that
-    // moves with the clock would look normal on the very next open (finding 1)
-    // — a jump forward also holds every purge back until BIN_MS of the jumped
-    // clock have gone by, by which time anything binned before the jump really
-    // is 30 days old (binCheckStep).
+    // Comics are counted against the bin the moment My comics opens, whether or
+    // not the bin itself is opened: every row gains the time since the last
+    // open, cut to two days (binSeenStep), and a row whose own count is a whole
+    // 30 days — and whose stamp is too — leaves for good (purgeBin). A clock
+    // that leapt can therefore only ever miss time, never take it: the most one
+    // gap adds is two days. The time of this open is kept either way, so a
+    // baseline left behind never makes every later open look like a leap.
+    //
+    // The clock is still judged, and a jump is still said out loud: a child who
+    // is told nothing happened needs to know why (binCheckStep).
     //
     // Nothing that is open is ever deleted (finding 1): not the comic on screen
     // here, and not one another window says it has open.
     const now = Date.now();
     const seen = readBinCheck();
-    const step = binCheckStep(seen.at, now, seen.hold);
+    const step = binCheckStep(seen.at, now);
     let expired = 0;
     try {
-      if (step.mayPurge) {
-        expired = (await store.purgeBin(now, {
-          lastOpenedAt: seen.at,
-          openId: editor.comic.id,
-          isOpenElsewhere: (id) => openComics.ask(id),
-        })).length;
-      }
+      expired = (await store.purgeBin(now, {
+        lastOpenedAt: seen.at,
+        openId: editor.comic.id,
+        isOpenElsewhere: (id) => openComics.ask(id),
+      })).length;
     } catch (e) {
       console.error(e);
     }
-    markBinCheck(now, seen.at, seen.hold);
-    const binned = await refreshLists();
+    markBinCheck(now, seen.at);
+    binClockWrong = step.jumped;
+    await refreshLists();
     drive.refresh();
     dialog.showModal();
     nameInput.focus();
     if (expired) {
       say(`${comicCount(expired)} ${expired === 1 ? 'was' : 'were'} in the bin for ${BIN_DAYS} days, so ${expired === 1 ? 'it is' : 'they are'} gone now.`);
-    } else if (binned.some((entry) => entry.waiting)) {
+    } else if (step.jumped) {
       // Said out loud, because nothing visible moved: the bin still holds the
       // comics, and the child should know why nothing went.
       say('The time on this laptop looks wrong, so nothing was deleted from the bin. It is all still there to take back.');
