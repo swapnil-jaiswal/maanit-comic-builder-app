@@ -89,10 +89,14 @@ function storageOf(given) {
  * started (the other version is already saved as "(from Drive)") and did not
  * finish sending. It names that copy and the Drive file, so the next sync
  * finishes the job instead of reading the file again and making a second copy.
+ * It also remembers the `version` and `modifiedTime` the Drive file had when it
+ * was recorded: another device can write that file while this laptop is away,
+ * and the run that finishes the pair must not write over that newer version.
  * @param {Storage} [storage]
  * @returns {{ deviceId: string, firstUploadDone: boolean,
  *   last: Record<string, { updatedAt: string, fileId: string, removed?: boolean }>,
- *   pending: Record<string, { copyId: string, fileId: string }> }}
+ *   pending: Record<string, { copyId: string, fileId: string,
+ *     remoteVersion?: number, remoteModifiedAt?: string }> }}
  */
 export function readCastSyncState(storage) {
   const store = storageOf(storage);
@@ -231,6 +235,61 @@ function listingComplete(remote) {
 }
 
 /**
+ * The part of a Drive file's meta a sync works from: which item it is (in
+ * `appProperties`), its name, and the `version` and `modifiedTime` that say
+ * whether it has been written since — which is what a paused keep-both records
+ * so a later run can tell that another device has written the file.
+ * @param {object} meta a file meta from the Drive client
+ * @returns {{ fileId: string, appProperties: object, name: string,
+ *   version?: number, modifiedTime?: string }}
+ */
+function driveFile(meta) {
+  return {
+    fileId: meta.id,
+    appProperties: meta.appProperties,
+    name: meta.name,
+    version: meta.version,
+    modifiedTime: meta.modifiedTime,
+  };
+}
+
+/**
+ * What a recorded keep-both remembers of the Drive file it was reading: the
+ * file's version, and its time for a client that gives no version. A meta
+ * without either records nothing, and the run that resumes the pair then has
+ * nothing to compare — which is the behaviour such a record was written under.
+ * @param {object | null} remote the file's meta, as listed or as asked for
+ * @returns {{ remoteVersion?: number, remoteModifiedAt?: string }}
+ */
+function remoteStamp(remote) {
+  const stamp = {};
+  const version = Number(remote && remote.version);
+  if (remote && remote.version !== undefined && remote.version !== null && Number.isFinite(version)) stamp.remoteVersion = version;
+  const modifiedAt = remote && typeof remote.modifiedTime === 'string' ? remote.modifiedTime : '';
+  if (modifiedAt) stamp.remoteModifiedAt = modifiedAt;
+  return stamp;
+}
+
+/**
+ * Has the Drive file been written since the keep-both was recorded?
+ *
+ * Drive gives a file a new, higher `version` with every write, so comparing it
+ * is enough; `modifiedTime` is compared when a record holds only that (written
+ * by a run that could not see a version). A record with neither cannot tell,
+ * and is treated as unmoved.
+ * @param {{ remoteVersion?: number, remoteModifiedAt?: string }} record
+ * @param {object | null} meta the file's meta as Drive has it now
+ * @returns {boolean}
+ */
+function movedSince(record, meta) {
+  if (!meta) return false;
+  const version = Number(meta.version);
+  if (typeof record.remoteVersion === 'number' && Number.isFinite(version)) return version > record.remoteVersion;
+  if (record.remoteModifiedAt && typeof meta.modifiedTime === 'string') return meta.modifiedTime > record.remoteModifiedAt;
+  return false;
+}
+
+/**
  * Run one sync.
  *
  * @param {object} options
@@ -288,7 +347,7 @@ async function askFirst({ api, castStore, rebuild, ask, storage } = {}) {
     const before = readCastSyncState(storageOf(storage));
     if (before.firstUploadDone) return notAsked;
     const local = await allRows(castStore);
-    const remote = (await api.listByApp(CAST_APP)).map((meta) => ({ fileId: meta.id, appProperties: meta.appProperties, name: meta.name }));
+    const remote = (await api.listByApp(CAST_APP)).map(driveFile);
     const plan = planCastSync({ local, remote, last: before.last });
     if (!plan.some((action) => action.type === 'upload')) return notAsked;
     const yes = await ask({ count: null });
@@ -354,7 +413,7 @@ async function runSync({
   // Items the bin has let go of for good: their row is not in the store, so
   // the plan cannot see the delete without this list.
   const goneRows = typeof castStore.gone === 'function' ? await castStore.gone() : [];
-  let remote = (await api.listByApp(CAST_APP)).map((meta) => ({ fileId: meta.id, appProperties: meta.appProperties, name: meta.name }));
+  let remote = (await api.listByApp(CAST_APP)).map(driveFile);
   // Was this the whole of Drive? A file the answer could not name may be any
   // item's file, so nothing is forgotten (a delete record, a row's record of
   // being synced) on the strength of a listing that was cut short.
@@ -413,6 +472,32 @@ async function runSync({
     if (typeof onProgress === 'function') onProgress({ done: Math.min(done, total), total, label });
   };
   const nameOf = (item) => String((item && item.name) || 'an item');
+
+  /**
+   * Keep this laptop's state now, not only at the end of the run: a run that
+   * leaves a keep-both half done must have its record on disk before the next
+   * thing it does, or a tab closed in between comes back with no record and
+   * makes a second "(from Drive)" copy of the same version.
+   */
+  const remember = () => writeCastSyncState({
+    deviceId,
+    firstUploadDone: before.firstUploadDone || (!questionCancelled && counts.sent > 0) || asked,
+    last,
+    pending,
+  }, store);
+
+  /**
+   * The meta Drive gives a file now. The client is asked when it can be (a
+   * fresh answer, which is what a write must be decided on); the listing this
+   * run already has is the answer when it cannot.
+   * @param {string} fileId
+   * @param {object | null} [fallback]
+   * @returns {Promise<object | null>}
+   */
+  const remoteMetaOf = async (fileId, fallback = null) => (
+    typeof api.getMeta === 'function' ? (await api.getMeta(fileId)) || null : fallback
+  );
+
   /** What to call the item of an action: its own name if this run has read it,
    *  the row's name, or the file's own name. */
   const nameIn = (action) => String(
@@ -540,12 +625,16 @@ async function runSync({
    * rename the store refuses, and a run that ends before both copies are up,
    * leave the copy here with no Drive file of its own. Without that record the
    * next sync reads the other version as an item Drive has never seen and
-   * makes a second "(from Drive)" copy of it.
+   * makes a second "(from Drive)" copy of it. The record carries the Drive
+   * file's version too, so a run that resumes the pair can tell whether another
+   * device has written that file in between — and never overwrite that.
    * @param {object} theirs the item read from the Drive file (its claim is held)
    * @param {object} mine the item as this laptop holds it now
    * @param {string} fileId the Drive file that holds the other version
+   * @param {object | null} [remote] that file's meta as this run read it: its
+   *   version is part of the record
    */
-  const keepBothRead = async (theirs, mine, fileId) => {
+  const keepBothRead = async (theirs, mine, fileId, remote = null) => {
     const copy = keepBothCopy(theirs, 'from Drive', now);
     try {
       await castStore.put(copy, { bytes: await itemBytes(copy, assets) });
@@ -559,16 +648,20 @@ async function runSync({
     }
     releaseCastPictures(theirs);
     written.add(copy.castId);
-    pending[mine.castId] = { copyId: copy.castId, fileId };
+    pending[mine.castId] = { copyId: copy.castId, fileId, ...remoteStamp(remote) };
     last[copy.castId] = { updatedAt: String(copy.updatedAt || ''), fileId: '' };
+    // On disk before the renaming is asked for: a tab closed from here on comes
+    // back with the pair recorded, not with a copy Drive never made.
+    remember();
     const renamed = await renameLocal(mine.castId, mine);
     if (!renamed) {
       // A newer edit is still landing: it stays exactly as it is (nothing is
       // written over), the copy from Drive is beside it, and the record kept
-      // above lets the next sync finish naming it.
-      counts.keptBoth += 1;
+      // above lets the next sync finish naming it. The pair is not finished, so
+      // it is not counted as kept, and the child is not told it was: that
+      // sentence belongs to the run that clears the record.
       counts.received += 1;
-      step(`Both copies of ${nameOf(mine)} are kept`);
+      step(`Getting ${nameOf(mine)} from Drive`);
       return;
     }
     written.add(renamed.castId);
@@ -577,10 +670,93 @@ async function runSync({
     last[mine.castId] = { updatedAt: String(renamed.updatedAt || ''), fileId: back.id };
     last[copy.castId] = { updatedAt: String(copy.updatedAt || ''), fileId: made.id };
     delete pending[mine.castId];
+    remember();
     counts.keptBoth += 1;
     counts.sent += 2;
     counts.received += 1;
     step(`Both copies of ${nameOf(mine)} are kept`);
+  };
+
+  /**
+   * Finish a keep-both whose Drive file was written by another device after the
+   * pair was recorded.
+   *
+   * The newest version there is NOT written over. It is read again and takes
+   * the copy-from-Drive row's place (that row is this sync's own, so putting the
+   * newest version in it throws nothing away), this laptop's version goes up as
+   * a file of its own, and the Drive file keeps its bytes: only its
+   * `appProperties` and name are changed, so it stands for the copy it now
+   * holds. Drive's client offers no conditional write (`ifVersion`), so every
+   * step that depends on the file not having moved is decided on a meta read
+   * taken immediately before it; a file that moves again in that gap leaves the
+   * pair recorded and nothing of the newest version tagged as something it is
+   * not.
+   * @param {object} action the plan's action for this item
+   * @param {{ copyId: string, fileId: string }} record what the earlier run kept
+   * @param {object} mine the item as this laptop holds it now
+   * @param {object} copy the row holding the last version read from Drive
+   * @param {object} meta the file's meta as Drive has it now
+   * @returns {Promise<boolean>} whether the record was dealt with here
+   */
+  const keepNewestRemote = async (action, record, mine, copy, meta) => {
+    const theirs = await readItem(record.fileId);
+    const readAt = await remoteMetaOf(record.fileId, null);
+    if (readAt && Number(readAt.version) !== Number(meta.version)) {
+      // Written again while it was being read: nothing is written here at all.
+      releaseCastPictures(theirs);
+      throw new Error('The Drive copy changed again while it was being read.');
+    }
+    // The newest version takes the copy's place. `expectUpdatedAt` keeps a copy
+    // the child edited in the meantime: that write is refused, and the pair is
+    // tried again next time.
+    const fresh = { ...keepBothCopy(theirs, 'from Drive', now), castId: record.copyId };
+    let saved;
+    try {
+      saved = await castStore.put(fresh, { bytes: await itemBytes(fresh, assets), expectUpdatedAt: copy.updatedAt });
+    } catch (e) {
+      try {
+        await discardCastPicturesWrittenBy(assets, comicsStore, theirs, comic);
+      } catch {
+        // The sweep could not answer, and it is not why the copy failed.
+      }
+      throw e;
+    }
+    if (!saved) throw new Error('The newest copy from Drive could not be saved.');
+    releaseCastPictures(theirs);
+    written.add(saved.castId);
+    const renamed = await renameLocal(action.castId, mine);
+    if (!renamed) {
+      // The row here is still moving: both versions are here and the pair stays
+      // recorded, so the next sync finishes it and says so.
+      remember();
+      return true;
+    }
+    written.add(renamed.castId);
+    // Mine goes up as a file of its own — never over the one that holds the
+    // newest version — reusing the file an earlier try already made for it.
+    const earlier = last[action.castId] && last[action.castId].fileId;
+    const ownFile = earlier && earlier !== record.fileId ? earlier : undefined;
+    const mineFile = await sendItem(renamed, ownFile);
+    last[action.castId] = { updatedAt: String(renamed.updatedAt || ''), fileId: mineFile.id };
+    remember();
+    const late = await remoteMetaOf(record.fileId, null);
+    if (late && Number(late.version) !== Number(meta.version)) {
+      // Written again since it was read: it is left exactly as the other device
+      // left it, and the pair stays recorded for the next sync.
+      throw new Error('The Drive copy changed again while the pair was being finished.');
+    }
+    const tagged = await api.patchMeta(record.fileId, {
+      appProperties: castFileProps(saved, deviceId),
+      name: castFileName(saved),
+    });
+    last[saved.castId] = { updatedAt: String(saved.updatedAt || ''), fileId: tagged.id };
+    delete pending[action.castId];
+    remember();
+    counts.keptBoth += 1;
+    counts.sent += 1;
+    counts.received += 1;
+    step(`Both copies of ${nameOf(mine)} are kept`);
+    return true;
   };
 
   /**
@@ -591,8 +767,12 @@ async function runSync({
    * 2 (once, whatever the earlier run managed) and both copies go up. A record
    * whose rows have gone since is dropped, and the caller carries on with the
    * plan's own action.
+   *
+   * A file another device has written since the record was made is not written
+   * over: that case is handed to keepNewestRemote().
    * @param {object} action the plan's action for this item
-   * @param {{ copyId: string, fileId: string }} record what the earlier run kept
+   * @param {{ copyId: string, fileId: string, remoteVersion?: number,
+   *   remoteModifiedAt?: string }} record what the earlier run kept
    * @returns {Promise<boolean>} whether the record was dealt with here
    */
   const resumeKeepBoth = async (action, record) => {
@@ -601,13 +781,17 @@ async function runSync({
     const copy = canRead && record.copyId ? await castStore.get(record.copyId) : null;
     if (!mine || !copy) {
       delete pending[action.castId];
+      remember();
       return false;
     }
+    const meta = await remoteMetaOf(record.fileId, action.remote || null);
+    if (movedSince(record, meta)) return keepNewestRemote(action, record, mine, copy, meta);
     const renamed = await renameLocal(action.castId, mine);
     written.add(copy.castId);
     if (!renamed) {
-      counts.keptBoth += 1;
-      step(`Both copies of ${nameOf(mine)} are kept`);
+      // The row is still moving, so the pair is not finished and is not claimed
+      // as kept: the copy is here, the record stays, the next sync tries again.
+      remember();
       return true;
     }
     written.add(renamed.castId);
@@ -619,6 +803,7 @@ async function runSync({
     last[action.castId] = { updatedAt: String(renamed.updatedAt || ''), fileId: back.id };
     last[copy.castId] = { updatedAt: String(copy.updatedAt || ''), fileId: made.id };
     delete pending[action.castId];
+    remember();
     counts.keptBoth += 1;
     counts.sent += 2;
     step(`Both copies of ${nameOf(mine)} are kept`);
@@ -659,7 +844,7 @@ async function runSync({
         const here = typeof castStore.get === 'function' ? await castStore.get(action.castId) : null;
         const planned = String((action.item && action.item.updatedAt) || '');
         if (here && String(here.updatedAt || '') !== planned) {
-          await keepBothRead(theirs, here, action.fileId);
+          await keepBothRead(theirs, here, action.fileId, action.remote);
         } else {
           // The re-read above is only a moment in time: another tab's save (or
           // the editor's) can land between it and the write. The store checks
@@ -670,7 +855,7 @@ async function runSync({
           if (!item) {
             const newer = typeof castStore.get === 'function' ? await castStore.get(action.castId) : null;
             if (newer) {
-              await keepBothRead(theirs, newer, action.fileId);
+              await keepBothRead(theirs, newer, action.fileId, action.remote);
             } else {
               // The row went while the file was read: the Drive copy is saved
               // as a new row, and only while no row is there. Another tab may
@@ -680,7 +865,7 @@ async function runSync({
               if (!item) {
                 const raced = typeof castStore.get === 'function' ? await castStore.get(action.castId) : null;
                 if (!raced) throw new Error('The item could not be saved.');
-                await keepBothRead(theirs, raced, action.fileId);
+                await keepBothRead(theirs, raced, action.fileId, action.remote);
               } else {
                 last[action.castId] = { updatedAt: String(item.updatedAt || ''), fileId: action.fileId };
                 counts.received += 1;
@@ -728,7 +913,7 @@ async function runSync({
         // named as copy 2, then both go up.
         const theirs = await readItem(action.fileId);
         const mine = (typeof castStore.get === 'function' ? await castStore.get(action.castId) : null) || action.item;
-        await keepBothRead(theirs, mine, action.fileId);
+        await keepBothRead(theirs, mine, action.fileId, action.remote);
       }
     } catch {
       // One item that will not go does not hold the others back. It is not
@@ -773,15 +958,11 @@ async function runSync({
     for (const castId of Object.keys(pending)) if (!alive.has(castId)) delete pending[castId];
   }
 
-  writeCastSyncState({
-    deviceId,
-    // A question the grown-up never saw the end of does not count as asked,
-    // and a run it cancelled does not spend the offer either: firstUploadDone
-    // stays as it was, so the question comes back.
-    firstUploadDone: before.firstUploadDone || (!questionCancelled && counts.sent > 0) || asked,
-    last,
-    pending,
-  }, store);
+  // A question the grown-up never saw the end of does not count as asked, and a
+  // run it cancelled does not spend the offer either: firstUploadDone stays as
+  // it was, so the question comes back (see remember(), which writes it the
+  // same way mid-run).
+  remember();
   return counts;
 }
 

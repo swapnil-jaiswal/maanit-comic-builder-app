@@ -51,6 +51,28 @@ export function summaryText(counts) {
 // ------------------------------------------------------- the page's one ---
 
 /**
+ * How many syncs are running on this page right now, and who wants to know.
+ *
+ * One ☁️ button cannot ask the first-upload question twice: its own press is
+ * refused while a sync runs. A page can hold a second button for the same
+ * Drive and the same My cast (a tab drawn again, a dialog opened twice), and
+ * that one must be off for the same reason — a second question would spend an
+ * offer the grown-up has not answered yet.
+ */
+let pageRuns = 0;
+/** @type {Set<() => void>} */
+const watchers = new Set();
+
+/**
+ * Note a sync starting or ending, and tell every button on the page.
+ * @param {number} delta 1 when one starts, -1 when one ends
+ */
+function noteRun(delta) {
+  pageRuns = Math.max(0, pageRuns + delta);
+  for (const watcher of [...watchers]) watcher();
+}
+
+/**
  * The Drive client a connect left on this page, as a getter (src/save/drive/
  * ui.js), so a token that has gone answers null instead of an old client.
  * @type {(() => object | null) | null}
@@ -177,16 +199,21 @@ export function renderCastSyncButton(container, { getApi, castStore, assets, com
   /**
    * Show the question and wait for a button: never a silent rebuild.
    *
-   * A question reached after the tab has gone is answered "no" at once, so a
-   * sync that gets here does not wait for a button that is not on the page.
+   * A question reached after the tab has gone is CANCELLED at once (`null`),
+   * not answered "no": the grown-up never saw it, so nothing is recorded for it
+   * and the offer comes back on the next sync. Answering "no" here would spend
+   * the one offer on a question that was never on the page.
    * @param {{ count?: number | null }} [options]
    * @returns {Promise<boolean | null>} the answer; `null` means the tab went
    *   away while the question was up, so no answer was given
    */
   function askRebuild({ count = null } = {}) {
-    if (gone) return Promise.resolve(false);
+    if (gone) return Promise.resolve(null);
     questionEl.textContent = rebuildQuestion(count);
     askEl.hidden = false;
+    // ☁️ is switched off while the question is up, so it cannot be pressed for
+    // a second sync (a second question) before this one is answered.
+    render();
     yesBtn.focus();
     return new Promise((resolve) => {
       answer = (yes) => {
@@ -205,8 +232,11 @@ export function renderCastSyncButton(container, { getApi, castStore, assets, com
     const connected = Boolean(getApi());
     // The button is shown only while Drive is connected: nothing to press when
     // there is nowhere to send My cast, and the line under it says what to do.
+    // It is also off while ANY sync on this page runs — this one, or another
+    // button's — because a sync with its first-upload question open must not be
+    // joined by a second one that asks the same question again.
     runBtn.hidden = !connected;
-    runBtn.disabled = busy || !connected;
+    runBtn.disabled = busy || pageRuns > 0 || !connected;
     yesBtn.disabled = !busy;
     noBtn.disabled = !busy;
     if (!connected && !busy) renderProgress(CONNECT_FIRST);
@@ -232,6 +262,7 @@ export function renderCastSyncButton(container, { getApi, castStore, assets, com
       return;
     }
     busy = true;
+    noteRun(1);
     renderProgress(WORKING);
     render();
     let counts;
@@ -257,6 +288,7 @@ export function renderCastSyncButton(container, { getApi, castStore, assets, com
     } finally {
       busy = false;
       if (askEl.hidden === false) askEl.hidden = true;
+      noteRun(-1);
       render();
       await refreshBadge();
     }
@@ -265,6 +297,10 @@ export function renderCastSyncButton(container, { getApi, castStore, assets, com
   yesBtn.addEventListener('click', () => { if (answer) answer(true); });
   noBtn.addEventListener('click', () => { if (answer) answer(false); });
   runBtn.addEventListener('click', () => { run(); });
+  // Another button on the page starting or ending a sync changes this one's
+  // state; a button that has gone away is not told (and stops listening).
+  const watcher = () => { if (!gone) render(); };
+  watchers.add(watcher);
 
   /**
    * The tab that held this button is gone.
@@ -277,6 +313,7 @@ export function renderCastSyncButton(container, { getApi, castStore, assets, com
   function destroy() {
     if (gone) return;
     gone = true;
+    watchers.delete(watcher);
     if (answer) answer(null);
   }
 
