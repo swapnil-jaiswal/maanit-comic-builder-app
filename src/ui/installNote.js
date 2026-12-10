@@ -29,6 +29,19 @@ export const NOTE_KEY = 'comic-studio.install-note-seen';
 /** The phone-sized or finger-driven screens this note is for. */
 export const SMALL_SCREEN = '(max-width: 700px), (max-height: 500px)';
 
+/**
+ * A finger-driven screen, whatever its size: a tablet, a touchscreen laptop
+ * whose owner has just put a finger on it, a 2-in-1 turned into a tablet.
+ *
+ * It is a rule of its own beside SMALL_SCREEN because it can turn over on its
+ * own: `(max-width)` changes when a window is dragged, this one when the device
+ * that drives the page changes. A note that only listened to the size rule
+ * would keep its listener on a rule that never moves while a 2-in-1 laptop is
+ * folded into a tablet, and the note -- which is exactly for the two piles a
+ * home-screen install makes -- would not come up until the next reload.
+ */
+export const POINTER_COARSE = '(pointer: coarse)';
+
 export const NOTE_TITLE = 'Two piles of comics';
 
 /**
@@ -76,7 +89,7 @@ function defaultIsSmallScreen() {
   const match = typeof globalThis.matchMedia === 'function' ? globalThis.matchMedia : null;
   if (!match) return false;
   try {
-    return Boolean(match(SMALL_SCREEN).matches || match('(pointer: coarse)').matches);
+    return Boolean(match(SMALL_SCREEN).matches || match(POINTER_COARSE).matches);
   } catch {
     return false;
   }
@@ -193,6 +206,11 @@ export function setupInstallNote({
   /**
    * Follow the phone rule from the start, while the note is unread.
    *
+   * "The phone rule" is two rules: the size one (SMALL_SCREEN) and the finger
+   * one (POINTER_COARSE). A 2-in-1 laptop folded into a tablet crosses only the
+   * second, and a child on one is exactly who the two-piles note is for, so
+   * both are listened to, and the first stop takes both off.
+   *
    * The note is only shown on a small or finger-sized screen, but the screen
    * that starts a session is not the one it ends on: a tablet turned up, a
    * window dragged narrow, a phone handed from a parent's laptop-sized window
@@ -221,22 +239,33 @@ export function setupInstallNote({
   function watchScreen() {
     const match = typeof globalThis.matchMedia === 'function' ? globalThis.matchMedia : null;
     if (!match) return;
-    /** @type {MediaQueryList | null} */
-    let list;
-    try {
-      list = match(SMALL_SCREEN);
-    } catch {
-      return;
+    /** One stop per rule this note listens to; empty when neither exists. */
+    const stops = [];
+    // Both rules, not only the size one: a 2-in-1 laptop becomes a finger
+    // screen without changing size, and that crossing is the one that brings
+    // the note there (see POINTER_COARSE).
+    for (const query of [SMALL_SCREEN, POINTER_COARSE]) {
+      /** @type {MediaQueryList | null} */
+      let list = null;
+      try {
+        list = match(query);
+      } catch {
+        list = null;
+      }
+      if (!list) continue;
+      const onChange = () => refresh();
+      if (list.removeEventListener) {
+        list.addEventListener('change', onChange);
+        stops.push(() => list.removeEventListener('change', onChange));
+      } else if (list.addListener) {
+        list.addListener(onChange);
+        stops.push(() => list.removeListener(onChange));
+      }
     }
-    if (!list) return;
-    const onChange = () => refresh();
-    if (list.removeEventListener) {
-      list.addEventListener('change', onChange);
-      stopScreen = () => list.removeEventListener('change', onChange);
-    } else if (list.addListener) {
-      list.addListener(onChange);
-      stopScreen = () => list.removeListener(onChange);
-    }
+    if (stops.length === 0) return;
+    stopScreen = () => {
+      for (const stop of stops) stop();
+    };
   }
 
   return {

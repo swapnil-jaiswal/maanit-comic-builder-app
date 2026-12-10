@@ -121,10 +121,13 @@ export async function openTool(page, tool) {
  * tray open is a fault in the page or in the spot that was tapped, and a second
  * tap at the same spot would only tell us the same thing twice (or land on the
  * tray that just slid under the finger). The two are told apart here, at
- * capture on the window: the window is the first thing a bubbling event reaches
- * after capture, so nothing on the page can stop the events reaching us first,
- * and a shell that rebuilds its own nodes (the document included) cannot take
- * the counting away with the old one -- the window outlives them all.
+ * capture on the window: a capture listener sees the event on its way DOWN,
+ * from the window inwards, before it reaches the target and before any bubbling
+ * listener, so this runs before anything on the page can stop it -- an app
+ * handler that calls stopPropagation() on its own pointerdown cannot hide the
+ * event from the window's capture pass. And a shell that rebuilds its own nodes
+ * (the document included) cannot take the counting away with the old one -- the
+ * window outlives them all.
  * @param {import('@playwright/test').Page} page
  */
 async function countTaps(page) {

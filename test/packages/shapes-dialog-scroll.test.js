@@ -178,6 +178,26 @@ describe('Change shape: the warnings stay clear of the footer', () => {
     expect(h.scrolled(), 'the warnings were scrolled clear again after the decode').toBe(240);
   });
 
+  it("leaves the child's own scroll alone when the picture decodes", async () => {
+    const h = start();
+    // The picture's decode is slow, the way a phone's is, and the child reads
+    // the preview and scrolls while it is still out.
+    let decoded = null;
+    h.picture.decode = () => new Promise((resolve) => { decoded = resolve; });
+    h.area.getBoundingClientRect = () => ({
+      top: h.layout.areaTop - h.scrolled(),
+      bottom: h.layout.areaBottom - h.scrolled(),
+      height: h.layout.areaBottom - h.layout.areaTop,
+    });
+    await pickWide(h);
+    expect(h.scrolled(), 'the warnings were scrolled clear when they arrived').toBe(40);
+    // The child scrolls down to read the rest of the dialog.
+    h.scrollTo(300);
+    decoded();
+    await settle();
+    expect(h.scrolled(), "the decode left the child's scroll where the child put it").toBe(300);
+  });
+
   it('scrolls them clear again when the preview fails', async () => {
     renderPageImage.mockImplementation(async () => { throw new Error('no picture'); });
     const h = start();

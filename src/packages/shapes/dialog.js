@@ -175,6 +175,17 @@ export function createShapeDialog(editor) {
   let previewToken = 0;
   /** The id of the last page copy, until the dialog is opened again. */
   let lastCopyId = null;
+  /**
+   * The dialog's `scrollTop` as this code last left it.
+   *
+   * The dialog scrolls itself to keep the warnings readable. A child can scroll
+   * it too, and a re-scroll after the preview's picture decodes would then pull
+   * the dialog back out from under their finger: a picture decode can take a
+   * moment on a phone, and in that moment the child may already be reading the
+   * preview. So the code only re-scrolls while the dialog is still where it put
+   * it -- if it has moved since, the scroll was the child's and is left alone.
+   */
+  let ourScroll = 0;
 
   const dialog = /** @type {HTMLDialogElement} */ (el('dialog', 'shapes-dialog'));
   dialog.setAttribute('aria-labelledby', 'shapes-title');
@@ -345,10 +356,22 @@ export function createShapeDialog(editor) {
     const visibleTop = Math.max(view.top, 0);
     if (box.height > footerTop - visibleTop + 0.5) {
       dialog.scrollTop += box.top - visibleTop;
-      return;
-    }
-    if (box.bottom > footerTop + 0.5) dialog.scrollTop += box.bottom - footerTop;
+    } else if (box.bottom > footerTop + 0.5) dialog.scrollTop += box.bottom - footerTop;
     else if (box.top < visibleTop - 0.5) dialog.scrollTop -= visibleTop - box.top;
+    ourScroll = dialog.scrollTop;
+  }
+
+  /**
+   * Has the child scrolled the dialog since this code last placed it?
+   *
+   * Every scroll this code makes records where it left the dialog; anything
+   * else that moves it is the child's (a finger, a wheel, a scrollbar). The
+   * re-scroll after the preview's picture decodes asks this first, so it never
+   * overrides a scroll the child just made (review fix 5's own re-scroll).
+   * @returns {boolean}
+   */
+  function childHasScrolled() {
+    return Math.abs(Number(dialog.scrollTop) - ourScroll) > 1;
   }
 
   /**
@@ -421,10 +444,13 @@ export function createShapeDialog(editor) {
       // The box grows again once the browser has decoded the picture and knows
       // its real height, which can take a moment after `src` is set, so the
       // warnings are scrolled clear again then (review fix 5). A window whose
-      // images have no decode() keeps the call above and nothing else.
+      // images have no decode() keeps the call above and nothing else. Only
+      // while the dialog is still where it was left: a child who scrolled it
+      // while the picture was decoding keeps their place, rather than being
+      // pulled back to the warnings.
       if (typeof picture.decode === 'function') {
         picture.decode()
-          .then(() => { if (token === previewToken) scrollWarningsIntoView(); })
+          .then(() => { if (token === previewToken && !childHasScrolled()) scrollWarningsIntoView(); })
           .catch(() => {});
       }
     } catch (error) {
@@ -707,6 +733,9 @@ export function createShapeDialog(editor) {
     // The last copy belonged to the dialog as it was: forget it.
     lastCopyId = null;
     openCopy.hidden = true;
+    // A dialog opened again starts at the top: any scroll it had is gone with
+    // the closing, and the first place this code leaves it is its own.
+    ourScroll = dialog.scrollTop;
     refreshPlan();
     paint();
     if (!dialog.open) {

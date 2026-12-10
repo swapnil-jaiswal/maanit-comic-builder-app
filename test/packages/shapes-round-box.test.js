@@ -72,7 +72,10 @@ describe('roundBox without a cell', () => {
 
   it('rounds inward only when a cell asks for it', () => {
     // The same four boxes in a cell: the shorter side is floored and the longer
-    // side is taken from it, so rounding can only make the box smaller.
+    // side is taken from the floored one, so the shape is kept as closely as
+    // the tenth grid can hold it -- but the box is NOT always smaller: the
+    // longer side rounds to the nearest tenth (it can gain half a tenth), and a
+    // side under the 0.1 minimum is raised to it, which grows the box a lot.
     expect(roundBox({ x: 0, y: 0, w: 1000, h: 1.16 }, { inward: true }))
       .toEqual({ x: 0, y: 0, w: 948.3, h: 1.1 });
     expect(roundBox({ x: 0, y: 0, w: 200, h: 1.05 }, { inward: true }))
@@ -83,5 +86,21 @@ describe('roundBox without a cell', () => {
     const tower = roundBox({ x: 0, y: 0, w: 0.54, h: 1000 }, { inward: true });
     expect([flat.w, flat.h]).toEqual([tower.h, tower.w]);
     expect([flat.w, flat.h]).toEqual([925.9, 0.5]);
+  });
+
+  it('can grow a box, which the comment on roundBox used to say it could not', () => {
+    // That comment promised inward rounding "can only make the box smaller".
+    // It cannot promise that: the long side is rounded to the nearest tenth, so
+    // it can land half a tenth above the exact proportional size, and a side
+    // under the 0.1 minimum is raised to it, which grows the box a lot.
+    // (convert.js's nudgeInside is what keeps such a box inside its cell after.)
+    expect(roundBox({ x: 0, y: 0, w: 2.06, h: 1.4 }, { inward: true }))
+      .toEqual({ x: 0, y: 0, w: 2.1, h: 1.4 });
+    const grown = roundBox({ x: 0, y: 0, w: 1000, h: 0.04 }, { inward: true });
+    expect([grown.w, grown.h]).toEqual([2500, 0.1]);
+    // What it does keep: the shape, as closely as the tenth grid can hold it --
+    // the short side is the one that is floored, never the long one.
+    expect(roundBox({ x: 0, y: 0, w: 1000, h: 1.44 }, { inward: true }))
+      .toEqual({ x: 0, y: 0, w: 972.2, h: 1.4 });
   });
 });

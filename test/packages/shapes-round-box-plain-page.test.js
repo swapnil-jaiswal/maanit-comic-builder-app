@@ -5,54 +5,53 @@
  * full-comic Change and moving thin objects: a 1000 x 1.16 drawing came back
  * 948.3 x 1.1 where main gave 1000 x 1.2. roundBox now keeps main's rule unless
  * a box has to stay inside a cell, so this file proves the whole pipeline, not
- * just the one function: the same page is converted twice, once with main's
- * roundBox swapped back in and once with the real one, and the two plans must
- * agree.
+ * just the one function: a template page holding the review's thin boxes is
+ * converted and every box it comes out with is compared against the size main
+ * gives.
  *
- * No module from src/packages/shapes is imported at the top of this file: a
- * static import would put the real module in the registry before vi.doMock can
- * replace it, and the comparison would be the code against itself.
+ * The sizes are PINNED literals, not recomputed. This file used to carry a copy
+ * of main's roundBox and mock it into the pipeline, then compare the two plans;
+ * a copy of the rule is a second implementation that can drift with the real
+ * one (and did: the comment on the copy still promised "rounding can only make
+ * the box smaller"). The numbers below are main's own output for these boxes,
+ * written down once: a change that moves a plain page now fails here as a
+ * number, which is what a child would see.
  */
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { createComic, createObject, createPage } from '../../src/format/comic.js';
 import { PAGE_SIZES } from '../../src/format/shapes.js';
 import { panelsForLayout, reservesStoryText } from '../../src/packages/panels/layouts.js';
+import { planConversion } from '../../src/packages/shapes/convert.js';
 
 /**
- * main's roundBox, copied from origin/main (src/packages/shapes/bounds.js):
- * one decimal, never below 0.1, and a rounding that would distort the shape by
- * more than 1% takes the height from the rounded width.
- * @param {{ x?: number, y?: number, w: number, h: number }} box
- * @returns {{ x: number, y: number, w: number, h: number }}
+ * The boxes main's rule gives these objects on the Tall page of `plainComic`.
+ *
+ * The page is Square becoming Tall, which scales a plain object by 0.993, so
+ * the review's 1000 x 1.16 comes through the whole pipeline as 993.2 x 1.2 --
+ * main's size for it. The cell rule made it 948.3 x 1.1, which is what this
+ * test exists to catch.
  */
-function mainRoundBox(box) {
-  const MIN = 0.1;
-  const round1 = (v) => Math.round(v * 10) / 10;
-  const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
-  const x = round1(num(box.x));
-  const y = round1(num(box.y));
-  const w = Math.max(MIN, round1(num(box.w)));
-  let h = Math.max(MIN, round1(num(box.h)));
-  const rawW = Math.abs(num(box.w));
-  const rawH = Math.abs(num(box.h));
-  if (rawW > 0 && rawH > 0 && h > 0) {
-    const before = rawW / rawH;
-    if (Math.abs(w / h / before - 1) > 0.01) {
-      h = round1((w * rawH) / rawW);
-      if (!(h >= MIN)) h = MIN;
-    }
-  }
-  return { x, y, w, h };
-}
+const MAIN_SIZES = Object.freeze([
+  // The review's six thin boxes (w x h as the child drew them) and main's size
+  // for each on the Tall page. A change that moves one now fails as a number,
+  // which is what a child would see.
+  { id: 'd0', from: [1000, 1.16], to: [993.2, 1.2] },
+  { id: 'd1', from: [200, 1.05], to: [198.6, 1] },
+  { id: 'd2', from: [1000, 0.54], to: [993.2, 0.5] },
+  { id: 'd3', from: [0.54, 1000], to: [0.5, 925.9] },
+  { id: 'd4', from: [1000, 1.5], to: [993.2, 1.5] },
+  { id: 'd5', from: [3, 1000], to: [3, 993.2] },
+]);
+
+/** Where those boxes land, in page units: they keep their place on the page. */
+const MAIN_PLACE = Object.freeze({ x: 302.2, y: 258.7 });
+
+/** The frame of a plain page's one panel on the Tall page, main's too. */
+const MAIN_PANEL = Object.freeze({ x: 40, y: 40, w: 1160, h: 1224 });
 
 /**
  * A plain page: the panels of its own layout, so the Change takes the template
  * path and not the hand-arranged one that re-flows panels into cells.
- *
- * A Square page becoming Tall, where the change barely scales the page (x0.993
- * on a plain object), so the review's numbers come through the whole pipeline:
- * the 1000 x 1.16 drawing is rounded at 993.2 x 1.15, which main made
- * 993.2 x 1.2 and the cell rule made 948.3 x 1.1.
  * @returns {object}
  */
 function plainComic() {
@@ -64,49 +63,22 @@ function plainComic() {
     titleBar: false, storyText: reservesStoryText('1'),
   });
   page.panels = template.map((frame, i) => ({ id: `t${i}`, ...frame }));
-  const sizes = [[1000, 1.16], [200, 1.05], [1000, 0.54], [0.54, 1000], [1000, 1.5], [3, 1000]];
-  page.objects = sizes.map(([w, h], i) => createObject('drawing', {
-    id: `d${i}`, panelId: 't0', x: 300, y: 60, w, h,
+  page.objects = MAIN_SIZES.map(({ id, from: [w, h] }) => createObject('drawing', {
+    id, panelId: 't0', x: 300, y: 60, w, h,
   }));
   comic.pages = [page];
   return comic;
 }
 
-/**
- * The plan of `plainComic` converted to Tall, as the code on disk makes it.
- * @returns {Promise<object>}
- */
-async function planAsNow() {
-  vi.resetModules();
-  const { planConversion } = await import('../../src/packages/shapes/convert.js');
-  return planConversion(plainComic(), 'tall');
-}
-
-/**
- * The same plan with main's roundBox swapped back in for the real one. The mock
- * is registered last, on purpose: a mock registered earlier would still be in
- * place for the run above, and the comparison would be the code against itself.
- * @returns {Promise<object>}
- */
-async function planWithMainRounding() {
-  vi.resetModules();
-  vi.doMock('../../src/packages/shapes/bounds.js', async (importOriginal) => ({
-    ...(await importOriginal()), roundBox: mainRoundBox,
-  }));
-  const { planConversion } = await import('../../src/packages/shapes/convert.js');
-  return planConversion(plainComic(), 'tall');
-}
-
 describe('a plain page converts exactly as main did', () => {
-  it('keeps the plan of a template page holding thin objects', async () => {
-    const withNow = await planAsNow();
+  it('keeps the plan of a template page holding thin objects', () => {
+    const plan = planConversion(plainComic(), 'tall');
     // A sanity check on the fixture: the thin objects really are in the plan.
-    expect(withNow.pages[0].objects.map((o) => o.id))
-      .toEqual(['d0', 'd1', 'd2', 'd3', 'd4', 'd5']);
-    const withMain = await planWithMainRounding();
-    // A page id is made fresh for every comic, so only what the Change decides
-    // is compared: the frames and the object patches.
-    const decided = (plan) => ({ panels: plan.pages[0].panels, objects: plan.pages[0].objects });
-    expect(decided(withNow), 'the ordinary Change moved').toEqual(decided(withMain));
+    expect(plan.pages[0].objects.map((o) => o.id)).toEqual(MAIN_SIZES.map((o) => o.id));
+    for (const { id, to: [w, h] } of MAIN_SIZES) {
+      const patch = plan.pages[0].objects.find((o) => o.id === id).patch;
+      expect(patch, `${id} is main's box`).toEqual({ ...MAIN_PLACE, w, h });
+    }
+    expect(plan.pages[0].panels[0]).toEqual({ id: 't0', ...MAIN_PANEL });
   });
 });

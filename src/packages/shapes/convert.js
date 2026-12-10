@@ -300,8 +300,12 @@ function convertObject(object, transform, pageSize, options = {}) {
 
   // Rule 5: rounding, then rule 4b on the rounded box, so rounding can never
   // shave the last units off the page. An object of a re-flowed panel is
-  // rounded inward, the way fit.js measured it: the longer side from the
-  // rounded shorter one, so rounding can only make it smaller than its cell.
+  // rounded inward, the way fit.js measured it: the shorter side is floored and
+  // the longer one is taken from it, so rounding cannot round the box past its
+  // cell the way taking the height from the rounded width would. The long side
+  // is still rounded to the nearest tenth, so it can gain half a tenth, and a
+  // side under the 0.1 minimum is raised to it -- nudgeInside below catches a
+  // box that grew and no longer fits.
   const box = roundBox({ x, y, w, h }, { inward: Boolean(options.cell) });
   if (fontSize !== null) fontSize = round1(fontSize);
   const roundedTail = tail ? { x: round1(tail.x), y: round1(tail.y) } : null;
