@@ -12,16 +12,25 @@
 import { addObject, putCharacter } from '../../core/edits.js';
 import { addAssetCommand, assetInUse, removeAssetCommand } from '../../core/assetEdits.js';
 import { createObject, newId } from '../../format/comic.js';
+import { placement } from '../../core/placeInPanel.js';
 import { cleanLabel, pictureCharacter, placeSize, withPose, withoutPose } from './poses.js';
 import { backgroundPlace, objectPlace, shelfCommand, shelfLabel, shelfOf } from './shelf.js';
 
 /**
  * Add a picture character and put it on the current page.
+ *
+ * With `where` ({ point, selected, rememberedId } — the rules of
+ * src/core/placeInPanel.js) the character stands on the floor of the panel it
+ * belongs in and remembers that panel; without it the character lands where it
+ * always has, centred on the page. `label` names the undo step, so a paste can
+ * call it 'paste picture' (the protected e2e specs ask for exactly that).
  * @param {import('../../core/editor.js').Editor} editor
- * @param {{ name: string, poseName: string, entry: { hash: string, mime: string, width: number, height: number } }} props
+ * @param {{ name: string, poseName: string, entry: { hash: string, mime: string, width: number, height: number },
+ *           where?: { point?: { x: number, y: number } | null, selected?: object[], rememberedId?: string | null },
+ *           label?: string }} props
  * @returns {object} the new character object on the page
  */
-export function addPictureCharacter(editor, { name, poseName, entry }) {
+export function addPictureCharacter(editor, { name, poseName, entry, where = null, label = '' }) {
   const comic = editor.comic;
   const pageId = editor.currentPageId;
   const made = pictureCharacter({
@@ -30,7 +39,10 @@ export function addPictureCharacter(editor, { name, poseName, entry }) {
     hash: entry.hash,
     poseName: cleanLabel(poseName),
   });
-  const size = placeSize(entry.width, entry.height, comic.page);
+  const said = label || `add ${made.name}`;
+  const size = where
+    ? placement(comic, editor.currentPage, 'character', entry.width, entry.height, where).box
+    : { ...placeSize(entry.width, entry.height, comic.page), panelId: null };
   const object = createObject('character', {
     characterId: made.id,
     expression: made.poses[0].name,
@@ -38,11 +50,12 @@ export function addPictureCharacter(editor, { name, poseName, entry }) {
     y: size.y,
     w: size.w,
     h: size.h,
+    panelId: size.panelId === undefined ? null : size.panelId,
   });
   editor.stack.sealLast();
-  editor.stack.transaction(`add ${made.name}`, () => {
+  editor.stack.transaction(said, () => {
     editor.stack.execute(addAssetCommand(comic, entry));
-    editor.stack.execute(putCharacter(comic, made, `add ${made.name}`));
+    editor.stack.execute(putCharacter(comic, made, said));
     editor.stack.execute(addObject(comic, pageId, object));
   });
   editor.stack.sealLast();
@@ -159,20 +172,34 @@ export function removeShelfPicture(editor, hash) {
  * Put a picture from My stuff on the current page as an ordinary image object:
  * an object inside the middle half of the target panel, a background over the
  * whole panel. It moves, resizes and deletes like any picture.
+ *
+ * With `where` ({ point, selected, rememberedId } — the rules of
+ * src/core/placeInPanel.js) the picture lands in the frame that rule picks: an
+ * object on that panel's floor, a background exactly over the panel and behind
+ * everything but the panel colours. Without it, the picture lands as it always
+ * has (inside the middle half of the panel it was tapped on).
  * @param {import('../../core/editor.js').Editor} editor
  * @param {string} hash
  * @param {{ id: string, x: number, y: number, w: number, h: number } | null} panel
+ * @param {{ where?: { point?: { x: number, y: number } | null, selected?: object[], rememberedId?: string | null } }} [options]
  * @returns {object} the new image object on the page
  */
-export function placeShelfPicture(editor, hash, panel) {
+export function placeShelfPicture(editor, hash, panel, options = {}) {
   const comic = editor.comic;
   const entry = comic.assets ? comic.assets[hash] : null;
   if (!entry) throw new Error('That picture is not in this comic any more.');
   const width = Number(entry.width) > 0 ? Number(entry.width) : 100;
   const height = Number(entry.height) > 0 ? Number(entry.height) : 100;
-  const place = shelfOf(entry) === 'background'
-    ? backgroundPlace(width, height, comic.page, panel)
-    : objectPlace(width, height, comic.page, panel);
+  const where = (options && options.where) || null;
+  const kind = shelfOf(entry) === 'background' ? 'background' : 'object';
+  const landed = where
+    ? placement(comic, editor.currentPage, kind, width, height, where)
+    : null;
+  const place = landed
+    ? landed.box
+    : kind === 'background'
+      ? backgroundPlace(width, height, comic.page, panel)
+      : objectPlace(width, height, comic.page, panel);
   const object = createObject('image', {
     assetHash: hash,
     x: place.x,
@@ -183,7 +210,7 @@ export function placeShelfPicture(editor, hash, panel) {
   });
   editor.stack.sealLast();
   editor.stack.transaction('put picture', () => {
-    editor.stack.execute(addObject(comic, editor.currentPageId, object));
+    editor.stack.execute(addObject(comic, editor.currentPageId, object, landed ? landed.index : undefined));
   });
   editor.stack.sealLast();
   editor.select([object.id]);
