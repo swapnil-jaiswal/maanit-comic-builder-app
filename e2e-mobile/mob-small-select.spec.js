@@ -38,13 +38,32 @@ const SIZES = [
 const SMALL_ON_SCREEN = 3 * 44;
 
 /**
- * Open the editor with the probe switched on, so the canvas objects page.js
- * built can be found from the test (page.js keeps them only when this flag is
- * set before it loads).
+ * Open the editor and keep a way to reach the canvas it draws with.
+ *
+ * The check needs the live Fabric object itself (its `oCoords`, `cornerSize`,
+ * `touchCornerSize`, `padding`), and the app publishes neither the canvas nor
+ * the object. page.js used to keep a `__comicObjectsProbe` map for this file,
+ * which put a test-only branch in shipped code; Fabric hands its own canvas
+ * over instead. It binds every one of its event handlers to the canvas while it
+ * builds it (`this[handler] = this[handler].bind(this)`) and gives the bound
+ * copies to `addEventListener`, so noting which object a `bind` call is bound
+ * to leaves this file holding the very canvas the page drew with, and nothing
+ * in src/ knows a test is running. The patch puts `bind` back the moment the
+ * canvas is caught, so only the app's own start-up ever goes through it.
  */
 async function ready(page) {
   await page.addInitScript(() => {
-    globalThis.__COMIC_HANDLES_PROBE__ = true;
+    const nativeBind = Function.prototype.bind;
+    Function.prototype.bind = function patchedBind(...args) {
+      const bound = nativeBind.apply(this, args);
+      const owner = args[0];
+      // An interactive Fabric canvas holds both of its elements; that is it.
+      if (owner && owner.elements && owner.elements.lower && owner.elements.upper) {
+        globalThis.__fabricCanvas = owner;
+        Function.prototype.bind = nativeBind;
+      }
+      return bound;
+    };
   });
   await page.goto('./');
   await expect(page.locator('#stage canvas.lower-canvas')).toBeVisible({ timeout: 20000 });
@@ -88,12 +107,12 @@ async function placeSticker(page) {
  */
 async function measure(page, ref) {
   return page.evaluate((wanted) => {
-    const probe = globalThis.__comicObjectsProbe;
-    const entries = probe ? [...probe.values()] : [];
-    // The picker's own sticker: the last one placed, the last one built.
-    const mine = entries.filter((e) => e.model.type === 'sticker').pop();
-    if (!mine) throw new Error(`The canvas holds no sticker for ${wanted}.`);
-    const fo = mine.view;
+    const canvas = globalThis.__fabricCanvas;
+    if (!canvas) throw new Error('The page never showed its Fabric canvas, so the handles cannot be read.');
+    // The picker selects what it placed, so the selection is the sticker just
+    // added for `wanted`; reading it off the live canvas is what draws it.
+    const fo = canvas.getActiveObject();
+    if (!fo) throw new Error(`Nothing is selected on the canvas, so there is no sticker for ${wanted}.`);
     fo.setCoords();
     const zoom = fo.canvas.getZoom();
     const width = Math.abs(fo.width * fo.scaleX) * zoom;
