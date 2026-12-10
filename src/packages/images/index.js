@@ -27,6 +27,7 @@ import { addPictureCharacter } from '../mychars/save.js';
 import { saveToCast } from '../mychars/cast.js';
 import { castStoreFor, ensureMycharsStyles, openPictureStep } from '../mychars/index.js';
 import { cardModel, renderPasteCard } from './pasteCard.js';
+import { openRecentTray } from '../mychars/recentTray.js';
 import { isTouchView } from '../../core/shareFile.js';
 
 /** How much the "Clean paper" button whitens the paper. */
@@ -1056,9 +1057,16 @@ async function pasteFromClipboard(editor, file, point = null, wanted = null) {
     // A chip on the bar already knows what the child wants; the guess is what
     // the picture looks like, and only decides what a plain Ctrl+V does.
     let kind = wanted || guessed;
+    // The wand on this picture, run at most once: a guessed character whose
+    // wand finds no plain border comes in as an object, and running the same
+    // wand again for it cost the child a second wait for the same answer
+    // (fix B2-6).
+    let wand = null;
+    let wanded = false;
 
     if (kind === 'character') {
-      const wand = wandCrop(read.pixels);
+      wand = wandCrop(read.pixels);
+      wanded = true;
       if (!wand) kind = 'object'; // no plain border: it is not a character, silently
       else {
         const blob = await boxBlob(wand.pixels, wand.box);
@@ -1099,8 +1107,12 @@ async function pasteFromClipboard(editor, file, point = null, wanted = null) {
     }
 
     // An object: the wand helps when it can, and the raw picture is kept when
-    // it cannot (a photo, or a solid block with nothing to cut out).
-    const wand = wandCrop(read.pixels);
+    // it cannot (a photo, or a solid block with nothing to cut out). A picture
+    // the character path already wand-ed reuses that answer instead of
+    // running the whole wand a second time (fix B2-6).
+    if (!wanded) {
+      wand = wandCrop(read.pixels);
+    }
     const width = wand ? wand.box.w : read.width;
     const height = wand ? wand.box.h : read.height;
     const blob = wand ? await boxBlob(wand.pixels, wand.box) : await pixelsBlob(read.pixels, bytes.mime);
@@ -1265,7 +1277,17 @@ function refreshCard(editor) {
     onKeep: () => {
       keepIt(editor, record).catch((e) => console.warn('The character was not kept:', e));
     },
+    onRecent: () => {
+      // The card is about the paste that is no longer being chosen: it goes
+      // first, so the tray takes the room the bar had (fix B2-5).
+      closeCard();
+      openRecentTray(editor);
+    },
   });
+  // The pose bar hides while a paste card shows and comes back when it goes;
+  // My stuff listens for this and redraws its own bars (piece B2-7). It is
+  // sent after the bar is on the page, so a listener that measures it sees it.
+  document.dispatchEvent(new CustomEvent('pastecard:opened'));
 }
 
 /**

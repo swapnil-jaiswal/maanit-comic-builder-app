@@ -74,8 +74,11 @@ export function renderPasteCard(container, model, handlers = {}) {
   if (model.fix) button(FIX_LABEL, () => { if (handlers.onFix) handlers.onFix(); });
   if (model.keep) button(KEEP_LABEL, () => { if (handlers.onKeep) handlers.onKeep(); });
   // The last button of all: the way back to a picture this comic already has.
-  // The card's own caller is not asked for a handler (the tray works for the
-  // editor main.js set it up with), but a caller may take the press over.
+  // The card has done its job when this is pressed, so it CLOSES first (fix
+  // B2-5) and the tray takes the room the bar had. The card's own host does
+  // the closing (handlers.onRecent: closeCard, then the tray), because only it
+  // knows which bar is the card; the fallback is for a bar drawn with no host
+  // behind it.
   button(RECENT_LABEL, () => {
     if (handlers.onRecent) handlers.onRecent();
     else openRecentTray();
