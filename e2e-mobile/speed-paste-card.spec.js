@@ -7,7 +7,7 @@
  * it" card afterwards: the three kinds, ↩️ Not right, 🪄 Fix it, and for a
  * character 🎭 Keep for other comics.
  *
- * The four checks are the plan's (a) to (d):
+ * The checks are the plan's (a) to (d), plus the two review fixes:
  *   (a) a stick figure on a plain border comes in as a character, in the panel,
  *       standing on the panel's floor, named "Hero", and one undo takes it out;
  *   (b) a busy wide picture comes in as a background: exactly the panel's box,
@@ -15,7 +15,9 @@
  *   (c) a picture dropped on the stage lands in the panel it was let go over,
  *       and the browser never navigates away;
  *   (d) a plain block (the protected spec's solid blue 400x300) stays a plain
- *       picture object, as it always did.
+ *       picture object, as it always did;
+ *   (e) "↩️ Not right" after a nudge leaves the nudge alone and says so;
+ *   (f) a file dropped off the stage is taken by the page, never opened in it.
  *
  * The laptop's own first visit shows two notes; they are marked as seen here,
  * so the stage is clear for a measured click.
@@ -30,6 +32,8 @@ import { PAGE_SIZES } from '../src/format/shapes.js';
 const FLOOR_GAP = 0.04;
 /** How far off the floor a character's feet may land. */
 const FLOOR_SHARE = 0.05;
+/** The one project these checks belong to (the 1366x768 laptop window). */
+const LAPTOP_PROJECT = 'chromium-laptop-1366x768';
 /**
  * The sample comic's story page (page 2): two panels, a title bar and the
  * strip of story text under them. Read from the layout, so a drop point can be
@@ -37,7 +41,11 @@ const FLOOR_SHARE = 0.05;
  */
 const STORY = panelsForLayout('2', PAGE_SIZES.tall, { titleBar: true, storyText: reservesStoryText('2') });
 
-test.beforeEach(async ({ page }) => {
+test.beforeEach(async ({ page }, testInfo) => {
+  // Pasted and dropped pictures are a laptop feature (a keyboard paste, a file
+  // dragged with a mouse). The phone projects read comics and never do either,
+  // as laptop-same.spec.js never runs on them, so the whole file is the laptop's.
+  test.skip(testInfo.project.name !== LAPTOP_PROJECT, `the laptop window only (${testInfo.project.name})`);
   await page.route(/^https?:\/\/(?!127\.0\.0\.1)/, (route) => route.abort());
   // A laptop that has seen the two first-visit notes: the stage is clear.
   await page.addInitScript(() => {
@@ -285,4 +293,51 @@ test('(d) a plain block stays a picture object, as the protected spec has it', a
   const image = after.pages[0].objects.find((o) => o.type === 'image');
   expect(image).toBeTruthy();
   expect(after.characters.some((c) => c.name === 'Hero')).toBe(false);
+});
+
+test('(e) Not right after a nudge leaves the nudge alone and says the picture has changed', async ({ page }) => {
+  await ready(page);
+  await pastePicture(page, 'block');
+  await expect(page.locator('#undo')).toHaveAttribute('title', 'Undo paste picture');
+  // A nudge after the paste is a step of its own. "Not right" used to undo
+  // whatever was last, which took the nudge away and pasted a second copy.
+  await page.keyboard.press('ArrowRight');
+  await expect(page.locator('#undo')).toHaveAttribute('title', 'Undo nudge');
+  await page.getByRole('button', { name: '↩️ Not right' }).click();
+  // The bar goes, nothing is undone, and the child is told how to take it away.
+  await expect(page.getByRole('button', { name: '↩️ Not right' })).toHaveCount(0);
+  await expect(page.locator('#status')).toContainText('That picture has changed. Press Ctrl+Z to take it away.');
+  await expect(page.locator('#undo')).toHaveAttribute('title', 'Undo nudge');
+  await page.waitForTimeout(1500);
+  const after = await savedComic(page);
+  const images = after.pages[0].objects.filter((o) => o.type === 'image');
+  expect(images.length).toBe(1);
+});
+
+test('(f) a file dropped off the stage is taken by the page, never opened in it', async ({ page }) => {
+  await ready(page);
+  const before = page.url();
+  const bytes = await png(page, 'block');
+  // A drop on the tool rail is not a paste, but the browser must not open the
+  // file in the tab either: both events are answered, and nothing goes on the page.
+  const answered = await page.evaluate((b64) => {
+    const data = Uint8Array.from(atob(b64), (ch) => ch.charCodeAt(0));
+    const dt = new DataTransfer();
+    dt.items.add(new File([data], 'image.png', { type: 'image/png' }));
+    const target = document.querySelector('#tools') || document.body;
+    const over = target.dispatchEvent(new DragEvent('dragover', {
+      dataTransfer: dt, bubbles: true, cancelable: true,
+    }));
+    const dropped = target.dispatchEvent(new DragEvent('drop', {
+      dataTransfer: dt, bubbles: true, cancelable: true,
+    }));
+    return { over, dropped };
+  }, bytes);
+  expect(answered.over).toBe(false); // false = the page took the drag
+  expect(answered.dropped).toBe(false); // false = the page took the drop
+  await page.waitForTimeout(800);
+  // Nothing was pasted: no bar for a pasted picture, and nothing new to undo.
+  await expect(page.getByRole('button', { name: '📦 Object' })).toHaveCount(0);
+  await expect(page.locator('#undo')).not.toHaveAttribute('title', 'Undo paste picture');
+  expect(page.url()).toBe(before);
 });
