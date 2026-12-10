@@ -10,7 +10,20 @@
  * editor.stack.execute(), inside one transaction, so undo works.
  */
 import { registry } from '../../core/registry.js';
+import { LIMITS, createObject, createPage, newId } from '../../format/comic.js';
+import { shapeOf } from '../../format/shapes.js';
+import { CastStore } from '../../core/castStore.js';
+import { addAssetCommand } from '../../core/assetEdits.js';
+import { addObject, addPage, putCharacter } from '../../core/edits.js';
+import { applyLayout } from '../panels/apply.js';
+import { effectivePanels } from '../panels/effective.js';
+import { layoutFor } from '../panels/layouts.js';
+import { cropToCover } from '../images/cropCover.js';
+import { ensureMycharsStyles } from '../mychars/index.js';
+import { MAX_NAME, PICTURE_STYLE, cleanLabel } from '../mychars/poses.js';
+import { shelfItems } from '../mychars/shelf.js';
 import { makeStoryboardPages } from './build.js';
+import { adventureBoard, kitArt } from './kit.js';
 import {
   DEFAULT_PANELS_PER_PAGE,
   MAX_BEATS,
@@ -199,6 +212,109 @@ function iconButton(text, label) {
 }
 
 /**
+ * A free name for a copy of a My cast character: the item's own name when this
+ * comic has not taken it, else "Name 2", "Name 3"… and never past MAX_NAME.
+ * @param {unknown} name
+ * @param {{ name?: string }[]} others  the characters this comic already has
+ * @returns {string}
+ */
+function freeCastName(name, others) {
+  const taken = new Set((others || []).map((one) => (one && typeof one.name === 'string' ? one.name : '')));
+  const stem = (cleanLabel(typeof name === 'string' ? name : '') || 'Hero').slice(0, MAX_NAME);
+  if (!taken.has(stem)) return stem;
+  for (let n = 2; n < 100; n += 1) {
+    const next = `${stem} ${n}`.slice(0, MAX_NAME);
+    if (!taken.has(next)) return next;
+  }
+  return stem;
+}
+
+/**
+ * Copy a My cast picture character into this comic, so the 4-page adventure can
+ * draw it exactly like a character the child made here. The pictures are already
+ * in the store every comic reads them from, so only their records come along.
+ * The copy keeps the item's `castId`: a second kit finds it and copies nothing.
+ * @param {import('../../core/editor.js').Editor} editor
+ * @param {object} item  a My cast character (its poses and their pictures)
+ * @returns {string} the id of the character now in this comic
+ * @throws {Error} when the item has no picture this comic can use
+ */
+function copyCastCharacter(editor, item) {
+  const comic = editor.comic;
+  const pictures = item && item.assets && typeof item.assets === 'object' ? item.assets : {};
+  const poses = (Array.isArray(item.poses) ? item.poses : [])
+    .filter((pose) => pose && typeof pose.hash === 'string' && pose.hash && pictures[pose.hash]);
+  if (!poses.length) throw new Error('That character has no picture yet.');
+  const made = {
+    id: newId('char'),
+    name: freeCastName(item.name, comic.characters || []),
+    style: PICTURE_STYLE,
+    parts: {},
+    colors: {},
+    poses: poses.map((pose) => {
+      const one = { name: cleanLabel(pose.name) || 'pose', hash: pose.hash };
+      if (typeof pose.scale === 'number' && Number.isFinite(pose.scale)) one.scale = pose.scale;
+      return one;
+    }),
+    castId: item.castId,
+  };
+  for (const pose of made.poses) {
+    if (comic.assets && comic.assets[pose.hash]) continue;
+    const entry = pictures[pose.hash];
+    editor.stack.execute(addAssetCommand(comic, {
+      hash: pose.hash, mime: entry.mime, width: entry.width, height: entry.height,
+    }));
+  }
+  editor.stack.execute(putCharacter(comic, made, `add ${made.name}`));
+  return made.id;
+}
+
+/**
+ * The setting's pixels cut to each panel shape, one picture per shape: the
+ * format has no crop, so a background that fills a panel without squashing is
+ * the centred part of the picture that has the panel's shape (A2's cropToCover,
+ * src/packages/images/cropCover.js). The picture's own type goes in, as
+ * mychars/save.js placeBackgroundOnFrame does, so a JPEG photo stays a JPEG
+ * instead of a PNG several times its size.
+ * A shape the picture already has, and a picture that cannot be read, keep the
+ * setting itself (the same rule save.js applies: no copy to store).
+ * @param {import('../../core/editor.js').Editor} editor
+ * @param {object} comic
+ * @param {object[]} pages the 4 pages, before they join the comic
+ * @param {{ hash: string, width: number, height: number, mime?: string } | null} setting
+ * @returns {Promise<Map<string, { hash: string, mime: string, width: number, height: number } | null>>}
+ */
+async function kitCropEntries(editor, comic, pages, setting) {
+  /** @type {Map<string, object | null>} */
+  const found = new Map();
+  if (!setting || !editor.assets) return found;
+  const type = typeof setting.mime === 'string' && setting.mime ? setting.mime : 'image/png';
+  let blob = null;
+  try {
+    blob = await editor.assets.get(setting.hash);
+  } catch (error) {
+    // A picture read from the store did not come: the kit still paints with it.
+    console.warn('A background could not be read for the kit:', error);
+  }
+  if (!blob) return found;
+  for (const page of pages) {
+    for (const frame of effectivePanels(comic, page)) {
+      const key = `${Math.round(frame.w)}x${Math.round(frame.h)}`;
+      if (found.has(key)) continue;
+      found.set(key, null);
+      try {
+        const cut = await cropToCover(blob, setting.width, setting.height, frame, type);
+        const whole = cut && cut.width === setting.width && cut.height === setting.height;
+        found.set(key, whole ? null : await editor.assets.put(cut.blob, { width: cut.width, height: cut.height }));
+      } catch (error) {
+        console.warn('A background could not be cropped for the kit:', error);
+      }
+    }
+  }
+  return found;
+}
+
+/**
  * @param {import('../../core/editor.js').Editor} editor
  * @returns {{ open: () => void, close: () => void, destroy: () => void }}
  */
@@ -254,6 +370,170 @@ function createUI(editor) {
     if (last && typeof last.focus === 'function') last.focus();
   });
 
+  // ------------------------------------------- 📖 4-page adventure ---
+  /** The hero and the place the kit will use: a character id here, or cast:<id>. */
+  let kitHero = '';
+  let kitPlace = '';
+  /** My cast's picture characters, read once per dialog. */
+  let kitCast = [];
+  let kitCastAsked = false;
+
+  const kitPanel = element('div', 'storyboard-list');
+  kitPanel.style.display = 'none';
+  const heroRow = element('div', 'storyboard-count');
+  const placeRow = element('div', 'storyboard-count');
+  const kitRow = element('div', 'storyboard-count');
+  const makeKit = document.createElement('button');
+  makeKit.type = 'button';
+  // The same green as "➕ Add a beat": the dialog's one primary button stays
+  // "📄 Make pages", which the storyboard's own tests press.
+  makeKit.className = 'storyboard-add';
+  makeKit.textContent = '✅ Make my 4 pages';
+  makeKit.disabled = true;
+  makeKit.addEventListener('click', () => { makeKitPages(); });
+  kitRow.append(makeKit);
+  kitPanel.append(heroRow, placeRow, kitRow);
+
+  const kitButton = document.createElement('button');
+  kitButton.type = 'button';
+  kitButton.className = 'storyboard-add';
+  kitButton.textContent = '📖 4-page adventure';
+  kitButton.setAttribute('aria-expanded', 'false');
+  kitButton.addEventListener('click', () => {
+    const on = kitPanel.style.display === 'none';
+    kitPanel.style.display = on ? '' : 'none';
+    countRow.style.display = on ? 'none' : '';
+    list.style.display = on ? 'none' : '';
+    addButton.style.display = on ? 'none' : '';
+    kitButton.setAttribute('aria-expanded', String(on));
+    if (on) {
+      renderKit();
+      readCast();
+    }
+  });
+
+  /** A pick: the same look as the panel-count buttons, pressed when chosen. */
+  function kitChip(label, pressed, onPick) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'storyboard-toggle';
+    button.textContent = label;
+    button.setAttribute('aria-pressed', String(Boolean(pressed)));
+    button.addEventListener('click', onPick);
+    return button;
+  }
+
+  /** This comic's picture characters, then My cast's, by name. */
+  function heroChoices() {
+    const comic = editor.comic;
+    const characters = Array.isArray(comic.characters) ? comic.characters : [];
+    const choices = characters
+      .filter((one) => one && one.style === PICTURE_STYLE && Array.isArray(one.poses) && one.poses.length > 0)
+      .map((one) => ({ key: one.id, label: one.name, castId: '' }));
+    for (const item of kitCast) {
+      if (!item || typeof item.castId !== 'string' || !item.castId) continue;
+      if (characters.some((one) => one && one.castId === item.castId)) continue;
+      choices.push({ key: `cast:${item.castId}`, label: item.name, castId: item.castId });
+    }
+    return choices;
+  }
+
+  function renderKit() {
+    heroRow.textContent = '';
+    heroRow.append(element('span', 'storyboard-count-label', '🦸 Pick your hero'));
+    for (const hero of heroChoices()) {
+      heroRow.append(kitChip(hero.label, kitHero === hero.key, () => {
+        kitHero = hero.key;
+        renderKit();
+      }));
+    }
+    placeRow.textContent = '';
+    placeRow.append(element('span', 'storyboard-count-label', '🏞️ Pick a place'));
+    for (const entry of shelfItems(editor.comic, 'background')) {
+      placeRow.append(kitChip(entry.label || '🏞️', kitPlace === entry.hash, () => {
+        kitPlace = entry.hash;
+        renderKit();
+      }));
+    }
+    makeKit.disabled = !kitHero || !kitPlace;
+  }
+
+  /** My cast is a bonus: a slow or blocked database never blocks the kit. */
+  function readCast() {
+    if (kitCastAsked) return;
+    kitCastAsked = true;
+    CastStore.open(undefined, { assets: editor.assets })
+      .then((castStore) => castStore.list({ kind: 'character' }))
+      .then((rows) => {
+        kitCast = Array.isArray(rows) ? rows : [];
+        if (kitPanel.style.display !== 'none') renderKit();
+      })
+      .catch((error) => console.warn('Could not read My cast for the kit:', error));
+  }
+
+  /** The 4 pages, after the current one, painted with the two picks — one undo. */
+  async function makeKitPages() {
+    const comic = editor.comic;
+    if (!kitHero || !kitPlace) return;
+    message.textContent = '';
+    const castId = kitHero.startsWith('cast:') ? kitHero.slice(5) : '';
+    const setting = comic.assets && comic.assets[kitPlace] ? comic.assets[kitPlace] : null;
+    const shape = shapeOf(comic.page);
+    const board = adventureBoard({ settingHash: kitPlace });
+    const planned = board.layouts.map((layout, i) => createPage(board.kinds[i] || 'story', layoutFor(layout, shape)));
+    const total = comic.pages.length + planned.length;
+    if (total > LIMITS.maxPages) {
+      message.textContent = `That would make ${total} pages, and a comic can have up to ${LIMITS.maxPages}.`;
+      return;
+    }
+    const crops = await kitCropEntries(editor, comic, planned, setting);
+    const current = comic.pages.findIndex((page) => page.id === editor.currentPageId);
+    let index = current < 0 ? comic.pages.length : current + 1;
+    const created = [];
+    let heroId = castId ? '' : kitHero;
+    try {
+      editor.stack.transaction('4-page adventure', () => {
+        if (castId) {
+          const known = (comic.characters || []).find((one) => one && one.castId === castId);
+          const item = kitCast.find((one) => one && one.castId === castId);
+          if (known) heroId = known.id;
+          else if (item) heroId = copyCastCharacter(editor, item);
+        }
+        for (const page of planned) {
+          editor.stack.execute(addPage(comic, page, index));
+          index += 1;
+          created.push(page.id);
+          // applyLayout joins this transaction: the panels get their real ids.
+          applyLayout(editor, page.id, page.layout, null);
+        }
+        const pages = created.map((id) => comic.pages.find((page) => page.id === id));
+        const art = kitArt(comic, pages, { heroId, settingHash: kitPlace });
+        pages.forEach((page, i) => {
+          for (const spec of art[i]) {
+            const { type, crop, index: at, ...props } = spec;
+            // The picture was cut to this panel's shape: use that copy, and
+            // keep the shelf picture out of the comic's own pictures.
+            const cut = crop ? crops.get(`${Math.round(props.w)}x${Math.round(props.h)}`) : null;
+            if (cut && !(comic.assets && comic.assets[cut.hash])) {
+              editor.stack.execute(addAssetCommand(comic, {
+                hash: cut.hash, mime: cut.mime, width: cut.width, height: cut.height,
+              }));
+            }
+            const object = createObject(type, cut ? { ...props, assetHash: cut.hash } : props);
+            editor.stack.execute(addObject(comic, page.id, object, at));
+          }
+        });
+      });
+    } catch (error) {
+      message.textContent = error && error.message ? error.message : 'The pages could not be made.';
+      return;
+    }
+    if (created.length > 0) editor.setCurrentPage(created[0]);
+    close();
+    const made = created.length;
+    document.dispatchEvent(new CustomEvent('app-message', { detail: `Pages made! ✔ ${made} new ${made === 1 ? 'page' : 'pages'}. Press ↩️ Undo to take them away.` }));
+  }
+
   const message = element('p', 'storyboard-msg', '');
   message.setAttribute('role', 'status');
   message.setAttribute('aria-live', 'polite');
@@ -272,7 +552,7 @@ function createUI(editor) {
   makeButton.addEventListener('click', () => makePages());
   foot.append(summary, closeButton, makeButton);
 
-  dialog.append(head, countRow, list, addButton, message, foot);
+  dialog.append(head, countRow, list, addButton, kitButton, kitPanel, message, foot);
 
   function save() {
     if (boardComicId !== editor.comic.id) return;
@@ -432,12 +712,22 @@ function createUI(editor) {
   }
 
   function open() {
+    // The 4-page kit is drawn in My stuff's own classes (the picks are its
+    // toggles, the panels its grid), so its stylesheet goes on the page before
+    // the dialog opens — even when 🧺 My stuff was never opened.
+    ensureMycharsStyles();
     // When storage failed, the board still in memory is the newest copy.
     const keep = !saved && boardComicId === editor.comic.id;
     const draft = keep ? board : load();
     boardComicId = editor.comic.id;
     board = draft || { panelsPerPage: DEFAULT_PANELS_PER_PAGE, beats: [newBeat(), newBeat(), newBeat()] };
     message.textContent = storageWarned ? STORAGE_WARNING : '';
+    // The beats are what the dialog is for: a kit left open last time closes.
+    kitPanel.style.display = 'none';
+    countRow.style.display = '';
+    list.style.display = '';
+    addButton.style.display = '';
+    kitButton.setAttribute('aria-expanded', 'false');
     render();
     if (!dialog.open) {
       if (typeof dialog.showModal === 'function') dialog.showModal();
