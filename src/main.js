@@ -551,9 +551,6 @@ async function main() {
     }
   });
 
-  // Page Up and Page Down turn the page (piece A3b), unless the pen owns it.
-  setupPageKeys(editor, { isBusy: () => Boolean(activeTool && activeTool.id === 'draw') });
-
   // The one contextual dock (round 2, Fable #6) is made before the packages,
   // because each of them puts its object bar or style panel into it as it sets
   // up. Without a dock they place themselves as they always did.
@@ -565,6 +562,10 @@ async function main() {
   // over now never will be, and the 🔲 Layout pop-up says so in words a child
   // can act on ("did not start. Reload the page.") instead of "still loading".
   shapeDialogStartupDone();
+  // Page Up and Page Down turn the page (piece A3b), unless the pen owns it or
+  // a package has already taken the key: it goes after the packages, so their
+  // handlers have run first.
+  setupPageKeys(editor, { isBusy: () => Boolean(activeTool && activeTool.id === 'draw') });
   renderTools();
   if (failed.length) say(`Some tools could not start: ${failed.map((f) => f.name).join(', ')}.`, { sticky: true });
 

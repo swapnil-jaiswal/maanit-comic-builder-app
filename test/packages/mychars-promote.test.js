@@ -58,4 +58,16 @@ describe('promoteToCharacter', () => {
     const words = editor.currentPage.objects[0];
     expect(() => promoteToCharacter(editor, words.id, { name: 'Hero' })).toThrow();
   });
+  it('works on a page that is already full (200 objects)', () => {
+    const { editor, comic, image } = withPicture();
+    // Fill the page up to its limit, the picture among the 200.
+    for (let i = editor.currentPage.objects.length; i < 200; i += 1) {
+      editor.stack.execute(addObject(comic, editor.currentPageId, createObject('caption', { x: i, y: 0, w: 20, h: 20 })));
+    }
+    expect(editor.currentPage.objects).toHaveLength(200);
+    const object = promoteToCharacter(editor, image.id, { name: 'Hero' });
+    expect(editor.currentPage.objects).toHaveLength(200);
+    expect(editor.currentPage.objects.some((o) => o.id === object.id)).toBe(true);
+    expect(validateComic(comic).ok).toBe(true);
+  });
 });

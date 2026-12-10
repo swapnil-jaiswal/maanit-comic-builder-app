@@ -60,6 +60,9 @@ async function openTool(page, tool) {
 }
 
 test('a character saved with the name already there, then kept for other comics', async ({ page }) => {
+  // A laptop-only feature: the phone projects carry their own My stuff specs,
+  // and the pose bar the saved line lives in is a laptop bar.
+  test.skip(test.info().project.name !== 'chromium-laptop-1366x768', 'the saved line sits in the laptop pose bar');
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
   page.on('console', (m) => { if (m.type() === 'error' && !/interactive-widget/.test(m.text())) errors.push(m.text()); });
@@ -84,25 +87,34 @@ test('a character saved with the name already there, then kept for other comics'
   await save.click();
   await expect(dialog).toHaveCount(0);
 
-  // One line, and the one thing left to do.
-  const bar = page.locator('.mychars-bar[role="status"]');
+  // One line, and the one thing left to do — inside the character's own pose
+  // bar, not a third bar of its own in the same spot.
+  const bar = page.getByRole('toolbar', { name: 'Hero poses' });
+  await expect(bar).toBeVisible();
   await expect(bar).toContainText('✅ Saved in this comic.');
   await expect(bar.getByRole('button', { name: '🎭 Keep for other comics' })).toBeVisible();
+  await expect(page.locator('.mychars-bar')).toHaveCount(1);
 
   // The character is in the comic, as a picture character: the pose bar only
   // ever appears for one, and it is named for the character it is showing.
   await expect(page.locator('#undo')).toHaveAttribute('title', 'Undo add Hero');
-  await expect(page.getByRole('toolbar', { name: 'Hero poses' })).toBeVisible();
 
   // 🎭 Keep for other comics keeps it in My cast.
   await bar.getByRole('button', { name: '🎭 Keep for other comics' }).click();
   await expect(bar).toContainText('Hero is in My cast.', { timeout: 20000 });
   await expect(bar.getByRole('button', { name: '🎭 Keep for other comics' })).toBeHidden();
 
+  // The saved line is about this page of this comic: a page of its own drops
+  // it, so Keep can never go looking in the wrong comic.
+  await page.locator('.page-add').click();
+  await expect(page.getByText('✅ Saved in this comic.')).toHaveCount(0);
+
   expect(errors).toEqual([]);
 });
 
 test('a picture on the page is made into a character where it stands, in one undo step', async ({ page }) => {
+  // Made with the mouse in the laptop layout, as the saved line above is.
+  test.skip(test.info().project.name !== 'chromium-laptop-1366x768', 'the pose bar the spec reads is the laptop one');
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
   page.on('console', (m) => { if (m.type() === 'error' && !/interactive-widget/.test(m.text())) errors.push(m.text()); });

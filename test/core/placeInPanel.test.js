@@ -78,10 +78,11 @@ describe('targetFrame: pointer, else selection, else remembered, else page', () 
     const { comic, page } = threePanels();
     expect(targetFrame(comic, page, { selected: [], rememberedId: 'p2' }).id).toBe('p2');
   });
-  it('the page when there is nothing to go on', () => {
+  it('a panel of the page when there is nothing to go on (the page only when it has no panels)', () => {
     const { comic, page } = threePanels();
-    expect(targetFrame(comic, page, {})).toEqual(pageFrame(comic.page));
-    expect(targetFrame(comic, page)).toEqual(pageFrame(comic.page));
+    // The page's own middle is inside the bottom panel.
+    expect(targetFrame(comic, page, {}).id).toBe('p3');
+    expect(targetFrame(comic, page).id).toBe('p3');
   });
   it('a fresh page with only a layout still has panels (id null)', () => {
     const comic = createComic('t');
@@ -94,6 +95,43 @@ describe('targetFrame: pointer, else selection, else remembered, else page', () 
     const got = targetFrame(comic, page, { point });
     expect(got).toEqual(last);
     expect(got.id).toBeNull();
+  });
+  it('a remembered id can never match a layout frame, so the page picks one', () => {
+    const comic = createComic('t');
+    const page = createPage('story', '2');
+    comic.pages.push(page);
+    const frames = effectivePanels(comic, page);
+    const got = targetFrame(comic, page, { selected: [], rememberedId: 'p-remembered' });
+    expect(got.id).toBeNull();
+    expect(frames.some((f) => f.x === got.x && f.y === got.y && f.w === got.w && f.h === got.h)).toBe(true);
+  });
+  it('a fresh page with one layout panel: the character stands in the panel, not the page', () => {
+    const comic = createComic('t');
+    const page = createPage('story', '1');
+    comic.pages.push(page);
+    const frames = effectivePanels(comic, page);
+    expect(frames.length).toBe(1);
+    const panel = frames[0];
+    const got = placement(comic, page, 'character', 300, 600, {});
+    expect(got.frame).toEqual(panel);
+    // No bigger than the share of the PANEL, and its feet inside the panel.
+    expect(got.box.h).toBeLessThanOrEqual(panel.h * CHARACTER_SHARE + 0.5);
+    expect(got.box.y).toBeGreaterThanOrEqual(panel.y);
+    expect(got.box.y + got.box.h).toBeLessThanOrEqual(panel.y + panel.h);
+    expect(got.box.x).toBeGreaterThanOrEqual(panel.x);
+    expect(got.box.x + got.box.w).toBeLessThanOrEqual(panel.x + panel.w);
+  });
+  it('four panels and nothing selected: it lands in one panel, not across panels', () => {
+    const comic = createComic('t');
+    const page = createPage('story', '4');
+    comic.pages.push(page);
+    const frames = effectivePanels(comic, page);
+    expect(frames.length).toBe(4);
+    const got = placement(comic, page, 'character', 400, 800, {});
+    const holding = frames.filter((f) => got.box.x >= f.x - 0.5 && got.box.x + got.box.w <= f.x + f.w + 0.5
+      && got.box.y >= f.y - 0.5 && got.box.y + got.box.h <= f.y + f.h + 0.5);
+    expect(holding.length).toBeGreaterThan(0);
+    expect(holding.some((f) => f.x === got.frame.x && f.y === got.frame.y)).toBe(true);
   });
 });
 
@@ -167,11 +205,15 @@ describe('backIndex: behind everything, above panel colours', () => {
     expect(backIndex(page)).toBe(0);
     expect(backIndex({ objects: [] })).toBe(0);
   });
-  it('sits just above the last panel colour', () => {
+  it('sits just above the panel colours, below whatever comes first', () => {
     const page = { objects: [colour(P1), colour(P2), createObject('image'), createObject('caption')] };
     expect(backIndex(page)).toBe(2);
+    // A caption that was put on the page before the panel colours stays in
+    // front of the background.
     const odd = { objects: [createObject('image'), colour(P1), createObject('caption')] };
-    expect(backIndex(odd)).toBe(2);
+    expect(backIndex(odd)).toBe(0);
+    const all = { objects: [colour(P1), colour(P2)] };
+    expect(backIndex(all)).toBe(2);
   });
 });
 

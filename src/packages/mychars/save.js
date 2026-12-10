@@ -12,7 +12,7 @@
 import { addObject, putCharacter } from '../../core/edits.js';
 import { addAssetCommand, assetInUse, removeAssetCommand } from '../../core/assetEdits.js';
 import { createObject, newId } from '../../format/comic.js';
-import { placement } from '../../core/placeInPanel.js';
+import { placement, backIndex } from '../../core/placeInPanel.js';
 import { cleanLabel, pictureCharacter, placeSize, withPose, withoutPose } from './poses.js';
 import { backgroundPlace, objectPlace, shelfCommand, shelfLabel, shelfOf } from './shelf.js';
 
@@ -178,20 +178,30 @@ export function removeShelfPicture(editor, hash) {
  * object on that panel's floor, a background exactly over the panel and behind
  * everything but the panel colours. Without it, the picture lands as it always
  * has (inside the middle half of the panel it was tapped on).
+ *
+ * `entry` stores one more picture in the same undo step: the cropped copy a
+ * background fills a panel with (mychars/index.js reads the bytes and crops
+ * them, because only a browser has a canvas). `kind` says which shape the
+ * picture is, so a copy with no shelf tag of its own is still a background.
  * @param {import('../../core/editor.js').Editor} editor
  * @param {string} hash
  * @param {{ id: string, x: number, y: number, w: number, h: number } | null} panel
- * @param {{ where?: { point?: { x: number, y: number } | null, selected?: object[], rememberedId?: string | null } }} [options]
+ * @param {{ where?: { point?: { x: number, y: number } | null, selected?: object[], rememberedId?: string | null },
+ *           entry?: { hash: string, mime: string, width: number, height: number } | null,
+ *           kind?: 'object' | 'background' | null }} [options]
  * @returns {object} the new image object on the page
  */
 export function placeShelfPicture(editor, hash, panel, options = {}) {
   const comic = editor.comic;
-  const entry = comic.assets ? comic.assets[hash] : null;
+  const where = (options && options.where) || null;
+  const extra = (options && options.entry) || null;
+  const key = extra && typeof extra.hash === 'string' && extra.hash ? extra.hash : hash;
+  const entry = extra || (comic.assets ? comic.assets[hash] : null);
   if (!entry) throw new Error('That picture is not in this comic any more.');
   const width = Number(entry.width) > 0 ? Number(entry.width) : 100;
   const height = Number(entry.height) > 0 ? Number(entry.height) : 100;
-  const where = (options && options.where) || null;
-  const kind = shelfOf(entry) === 'background' ? 'background' : 'object';
+  const said = options && (options.kind === 'background' || options.kind === 'object') ? options.kind : null;
+  const kind = said || (shelfOf(entry) === 'background' ? 'background' : 'object');
   const landed = where
     ? placement(comic, editor.currentPage, kind, width, height, where)
     : null;
@@ -201,16 +211,19 @@ export function placeShelfPicture(editor, hash, panel, options = {}) {
       ? backgroundPlace(width, height, comic.page, panel)
       : objectPlace(width, height, comic.page, panel);
   const object = createObject('image', {
-    assetHash: hash,
+    assetHash: key,
     x: place.x,
     y: place.y,
     w: place.w,
     h: place.h,
     panelId: place.panelId,
   });
+  // A background belongs behind everything, even when no panel was chosen.
+  const index = landed ? landed.index : kind === 'background' ? backIndex(editor.currentPage) : undefined;
   editor.stack.sealLast();
   editor.stack.transaction('put picture', () => {
-    editor.stack.execute(addObject(comic, editor.currentPageId, object, landed ? landed.index : undefined));
+    if (extra) editor.stack.execute(addAssetCommand(comic, extra));
+    editor.stack.execute(addObject(comic, editor.currentPageId, object, index));
   });
   editor.stack.sealLast();
   editor.select([object.id]);

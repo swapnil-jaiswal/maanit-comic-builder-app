@@ -22,6 +22,8 @@ import { ComicStore } from '../../save/projects.js';
 import { createObject, MAX_POSES } from '../../format/comic.js';
 import { buildObject, renderContext } from '../../canvas/page.js';
 import { checkPictureBytes, checkPictureFile } from '../images/files.js';
+import { cropToCover } from '../images/cropCover.js';
+import { placement } from '../../core/placeInPanel.js';
 import { suggestName } from '../images/smartImport.js';
 import { fitInside } from '../images/resize.js';
 import { clipboardPicture, panelForPaste, rememberedPanel } from '../images/paste.js';
@@ -380,6 +382,19 @@ a.mychars-btn { display: inline-flex; align-items: center; justify-content: cent
   document.head.append(style);
 }
 
+/**
+ * Put the My stuff stylesheet on the page, once, and never twice.
+ *
+ * Every word of it is the stylesheet this dialog already ships: the one thing
+ * this adds is a way for another package to ask for it. The paste card draws
+ * the bar in My stuff's own classes (mychars-bar, mychars-note, mychars-btn), so
+ * it must have these rules before it shows anything — otherwise a child who has
+ * never opened 🧺 My stuff would get the card in the page's flow, unstyled.
+ */
+export function ensureMycharsStyles() {
+  injectStyle();
+}
+
 /** One of my buttons: at least 44 px tall and 18 px text, for a child's mouse. */
 function button(label, onClick) {
   const b = document.createElement('button');
@@ -501,7 +516,7 @@ function pickedDrawing(editor) {
 function openDialog(editor) {
   injectStyle();
   closeDialog();
-  closeSavedBar();
+  forgetSavedNote();
   const dialog = document.createElement('dialog');
   dialog.className = 'mychars-dialog';
   dialog.setAttribute('aria-label', 'My stuff');
@@ -944,52 +959,55 @@ function landingWhere(editor) {
   return { selected, rememberedId };
 }
 
-/** The line and the one button shown after a character is saved, or null. */
-let savedBar = null;
+/**
+ * The character a save just put on the page, while its pose bar says so: the
+ * line "✅ Saved in this comic." and 🎭 Keep for other comics belong IN that
+ * bar — the bar a child already sees — rather than in a third bar of their own
+ * in the same spot. A page or comic change drops the note: the character it is
+ * about is on one page of one comic.
+ * @type {{ editor: object, comicId: string, pageId: string, objectId: string, characterId: string } | null}
+ */
+let savedNote = null;
 
-/** Take 🎭 Keep for other comics off the screen. */
-function closeSavedBar() {
-  if (savedBar) savedBar.remove();
-  savedBar = null;
+/** Redraws the pose bar; setup() puts it here, so a save can ask for one. */
+let redrawPoseBar = null;
+
+/** Forget the saved line and redraw the bar without it. */
+function forgetSavedNote() {
+  if (!savedNote) return;
+  savedNote = null;
+  if (typeof redrawPoseBar === 'function') redrawPoseBar();
 }
 
 /**
- * What a child reads once their character is saved: one line, and the one
- * thing they may want to do next. It is built like the pose bar, in the pose
- * bar's own class and place, so it costs the page no new room, no new colour
- * and no new border. Close it, open My stuff, or keep the character, and it
- * goes.
+ * Note the character a save just put on the page, so its pose bar says so.
  * @param {import('../../core/editor.js').Editor} editor
  * @param {object} object the character put on the page
  */
-function showSavedBar(editor, object) {
-  closeSavedBar();
+function showSavedNote(editor, object) {
   const character = (editor.comic.characters || []).find((c) => c.id === object.characterId) || null;
   if (!character) return;
-  injectStyle();
-  const bar = document.createElement('div');
-  bar.className = 'mychars-bar';
-  bar.setAttribute('role', 'status');
-  const line = document.createElement('span');
-  line.className = 'mychars-note';
-  line.textContent = SAVED_LINE;
-  const keep = button(KEEP_FOR_OTHER, async () => {
-    keep.disabled = true;
-    try {
-      const castStore = await castStoreFor(editor);
-      const saved = await saveToCast(editor, castStore, { kind: 'character', id: character.id });
-      line.textContent = saved.created ? `${character.name} is in My cast.` : `The saved ${character.name} is up to date.`;
-    } catch (e) {
-      line.textContent = (e && e.message) || 'That could not be saved in My cast.';
-    }
-    keep.disabled = false;
-    keep.hidden = true;
-  });
-  const shut = button('✖️', () => closeSavedBar());
-  shut.setAttribute('aria-label', 'Close');
-  bar.append(line, keep, shut);
-  document.body.append(bar);
-  savedBar = bar;
+  savedNote = {
+    editor,
+    comicId: editor.comic.id,
+    pageId: editor.currentPageId,
+    objectId: object.id,
+    characterId: character.id,
+  };
+  if (typeof redrawPoseBar === 'function') redrawPoseBar();
+}
+
+/**
+ * The saved note that belongs to this object on this page, or null.
+ * @param {import('../../core/editor.js').Editor} editor
+ * @param {object} object the object the bar is about
+ */
+function savedNoteFor(editor, object) {
+  const note = savedNote;
+  if (!note || !object) return null;
+  if (note.editor !== editor || note.comicId !== editor.comic.id) return null;
+  if (note.pageId !== editor.currentPageId || note.objectId !== object.id) return null;
+  return note;
 }
 
 /**
@@ -1089,25 +1107,68 @@ function shelfCard(shelf, entry) {
 
 /**
  * Put a kept picture on the page: an object into the frame a child is working
- * in, a background over the whole chosen panel (a background's pixels are
- * cropped to that shape by the shelf's own placer, so it is never squashed).
+ * in, a background over that frame and behind everything.
+ *
+ * A background is the one picture the format cannot stretch: an image object
+ * has no crop, and the renderer draws the whole picture inside its box, so a
+ * wide picture put over a tall panel would be squashed. With a panel chosen
+ * (or an object selected in one) its bytes are therefore cut to the panel's
+ * shape first (cropToCover) and the cut copy is stored as its own picture: the
+ * picture on the shelf stays exactly as the child made it.
  * @param {string} hash
  * @param {'object' | 'background'} shelf the tab the picture was picked from
  */
-function putOnPage(hash, shelf) {
+async function putOnPage(hash, shelf) {
   if (!current) return;
   const { editor } = current;
   const page = editor.currentPage;
   const panel = panelForPaste(page, selectedObjects(editor), rememberedPanel(editor.currentPageId));
-  // A background is never re-shaped here: the shelf's own placer keeps it whole.
-  const where = shelf === 'background' ? null : landingWhere(editor);
+  // Where the child is working, for a background too. With nothing chosen the
+  // picture keeps the place and the shape it has always had.
+  const where = landingWhere(editor);
   try {
-    placeShelfPicture(editor, hash, panel, where ? { where } : {});
+    if (shelf === 'background' && where) await putBackgroundInPanel(editor, hash, where);
+    else placeShelfPicture(editor, hash, panel, where ? { where } : {});
   } catch (e) {
     say(e.message);
     return;
   }
   closeDialog();
+}
+
+/**
+ * A background over the frame the child is working in: the picture is cut to
+ * that frame's shape, the cut copy is stored, and both the copy and the object
+ * go in behind the panel colours — one undo step, 'put picture'.
+ * @param {import('../../core/editor.js').Editor} editor
+ * @param {string} hash the picture on the shelf (its bytes are not touched)
+ * @param {{ selected: object[], rememberedId: string | null }} where
+ */
+async function putBackgroundInPanel(editor, hash, where) {
+  const comic = editor.comic;
+  const entry = comic.assets ? comic.assets[hash] : null;
+  if (!entry) throw new Error('That picture is not in this comic any more.');
+  const width = Number(entry.width) > 0 ? Number(entry.width) : 100;
+  const height = Number(entry.height) > 0 ? Number(entry.height) : 100;
+  const landed = placement(comic, editor.currentPage, 'background', width, height, where);
+  const blob = await editor.assets.get(hash);
+  if (!blob) throw new Error('That picture could not be read. Please try another one.');
+  const cut = await cropToCover(blob, width, height, landed.frame);
+  if (cut.blob === blob) {
+    // The picture already has the panel's shape: no copy to store.
+    placeShelfPicture(editor, hash, null, { where, kind: 'background' });
+    return;
+  }
+  const fresh = !(await editor.assets.has(await hashBlob(cut.blob)));
+  const made = await editor.assets.put(cut.blob, { width: cut.width, height: cut.height });
+  try {
+    placeShelfPicture(editor, made.hash, null, { where, entry: made, kind: 'background' });
+  } catch (e) {
+    // The object never went in: the bytes this call wrote are not shown by
+    // anything, so take them back out (a copy another comic shows stays).
+    if (fresh) discardIfUnused(editor.assets, made.hash, comic, editor.comic).catch(() => false);
+    throw e;
+  }
 }
 
 /**
@@ -1283,6 +1344,8 @@ function showPictureStep(mode, character = null, startingBlob = null) {
     pending: false,
     /** the last tap or Undo still being turned into a picture, if any */
     encoding: null,
+    /** A name problem the child must still be told about (see refreshPicture). */
+    note: '',
   };
   title.textContent = mode === 'new' ? '➕ New character from a picture'
     : mode === 'pose' ? `➕ Add a pose to ${character.name}`
@@ -1549,7 +1612,9 @@ function showPictureStep(mode, character = null, startingBlob = null) {
         }
         step.blob = blob;
         step.image = { width: image.width, height: image.height };
-        say(problem || '');
+        // ⏳ Working… has covered the line for a moment: a name problem the
+        // child was reading comes back when the wand has no problem of its own.
+        say(problem || step.note || '');
       } while (step.pending);
       // Save stays disabled until the picture has settled on the last setting.
       if (current && current.dialog.contains(body)) saveButton.disabled = false;
@@ -1560,7 +1625,7 @@ function showPictureStep(mode, character = null, startingBlob = null) {
     } finally {
       step.busy = false;
       // The wand is done: ⏳ Working… must not stay on the line.
-      if (current && current.message.textContent === WORKING) say('');
+      if (current && current.message.textContent === WORKING) say(step.note || '');
     }
   }
 
@@ -1598,11 +1663,11 @@ function showPictureStep(mode, character = null, startingBlob = null) {
     }
     if (mode === 'new') {
       const problem = characterNameProblem(step.name, comic.characters);
-      if (problem) { say(problem); nameField.input.focus(); return; }
+      if (problem) { say(problem); step.note = problem; nameField.input.focus(); return; }
     }
     if (mode === 'pose') {
       const problem = poseNameProblem(step.poseName, comic.characters.find((c) => c.id === character.id));
-      if (problem) { say(problem); poseField.input.focus(); return; }
+      if (problem) { say(problem); step.note = problem; poseField.input.focus(); return; }
     }
     if (!editor.assets) { say('Pictures cannot be saved yet. Please try again in a moment.'); return; }
     step.busy = true;
@@ -1640,7 +1705,8 @@ function showPictureStep(mode, character = null, startingBlob = null) {
         });
         closeDialog();
         // One line, and the one thing left to do: keep it for other comics.
-        showSavedBar(editor, object);
+        // It goes into the new character's own pose bar, not a bar of its own.
+        showSavedNote(editor, object);
         return;
       }
       addCharacterPose(editor, character.id, { poseName: step.poseName, entry });
@@ -1692,8 +1758,8 @@ function showPictureStep(mode, character = null, startingBlob = null) {
   }
   // A click serves a finger and a mouse the same way.
   preview.addEventListener('click', (e) => { tapPicture(e); });
-  nameField.input.addEventListener('input', () => { step.name = nameField.input.value; });
-  poseField.input.addEventListener('input', () => { step.poseName = poseField.input.value; });
+  nameField.input.addEventListener('input', () => { step.name = nameField.input.value; step.note = ''; });
+  poseField.input.addEventListener('input', () => { step.poseName = poseField.input.value; step.note = ''; });
 
   // A picture copied in ChatGPT comes in with Ctrl+V while this step is shown.
   // The page-wide paste lets a paste alone when a dialog is open, so the two
@@ -1806,13 +1872,25 @@ export function setup(editor) {
     editor.stack.sealLast();
   };
 
-  const refresh = () => {
+  function refresh() {
     const ids = editor.selection;
     const object = ids.length === 1 ? editor.currentPage.objects.find((o) => o.id === ids[0]) : null;
     const character = object && object.type === 'character'
       ? editor.comic.characters.find((c) => c.id === object.characterId)
       : null;
+    // The saved line is about one character on one page of one comic: once the
+    // page or the comic changes, it goes with them.
+    if (savedNote && (savedNote.editor !== editor || savedNote.comicId !== editor.comic.id
+      || savedNote.pageId !== editor.currentPageId)) {
+      savedNote = null;
+    }
     if (!character || character.style !== PICTURE_STYLE) {
+      removeBar();
+      return;
+    }
+    // The paste card has the bar's place while it is up (the same spot on the
+    // page), and asks for the bar again when it closes.
+    if (document.querySelector('[data-paste-card]')) {
       removeBar();
       return;
     }
@@ -1825,16 +1903,51 @@ export function setup(editor) {
     }
     bar.textContent = '';
     bar.setAttribute('aria-label', `${character.name} poses`);
+    // ✅ Saved in this comic. + 🎭 Keep for other comics: the same bar, one
+    // line above the poses, so there is never a third bar in the same spot.
+    if (savedNoteFor(editor, object)) {
+      const line = document.createElement('span');
+      line.className = 'mychars-note';
+      line.textContent = SAVED_LINE;
+      const keep = button(KEEP_FOR_OTHER, async () => {
+        keep.disabled = true;
+        try {
+          const castStore = await castStoreFor(editor);
+          const saved = await saveToCast(editor, castStore, { kind: 'character', id: character.id });
+          line.textContent = saved.created ? `${character.name} is in My cast.` : `The saved ${character.name} is up to date.`;
+          // Only a keep that worked takes the button away: a failed one can be
+          // pressed again, with the reason on the line.
+          keep.hidden = true;
+        } catch (e) {
+          line.textContent = (e && e.message) || 'That could not be saved in My cast.';
+        }
+        keep.disabled = false;
+      });
+      const shut = button('✖️', () => { savedNote = null; refresh(); });
+      shut.setAttribute('aria-label', 'Close');
+      bar.append(line, keep, shut);
+    }
     for (const pose of character.poses || []) {
       const b = button(pose.name, () => change(object, character, pose.name));
       b.setAttribute('aria-pressed', String(object.expression === pose.name));
       bar.append(b);
     }
-  };
+  }
 
-  const offs = [editor.on('selection', refresh), editor.on('change', refresh), editor.on('page', refresh)];
+  // The paste card stands where this bar stands: when it closes, the bar comes
+  // back (this package never sees the other one's events otherwise).
+  const onPasteCardClosed = () => refresh();
+  document.addEventListener('pastecard:closed', onPasteCardClosed);
+  redrawPoseBar = refresh;
+
+  const offs = [
+    editor.on('selection', refresh), editor.on('change', refresh),
+    editor.on('page', refresh), editor.on('comic', refresh),
+  ];
   return () => {
     for (const off of offs) if (typeof off === 'function') off();
+    document.removeEventListener('pastecard:closed', onPasteCardClosed);
+    if (redrawPoseBar === refresh) redrawPoseBar = null;
     removeBar();
     closeDialog();
   };

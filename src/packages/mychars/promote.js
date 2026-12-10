@@ -57,12 +57,14 @@ export function promoteToCharacter(editor, objectId, { name }) {
   editor.stack.sealLast();
   editor.stack.transaction('make character', () => {
     // The character first (a character object needs its character in the
-    // comic), then the object in the picture's stacking place, then the
-    // picture away: undo walks it back the other way and the picture returns
-    // to the very same spot.
+    // comic), then the picture goes and the character object takes its
+    // stacking place in the same step. Removing before adding keeps the page
+    // at the same number of objects, so a page that is already full can still
+    // be turned into one: adding first would go one over the limit. Undo walks
+    // it back the other way and the picture returns to the very same spot.
     editor.stack.execute(putCharacter(comic, made, 'make character'));
-    editor.stack.execute(addObject(comic, pageId, object, at));
     editor.stack.execute(removeObject(comic, pageId, image.id));
+    editor.stack.execute(addObject(comic, pageId, object, at));
   });
   editor.stack.sealLast();
   editor.select([object.id]);

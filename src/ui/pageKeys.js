@@ -47,18 +47,31 @@ function isTyping(target) {
 
 /**
  * Page Up and Page Down change the page, unless something else has the child's
- * attention: a field being typed in, an open dialog, or a moment the app is busy
- * (the pen owns the page while a line is being drawn).
+ * attention: a field being typed in, an open dialog, a moment the app is busy
+ * (the pen owns the page while a line is being drawn), or a pointer that is
+ * held down (dragging a picture or a panel across the page must never turn the
+ * page out from under it).
  *
  * The key is only taken away from the stage - preventDefault - when a page
  * change really happened: at the first and last page the stage keeps its own
  * scroll, which is how a child gets to the bottom of a tall page.
+ *
+ * The listener is on the WINDOW, in the bubble phase, which is the last stop of
+ * a key press: every package's own handler has already run by then, so a key a
+ * package has taken (`event.defaultPrevented`) is left alone. Register it after
+ * the packages are loaded (main.js) so it also runs after their window
+ * listeners, not before them.
  *
  * @param {import('../core/editor.js').Editor} editor
  * @param {{ isBusy?: () => boolean }} [options]
  * @returns {() => void} call to undo the setup
  */
 export function setupPageKeys(editor, { isBusy } = {}) {
+  /** True from pointerdown to pointerup: a drag owns the page until it ends. */
+  let held = false;
+  const hold = () => { held = true; };
+  const release = () => { held = false; };
+
   /** @param {KeyboardEvent} event */
   function onKeyDown(event) {
     // Already answered (a package took the key), or a browser shortcut.
@@ -66,6 +79,7 @@ export function setupPageKeys(editor, { isBusy } = {}) {
     if (event.ctrlKey || event.metaKey || event.altKey) return;
     if (isTyping(event.target)) return;
     if (document.querySelector('dialog[open]')) return; // keys belong to the open dialog
+    if (held) return; // a drag is under way
     if (typeof isBusy === 'function' && isBusy()) return;
     const comic = editor.comic;
     const pageIds = comic && Array.isArray(comic.pages) ? comic.pages.map((page) => page.id) : [];
@@ -75,6 +89,22 @@ export function setupPageKeys(editor, { isBusy } = {}) {
     editor.setCurrentPage(next);
   }
 
-  document.addEventListener('keydown', onKeyDown);
-  return () => document.removeEventListener('keydown', onKeyDown);
+  window.addEventListener('keydown', onKeyDown);
+  // Every way a drag can start and end: a pen and a finger send pointer
+  // events, a mouse sends both, and a drag that leaves the window still ends.
+  window.addEventListener('pointerdown', hold, true);
+  window.addEventListener('mousedown', hold, true);
+  window.addEventListener('pointerup', release, true);
+  window.addEventListener('mouseup', release, true);
+  window.addEventListener('pointercancel', release, true);
+  window.addEventListener('blur', release);
+  return () => {
+    window.removeEventListener('keydown', onKeyDown);
+    window.removeEventListener('pointerdown', hold, true);
+    window.removeEventListener('mousedown', hold, true);
+    window.removeEventListener('pointerup', release, true);
+    window.removeEventListener('mouseup', release, true);
+    window.removeEventListener('pointercancel', release, true);
+    window.removeEventListener('blur', release);
+  };
 }

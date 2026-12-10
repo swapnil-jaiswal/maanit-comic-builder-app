@@ -72,7 +72,9 @@ export function frameAt(frames, point) {
 /**
  * Which panel a new thing goes into. Order: the panel under the pointer, else the
  * selected object's panel (one object selected), else the remembered panel, else
- * the page. Never null. Frames come from effectivePanels, so a fresh page whose
+ * the panel the page itself points at: the only frame, else the one under the
+ * page's middle, else the largest. The page only when it has no panels at all.
+ * Never null. Frames come from effectivePanels, so a fresh page whose
  * panels are only its layout still has panels (their id is null).
  * @param {object} comic
  * @param {object} page
@@ -91,7 +93,39 @@ export function targetFrame(comic, page, where = {}) {
   const chosen = panelForPaste({ panels: frames }, opts.selected, opts.rememberedId);
   if (chosen) return chosen;
 
+  // Nothing on the page says which panel the child means. The page itself is
+  // only right when it has no panels at all: a fresh page's panels come from
+  // its layout and carry no id, so a remembered id can never match one, and a
+  // picture put "on the page" would be drawn across every panel and hang over
+  // their floor. So pick a panel: the only one there is, else the one under the
+  // page's middle, else the largest.
+  if (frames.length === 1) return frames[0];
+  if (frames.length > 1) {
+    const size = comic && comic.page ? comic.page : {};
+    const middle = { x: Number(size.width) / 2, y: Number(size.height) / 2 };
+    return frameAt(frames, middle) || largestFrame(frames);
+  }
+
   return pageFrame(comic && comic.page);
+}
+
+/**
+ * The biggest frame of a list, the first of equals.
+ * @param {Frame[]} frames
+ * @returns {Frame}
+ */
+function largestFrame(frames) {
+  let best = frames[0];
+  let area = -1;
+  for (const frame of frames) {
+    if (!frame) continue;
+    const size = Number(frame.w) * Number(frame.h);
+    if (Number.isFinite(size) && size > area) {
+      area = size;
+      best = frame;
+    }
+  }
+  return best;
 }
 
 /**
@@ -184,17 +218,18 @@ export function coverCrop(width, height, frame) {
 
 /**
  * The stacking index for a background: just above the panel-colour objects
- * (they must stay at the very back), below everything else.
+ * (they must stay at the very back), below everything else. It is the first
+ * object that is not a panel colour, so a caption or a picture that happens to
+ * sit before the panel colours still stays in front of the background.
  * @param {{ objects: object[] }} page
  * @returns {number}
  */
 export function backIndex(page) {
   const objects = page && Array.isArray(page.objects) ? page.objects : [];
-  let index = 0;
   for (let i = 0; i < objects.length; i += 1) {
-    if (isPanelColour(objects[i])) index = i + 1;
+    if (!isPanelColour(objects[i])) return i;
   }
-  return index;
+  return objects.length;
 }
 
 /**
