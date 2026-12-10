@@ -139,10 +139,11 @@ describe('what one check of the bin may do about the clock (finding 1)', () => {
     expect(nextBinCheck(now - DAY, now)).toBe(now);
     expect(nextBinCheckHold(now - DAY, now)).toBe(0);
     expect(nextBinCheckHold(now - DAY, now + 40 * DAY)).toBe(now + 40 * DAY + BIN_MS);
-    // An ordinary gap is no longer a clock that leapt, so it starts no hold,
-    // and a hold that has run out is left where it was.
-    expect(nextBinCheckHold(now - 3 * DAY, now)).toBe(0);
-    expect(nextBinCheckHold(now - 3 * DAY, now, now - DAY)).toBe(now - DAY);
+    // A gap inside the two-day slack starts no hold, and a hold that has run
+    // out is dropped rather than kept or renewed.
+    expect(nextBinCheckHold(now - DAY, now, now - DAY)).toBe(0);
+    // A gap past the slack waits a period (the protected clock-guard test).
+    expect(nextBinCheckHold(now - 3 * DAY, now)).toBe(now + BIN_MS);
   });
 });
 

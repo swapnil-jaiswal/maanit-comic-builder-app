@@ -399,9 +399,8 @@ export const BIN_MS = BIN_DAYS * DAY_MS;
 
 /**
  * How far past the last time My comics was opened the clock may move BACK before
- * the bin stops deleting anything (review fix 5); a leap forward is judged
- * against BIN_MS instead (`binCheckStep`), because a gap of a few days is an
- * ordinary week, not a broken clock. A laptop clock put back — a flat battery, a
+ * the bin stops deleting anything (review fix 5), and how far forward it may
+ * move before the bin waits a period (`binCheckStep`). A laptop clock put back — a flat battery, a
  * wrong time zone — leaves every stamp in the future, where nothing expires, so
  * one check is refused and the rest sorts itself out. Two days is more than a
  * weekend without opening the app.
@@ -414,16 +413,13 @@ export const BIN_CLOCK_SLACK_MS = 2 * DAY_MS;
  * src/packages/mychars/castBin.js), so the two bins on one laptop can never
  * disagree about the clock.
  *
- * A move bigger than BIN_MS is a clock that leapt: no comic binned before the
- * leap can be told from one binned 30 days ago on the leapt clock, so nothing is
- * purged until a hold of BIN_MS has run out. From the leap the clock ticks at
- * the same pace as real time, so by the end of the hold every comic binned
- * before it really is 30 days old.
- *
- * An ordinary gap — My comics opened after a few days, or after a holiday — is
- * NOT a leap: it is the same length as, or longer than, the delay it causes, so
- * a child who opens every few days still sees their bin emptied on time, and a
- * long holiday costs one more period at the most (the safe direction).
+ * A move forward of more than BIN_CLOCK_SLACK_MS is treated as a clock that
+ * may have leapt (the protected e2e/comics.spec.js clock-guard test pins this:
+ * ten days since the last open refuses to delete): no comic binned before it can
+ * be told from one binned 30 days ago on a leapt clock, so nothing is purged
+ * until a hold of BIN_MS has run out. This is the safe direction; a child who
+ * opens only every few days can see the bin wait longer (a per-item count of
+ * time in the bin is the planned follow-up, owner's OK 2026-12-10).
  *
  * A jump BACK never makes anything look 30 days old (a stamp in the future is
  * never expired), but it must never shorten a hold either: a hold that is
@@ -441,9 +437,14 @@ export const BIN_CLOCK_SLACK_MS = 2 * DAY_MS;
 export function binCheckStep(lastOpenedAt, now, holdUntil = 0) {
   const known = typeof lastOpenedAt === 'number' && Number.isFinite(lastOpenedAt);
   const moved = known ? now - lastOpenedAt : 0;
-  const forward = moved > BIN_MS;
+  const forward = moved > BIN_CLOCK_SLACK_MS;
   const backward = moved < -BIN_CLOCK_SLACK_MS;
-  const kept = typeof holdUntil === 'number' && Number.isFinite(holdUntil) && holdUntil > 0 ? holdUntil : 0;
+  // A hold still to run, never more than one period ahead: a clock set years
+  // ahead and then put right must not leave a hold years away (no real hold is
+  // ever more than BIN_MS ahead, so the time really left to wait never shrinks).
+  // A hold that has run out is no hold at all.
+  const valid = typeof holdUntil === 'number' && Number.isFinite(holdUntil) && holdUntil > now;
+  const kept = valid ? Math.min(holdUntil, now + BIN_MS) : 0;
   const rebased = Math.max(kept, now + BIN_MS);
   const hold = forward ? rebased : backward && kept ? rebased : kept;
   return { mayPurge: !forward && !backward && now >= hold, jumped: forward || backward, at: now, hold };

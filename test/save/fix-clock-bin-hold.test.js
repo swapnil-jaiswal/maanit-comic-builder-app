@@ -73,9 +73,9 @@ async function binnedItem(castId, binnedAt) {
   return { ...all, item };
 }
 
-describe('a gap of a few days between opens (Opus)', () => {
-  it('is not a clock that leapt, so the bin works on time', () => {
-    const step = binCheckStep(NOW - 3 * DAY, NOW, 0);
+describe('a gap between opens (2-day slack, pinned by the protected e2e clock-guard test)', () => {
+  it('inside the slack is not a clock that leapt, so the bin works on time', () => {
+    const step = binCheckStep(NOW - DAY, NOW, 0);
     expect(step.jumped).toBe(false);
     expect(step.mayPurge).toBe(true);
     expect(step.hold).toBe(0);
@@ -90,7 +90,7 @@ describe('a gap of a few days between opens (Opus)', () => {
     // that run out first: the sweep happens inside this one purge.
     await new Promise((resolve) => setTimeout(resolve, 1100));
     const gone = await purgeCastBin({
-      castStore, assets, comicStore, now: NOW, lastOpenedAt: NOW - 3 * DAY, holdUntil: 0,
+      castStore, assets, comicStore, now: NOW, lastOpenedAt: NOW - DAY, holdUntil: 0,
     });
     expect(gone).toEqual(['old']);
     expect(await castStore.get('old')).toBe(null);
@@ -102,18 +102,30 @@ describe('a gap of a few days between opens (Opus)', () => {
     const comic = createComic('Old but trusted');
     await comicStore.save(comic);
     await comicStore.bin(comic.id, { now: NOW - 31 * DAY });
-    const gone = await comicStore.purgeBin(NOW, { lastOpenedAt: NOW - 3 * DAY });
+    const gone = await comicStore.purgeBin(NOW, { lastOpenedAt: NOW - DAY });
     expect(gone).toEqual([comic.id]);
   });
 
   it('does not renew a hold that has already run out', () => {
     // The hold ended yesterday and the app is next opened after an ordinary
-    // three-day gap: the bin works, and the old hold is not stretched out.
-    const step = binCheckStep(NOW - 3 * DAY, NOW, NOW - DAY);
+    // one-day gap: the bin works, and the old hold is not stretched out.
+    const step = binCheckStep(NOW - DAY, NOW, NOW - DAY);
     expect(step.mayPurge).toBe(true);
-    expect(step.hold).toBe(NOW - DAY);
+    expect(step.hold).toBe(0);
     // And one ordinary gap later it still works.
-    expect(binCheckStep(step.at, step.at + 3 * DAY, step.hold).mayPurge).toBe(true);
+    expect(binCheckStep(step.at, step.at + DAY, step.hold).mayPurge).toBe(true);
+  });
+  it('past the slack waits a period, and nothing is deleted then', () => {
+    const step = binCheckStep(NOW - 3 * DAY, NOW, 0);
+    expect(step.jumped).toBe(true);
+    expect(step.mayPurge).toBe(false);
+    expect(step.hold).toBe(NOW + BIN_MS);
+  });
+
+  it('a hold left years ahead by a wrong clock is cut to one period', () => {
+    const step = binCheckStep(NOW - DAY, NOW, NOW + 3650 * DAY);
+    expect(step.mayPurge).toBe(false);
+    expect(step.hold).toBe(NOW + BIN_MS);
   });
 });
 
@@ -132,9 +144,9 @@ describe('a clock that really leapt (Sol)', () => {
     const back = binCheckStep(first.at, first.at - 5 * DAY, first.hold);
     expect(back.jumped).toBe(true);
     expect(back.mayPurge).toBe(false);
-    // Never shortened, never rebased below a full period from this clock.
-    expect(back.hold).toBeGreaterThanOrEqual(first.hold);
-    expect(back.hold).toBeGreaterThanOrEqual(back.at + BIN_MS);
+    // A full period from this clock: no time has really passed since the leap,
+    // so the real wait left is still the whole period.
+    expect(back.hold).toBe(back.at + BIN_MS);
   });
 
   it('starts no hold of its own when the clock is put back, so the bin is not frozen', () => {
