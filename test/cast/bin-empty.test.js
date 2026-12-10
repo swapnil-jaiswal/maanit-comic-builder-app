@@ -212,7 +212,7 @@ describe('purgeCastBin and the clock', () => {
     // 40 days since the bin was last checked: the clock, not the bin, moved, so
     // this check may count two days and no more. An item binned 31 days ago has
     // counted none of them yet, so it stays (the safe direction).
-    expect(await purgeCastBin({ castStore, assets, comicStore, now, lastOpenedAt: now - 40 * DAY })).toEqual([]);
+    expect(await purgeCastBin({ castStore, assets, comicStore, now })).toEqual([]);
     expect(await castStore.get('old')).not.toBe(null);
     expect(assets.rows.has(old.hash)).toBe(true);
     expect((await castStore.get('old')).binSeenMs).toBe(2 * DAY);
@@ -222,7 +222,7 @@ describe('purgeCastBin and the clock', () => {
     let gone = [];
     for (let i = 1; i <= 28; i += 1) {
       const at = now + i * DAY;
-      gone = gone.concat(await purgeCastBin({ castStore, assets, comicStore, now: at, lastOpenedAt: at - DAY }));
+      gone = gone.concat(await purgeCastBin({ castStore, assets, comicStore, now: at }));
     }
     expect(gone).toEqual(['old']);
     expect(await castStore.get('old')).toBe(null);

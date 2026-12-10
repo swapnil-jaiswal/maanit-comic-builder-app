@@ -172,7 +172,7 @@ describe('comics leave the bin for good', () => {
     const gone = [];
     for (let at = from + DAY_MS; at <= to; at += DAY_MS) {
       vi.setSystemTime(new Date(at));
-      gone.push(...(await store.purgeBin(at, { lastOpenedAt: at - DAY_MS })));
+      gone.push(...(await store.purgeBin(at)));
     }
     return gone;
   }
@@ -320,9 +320,14 @@ describe('emptying the bin and another window', () => {
     expect(spy.mock.calls[0][1]).toBe('readwrite');
 
     spy.mockClear();
+    // The count is worked out once from ONE read of the bin, and the delete is
+    // its own readwrite transaction that re-reads and re-checks every row: a
+    // row that changed in the gap is counted again and kept, never deleted on
+    // the strength of the read alone.
     await store.purgeBin();
-    expect(spy).toHaveBeenCalledTimes(1);
-    expect(spy.mock.calls[0][1]).toBe('readwrite');
+    expect(spy).toHaveBeenCalledTimes(2);
+    expect(spy.mock.calls[0][1]).toBe('readonly');
+    expect(spy.mock.calls[1][1]).toBe('readwrite');
     spy.mockRestore();
   });
 });
@@ -362,7 +367,7 @@ describe('a clock that jumps', () => {
 
     // My comics was opened the next day. Then the laptop's clock jumps a year.
     vi.setSystemTime(new Date('2027-12-01T00:00:00.000Z'));
-    expect(await store.purgeBin(Date.now(), { lastOpenedAt: start + DAY_MS })).toEqual([]);
+    expect(await store.purgeBin(Date.now())).toEqual([]);
     expect(await store.load(comic.id)).not.toBeNull();
     // It counted its two days for that year, not a year: the bin says so.
     expect((await store.binList())[0]).toMatchObject({ daysLeft: BIN_DAYS - 2, binSeenMs: 2 * DAY_MS });
@@ -371,13 +376,13 @@ describe('a clock that jumps', () => {
     // comic keeps the twenty-eight days it really has left, and goes when those
     // are counted.
     vi.setSystemTime(new Date('2027-12-02T00:00:00.000Z'));
-    expect(await store.purgeBin(Date.now(), { lastOpenedAt: Date.parse('2027-12-01T00:00:00.000Z') })).toEqual([]);
+    expect(await store.purgeBin(Date.now())).toEqual([]);
     expect(await store.load(comic.id)).not.toBeNull();
     const from = Date.parse('2027-12-02T00:00:00.000Z');
     const gone = [];
     for (let at = from + DAY_MS; at <= from + 28 * DAY_MS; at += DAY_MS) {
       vi.setSystemTime(new Date(at));
-      gone.push(...(await store.purgeBin(at, { lastOpenedAt: at - DAY_MS })));
+      gone.push(...(await store.purgeBin(at)));
     }
     expect(gone).toEqual([comic.id]);
   });

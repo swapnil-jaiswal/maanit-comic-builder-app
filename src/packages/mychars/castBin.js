@@ -188,32 +188,30 @@ async function freePictures(castStore, hashes, { assets, comicStore, getOpenComi
  * bin, or still in My cast, is never touched, whichever store happens to be
  * registered with the guard.
  *
- * The clock is judged but not obeyed (`binCheckStep`, the one rule both bins
- * keep): a check far from the last one — in either direction — is said out loud
- * to the child, and the most it can add to any row is two days, so a leapt clock
- * can only ever make the bin wait longer, never let it delete early. There is no
- * global hold to skip the check any more: a child who opens the app every few
- * days still sees their bin empty (about 30-45 days), because each row carries
- * the time it has really spent there.
+ * The count is each row's own (castStore.purgeBin -> projects.js binCountFor):
+ * `now - binCountedAt`, cut to two days, and nothing at all when the clock went
+ * back. Nothing here reads a stamp in localStorage, so a blocked storage or a
+ * second window cannot count the same time twice. The clock is still judged
+ * somewhere — the bin tab does it with binCheckStep — but only to explain
+ * itself: a leap can only ever make an item wait longer, never let it be
+ * deleted early. Each open counts at most two days, so a child who opens the app
+ * weekly waits about fifteen weeks, and one who opens it daily about thirty days.
  *
- * `lastOpenedAt` is what the caller read with readBinCheck(); left out, the stamp
- * this device keeps is read here, so a caller that forgets it cannot skip the
- * count.
+ * This is called at the same moments My comics' own bin is checked (app
+ * start-up and My comics opening, src/save/ui.js), not only when the bin tab is
+ * drawn: a page that never opens My cast still lets its bin empty.
  * @param {{ castStore: object, assets: object, comicStore: object | null,
- *   now?: number, lastOpenedAt?: number | null,
- *   getOpenComic?: Function | null }} stores
+ *   now?: number, getOpenComic?: Function | null }} stores
  * @returns {Promise<string[]>} the castIds that were deleted for good
  */
 export async function purgeCastBin({
-  castStore, assets, comicStore, now = Date.now(), lastOpenedAt,
-  getOpenComic = null,
+  castStore, assets, comicStore, now = Date.now(), getOpenComic = null,
 } = {}) {
   if (!castStore || typeof castStore.purgeBin !== 'function') return [];
-  const at = lastOpenedAt === undefined ? readBinCheck().at : lastOpenedAt;
   const binned = await castStore.binList();
   const heldBy = new Map();
   for (const row of binned) heldBy.set(row.castId, hashesIn(row));
-  const gone = await castStore.purgeBin(now, { lastOpenedAt: at });
+  const gone = await castStore.purgeBin(now);
   if (!gone.length) return [];
   const freed = [];
   for (const castId of gone) {
@@ -243,12 +241,14 @@ function actionButton(text, onClick) {
 
 /** How many days a binned item has left, in words a child reads. */
 function daysText(entry) {
+  // Three things this row can say, and only the one that is true: the clock this
+  // laptop showed looked wrong at the check, so no date is promised; the item's
+  // days are up but it was kept — a window has it open; or the days it has left.
+  if (entry.clockWrong) return '⏳ waiting — the time on this laptop looks wrong';
   if (entry.waiting) {
-    // The check could not trust the clock, so the count in hand is not one the
-    // bin can stand behind: it says the item is waiting rather than a number.
     return Number(entry.daysLeft) > 0
-      ? '⏳ waiting — the time on this laptop looks wrong, so it was kept'
-      : '⏳ ready to be thrown away';
+      ? `📅 ${Number(entry.daysLeft)} ${Number(entry.daysLeft) === 1 ? 'day' : 'days'} left`
+      : '⏳ waiting — open in another window';
   }
   const days = Number(entry.daysLeft) || 0;
   return `📅 ${days} ${days === 1 ? 'day' : 'days'} left`;
@@ -302,9 +302,13 @@ function storedJson(storage, key) {
 }
 
 /**
- * When this device last checked the bin, from the one key. The two keys written
- * before it existed are still read (an upgrade), and where both say something
- * the EARLIER moment wins: trusting the later one is what hides a clock leap.
+ * When this device last checked the bin, from the one key. The key written
+ * before it existed is read ONLY when the new one is missing: an old tab still
+ * writes it, and the earlier of the two kept the message on for ever.
+ *
+ * The stamp is only for the "the time on this laptop looks wrong" line. The time
+ * in the bin is counted on each row (projects.js binCountFor), so a blocked or
+ * full storage costs the child a message and nothing else.
  * @returns {{ at: number | null }}
  */
 export function readBinCheck() {
@@ -312,30 +316,28 @@ export function readBinCheck() {
   if (!storage) return { at: null };
   const value = storedJson(storage, BIN_CHECK_KEY);
   const stored = storedTime(value && value.at);
+  if (stored !== null) return { at: stored };
   let legacy = null;
   try {
     legacy = storedTime(storage.getItem(BIN_SEEN_KEY));
   } catch {
     // A key it cannot read is no baseline.
   }
-  const at = stored === null ? legacy : legacy === null ? stored : Math.min(stored, legacy);
-  return { at };
+  return { at: legacy };
 }
 
 /**
- * Record what this check taught: the time it was taken at, in one key, with the
- * pair this file used to keep removed — a stale `cast-bin-checked` beside it
- * would look like a leap at every check. A blocked storage only costs the clock
- * check its history; the bin then counts from the newest row it holds.
+ * Record when this check was taken, in one key, with the pair this file used to
+ * keep removed — a stale `cast-bin-checked` beside it would look like a leap at
+ * every check. A blocked storage only costs the clock line its history; the bin
+ * itself counts from each row's own mark.
  * @param {number} now
- * @param {number | null} [lastOpenedAt] the baseline before this check
  */
-export function markBinCheck(now, lastOpenedAt = null) {
-  const step = binCheckStep(lastOpenedAt, now);
+export function markBinCheck(now) {
   const storage = binStorage();
   if (!storage) return;
   try {
-    storage.setItem(BIN_CHECK_KEY, JSON.stringify({ at: step.at }));
+    storage.setItem(BIN_CHECK_KEY, JSON.stringify({ at: now }));
     storage.removeItem(BIN_SEEN_KEY);
     storage.removeItem(BIN_HOLD_KEY);
   } catch {
@@ -550,10 +552,8 @@ export function renderCastBin(container, {
       const seen = readBinCheck();
       const step = binCheckStep(seen.at, now);
       clockWrong = step.jumped;
-      const gone = await purgeCastBin({
-        castStore, assets, comicStore, getOpenComic, now, lastOpenedAt: seen.at,
-      });
-      markBinCheck(now, seen.at);
+      const gone = await purgeCastBin({ castStore, assets, comicStore, getOpenComic, now });
+      markBinCheck(now);
       if (gone.length) changed();
     } catch (e) {
       console.warn('Could not sweep the bin of My cast:', e);

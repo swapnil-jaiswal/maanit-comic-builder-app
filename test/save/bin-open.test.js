@@ -12,7 +12,7 @@
  */
 import 'fake-indexeddb/auto';
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { ComicStore, prepareImport, binExpired, BIN_DAYS, BIN_MS } from '../../src/save/projects.js';
+import { ComicStore, prepareImport, BIN_DAYS, BIN_MS } from '../../src/save/projects.js';
 import { createSync } from '../../src/save/drive/sync.js';
 import { writeComicFile, readComicFile } from '../../src/save/comicFile.js';
 import { createComic, createPage, createObject } from '../../src/format/comic.js';
@@ -346,7 +346,7 @@ describe('deleting a comic that is open', () => {
 });
 
 describe('a comic the clock check could not judge', () => {
-  it('is still shown in the bin, waiting, and can be taken back', async () => {
+  it('is still shown in the bin with the days it really has, and can be taken back', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(new Date('2026-12-01T00:00:00.000Z'));
     const store = await openStore('waiting');
@@ -356,18 +356,19 @@ describe('a comic the clock check could not judge', () => {
 
     // My comics was opened yesterday, then the laptop's clock jumps a year.
     vi.setSystemTime(new Date('2027-12-01T00:00:00.000Z'));
-    const lastOpenedAt = Date.parse('2026-12-01T00:00:00.000Z');
-    expect(await store.purgeBin(Date.now(), { lastOpenedAt })).toEqual([]);
+    expect(await store.purgeBin(Date.now())).toEqual([]);
 
-    // It is stored and it counted two days of that year, not a year: the bin
-    // shows it as waiting, with the days it really has, because the check that
-    // built the list could not trust the clock.
+    // It is stored, and it counted two days of that year, not a year: the row's
+    // own mark is what it counts from, so a leapt clock can only ever miss time.
+    // Its stamp is behind us, but two days of thirty is not up, so it stays and
+    // the list shows the days it really has.
     const [entry] = await store.binList({ clockWrong: true });
-    expect(entry).toMatchObject({ id: comic.id, daysLeft: BIN_DAYS - 2, waiting: true });
-    expect(binExpired(entry.binnedAt, Date.now())).toBe(true);
-    // And with a clock it could trust, the very same comic shows a count.
+    expect(entry).toMatchObject({ id: comic.id, daysLeft: BIN_DAYS - 2, waiting: false, clockWrong: true });
+    // The very same days are shown with a clock the check could trust, and the
+    // entry still says the clock looks wrong — because the ROW disagrees with
+    // itself: its stamp says its time is up, its own count says it is not.
     const [trusted] = await store.binList();
-    expect(trusted).toMatchObject({ daysLeft: BIN_DAYS - 2, waiting: false });
+    expect(trusted).toMatchObject({ daysLeft: BIN_DAYS - 2, waiting: false, clockWrong: true });
 
     // And it is still the child's comic: taking it back works as it always did.
     const back = await store.restore(comic.id);
@@ -376,15 +377,25 @@ describe('a comic the clock check could not judge', () => {
     expect((await store.list()).map((row) => row.id)).toEqual([comic.id]);
   });
 
-  it('says waiting only for a comic whose days are up, or a clock that looked wrong', async () => {
+  it('says waiting only for a comic whose days are up and which was kept', async () => {
     const store = await openStore('not-waiting');
     const comic = realComic('Fresh');
     await store.save(comic);
     await store.bin(comic.id);
     const [entry] = await store.binList();
     expect(entry).toMatchObject({ daysLeft: BIN_DAYS, waiting: false });
-    // The clock looking wrong is what makes it wait, not the day count alone.
-    expect((await store.binList({ clockWrong: true }))[0]).toMatchObject({ daysLeft: BIN_DAYS, waiting: true });
+    // A clock that looked wrong rides along on the entry, but it is not what
+    // makes a comic "waiting": the days it shows are its own count.
+    expect((await store.binList({ clockWrong: true }))[0])
+      .toMatchObject({ daysLeft: BIN_DAYS, waiting: false, clockWrong: true });
+    // Its days are up and it is still here (a window had it open): that is what
+    // "waiting" means, and it can still be taken back.
+    await store.tx('readwrite', (s) => {
+      const get = s.get(comic.id);
+      get.onsuccess = () => s.put({ ...get.result, binSeenMs: BIN_MS });
+      return get;
+    });
+    expect((await store.binList())[0]).toMatchObject({ daysLeft: 0, waiting: true });
   });
 });
 

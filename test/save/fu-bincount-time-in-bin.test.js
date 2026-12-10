@@ -80,11 +80,11 @@ describe('what one check adds to a binned comic', () => {
     await store.bin(comic.id, { now: T0 });
 
     // The child opens My comics a day later: one day is counted.
-    expect(await store.purgeBin(T0 + DAY, { lastOpenedAt: T0 })).toEqual([]);
+    expect(await store.purgeBin(T0 + DAY)).toEqual([]);
     expect((await allRows(store))[0].binSeenMs).toBe(DAY);
 
     // Two days after that: two more, and the bin says how many days are left.
-    expect(await store.purgeBin(T0 + 3 * DAY, { lastOpenedAt: T0 + DAY })).toEqual([]);
+    expect(await store.purgeBin(T0 + 3 * DAY)).toEqual([]);
     expect((await allRows(store))[0].binSeenMs).toBe(3 * DAY);
     expect((await store.binList())[0]).toMatchObject({ binSeenMs: 3 * DAY, daysLeft: BIN_DAYS - 3 });
   });
@@ -96,7 +96,7 @@ describe('what one check adds to a binned comic', () => {
     await store.bin(comic.id, { now: T0 });
 
     // The clock is a year further on: one check, two days counted, nothing gone.
-    expect(await store.purgeBin(T0 + 400 * DAY, { lastOpenedAt: T0 })).toEqual([]);
+    expect(await store.purgeBin(T0 + 400 * DAY)).toEqual([]);
     expect(await store.load(comic.id)).not.toBeNull();
     expect((await allRows(store))[0].binSeenMs).toBe(2 * DAY);
   });
@@ -106,25 +106,43 @@ describe('what one check adds to a binned comic', () => {
     const comic = createComic('Not younger');
     await store.save(comic);
     await store.bin(comic.id, { now: T0 });
-    await store.purgeBin(T0 + 5 * DAY, { lastOpenedAt: T0 });
+    await store.purgeBin(T0 + 5 * DAY);
     expect((await allRows(store))[0].binSeenMs).toBe(2 * DAY);
 
     // The clock is put back 40 days: the count stands, it does not shrink.
-    expect(await store.purgeBin(T0 - 35 * DAY, { lastOpenedAt: T0 + 5 * DAY })).toEqual([]);
+    expect(await store.purgeBin(T0 - 35 * DAY)).toEqual([]);
     expect((await allRows(store))[0].binSeenMs).toBe(2 * DAY);
   });
 
-  it('starts a row binned before this was recorded at zero, and keeps it', async () => {
+  it('starts an old-format row at zero, marks it now, and counts from there', async () => {
     const store = await openStore('no-stamp');
     const comic = createComic('From before');
     await store.save(comic);
-    // Binned forty days ago, as a version before the count would have left it.
+    // Binned forty days ago by a version before the mark existed: a stamp and a
+    // count, and no `binCountedAt`.
     await store.bin(comic.id, { now: T0 - 40 * DAY });
+    await store.tx('readwrite', (s) => {
+      const get = s.get(comic.id);
+      get.onsuccess = () => {
+        const row = { ...get.result, binSeenMs: 5 * DAY };
+        delete row.binCountedAt;
+        s.put(row);
+      };
+      return get;
+    });
 
-    // My comics was opened yesterday, so one day counts — and one day is not
-    // thirty, however old the stamp is.
-    expect(await store.purgeBin(T0, { lastOpenedAt: T0 - DAY })).toEqual([]);
+    // The first check counts nothing it cannot account for: the row starts at
+    // zero with its mark at now, however old and however full it looked.
+    expect(await store.purgeBin(T0)).toEqual([]);
     expect(await store.load(comic.id)).not.toBeNull();
+    expect((await allRows(store))[0]).toMatchObject({
+      binSeenMs: 0,
+      binCountedAt: new Date(T0).toISOString(),
+    });
+    expect((await store.binList())[0]).toMatchObject({ daysLeft: BIN_DAYS });
+
+    // From there it counts like any other row: a day later, one day.
+    expect(await store.purgeBin(T0 + DAY)).toEqual([]);
     expect((await allRows(store))[0].binSeenMs).toBe(DAY);
     expect((await store.binList())[0]).toMatchObject({ daysLeft: BIN_DAYS - 1 });
   });
@@ -156,8 +174,8 @@ describe('what one check adds to a binned comic', () => {
     await store.bin(fresh.id, { now: T0 - DAY });
     await store.bin(old.id, { now: T0 - 40 * DAY });
     await store.bin(nearly.id, { now: T0 - 40 * DAY });
-    // Two of them have counted a whole period of time in the bin; the third has
-    // counted a day short of one.
+    // Two of them have counted a whole period of time in the bin; the third is
+    // ten days short of one, before this check adds anything.
     await store.tx('readwrite', (s) => {
       const rows = s.getAll();
       rows.onsuccess = () => {
@@ -167,21 +185,21 @@ describe('what one check adds to a binned comic', () => {
     });
     await store.tx('readwrite', (s) => {
       const get = s.get(nearly.id);
-      get.onsuccess = () => s.put({ ...get.result, binSeenMs: BIN_MS - DAY });
+      get.onsuccess = () => s.put({ ...get.result, binSeenMs: BIN_MS - 10 * DAY });
       return get;
     });
 
-    const gone = await store.purgeBin(T0, { lastOpenedAt: T0 });
+    const gone = await store.purgeBin(T0);
     // Only the one whose stamp AND count are both up: the one binned yesterday
-    // keeps its whole time in the bin, count or not, and the one a day short of
-    // its count keeps what is left of it.
+    // keeps its whole time in the bin, count or not, and the one ten days short
+    // of its count keeps what is left of it.
     expect(gone).toEqual([old.id]);
     expect(await store.load(fresh.id)).not.toBeNull();
     expect(await store.load(nearly.id)).not.toBeNull();
     // The days shown are the count's: the fresh row has counted its whole period
     // (only a leap could do that, and it is why the bin never deletes on the
     // count alone), the other has one day left.
-    expect((await store.binList()).map((entry) => entry.daysLeft)).toEqual([0, 1]);
+    expect((await store.binList()).map((entry) => entry.daysLeft)).toEqual([0, 8]);
   });
 
   it('keeps the count across a save, and drops it when the comic comes back out', async () => {
@@ -189,7 +207,7 @@ describe('what one check adds to a binned comic', () => {
     const comic = createComic('Auto-saved');
     await store.save(comic);
     await store.bin(comic.id, { now: T0 });
-    await store.purgeBin(T0 + 3 * DAY, { lastOpenedAt: T0 });
+    await store.purgeBin(T0 + 3 * DAY);
 
     // Another window's auto-save, or a Drive write-back, writes the row again
     // while it is in the bin: the time it counted belongs to the bin.
@@ -214,18 +232,18 @@ describe('what one check adds to a binned cast item', () => {
     await castStore.bin('zap', { now: T0 });
     setCastSource(castStore);
 
-    expect(await castStore.purgeBin(T0 + DAY, { lastOpenedAt: T0 })).toEqual([]);
+    expect(await castStore.purgeBin(T0 + DAY)).toEqual([]);
     expect((await castStore.get('zap')).binSeenMs).toBe(DAY);
     expect((await castStore.binList())[0]).toMatchObject({ castId: 'zap', daysLeft: BIN_DAYS - 1 });
 
     // A leap of a year counts two days, not a year.
-    expect(await castStore.purgeBin(T0 + 400 * DAY, { lastOpenedAt: T0 + DAY })).toEqual([]);
+    expect(await castStore.purgeBin(T0 + 400 * DAY)).toEqual([]);
     expect((await castStore.get('zap')).binSeenMs).toBe(3 * DAY);
 
     // And the day its own count reaches thirty — with its stamp also thirty days
     // behind this clock — it is gone.
     await castStore.change('zap', (row) => { row.binSeenMs = BIN_MS - DAY; });
-    expect(await castStore.purgeBin(T0 + 401 * DAY, { lastOpenedAt: T0 + 400 * DAY })).toEqual(['zap']);
+    expect(await castStore.purgeBin(T0 + 401 * DAY)).toEqual(['zap']);
     expect(await castStore.get('zap')).toBe(null);
     expect(await comicStore.list()).toEqual([]);
   });
@@ -243,7 +261,7 @@ describe('what one check adds to a binned cast item', () => {
     let checks = 0;
     for (let at = T0 + 3 * DAY; at <= T0 + 45 * DAY; at += 3 * DAY) {
       checks += 1;
-      if ((await castStore.purgeBin(at, { lastOpenedAt: at - 3 * DAY })).length) got = checks;
+      if ((await castStore.purgeBin(at)).length) got = checks;
     }
     expect(checks).toBe(15);
     expect(got).toBe(15);

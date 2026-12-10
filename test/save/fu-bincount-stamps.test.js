@@ -42,11 +42,16 @@ describe('My comics keeps the bin\'s last open in one key', () => {
     expect(localStorage.getItem('comic-studio:bin-hold')).toBe(null);
   });
 
-  it('counts from the earlier of the two while both are there, so a leap is not hidden', () => {
-    // A stale old key beside a fresh one (the protected e2e writes it by hand):
-    // the earlier moment is the safe baseline.
+  it('ignores the old key while the new one is there, so an old tab cannot keep the message on', () => {
+    // An old tab of this app still writes `comic-studio:bin-seen`. The new key
+    // wins whenever it holds a moment: reading both and taking the earlier one
+    // kept "the time on this laptop looks wrong" on for ever.
     markBinCheck(T0 + 10 * DAY, null);
     localStorage.setItem('comic-studio:bin-seen', String(T0));
+    expect(readBinCheck()).toEqual({ at: T0 + 10 * DAY });
+    // With the new key gone, the old one is all there is: it is still read, so a
+    // device that has just upgraded still explains itself.
+    localStorage.removeItem(BIN_CHECK_KEY);
     expect(readBinCheck()).toEqual({ at: T0 });
   });
 
@@ -68,7 +73,7 @@ describe('My cast keeps its own in one key too', () => {
     localStorage.setItem('comic-studio.cast-bin-hold', String(T0 + BIN_MS));
     expect(readCast()).toEqual({ at: T0 });
 
-    markCast(T0 + DAY, T0);
+    markCast(T0 + DAY);
     expect(JSON.parse(localStorage.getItem(CAST_KEY))).toEqual({ at: T0 + DAY });
     expect(localStorage.getItem('comic-studio.cast-bin-checked')).toBe(null);
     expect(localStorage.getItem('comic-studio.cast-bin-hold')).toBe(null);
@@ -100,7 +105,10 @@ describe('the days a binned row shows', () => {
     await cast.change('fresh', (row) => { row.binSeenMs = DAY + DAY / 2; });
     expect((await cast.binList())[0]).toMatchObject({ daysLeft: BIN_DAYS - 1 });
 
-    // A check that could not trust the clock does not show a count at all.
-    expect((await cast.binList({ clockWrong: true }))[0]).toMatchObject({ waiting: true });
+    // A clock that looked wrong is carried on the entry, so the row can say it
+    // — but the days shown are still its own count: a leapt clock can only ever
+    // miss time, so it is not a reason to hide the number.
+    expect((await cast.binList({ clockWrong: true }))[0])
+      .toMatchObject({ daysLeft: BIN_DAYS - 1, clockWrong: true, waiting: false });
   });
 });

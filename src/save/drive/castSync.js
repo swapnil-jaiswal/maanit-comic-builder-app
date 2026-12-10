@@ -141,10 +141,13 @@ async function allRows(castStore) {
   for (const row of live) rows.set(row.castId, row);
   for (const row of binned) {
     if (rows.has(row.castId)) continue;
-    // binList() adds the days left, which is not part of the item.
+    // binList() adds the days left and what the check made of the laptop's
+    // clock, neither of which is part of the item (and neither of which may be
+    // written into a .cast file).
     const rest = { ...row };
     delete rest.daysLeft;
     delete rest.waiting;
+    delete rest.clockWrong;
     rows.set(row.castId, rest);
   }
   return [...rows.values()];

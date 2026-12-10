@@ -245,5 +245,6 @@ export function keepBothCopy(item, suffix, now) {
   delete copy.binnedAt;
   delete copy.removedAt;
   delete copy.binSeenMs;
+  delete copy.binCountedAt;
   return copy;
 }

@@ -19,7 +19,7 @@ import { describe, it, expect } from 'vitest';
 import { openDatabase } from '../../src/core/assets.js';
 import { CastStore } from '../../src/core/castStore.js';
 import { setCastSource } from '../../src/core/castGuard.js';
-import { binAboutToGo, binBaselineOf, binCheckStep, binDaysInLeft, binSeenStep, BIN_MS, ComicStore } from '../../src/save/projects.js';
+import { binAboutToGo, binCheckStep, binCountFor, binDaysInLeft, BIN_MS, ComicStore } from '../../src/save/projects.js';
 import { purgeCastBin, readBinCheck, markBinCheck } from '../../src/packages/mychars/castBin.js';
 import { nextBinCheck } from '../../src/save/ui.js';
 
@@ -63,16 +63,20 @@ async function stores() {
 describe('what one check counts, and what it refuses', () => {
   const now = Date.parse('2026-12-08T12:00:00Z');
 
-  it('counts the gap since the last check, and never more than two days of it', () => {
-    expect(binSeenStep(now - MINUTE, now)).toBe(MINUTE);
-    expect(binSeenStep(now - 2 * DAY, now)).toBe(2 * DAY);
+  it('counts the time past the row\'s own mark, and never more than two days of it', () => {
+    const row = (countedAt, seen = 0) => ({ binnedAt: new Date(now - 40 * DAY).toISOString(), binCountedAt: new Date(countedAt).toISOString(), binSeenMs: seen });
+    // A minute past the mark is a minute, and the mark moves on.
+    expect(binCountFor(row(now - MINUTE), now)).toMatchObject({ add: MINUTE, binSeenMs: MINUTE, binCountedAt: now, changed: true });
+    expect(binCountFor(row(now - 2 * DAY), now).add).toBe(2 * DAY);
     // A leap of forty days is two days' worth of time in the bin, not forty.
-    expect(binSeenStep(now - 40 * DAY, now)).toBe(2 * DAY);
-    // Nothing is counted when the clock went back, or when there is no last
-    // open to count from: never a negative amount.
-    expect(binSeenStep(now + 40 * DAY, now)).toBe(0);
-    expect(binSeenStep(now, now)).toBe(0);
-    expect(binSeenStep(null, now)).toBe(0);
+    expect(binCountFor(row(now - 40 * DAY), now).add).toBe(2 * DAY);
+    // The clock going back counts nothing and does not move the mark back: the
+    // same time can never be counted twice.
+    expect(binCountFor(row(now + 40 * DAY), now)).toMatchObject({ add: 0, binCountedAt: now + 40 * DAY, changed: false });
+    expect(binCountFor(row(now), now)).toMatchObject({ add: 0, changed: false });
+    // A row binned before the mark existed starts here, with nothing counted.
+    expect(binCountFor({ binnedAt: new Date(now - 40 * DAY).toISOString() }, now))
+      .toMatchObject({ add: 0, binSeenMs: 0, binCountedAt: now, changed: true });
   });
 
   it('says the clock looks wrong only when it moved further than a laptop can', () => {
@@ -104,14 +108,6 @@ describe('what one check counts, and what it refuses', () => {
     expect(binAboutToGo({ binSeenMs: BIN_MS }, 0, now)).toBe(false);
   });
 
-  it('counts from the newest stamp in the store when the device has no record', () => {
-    const binnedAt = new Date(now - 40 * DAY).toISOString();
-    expect(binBaselineOf([{ binnedAt, updatedAt: new Date(now - 3 * DAY).toISOString() }]))
-      .toBe(now - 3 * DAY);
-    expect(binBaselineOf([{ binnedAt }])).toBe(now - 40 * DAY);
-    expect(binBaselineOf([])).toBe(null);
-  });
-
   it('is the rule My comics keeps too, through its own entry points', () => {
     // The baseline moves on with the clock, so a jump is not relived at every
     // later open; the count on the rows is what keeps the bin safe.
@@ -133,10 +129,10 @@ describe('the device\'s own record of the last check', () => {
     expect(localStorage.getItem('comic-studio.cast-bin-checked')).toBe(null);
     expect(localStorage.getItem('comic-studio.cast-bin-hold')).toBe(null);
     expect(readBinCheck().at).toBe(old + MINUTE);
-    // A baseline from before the clock cannot hide a leap: the earlier moment
-    // wins while both are there.
+    // An old tab writing the old key again cannot bring the message back: the
+    // new key wins while it is there.
     localStorage.setItem('comic-studio.cast-bin-checked', String(old));
-    expect(readBinCheck().at).toBe(old);
+    expect(readBinCheck().at).toBe(old + MINUTE);
     localStorage.clear();
   });
 
@@ -163,14 +159,14 @@ describe('the item binned yesterday, when the clock jumps 40 days (finding 1)', 
     // Yesterday the bin was checked. Then the clock leaps 40 days forward.
     const jumped = now + 40 * DAY;
     expect(await purgeCastBin({
-      castStore, assets, comicStore, now: jumped, lastOpenedAt: now - DAY,
+      castStore, assets, comicStore, now: jumped,
     })).toEqual([]);
 
     // The next check is a minute after the baseline the jump wrote, so it looks
     // like an ordinary day — and must still delete nothing, because the item has
     // counted two days and a minute, not thirty.
     expect(await purgeCastBin({
-      castStore, assets, comicStore, now: jumped + MINUTE, lastOpenedAt: jumped,
+      castStore, assets, comicStore, now: jumped + MINUTE,
     })).toEqual([]);
     expect(await castStore.get('kept')).not.toBe(null);
     expect(assets.rows.has(item.hash)).toBe(true);
@@ -197,7 +193,7 @@ describe('the item binned yesterday, when the clock jumps 40 days (finding 1)', 
     setCastSource(castStore);
 
     expect(await purgeCastBin({
-      castStore, assets, comicStore, now, lastOpenedAt: now - 3 * DAY,
+      castStore, assets, comicStore, now,
     })).toEqual(['old']);
     expect(await castStore.get('old')).toBe(null);
   });

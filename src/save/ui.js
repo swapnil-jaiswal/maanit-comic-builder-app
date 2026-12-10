@@ -6,10 +6,12 @@ import { nextEpisodeComic } from '../packages/export/episode.js';
 import { createShapeChooser } from '../packages/shapes/chooser.js';
 import { writeComicFile, readComicFile, comicFileName, discardPicturesWrittenBy } from './comicFile.js';
 import {
-  autoSave, prepareImport, renameComic, binCheckStep, BIN_DAYS, MAX_TITLE_CHARS,
+  autoSave, prepareImport, renameComic, binCheckStep, BIN_DAYS, MAX_TITLE_CHARS, ComicStore,
 } from './projects.js';
 import { keepCopy, saveNewComic } from './backup.js';
 import { setupDrive } from './drive/ui.js';
+import { CastStore } from '../core/castStore.js';
+import { purgeCastBin } from '../packages/mychars/castBin.js';
 import { readDriveState } from './drive/syncState.js';
 import { offerFile, isPhoneView, PHONE_QUERY } from '../core/shareFile.js';
 // The button's own words, in one place for the Drive line and the tests too
@@ -875,12 +877,6 @@ export const BIN_CHECK_KEY = 'comic-studio:bin-check';
 const BIN_SEEN_KEY = 'comic-studio:bin-seen';
 const BIN_HOLD_KEY = 'comic-studio:bin-hold';
 
-/**
- * What the last check of the bin made of the laptop's clock, so the list it
- * built next can say "waiting" instead of a count it cannot stand behind.
- */
-let binClockWrong = false;
-
 /** This device's own storage, or null when the browser blocks it. */
 function binStorage() {
   try {
@@ -916,11 +912,13 @@ function storedJson(storage, key) {
 /**
  * Every stamp this device keeps about the bin: when My comics was last opened.
  *
- * The one key is read first. The two keys written before it existed are still
- * read (an upgrade, or the protected clock-guard test setting the old key by
- * hand), and where both are there the EARLIER moment is the baseline: two
- * records of one check that disagree mean one of them is stale, and trusting
- * the later one is what hides a clock that leapt.
+ * This is only for the message about a clock that looks wrong; the time in the
+ * bin is counted on each row itself (projects.js `binCountFor`), so a blocked,
+ * full or half-written storage costs the child a message and nothing else.
+ *
+ * The one key is read first, and the key written before it existed is read ONLY
+ * when the new key is missing: an old tab of this app still writes the old key,
+ * and taking the earlier of the two kept the message on for ever.
  * @returns {{ at: number | null }}
  */
 export function readBinCheck() {
@@ -928,14 +926,14 @@ export function readBinCheck() {
   if (!storage) return { at: null };
   const value = storedJson(storage, BIN_CHECK_KEY);
   const stored = storedTime(value && value.at);
+  if (stored !== null) return { at: stored };
   let legacy = null;
   try {
     legacy = storedTime(storage.getItem(BIN_SEEN_KEY));
   } catch {
     // A key it cannot read is no baseline.
   }
-  const at = stored === null ? legacy : legacy === null ? stored : Math.min(stored, legacy);
-  return { at };
+  return { at: legacy };
 }
 
 /**
@@ -1155,14 +1153,22 @@ function fillBin(bin, entries, usage, onTakeBack, onEmpty) {
 
     const days = document.createElement('span');
     days.className = 'bin-days';
-    // A comic whose 30 days are up but which could not be deleted — the clock
-    // on this laptop looked wrong, so the bin kept everything (finding 2) — is
-    // still here, and is shown as waiting rather than hidden: it can still be
-    // taken back, and a comic that is stored but shown nowhere is worse than
-    // one the child can see.
-    days.textContent = entry.waiting
-      ? '⏳ waiting — the time on this laptop looks wrong, so it was kept'
-      : daysLeftText(entry.daysLeft);
+    // Three things this row can say, and only the one that is true:
+    // - the clock this laptop showed looked wrong at the check (a gap of days
+    //   that a laptop cannot account for), so the count is not one to promise a
+    //   child a date with;
+    // - a comic whose 30 days are up but which could not be deleted — a window
+    //   has it open — is still here, shown as waiting rather than hidden, since
+    //   a comic that is stored but shown nowhere is worse than one the child can
+    //   see and take back;
+    // - otherwise the days it has left.
+    if (entry.clockWrong) {
+      days.textContent = '⏳ waiting — the time on this laptop looks wrong';
+    } else {
+      days.textContent = entry.waiting
+        ? '⏳ waiting — open in another window'
+        : daysLeftText(entry.daysLeft);
+    }
 
     row.append(name, takeBack, days);
     if (driveState.records[entry.id]) {
@@ -2299,16 +2305,19 @@ function setupMyComics(editor, store, saver, say, openComics) {
   /**
    * Build the saved-comic list and the bin from the store. Called when My
    * comics opens and after every change to either, so the two always agree.
+   * @param {boolean} [clockWrong] what this open made of the laptop's clock; it
+   *   rides on the bin's entries rather than in a module variable, so the rows
+   *   this list draws and the check that counted them can never disagree
    * @returns {Promise<import('./projects.js').BinEntry[]>} what the bin is holding, as shown
    */
-  async function refreshLists() {
+  async function refreshLists(clockWrong = false) {
     list.querySelectorAll('.comic-row').forEach((row) => row.remove());
     let saved = [];
     let binned = [];
     let usage = { count: 0, bytes: 0 };
     try {
       saved = await store.list();
-      binned = await store.binList({ clockWrong: binClockWrong });
+      binned = await store.binList({ clockWrong });
       usage = await store.binUsage();
     } catch (e) {
       console.error(e);
@@ -2317,6 +2326,36 @@ function setupMyComics(editor, store, saver, say, openComics) {
     list.hidden = list.querySelectorAll('button').length === 0;
     fillBin(bin, binned, usage, (id) => takeBackSaved(id), () => emptyTheBin());
     return binned;
+  }
+
+  /**
+   * The 🧺 My cast bin's own check, run at the SAME moments as this one — app
+   * start-up and My comics opening — not only when the My cast bin is drawn: an
+   * item whose time in the bin is up has to leave a page that never opens My
+   * cast too, or its record and its pictures sit there for ever.
+   *
+   * It counts and purges (castBin's purgeCastBin), then lets go of the pictures
+   * nothing wants any more. A store that will not open is not a reason to stop
+   * opening My comics, so a failure is only complained about.
+   * @param {number} now
+   * @returns {Promise<string[]>} the castIds that were let go
+   */
+  async function checkCastBin(now) {
+    try {
+      const castStore = await CastStore.open(undefined, { assets: editor.assets });
+      return await purgeCastBin({
+        castStore,
+        assets: editor.assets,
+        // The saved comics keep the pictures they show, and the bin lets go of
+        // an item only when none of them (and My cast) wants its pictures.
+        comicStore: new ComicStore(castStore.db),
+        getOpenComic: () => editor.comic,
+        now,
+      });
+    } catch (e) {
+      console.warn('Could not check the bin of My cast:', e);
+      return [];
+    }
   }
 
   button.addEventListener('click', async () => {
@@ -2328,12 +2367,16 @@ function setupMyComics(editor, store, saver, say, openComics) {
       console.error(e);
     }
     // Comics are counted against the bin the moment My comics opens, whether or
-    // not the bin itself is opened: every row gains the time since the last
-    // open, cut to two days (binSeenStep), and a row whose own count is a whole
-    // 30 days — and whose stamp is too — leaves for good (purgeBin). A clock
-    // that leapt can therefore only ever miss time, never take it: the most one
-    // gap adds is two days. The time of this open is kept either way, so a
-    // baseline left behind never makes every later open look like a leap.
+    // not the bin itself is opened: each row adds the time past its OWN mark of
+    // where it was counted up to, cut to two days (projects.js binCountFor), and
+    // a row whose count is a whole 30 days — and whose stamp is too — leaves for
+    // good (purgeBin). Nothing here depends on what this device wrote down
+    // separately, so a blocked storage, a stamp that failed to write, or a clock
+    // bouncing forward and back cannot count the same time twice.
+    //
+    // A clock that leapt can therefore only ever miss time, never take it: the
+    // most one gap adds is two days. A child who opens the app weekly waits
+    // about fifteen weeks; one who opens it daily, about thirty days.
     //
     // The clock is still judged, and a jump is still said out loud: a child who
     // is told nothing happened needs to know why (binCheckStep).
@@ -2346,25 +2389,29 @@ function setupMyComics(editor, store, saver, say, openComics) {
     let expired = 0;
     try {
       expired = (await store.purgeBin(now, {
-        lastOpenedAt: seen.at,
         openId: editor.comic.id,
         isOpenElsewhere: (id) => openComics.ask(id),
       })).length;
     } catch (e) {
       console.error(e);
     }
+    // The My cast bin is counted at the same moments as this one.
+    await checkCastBin(now);
+    // The stamp is only for the message about a clock that looks wrong, so it is
+    // written after the check has resolved: one written first would vouch for a
+    // check that never happened.
     markBinCheck(now, seen.at);
-    binClockWrong = step.jumped;
-    await refreshLists();
+    const binned = await refreshLists(step.jumped);
     drive.refresh();
     dialog.showModal();
     nameInput.focus();
     if (expired) {
       say(`${comicCount(expired)} ${expired === 1 ? 'was' : 'were'} in the bin for ${BIN_DAYS} days, so ${expired === 1 ? 'it is' : 'they are'} gone now.`);
-    } else if (step.jumped) {
+    } else if (binned.length && (step.jumped || binned.some((entry) => entry.clockWrong))) {
       // Said out loud, because nothing visible moved: the bin still holds the
-      // comics, and the child should know why nothing went.
-      say('The time on this laptop looks wrong, so nothing was deleted from the bin. It is all still there to take back.');
+      // comics. Only when there is something in it — with an empty bin there is
+      // nothing the clock could have got wrong.
+      say('The time on this laptop looks wrong, so the bin counted only a little of the time since it was last opened. Everything in it is still there to take back.');
     }
   });
 

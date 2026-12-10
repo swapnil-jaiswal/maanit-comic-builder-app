@@ -25,7 +25,7 @@ import { openDatabase } from '../../src/core/assets.js';
 import { CastStore } from '../../src/core/castStore.js';
 import { setCastSource } from '../../src/core/castGuard.js';
 import { createComic } from '../../src/format/comic.js';
-import { binCheckStep, binSeenStep, BIN_MS, ComicStore } from '../../src/save/projects.js';
+import { binCheckStep, binCountFor, BIN_MS, ComicStore } from '../../src/save/projects.js';
 import { purgeCastBin } from '../../src/packages/mychars/castBin.js';
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -93,7 +93,10 @@ describe('a gap between opens (2-day slack, pinned by the protected e2e clock-gu
   it('past the slack is reported, and counts only the two days a check may count', () => {
     const step = binCheckStep(NOW - 3 * DAY, NOW);
     expect(step.jumped).toBe(true);
-    expect(binSeenStep(NOW - 3 * DAY, NOW)).toBe(2 * DAY);
+    // The count is the row's own (projects.js binCountFor): a gap of three days
+    // past its mark counts two.
+    const row = { binnedAt: new Date(NOW - 31 * DAY).toISOString(), binCountedAt: new Date(NOW - 3 * DAY).toISOString(), binSeenMs: 0 };
+    expect(binCountFor(row, NOW).add).toBe(2 * DAY);
     // The protected test's own numbers: ten days since the last open.
     expect(binCheckStep(NOW - 10 * DAY, NOW).jumped).toBe(true);
   });
@@ -107,9 +110,7 @@ describe('a gap between opens (2-day slack, pinned by the protected e2e clock-gu
     // `put` keeps its claim on the bytes for CLAIM_GRACE_MS after a save, so let
     // that run out first: the sweep happens inside this one purge.
     await new Promise((resolve) => setTimeout(resolve, 1100));
-    const gone = await purgeCastBin({
-      castStore, assets, comicStore, now: NOW, lastOpenedAt: NOW - 3 * DAY,
-    });
+    const gone = await purgeCastBin({ castStore, assets, comicStore, now: NOW });
     expect(gone).toEqual(['old']);
     expect(await castStore.get('old')).toBe(null);
     expect(assets.rows.has(item.hash)).toBe(false);
@@ -125,7 +126,7 @@ describe('a gap between opens (2-day slack, pinned by the protected e2e clock-gu
       get.onsuccess = () => store.put({ ...get.result, binSeenMs: BIN_MS });
       return get;
     });
-    const gone = await comicStore.purgeBin(NOW, { lastOpenedAt: NOW - 3 * DAY });
+    const gone = await comicStore.purgeBin(NOW);
     expect(gone).toEqual([comic.id]);
   });
 });
@@ -140,7 +141,7 @@ describe('a clock that really leapt (Sol)', () => {
     const step = binCheckStep(NOW - DAY, jumped);
     expect(step.jumped).toBe(true);
     expect(await purgeCastBin({
-      castStore, assets, comicStore, now: jumped, lastOpenedAt: NOW - DAY,
+      castStore, assets, comicStore, now: jumped,
     })).toEqual([]);
     expect(await castStore.get('yesterday')).not.toBe(null);
     expect(assets.rows.has(item.hash)).toBe(true);
@@ -155,16 +156,16 @@ describe('a clock that really leapt (Sol)', () => {
     // amount), so the item keeps its whole time in the bin.
     const jumped = NOW + 60 * DAY;
     expect(await purgeCastBin({
-      castStore, assets, comicStore, now: jumped, lastOpenedAt: NOW - DAY,
+      castStore, assets, comicStore, now: jumped,
     })).toEqual([]);
     const back = jumped - 5 * DAY;
     expect(await purgeCastBin({
-      castStore, assets, comicStore, now: back, lastOpenedAt: jumped,
+      castStore, assets, comicStore, now: back,
     })).toEqual([]);
     // And a minute later the clock reads normally: still nothing goes, because
     // the item's own count has barely moved.
     expect(await purgeCastBin({
-      castStore, assets, comicStore, now: back + MINUTE, lastOpenedAt: back,
+      castStore, assets, comicStore, now: back + MINUTE,
     })).toEqual([]);
     expect(await castStore.get('put-back')).not.toBe(null);
     expect(assets.rows.has(item.hash)).toBe(true);
@@ -175,7 +176,7 @@ describe('a clock that really leapt (Sol)', () => {
     // high across a leap is no reason to delete it.
     const { castStore, comicStore, assets } = await binnedItem('fresh', NOW - DAY, BIN_MS);
     expect(await purgeCastBin({
-      castStore, assets, comicStore, now: NOW, lastOpenedAt: NOW - MINUTE,
+      castStore, assets, comicStore, now: NOW,
     })).toEqual([]);
     expect(await castStore.get('fresh')).not.toBe(null);
   });
