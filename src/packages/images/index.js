@@ -18,12 +18,15 @@ import { addAssetCommand } from '../../core/assetEdits.js';
 import { makePaperTransparent, paperToWhite } from './cleanup.js';
 import { checkPictureBytes, checkPictureFile } from './files.js';
 import { fitInside, placeOnPage } from './resize.js';
-import { clipboardPicture, hasAppMarker, objectsFallbackPasted, pastePlace, rememberedPanel } from './paste.js';
+import { clipboardPicture, hasAppMarker, objectsFallbackPasted, pastePlace, rememberPanel, rememberedPanel } from './paste.js';
 import { placement } from '../../core/placeInPanel.js';
 import { guessKind, pictureStats, suggestName } from './smartImport.js';
 import { cropToCover } from './cropCover.js';
 import { backgroundProblem, removeBackground, trimTransparent } from '../mychars/background.js';
 import { addPictureCharacter } from '../mychars/save.js';
+import { saveToCast } from '../mychars/cast.js';
+import { castStoreFor, openPictureStep } from '../mychars/index.js';
+import { cardModel, renderPasteCard } from './pasteCard.js';
 import { isTouchView } from '../../core/shareFile.js';
 
 /** How much the "Clean paper" button whitens the paper. */
@@ -982,8 +985,11 @@ function addImageObject(editor, comic, page, entry, box, index) {
  * @param {import('../../core/editor.js').Editor} editor
  * @param {File} file
  * @param {{ x: number, y: number } | null} [point] where it was dropped, in page units
+ * @param {'character' | 'object' | 'background' | null} [wanted] the kind a chip
+ *   asked for, instead of the guess (the bar's own "it came in as ..." change)
+ * @returns {Promise<object | null>} the new object, or null when it did not go in
  */
-async function pasteFromClipboard(editor, file, point = null) {
+async function pasteFromClipboard(editor, file, point = null, wanted = null) {
   const comic = editor.comic;
   const page = editor.currentPage;
   if (!page) return null;
@@ -1014,7 +1020,10 @@ async function pasteFromClipboard(editor, file, point = null) {
     const read = await readPixels(file, bytes.mime);
     if (!stillWanted()) return null;
     const stats = pictureStats(read.pixels.data, read.width, read.height);
-    let kind = guessKind(stats, read.width, read.height);
+    const guessed = guessKind(stats, read.width, read.height);
+    // A chip on the bar already knows what the child wants; the guess is what
+    // the picture looks like, and only decides what a plain Ctrl+V does.
+    let kind = wanted || guessed;
 
     if (kind === 'character') {
       const wand = wandCrop(read.pixels);
@@ -1032,6 +1041,7 @@ async function pasteFromClipboard(editor, file, point = null) {
           where,
           label: 'paste picture',
         });
+        pasteBar(editor, { object, kind: 'character', guessed, file, point, name });
         tell(`✅ ${name} is in the panel.`);
         return object;
       }
@@ -1043,7 +1053,9 @@ async function pasteFromClipboard(editor, file, point = null) {
       if (!stillWanted()) return null;
       const entry = await editor.assets.put(covered.blob, { width: covered.width, height: covered.height });
       if (!stillWanted()) return null;
-      return addImageObject(editor, comic, page, entry, placed.box, placed.index);
+      const object = addImageObject(editor, comic, page, entry, placed.box, placed.index);
+      pasteBar(editor, { object, kind: 'background', guessed, file, point });
+      return object;
     }
 
     // An object: the wand helps when it can, and the raw picture is kept when
@@ -1056,11 +1068,151 @@ async function pasteFromClipboard(editor, file, point = null) {
     const placed = placement(comic, page, 'object', width, height, where);
     const entry = await editor.assets.put(blob, { width, height });
     if (!stillWanted()) return null;
-    return addImageObject(editor, comic, page, entry, placed.box, undefined);
+    const object = addImageObject(editor, comic, page, entry, placed.box, undefined);
+    pasteBar(editor, { object, kind: 'object', guessed, file, point });
+    return object;
   } catch (e) {
     console.warn('That picture could not be pasted:', e);
     tell(reason || 'That picture could not be pasted.');
     return null;
+  }
+}
+
+// ------------------------------------------------------------- the bar ----
+
+/**
+ * The picture that was just pasted, and the bar that offers to change it
+ * (shortcut #1). One picture only: the bar is about the paste the child has
+ * just been given, so it goes as soon as that picture is not the one selected.
+ * @typedef {{ id: string, characterId: string, name: string, kind: string,
+ *   guessed: string, file: File, point: { x: number, y: number } | null,
+ *   panelId: string | null }} Pasted
+ */
+/** @type {Pasted | null} */
+let pasted = null;
+/** The bar while it shows: the pose bar's own class, so it docks the same way. */
+let pastedBar = null;
+
+/**
+ * Note the picture that just went in, so the bar can offer the other two kinds.
+ * @param {import('../../core/editor.js').Editor} editor
+ * @param {{ object: object, kind: string, guessed: string, file: File,
+ *   point: { x: number, y: number } | null, name?: string }} input
+ */
+function pasteBar(editor, { object, kind, guessed, file, point, name = '' }) {
+  pasted = {
+    id: object.id,
+    characterId: kind === 'character' ? object.characterId : '',
+    name,
+    kind,
+    guessed,
+    file,
+    point,
+    panelId: typeof object.panelId === 'string' && object.panelId ? object.panelId : null,
+  };
+  refreshCard(editor);
+}
+
+/** Take the bar away and forget the paste (Enter, Esc, or the picture gone). */
+function closeCard() {
+  pasted = null;
+  if (pastedBar) pastedBar.remove();
+  pastedBar = null;
+}
+
+/**
+ * Show the bar for the just-pasted picture, or take it away when that picture
+ * is not on the page or not the one selected any more.
+ * @param {import('../../core/editor.js').Editor} editor
+ */
+function refreshCard(editor) {
+  const record = pasted;
+  const page = editor.currentPage;
+  const ids = editor.selection;
+  const here = record && page && ids.length === 1 && ids[0] === record.id
+    ? page.objects.some((object) => object.id === record.id)
+    : false;
+  if (!here) {
+    closeCard();
+    return;
+  }
+  if (!pastedBar) {
+    pastedBar = document.createElement('div');
+    pastedBar.className = 'mychars-bar';
+    pastedBar.setAttribute('role', 'toolbar');
+    document.body.append(pastedBar);
+  }
+  pastedBar.setAttribute('aria-label', `${record.name || 'Picture'} — change what it is`);
+  renderPasteCard(pastedBar, cardModel(record.kind, record.guessed), {
+    onKind: (kind) => {
+      changeKind(editor, record, kind).catch((e) => console.warn('The picture did not change:', e));
+    },
+    onUndo: () => editor.stack.undo(),
+    onFix: () => {
+      fixIt(editor, record).catch((e) => console.warn('Could not open My stuff:', e));
+    },
+    onKeep: () => {
+      keepIt(editor, record).catch((e) => console.warn('The character was not kept:', e));
+    },
+  });
+}
+
+/**
+ * A chip: take the paste out again and do it once more as the kind the child
+ * chose, as one new 'paste picture' step. A character that came in as an
+ * object gains the wand and a name this way; a background loses to the panel.
+ * @param {import('../../core/editor.js').Editor} editor
+ * @param {Pasted} record
+ * @param {string} kind
+ */
+async function changeKind(editor, record, kind) {
+  if (!record || record.kind === kind) return;
+  const file = record.file;
+  const point = record.point;
+  closeCard();
+  // The second paste has no drop point and no selected picture to read the
+  // panel from, so the panel the first one landed in is remembered for it.
+  rememberPanel(editor.currentPageId, record.panelId);
+  editor.stack.undo(); // the paste itself, so the picture never doubles up
+  await pasteFromClipboard(editor, file, point, kind);
+}
+
+/**
+ * "🪄 Fix it": the guess was wrong in a way the chips cannot mend (the wizard
+ * took the wrong part of the picture), so the paste comes out and My stuff
+ * opens on the picture step with the same picture already loaded.
+ * @param {import('../../core/editor.js').Editor} editor
+ * @param {Pasted} record
+ */
+async function fixIt(editor, record) {
+  if (!record) return;
+  const file = record.file;
+  closeCard();
+  editor.stack.undo();
+  await openPictureStep(editor, { file, mode: 'new' });
+}
+
+/**
+ * "🎭 Keep for other comics": the character the paste just made goes into My
+ * cast, so it can be used in any comic (a character is the only kind My cast
+ * keeps whole; a picture is kept from My stuff).
+ * @param {import('../../core/editor.js').Editor} editor
+ * @param {Pasted} record
+ */
+async function keepIt(editor, record) {
+  if (!record || record.kind !== 'character' || !record.characterId) return;
+  try {
+    const castStore = await castStoreFor(editor);
+    await saveToCast(editor, castStore, {
+      kind: 'character',
+      id: record.characterId,
+      name: record.name,
+    });
+  } catch (e) {
+    console.warn('The character was not kept:', e);
+    tell(typeof e === 'object' && e && typeof e.message === 'string' && e.message
+      ? e.message
+      : 'That character could not be kept.');
   }
 }
 
@@ -1155,10 +1307,40 @@ export function setup(editor) {
   document.addEventListener('dragover', onDragOver);
   document.addEventListener('drop', onDrop);
 
+  /**
+   * Enter accepts the bar (the picture is fine as it is) and Esc closes it; a
+   * key belongs to a field being typed in, as everywhere else.
+   * @param {KeyboardEvent} event
+   */
+  function onCardKey(event) {
+    if (!pastedBar) return; // no bar on the screen: the keys are not ours
+    if (isTyping(event.target)) return;
+    if (document.querySelector('dialog[open]')) return;
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      closeCard();
+    } else if (event.key === 'Escape') {
+      closeCard(); // the app's own Esc still deselects, as it always did
+    }
+  }
+
+  document.addEventListener('keydown', onCardKey);
+
+  // The bar follows the selection, the picture and the page: a change of any
+  // of them either shows it again or puts it away.
+  const offs = [
+    editor.on('selection', () => refreshCard(editor)),
+    editor.on('change', () => refreshCard(editor)),
+    editor.on('page', () => refreshCard(editor)),
+  ];
+
   return () => {
     document.removeEventListener('paste', onPaste);
     document.removeEventListener('dragover', onDragOver);
     document.removeEventListener('drop', onDrop);
+    document.removeEventListener('keydown', onCardKey);
+    for (const off of offs) if (typeof off === 'function') off();
+    closeCard();
     if (ui) ui.destroy();
     ui = null;
   };
