@@ -18,7 +18,12 @@ import { addAssetCommand } from '../../core/assetEdits.js';
 import { makePaperTransparent, paperToWhite } from './cleanup.js';
 import { checkPictureBytes, checkPictureFile } from './files.js';
 import { fitInside, placeOnPage } from './resize.js';
-import { clipboardPicture, hasAppMarker, objectsFallbackPasted, panelForPaste, pastePlace, rememberedPanel } from './paste.js';
+import { clipboardPicture, hasAppMarker, objectsFallbackPasted, pastePlace, rememberedPanel } from './paste.js';
+import { placement } from '../../core/placeInPanel.js';
+import { guessKind, pictureStats, suggestName } from './smartImport.js';
+import { cropToCover } from './cropCover.js';
+import { backgroundProblem, removeBackground, trimTransparent } from '../mychars/background.js';
+import { addPictureCharacter } from '../mychars/save.js';
 import { isTouchView } from '../../core/shareFile.js';
 
 /** How much the "Clean paper" button whitens the paper. */
@@ -855,15 +860,16 @@ function canvasBlob(canvas, mime) {
 }
 
 /**
- * Read a clipboard picture and re-encode it at most 1600 px on the long side
- * (plan AI-CHATGPT section 6). PNG stays PNG so transparency survives, JPEG
- * stays JPEG at the picture tool's quality. The canvas and the decoded
- * bitmap are freed before returning.
+ * The picture bytes of a paste, read into pixels once: shrunk to the picture
+ * tool's 1600 px so the wand stays quick on a phone, then kept as an ImageData
+ * the smart paste can cut up without touching the canvas again.
  * @param {File | Blob} file
- * @param {'image/png' | 'image/jpeg'} mime
- * @returns {Promise<{ blob: Blob, width: number, height: number }>}
+ * @param {'image/png' | 'image/jpeg'} mime the bytes' own type: a photo stays a
+ *   photo (a JPEG re-encoded as PNG is many times bigger), so only a cut-out
+ *   picture becomes a PNG.
+ * @returns {Promise<{ width: number, height: number, pixels: ImageData, blob: Blob }>}
  */
-async function shrinkPastedPicture(file, mime) {
+async function readPixels(file, mime) {
   const drawn =
     typeof createImageBitmap === 'function'
       ? await createImageBitmap(file, { imageOrientation: 'from-image' })
@@ -875,32 +881,120 @@ async function shrinkPastedPicture(file, mime) {
     const canvas = document.createElement('canvas');
     canvas.width = size.width;
     canvas.height = size.height;
-    const context = canvas.getContext('2d');
+    const context = canvas.getContext('2d', { willReadFrequently: true });
     if (!context) throw new Error('This browser cannot show the picture.');
     context.drawImage(drawn, 0, 0, size.width, size.height);
+    const pixels = context.getImageData(0, 0, size.width, size.height);
     const blob = await canvasBlob(canvas, mime);
     canvas.width = 0; // let the pixels go now, not when the canvas is collected
     canvas.height = 0;
-    return { blob, width: size.width, height: size.height };
+    return { width: size.width, height: size.height, pixels, blob };
   } finally {
     if (typeof ImageBitmap !== 'undefined' && drawn instanceof ImageBitmap) drawn.close();
   }
 }
 
 /**
- * Put a picture from the clipboard on the page, in the panel the selection
- * (or the AI dialog's last request) points at, as one undo step.
+ * PNG bytes of one box of a picture, as the wand left it (see-through
+ * background kept). A whole-numbers crop, so the character is its own size.
+ * @param {ImageData} pixels the pixels after the wand
+ * @param {{ x: number, y: number, w: number, h: number }} box
+ * @returns {Promise<Blob>}
+ */
+async function boxBlob(pixels, box) {
+  const full = document.createElement('canvas');
+  full.width = pixels.width;
+  full.height = pixels.height;
+  const fullContext = full.getContext('2d');
+  if (!fullContext) throw new Error('This browser cannot show the picture.');
+  fullContext.putImageData(pixels, 0, 0);
+  const out = document.createElement('canvas');
+  out.width = Math.max(1, Math.round(box.w));
+  out.height = Math.max(1, Math.round(box.h));
+  const context = out.getContext('2d');
+  if (!context) throw new Error('This browser cannot show the picture.');
+  context.drawImage(full, box.x, box.y, out.width, out.height, 0, 0, out.width, out.height);
+  full.width = 0;
+  full.height = 0;
+  const blob = await canvasBlob(out, 'image/png');
+  out.width = 0;
+  out.height = 0;
+  return blob;
+}
+
+/**
+ * The wand, for a paste that guessed a character or an object: take the plain
+ * background off and crop to what is left. Null when it does not work — a
+ * photo or a plain block — and then the caller keeps the picture as it is.
+ * @param {ImageData} pixels changed in place
+ * @returns {{ box: { x: number, y: number, w: number, h: number } } | null}
+ */
+function wandCrop(pixels) {
+  try {
+    const result = removeBackground(pixels.data, pixels.width, pixels.height);
+    const box = trimTransparent(pixels.data, pixels.width, pixels.height);
+    if (!box || backgroundProblem(result, box)) return null;
+    return { box };
+  } catch (e) {
+    console.warn('The wand could not help this picture:', e);
+    return null;
+  }
+}
+
+/**
+ * Put one image object on the page: its bytes, then the object, in the paste's
+ * single undo step. `index` puts a background at the back of the page.
+ * @param {import('../../core/editor.js').Editor} editor
+ * @param {object} comic
+ * @param {object} page
+ * @param {{ hash: string, mime: string, width: number, height: number }} entry
+ * @param {{ x: number, y: number, w: number, h: number, panelId: string | null }} box
+ * @param {number | undefined} index
+ * @returns {object} the new object
+ */
+function addImageObject(editor, comic, page, entry, box, index) {
+  const object = createObject('image', {
+    assetHash: entry.hash,
+    x: box.x,
+    y: box.y,
+    w: box.w,
+    h: box.h,
+    panelId: box.panelId || null,
+  });
+  editor.stack.transaction('paste picture', () => {
+    editor.stack.execute(addAssetCommand(comic, entry));
+    editor.stack.execute(addObject(comic, page.id, object, index));
+  });
+  editor.select([object.id]);
+  return object;
+}
+
+/**
+ * Smart paste and drop (shortcut #1): a picture from the clipboard or a file
+ * dropped on the stage goes in straight away, in the panel it belongs in, as
+ * one 'paste picture' undo step (protected e2e/paste.spec.js and
+ * e2e/ai-picture.spec.js depend on exactly that: no card, no dialog, one step).
  *
- * The comic and the page are remembered before the slow part, and the paste
- * is dropped if either changed meanwhile, like addPicture does. Every
- * failure is one short message, never an uncaught error.
+ * The kind is guessed from the pixels: a tall subject on a plain border is a
+ * character (wand, then a picture character), a plain block or a busy upright
+ * picture is an object, a busy wide one is a background cropped to the panel.
+ * The bar that lets the child change its mind appears afterwards.
  * @param {import('../../core/editor.js').Editor} editor
  * @param {File} file
+ * @param {{ x: number, y: number } | null} [point] where it was dropped, in page units
  */
-async function pasteFromClipboard(editor, file) {
+async function pasteFromClipboard(editor, file, point = null) {
   const comic = editor.comic;
   const page = editor.currentPage;
+  if (!page) return null;
   const stillWanted = () => editor.comic === comic && comic.pages.includes(page);
+  // Where it goes is decided before the slow part, from what the child can see
+  // right now: the drop point, else one selected object, else the remembered panel.
+  const where = {
+    point,
+    selected: page.objects.filter((object) => editor.selection.includes(object.id)),
+    rememberedId: rememberedPanel(editor.currentPageId),
+  };
   /** The checked reason the picture was refused, shown instead of a general line. */
   let reason = null;
   try {
@@ -915,20 +1009,58 @@ async function pasteFromClipboard(editor, file) {
       reason = bytes.message;
       throw new Error(reason);
     }
-    // Where it goes is decided before the slow part, from what the child can
-    // see right now: one selected object, else the remembered panel.
-    const selected = page ? page.objects.filter((object) => editor.selection.includes(object.id)) : [];
-    const target = page ? panelForPaste(page, selected, rememberedPanel(editor.currentPageId)) : null;
-    if (!stillWanted()) return;
-    const made = await shrinkPastedPicture(file, bytes.mime);
-    if (!stillWanted()) return;
-    await addPicture(editor, made.blob, made.width, made.height, stillWanted, {
-      panelId: target ? target.id : null,
-      label: 'paste picture',
-    });
+    // The bytes are safe to use from here: a comic still opening has no store.
+    if (!editor.assets) throw new Error('Pictures cannot be saved yet. Please try again in a moment.');
+    const read = await readPixels(file, bytes.mime);
+    if (!stillWanted()) return null;
+    const stats = pictureStats(read.pixels.data, read.width, read.height);
+    let kind = guessKind(stats, read.width, read.height);
+
+    if (kind === 'character') {
+      const wand = wandCrop(read.pixels);
+      if (!wand) kind = 'object'; // no plain border: it is not a character, silently
+      else {
+        const blob = await boxBlob(read.pixels, wand.box);
+        if (!stillWanted()) return null;
+        const entry = await editor.assets.put(blob, { width: wand.box.w, height: wand.box.h });
+        if (!stillWanted()) return null;
+        const name = suggestName(comic.characters);
+        const object = addPictureCharacter(editor, {
+          name,
+          poseName: 'standing',
+          entry,
+          where,
+          label: 'paste picture',
+        });
+        tell(`✅ ${name} is in the panel.`);
+        return object;
+      }
+    }
+
+    if (kind === 'background') {
+      const placed = placement(comic, page, 'background', read.width, read.height, where);
+      const covered = await cropToCover(read.blob, read.width, read.height, placed.frame);
+      if (!stillWanted()) return null;
+      const entry = await editor.assets.put(covered.blob, { width: covered.width, height: covered.height });
+      if (!stillWanted()) return null;
+      return addImageObject(editor, comic, page, entry, placed.box, placed.index);
+    }
+
+    // An object: the wand helps when it can, and the raw picture is kept when
+    // it cannot (a photo, or a solid block with nothing to cut out).
+    const wand = wandCrop(read.pixels);
+    const width = wand ? wand.box.w : read.width;
+    const height = wand ? wand.box.h : read.height;
+    const blob = wand ? await boxBlob(read.pixels, wand.box) : read.blob;
+    if (!stillWanted()) return null;
+    const placed = placement(comic, page, 'object', width, height, where);
+    const entry = await editor.assets.put(blob, { width, height });
+    if (!stillWanted()) return null;
+    return addImageObject(editor, comic, page, entry, placed.box, undefined);
   } catch (e) {
     console.warn('That picture could not be pasted:', e);
     tell(reason || 'That picture could not be pasted.');
+    return null;
   }
 }
 
@@ -976,8 +1108,57 @@ export function setup(editor) {
 
   document.addEventListener('paste', onPaste);
 
+  /**
+   * Did this event happen on the stage (the page the child can see)? A drop
+   * anywhere else is left alone.
+   * @param {Event} event
+   * @returns {boolean}
+   */
+  function onStage(event) {
+    const view = editor.view;
+    const stage = view ? view.stage || (view.canvas && view.canvas.wrapperEl) : null;
+    return !!(stage && event.target instanceof Node && stage.contains(event.target));
+  }
+
+  /**
+   * A file dragged over the stage is ours to take: the browser must not open
+   * it in the tab instead.
+   * @param {DragEvent} event
+   */
+  function onDragOver(event) {
+    if (!onStage(event)) return;
+    event.preventDefault();
+  }
+
+  /**
+   * A drop on the stage (shortcut #1): the first PNG or JPEG lands where it was
+   * let go, in that panel, as one 'paste picture' undo step. Anything that is
+   * not a picture does nothing — and never makes the browser navigate away.
+   * @param {DragEvent} event
+   */
+  function onDrop(event) {
+    if (!onStage(event)) return;
+    event.preventDefault();
+    if (document.querySelector('dialog[open]')) return; // keys belong to the open dialog
+    const file = clipboardPicture(event.dataTransfer);
+    if (!file) return;
+    const view = editor.view;
+    const point = view && typeof view.screenToPage === 'function'
+      ? view.screenToPage({ x: event.clientX, y: event.clientY })
+      : null;
+    pasteFromClipboard(editor, file, point).catch((e) => {
+      console.warn('The dropped picture did not go in:', e);
+      tell('That picture could not be pasted.');
+    });
+  }
+
+  document.addEventListener('dragover', onDragOver);
+  document.addEventListener('drop', onDrop);
+
   return () => {
     document.removeEventListener('paste', onPaste);
+    document.removeEventListener('dragover', onDragOver);
+    document.removeEventListener('drop', onDrop);
     if (ui) ui.destroy();
     ui = null;
   };
