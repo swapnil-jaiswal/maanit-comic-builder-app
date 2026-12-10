@@ -9,11 +9,14 @@
  */
 import { KINDS } from '../../core/placeInPanel.js';
 import { KIND_LABELS } from './smartImport.js';
+import { openRecentTray } from '../mychars/recentTray.js';
 
 /** The words of the two buttons that act on the whole paste. */
 export const UNDO_LABEL = '↩️ Not right';
 export const FIX_LABEL = '🪄 Fix it';
 export const KEEP_LABEL = '🎭 Keep for other comics';
+/** The way back to a picture the comic has already taken in (piece B3-ui). */
+export const RECENT_LABEL = '🕘 Use again';
 
 /** @typedef {{ kind: string, label: string, pressed: boolean }} Chip */
 
@@ -70,5 +73,15 @@ export function renderPasteCard(container, model, handlers = {}) {
   button(UNDO_LABEL, () => { if (handlers.onUndo) handlers.onUndo(); });
   if (model.fix) button(FIX_LABEL, () => { if (handlers.onFix) handlers.onFix(); });
   if (model.keep) button(KEEP_LABEL, () => { if (handlers.onKeep) handlers.onKeep(); });
+  // The last button of all: the way back to a picture this comic already has.
+  // The card has done its job when this is pressed, so it CLOSES first (fix
+  // B2-5) and the tray takes the room the bar had. The card's own host does
+  // the closing (handlers.onRecent: closeCard, then the tray), because only it
+  // knows which bar is the card; the fallback is for a bar drawn with no host
+  // behind it.
+  button(RECENT_LABEL, () => {
+    if (handlers.onRecent) handlers.onRecent();
+    else openRecentTray();
+  });
   return { buttons };
 }

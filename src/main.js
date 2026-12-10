@@ -15,6 +15,7 @@ import { setupEditWords } from './ui/editWords.js';
 import { renderToolRail, watchRailScroll } from './ui/toolRail.js';
 import { setupShellHint } from './ui/shellHint.js';
 import { setupPageKeys } from './ui/pageKeys.js';
+import { setupRecentTray } from './packages/mychars/recentTray.js';
 import { setupDock } from './ui/dock.js';
 import './ui/dock.css';
 import { setupMobileShell } from './ui/mobileShell.js';
@@ -566,6 +567,8 @@ async function main() {
   // a package has already taken the key: it goes after the packages, so their
   // handlers have run first.
   setupPageKeys(editor, { isBusy: () => Boolean(activeTool && activeTool.id === 'draw') });
+  // 'u' opens "🕘 Use again", the last pictures this comic took in (piece B3-ui).
+  setupRecentTray(editor);
   renderTools();
   if (failed.length) say(`Some tools could not start: ${failed.map((f) => f.name).join(', ')}.`, { sticky: true });
 
