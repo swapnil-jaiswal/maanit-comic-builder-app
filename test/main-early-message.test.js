@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 /**
- * The first two things the save code says must reach the screen (src/main.js).
+ * The two things the save code says must reach the screen (src/main.js).
  *
  * A child can press Save, or pick a file to open, on the first second of the
  * page — before `loadPackages` and `setupSaving` have finished. A press made
@@ -15,10 +15,22 @@
  *
  * src/main.js is imported for real, as in test/main-start-failure.test.js:
  * everything main() builds the editor from is stubbed, and the page's elements
- * are stand-ins kept per id. The start-up here never finishes, which is the
- * window the early messages are said in.
+ * are stand-ins kept per id.
+ *
+ * The last case is the one that matters for a listener added LATE: start-up is
+ * held at `loadPackages` (a promise this test releases) and only then watched. A
+ * second `app-message` listener added after packages load — the shape the bug
+ * had — is registered by the time the gate is released, so the count below sees
+ * it. With start-up stuck at the gate, a late listener is never reached and the
+ * check could not fail.
  */
 import { describe, it, expect, vi, beforeAll } from 'vitest';
+
+/** The gate `loadPackages` waits on. The last case opens it. */
+let releasePackages = () => {};
+const packagesGate = new Promise((resolve) => {
+  releasePackages = () => resolve({ failed: [] });
+});
 
 vi.mock('../src/core/editor.js', () => ({
   Editor: class {
@@ -37,8 +49,8 @@ vi.mock('../src/core/editor.js', () => ({
 
 vi.mock('../src/core/assets.js', () => ({ AssetStore: { open: async () => ({ db: {} }) } }));
 
-// The start-up that never finishes: this is the gap a press lands in.
-vi.mock('../src/core/packages.js', () => ({ loadPackages: () => new Promise(() => {}) }));
+// Start-up waits here until a test releases it.
+vi.mock('../src/core/packages.js', () => ({ loadPackages: () => packagesGate }));
 
 vi.mock('../src/canvas/view.js', () => ({
   ZOOM_LEVELS: [1, 1.5],
@@ -51,6 +63,15 @@ vi.mock('../src/canvas/view.js', () => ({
   },
 }));
 vi.mock('../src/canvas/pageStrip.js', () => ({ PageStrip: class {} }));
+/** The phone's bars, the notes and the rail: not what this test is about. */
+vi.mock('../src/ui/mobileShell.js', () => ({ setupMobileShell: () => ({ stripReady() {} }) }));
+vi.mock('../src/ui/installNote.js', () => ({ initInstallNote() {} }));
+vi.mock('../src/ui/desktopSiteTip.js', () => ({ initDesktopSiteTip() {} }));
+vi.mock('../src/ui/shellHint.js', () => ({ setupShellHint: () => ({ refresh() {} }) }));
+vi.mock('../src/ui/dock.js', () => ({ setupDock() {} }));
+vi.mock('../src/ui/toolRail.js', () => ({ renderToolRail() {}, watchRailScroll: () => ({ update() {} }) }));
+vi.mock('../src/sw/register.js', () => ({ registerServiceWorker() {} }));
+vi.mock('../src/packages/shapes/api.js', () => ({ shapeDialogStartupDone() {} }));
 vi.mock('../src/ui/editWords.js', () => ({ setupEditWords: () => ({ open() {} }) }));
 vi.mock('../src/save/projects.js', () => ({ ComicStore: class {} }));
 vi.mock('../src/save/ui.js', () => ({ setupSaving: async () => {} }));
@@ -130,17 +151,22 @@ describe('src/main.js and the messages said while it starts', () => {
     };
   });
 
-  /** Import main() for real and let it run as far as the start-up that hangs. */
+  /** Import main() for real and let it run as far as this moment's start-up. */
   async function startMain() {
     await import('../src/main.js');
     await new Promise((resolve) => { setTimeout(resolve, 0); });
+  }
+
+  /** Send a message down the channel, the way src/save/ui.js does. */
+  function send(message) {
+    document.dispatchEvent(new CustomEvent('app-message', { detail: { message } }));
   }
 
   it('shows "Getting your comic ready…" while the app is still starting', async () => {
     await startMain();
 
     // What src/save/ui.js sends when Save is pressed on a cold page.
-    document.dispatchEvent(new CustomEvent('app-message', { detail: { message: 'Getting your comic ready…' } }));
+    send('Getting your comic ready…');
 
     expect(statusText.textContent).toBe('Getting your comic ready…');
     // Shown once, not twice: exactly one listener answers the message.
@@ -155,16 +181,14 @@ describe('src/main.js and the messages said while it starts', () => {
     await startMain();
     const before = statusText.writes;
 
-    document.dispatchEvent(new CustomEvent('app-message', {
-      detail: { message: 'Still starting — try again in a moment.' },
-    }));
+    send('Still starting — try again in a moment.');
 
     expect(statusText.textContent).toBe('Still starting — try again in a moment.');
     // One more message, one more write: the listener is not doubled.
     expect(statusText.writes).toBe(before + 1);
   });
 
-  it('hears the channel on one listener, added before main() and not again in it', async () => {
+  it('hears the channel on one listener, which is still the only one once start-up is past the packages', async () => {
     await startMain();
 
     // The listener that answers the first second of the page is the only one:
@@ -172,9 +196,16 @@ describe('src/main.js and the messages said while it starts', () => {
     // message after it, and could never hear the early ones).
     expect(messagesListened).toHaveLength(1);
 
+    // Start-up is let past `loadPackages`, which is where the old listener sat:
+    // whatever main() registers from here on is registered now.
+    releasePackages();
+    await new Promise((resolve) => { setTimeout(resolve, 0); });
+    await new Promise((resolve) => { setTimeout(resolve, 0); });
+    expect(messagesListened).toHaveLength(1);
+
     // And the line it writes to still answers exactly once per message.
     const before = statusText.writes;
-    document.dispatchEvent(new CustomEvent('app-message', { detail: { message: 'Hello' } }));
+    send('Hello');
     expect(statusText.textContent).toBe('Hello');
     expect(statusText.writes).toBe(before + 1);
   });

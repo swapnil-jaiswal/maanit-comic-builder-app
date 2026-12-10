@@ -586,10 +586,14 @@ async function main() {
   const shell = setupMobileShell(editor);
 
   if (assets) {
-    await setupSaving(editor, new ComicStore(assets.db), { say });
-    // From here Save and Open work even if something below fails: see the
-    // failed-start catch at the bottom of this file.
-    savingSetUp = true;
+    // The "saving is set up" flag is set the moment setupSaving announces the
+    // saver, not when this await returns: a start-up that throws later (My
+    // comics, the canvas, the page strip) must leave Save and Open working, and
+    // the failed-start catch at the bottom of this file must not turn them off.
+    await setupSaving(editor, new ComicStore(assets.db), {
+      say,
+      onSavers: () => { savingSetUp = true; },
+    });
   } else {
     /** @type {HTMLButtonElement} */ (document.getElementById('open-file')).disabled = true;
     /** @type {HTMLButtonElement} */ (document.getElementById('save-file')).disabled = true;

@@ -7,8 +7,8 @@
  * picked in that gap used to wait with nothing said, and after 20 s it was
  * dropped: the child had to find the file again and pick it a second time.
  *
- * It now gets the same "Getting your comic ready…" note as a press of Save, the
- * plain "try again" at 20 s, and the picked file is kept: when the app finally
+ * It now gets the same "Getting your comic ready…" note as a press of Save, a
+ * plain "your comic will open in a moment" at 20 s, and the picked file is kept: when the app finally
  * starts, the file is opened. The last test is the ordinary case - a file picked
  * after the app is ready opens at once - so the waiting path cannot pass by
  * breaking the one that was always fine.
@@ -120,7 +120,7 @@ describe('a file picked before the app has started', () => {
     await vi.advanceTimersByTimeAsync(20 * 1000);
 
     // Told plainly that the start is slow - but the pick is not thrown away.
-    expect(seen).toEqual(['Getting your comic ready…', 'Still starting — try again in a moment.']);
+    expect(seen).toEqual(['Getting your comic ready…', 'Still starting — your comic will open in a moment.']);
     expect(opened).toHaveLength(0);
 
     await ui.setupSaving(editor, fakeStore(), { say: () => {} });

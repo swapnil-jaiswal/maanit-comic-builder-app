@@ -315,7 +315,7 @@ describe('a file chosen before the app has started', () => {
     // 20 s in and the app is still starting: told plainly to try again - but the
     // picked file is kept, so a late start still opens it.
     await vi.advanceTimersByTimeAsync(READY_MS);
-    expect(seen).toEqual(['Getting your comic ready…', 'Still starting — try again in a moment.']);
+    expect(seen).toEqual(['Getting your comic ready…', 'Still starting — your comic will open in a moment.']);
     expect(opened).toHaveLength(0);
 
     await ui.setupSaving(editor, store, { say: (m) => seen.push(m) });
