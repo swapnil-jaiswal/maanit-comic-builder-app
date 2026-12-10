@@ -129,10 +129,13 @@ describe('the device\'s own record of the last check', () => {
     expect(localStorage.getItem('comic-studio.cast-bin-checked')).toBe(null);
     expect(localStorage.getItem('comic-studio.cast-bin-hold')).toBe(null);
     expect(readBinCheck().at).toBe(old + MINUTE);
-    // An old tab writing the old key again cannot bring the message back: the
-    // new key wins while it is there.
+    // The old key is removed at every write, so one found again was written
+    // since by an older copy of the app: the earlier of the two is read (this
+    // only moves the clock message; the count is kept on each row).
     localStorage.setItem('comic-studio.cast-bin-checked', String(old));
-    expect(readBinCheck().at).toBe(old + MINUTE);
+    expect(readBinCheck().at).toBe(old);
+    markBinCheck(old + 2 * MINUTE, old);
+    expect(readBinCheck().at).toBe(old + 2 * MINUTE);
     localStorage.clear();
   });
 

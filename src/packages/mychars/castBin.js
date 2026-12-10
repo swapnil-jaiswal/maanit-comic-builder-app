@@ -316,14 +316,18 @@ export function readBinCheck() {
   if (!storage) return { at: null };
   const value = storedJson(storage, BIN_CHECK_KEY);
   const stored = storedTime(value && value.at);
-  if (stored !== null) return { at: stored };
   let legacy = null;
   try {
     legacy = storedTime(storage.getItem(BIN_SEEN_KEY));
   } catch {
     // A key it cannot read is no baseline.
   }
-  return { at: legacy };
+  // Every write removes the old key, so one found here was written since the
+  // last check (by an older copy of the app): the earlier of the two is the
+  // honest "last opened". This only moves the clock message, never the count.
+  if (stored === null) return { at: legacy };
+  if (legacy === null) return { at: stored };
+  return { at: Math.min(stored, legacy) };
 }
 
 /**

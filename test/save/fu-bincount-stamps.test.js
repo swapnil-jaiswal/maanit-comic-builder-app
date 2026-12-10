@@ -42,15 +42,19 @@ describe('My comics keeps the bin\'s last open in one key', () => {
     expect(localStorage.getItem('comic-studio:bin-hold')).toBe(null);
   });
 
-  it('ignores the old key while the new one is there, so an old tab cannot keep the message on', () => {
-    // An old tab of this app still writes `comic-studio:bin-seen`. The new key
-    // wins whenever it holds a moment: reading both and taking the earlier one
-    // kept "the time on this laptop looks wrong" on for ever.
+  it('reads an old key written since the last check, and the next check clears it', () => {
+    // Every write removes `comic-studio:bin-seen`, so finding it beside the new
+    // key means an older copy of the app wrote it since: the earlier one is the
+    // honest last open (the protected clock-guard test builds exactly this).
     markBinCheck(T0 + 10 * DAY, null);
     localStorage.setItem('comic-studio:bin-seen', String(T0));
-    expect(readBinCheck()).toEqual({ at: T0 + 10 * DAY });
+    expect(readBinCheck()).toEqual({ at: T0 });
+    markBinCheck(T0 + 11 * DAY, T0);
+    expect(localStorage.getItem('comic-studio:bin-seen')).toBe(null);
+    expect(readBinCheck()).toEqual({ at: T0 + 11 * DAY });
     // With the new key gone, the old one is all there is: it is still read, so a
     // device that has just upgraded still explains itself.
+    localStorage.setItem('comic-studio:bin-seen', String(T0));
     localStorage.removeItem(BIN_CHECK_KEY);
     expect(readBinCheck()).toEqual({ at: T0 });
   });

@@ -24,7 +24,7 @@
 import { CAST_GONE_STORE, CAST_STORE, openDatabase, transactionError } from './assets.js';
 import { claimHashes, CLAIM_GRACE_MS, withPicturesLock } from './castGuard.js';
 import { MAX_POSES } from '../format/comic.js';
-import { binAboutToGo, binCountFor, binDaysInLeft, binExpired, binSeenMsOf } from '../save/projects.js';
+import { binAboutToGo, binCountFor, binDaysInLeft, binSeenMsOf } from '../save/projects.js';
 
 export { CAST_STORE };
 
@@ -609,7 +609,7 @@ export class CastStore {
    *   binnedAt: string, binSeenMs: number, daysLeft: number, waiting: boolean,
    *   clockWrong: boolean }[]>}
    */
-  async binList({ clockWrong = false, now = Date.now() } = {}) {
+  async binList({ clockWrong = false } = {}) {
     const rows = await this.tx('readonly', (store) => store.getAll());
     return rows
       .filter((row) => Boolean(row.binnedAt))
@@ -625,7 +625,7 @@ export class CastStore {
           // Its stamp says its time is up while its own count says it is not:
           // the clock cannot account for that row, the same rule My comics
           // keeps (projects.js binList).
-          clockWrong: Boolean(clockWrong) || (daysLeft > 0 && binExpired(row.binnedAt, now)),
+          clockWrong: Boolean(clockWrong) && daysLeft > 0,
         };
       })
       .sort((a, b) => (a.binnedAt < b.binnedAt ? 1 : -1));

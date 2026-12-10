@@ -364,11 +364,11 @@ describe('a comic the clock check could not judge', () => {
     // the list shows the days it really has.
     const [entry] = await store.binList({ clockWrong: true });
     expect(entry).toMatchObject({ id: comic.id, daysLeft: BIN_DAYS - 2, waiting: false, clockWrong: true });
-    // The very same days are shown with a clock the check could trust, and the
-    // entry still says the clock looks wrong — because the ROW disagrees with
-    // itself: its stamp says its time is up, its own count says it is not.
+    // With a clock the check could trust, the same days are shown and nothing
+    // blames the clock: a row whose own count lags its stamp is normal for a
+    // child who opens the app now and then (each open counts at most 2 days).
     const [trusted] = await store.binList();
-    expect(trusted).toMatchObject({ daysLeft: BIN_DAYS - 2, waiting: false, clockWrong: true });
+    expect(trusted).toMatchObject({ daysLeft: BIN_DAYS - 2, waiting: false, clockWrong: false });
 
     // And it is still the child's comic: taking it back works as it always did.
     const back = await store.restore(comic.id);

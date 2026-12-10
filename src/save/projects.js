@@ -233,7 +233,7 @@ export class ComicStore {
    *   what the check this list follows made of the laptop's clock
    * @returns {Promise<BinEntry[]>}
    */
-  async binList({ clockWrong = false, now = Date.now() } = {}) {
+  async binList({ clockWrong = false } = {}) {
     const rows = await this.tx('readonly', (store) => store.getAll());
     return rows
       .filter((row) => Boolean(row.binnedAt))
@@ -255,7 +255,7 @@ export class ComicStore {
           // The stamp says this comic's time is up; the row's own count says it
           // has days left. Nothing can be promised about a row the laptop's
           // clock cannot account for, so it is shown as waiting too.
-          clockWrong: Boolean(clockWrong) || (daysLeft > 0 && binExpired(binnedAt, now)),
+          clockWrong: Boolean(clockWrong) && daysLeft > 0,
         };
       })
       .sort((a, b) => (a.binnedAt < b.binnedAt ? 1 : -1));
