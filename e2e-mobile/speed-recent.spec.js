@@ -184,3 +184,87 @@ test('with nothing kept yet the tray says so', async ({ page }) => {
   await page.keyboard.press('u');
   await expect(page.getByText('Nothing yet. Paste a picture first! 📋')).toBeVisible();
 });
+
+/**
+ * One tall panel with a small picture on it, and one wide background on the
+ * shelf: "Use again" must cut the background to the panel's shape instead of
+ * squashing 800 x 200 into 570 x 1100 (the format has no crop).
+ */
+function tallComicFile() {
+  const files = {};
+  const assets = {};
+  const add = (png, w, h, extra = {}) => {
+    const hash = createHash('sha256').update(png).digest('hex');
+    assets[hash] = { hash, mime: 'image/png', width: w, height: h, ...extra };
+    files[`images/${hash}.png`] = [new Uint8Array(png), { level: 0 }];
+    return hash;
+  };
+  const plain = add(flatPng(60, 60, [10, 160, 10]), 60, 60);
+  const skyHash = add(flatPng(800, 200, [40, 120, 220]), 800, 200, {
+    shelf: 'background', label: 'Sky', shelvedAt: '2026-12-10T09:00:00.000Z',
+  });
+  const panel = { id: 'panel_tall', x: 30, y: 30, w: 570, h: 1100 };
+  const now = '2026-12-10T10:00:00.000Z';
+  const comic = {
+    format: 'comic-studio',
+    version: 3,
+    id: 'comic_speed_recent_tall',
+    title: 'Speed recent tall',
+    createdAt: now,
+    updatedAt: now,
+    page: { ...PAGE },
+    credits: [],
+    characters: [],
+    assets,
+    pages: [{
+      id: 'page_speed_tall',
+      kind: 'story',
+      layout: '1',
+      titleBar: null,
+      narration: '',
+      dialogue: [],
+      panels: [{ ...panel }],
+      objects: [{
+        id: 'obj_plain_tall',
+        type: 'image',
+        x: 100, y: 700, w: 150, h: 150,
+        rotation: 0,
+        flipX: false,
+        flipY: false,
+        locked: false,
+        panelId: 'panel_tall',
+        assetHash: plain,
+      }],
+    }],
+  };
+  files['comic.json'] = strToU8(JSON.stringify(comic));
+  return { file: Buffer.from(zipSync(files, { level: 0 })), skyHash, plain, panel };
+}
+
+test('a background used again is cut to the panel, never stretched', async ({ page }) => {
+  const { file, skyHash, plain, panel } = tallComicFile();
+  await openComic(page, file);
+  await selectPicture(page);
+
+  await page.keyboard.press('u');
+  const tray = page.locator('dialog', { hasText: '🕘 Use again' });
+  await expect(tray.locator('.mychars-card', { hasText: 'Sky' })).toHaveCount(1);
+  await tray.locator('.mychars-card', { hasText: 'Sky' }).click();
+  await expect(tray).toBeHidden();
+
+  const comic = await savedComic(page);
+  const sky = comic.pages[0].objects.filter((o) => o.assetHash !== skyHash && o.assetHash !== plain
+    && o.type === 'image');
+  const placed = sky[sky.length - 1];
+  expect(placed).toBeTruthy();
+  // Exactly over the panel: the cut copy is drawn 1:1, not stretched into it.
+  expect({ x: placed.x, y: placed.y, w: placed.w, h: placed.h })
+    .toEqual({ x: panel.x, y: panel.y, w: panel.w, h: panel.h });
+  // Its own picture has the panel's shape, not the 4:1 shape it was kept with.
+  const cut = comic.assets[placed.assetHash];
+  expect(cut).toBeTruthy();
+  expect(cut.width / cut.height).toBeCloseTo(panel.w / panel.h, 1);
+  // The picture on the shelf is untouched.
+  expect(comic.assets[skyHash].width).toBe(800);
+  expect(comic.assets[skyHash].height).toBe(200);
+});

@@ -959,10 +959,12 @@ function selectedImage(editor) {
  * The landing place to hand mychars/save.js, or null when nothing on the page
  * says where the child is working. It is the shape core/placeInPanel.js takes
  * (`{ selected, rememberedId }`), so a picture made in this dialog lands in the
- * panel a child is working in rather than in the middle of the page. Null keeps
- * the size and the spot a saved picture has always had (poses.js placeSize),
- * which is what the sample comic and every page without a chosen panel look
- * like.
+ * panel a child is working in rather than in the middle of the page.
+ *
+ * Null keeps the place and the size a picture has always had: a new character
+ * centred on the page (poses.js placeSize), and a kept object or background
+ * fitted to the panel it was tapped in (shelf.js objectPlace/backgroundPlace).
+ * That is what the sample comic and every page with nothing chosen look like.
  * @param {import('../../core/editor.js').Editor} editor
  * @returns {{ selected: object[], rememberedId: string | null } | null}
  */
@@ -1162,6 +1164,7 @@ async function putOnPage(hash, shelf) {
   }
   const page = editor.currentPage;
   const pageId = editor.currentPageId;
+  const comic = editor.comic;
   const panel = panelForPaste(page, selectedObjects(editor), rememberedPanel(pageId));
   // Where the child is working, for a background too. With nothing chosen the
   // picture keeps the place and the shape it has always had.
@@ -1169,7 +1172,7 @@ async function putOnPage(hash, shelf) {
   // The comic, the page and the dialog this press is for: a job that outlives
   // any of them must stop and give back what it wrote.
   const stale = () => !current || current.dialog !== dialog || current.editor !== editor
-    || editor.comic !== current.comic || editor.currentPageId !== pageId;
+    || editor.comic !== comic || editor.currentPageId !== pageId;
   try {
     if (shelf === 'background' && where) {
       await putBackgroundInPanel(editor, hash, where, stale);
