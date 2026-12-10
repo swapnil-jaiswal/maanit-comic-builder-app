@@ -684,6 +684,20 @@ function createLibrary(editor) {
   }
 
   /**
+   * How many 🕘 Recent renders have been asked for. A render waits on the
+   * packs (and on My cast), so two can overlap - placing a sticker twice, or a
+   * place during a search - and the older one can finish LAST. Only the newest
+   * render paints: a row drawn from an older answer would show the stickers in
+   * the wrong order, or the row the child is already gone from.
+   */
+  let renderCount = 0;
+
+  /** Is the child searching? The 🕘 Recent row names a set search does not draw from. */
+  function searching() {
+    return Boolean(search.value.trim());
+  }
+
+  /**
    * The 🕘 Recent row: the last stickers placed, any tab. Hidden when empty.
    *
    * Each entry is read back against the pack it came from before the row is
@@ -692,6 +706,7 @@ function createLibrary(editor) {
    * @returns {Promise<void>}
    */
   async function renderRecent() {
+    const mine = ++renderCount;
     const saved = readRecent();
     let list = saved;
     if (saved.length) {
@@ -701,8 +716,14 @@ function createLibrary(editor) {
         // A pack that will not load: the row keeps the copies it saved.
       }
     }
+    // A newer render has started while this one waited: its answer is the
+    // child's, and this older one must not paint over it.
+    if (mine !== renderCount) return;
     recents.textContent = '';
-    recents.hidden = !list.length;
+    // A search hides the row (it names a set the answers do not come from),
+    // and a render that lands while the child is still searching must not put
+    // it back: only leaving the search does.
+    recents.hidden = !list.length || searching();
     if (!list.length) return;
     const label = document.createElement('strong');
     label.className = 'stickers-recent-label';

@@ -381,6 +381,35 @@ export function setupMobileShell(editor, options = {}) {
   let againTimer = null;
 
   /**
+   * Has the page strip turned out never to come?
+   *
+   * 📄 Pages is the one press that cannot be answered without the strip: its
+   * tray is built with the strip, and its own word (stripReady) is the only
+   * thing that says so. src/main.js makes the canvas, then the strip, then
+   * says the word - all in one turn - so a strip that is not built by the end
+   * of the turn the canvas arrived in is a start that threw: it will never say,
+   * and a Pages press kept for it holds the whole queue for ever behind it,
+   * so a ✏️ Draw or a ▸ pressed after it never runs either. Once the page is
+   * drawn and the strip has still not said, the Pages press is dropped and the
+   * rest of the queue drains in its own order.
+   */
+  let stripFailed = false;
+
+  /** The one turn given to the strip to say it is built (see flushWaiting). */
+  let failTimer = null;
+
+  /**
+   * Drop every kept 📄 Pages press: there is no strip to open the tray with.
+   * The other presses are answered by the canvas alone, so they stay in place
+   * and keep the order the child made them in.
+   */
+  function dropPages() {
+    for (let i = waiting.length - 1; i >= 0; i -= 1) {
+      if (waiting[i].key === 'pages') waiting.splice(i, 1);
+    }
+  }
+
+  /**
    * Has the editor said which comic it now holds (its `comic` event)? Until it
    * has, the comic on screen is the sample the page started with, and its page
    * count is not the child's (see sync() below).
@@ -573,6 +602,9 @@ export function setupMobileShell(editor, options = {}) {
       go();
       return;
     }
+    // 📄 Pages for a strip that never came: there is no tray to open, and
+    // keeping it would hold every press made after it (see stripFailed).
+    if (key === 'pages' && stripFailed) return;
     if (!waiting.length && (pressReady(key) || forced)) {
       go();
       return;
@@ -601,7 +633,29 @@ export function setupMobileShell(editor, options = {}) {
    *   found no canvas (see stripReady below), so nothing is held for ever.
    */
   function flushWaiting(force = false) {
-    while (waiting.length && (force || pressReady(waiting[0].key))) {
+    while (waiting.length) {
+      if (!force && !pressReady(waiting[0].key)) {
+        // 📄 Pages kept for a strip that is not coming: the page is drawn, so
+        // the canvas answered every other press in this queue, and the strip
+        // was built (or threw) in that same turn. Give it one more turn, then
+        // drop the impossible Pages press and drain the rest in order - a
+        // Pages press must never hold ✏️ Draw and ◂ / ▸ for ever (Sol).
+        if (waiting[0].key === 'pages' && pageIsDrawn() && !stripSaid && !stripFailed && failTimer === null) {
+          failTimer = win.setTimeout(() => {
+            failTimer = null;
+            if (stripSaid) {
+              flushWaiting();
+              return;
+            }
+            // The page is drawn and the strip (made in that same turn) never
+            // said: its start threw, and no tray will ever be there.
+            stripFailed = true;
+            dropPages();
+            flushWaiting();
+          }, 0);
+        }
+        return;
+      }
       // The comic filter is still the child's: a press made for another comic
       // was dropped in the editor's `comic` handler, and none is left here.
       const { go } = /** @type {{ go: () => void }} */ (waiting.shift());
@@ -854,6 +908,10 @@ export function setupMobileShell(editor, options = {}) {
       if (againTimer !== null) {
         win.clearTimeout(againTimer);
         againTimer = null;
+      }
+      if (failTimer !== null) {
+        win.clearTimeout(failTimer);
+        failTimer = null;
       }
       for (const off of offs) off();
       if (watching) watching.disconnect();
