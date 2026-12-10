@@ -114,11 +114,11 @@ describe('a check taken by a clock that was ahead', () => {
   it('a comic binned while the clock was a year ahead goes about 30 days after the clock is put right', async () => {
     const ahead = T0 + 365 * DAY;
     const { store, comic } = await binnedComic('binned-ahead', ahead);
-    // The clock is put right: the binnedAt stamp no calendar can explain moves
-    // to now, and nothing is counted yet.
+    // The clock is put right: the stamp stays as it was written, and nothing is
+    // counted yet.
     expect(await store.purgeBin(T0)).toEqual([]);
     const [reset] = await allRows(store);
-    expect(reset.binnedAt).toBe(new Date(T0).toISOString());
+    expect(reset.binnedAt).toBe(new Date(ahead).toISOString());
     expect(reset.binSeenMs).toBe(0);
     expect(reset.binCountedAt).toBe(new Date(T0).toISOString());
 
@@ -156,7 +156,7 @@ describe('a check taken by a clock that was ahead', () => {
 
     expect(await castStore.purgeBin(T0)).toEqual([]);
     expect(await castStore.get('zap')).toMatchObject({
-      binnedAt: new Date(T0).toISOString(),
+      binnedAt: new Date(T0 + 365 * DAY).toISOString(),
       binSeenMs: 0,
       binCountedAt: new Date(T0).toISOString(),
     });
@@ -234,5 +234,23 @@ describe('a row that arrives with a count', () => {
     expect(row).not.toBeNull();
     expect(row.binSeenMs).toBeUndefined();
     expect(row.binCountedAt).toBeUndefined();
+  });
+});
+
+describe('a clock that fell back to 2000 for one open', () => {
+  it('does not delete a comic before its 30 real days', async () => {
+    const { store, comic } = await binnedComic('flat-battery', T0);
+    const Y2000 = Date.parse('2000-01-01T00:00:00.000Z');
+    expect(await store.purgeBin(Y2000)).toEqual([]);
+    expect(await store.purgeBin(T0 + 60000)).toEqual([]);
+    const [row] = await allRows(store);
+    expect(row.binnedAt).toBe(new Date(T0).toISOString());
+    let goneDay = 0;
+    for (let day = 1; day <= 45 && !goneDay; day += 1) {
+      if ((await store.purgeBin(T0 + day * DAY)).length) goneDay = day;
+    }
+    expect(goneDay).toBeGreaterThanOrEqual(30);
+    expect(goneDay).toBeLessThanOrEqual(32);
+    expect(await store.load(comic.id)).toBeNull();
   });
 });

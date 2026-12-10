@@ -251,9 +251,8 @@ export class ComicStore {
           // Its days are up and it is still here: a window has it open, and it
           // can still be taken back.
           waiting: daysLeft === 0,
-          // The stamp says this comic's time is up; the row's own count says it
-          // has days left. Nothing can be promised about a row the laptop's
-          // clock cannot account for, so it is shown as waiting too.
+          // This check saw the laptop's clock jump and the row still has days
+          // left: its line explains the wait.
           clockWrong: Boolean(clockWrong) && daysLeft > 0,
         };
       })
@@ -351,10 +350,6 @@ export class ComicStore {
               ...row,
               binSeenMs: count.binSeenMs,
               binCountedAt: new Date(count.binCountedAt).toISOString(),
-              // Set only when a clock that was ahead put the stamp itself in
-              // the future: the comic went in now, as far as a real calendar
-              // goes, and counts its 30 days from here.
-              ...(count.binnedAt ? { binnedAt: count.binnedAt } : {}),
             });
           }
         }
@@ -563,17 +558,16 @@ function binStampAhead(row, now) {
  * A mark MORE THAN BIN_CLOCK_SLACK_MS ahead of this clock is the other half of
  * the same rule: that check was taken by a clock that was wrong, and nothing it
  * counted can be trusted. The row starts again from nothing — `binSeenMs` 0 and
- * `binCountedAt` = now — and, when its `binnedAt` is that far ahead too (it went
- * in while the clock was wrong), the stamp moves to now as well. A clock put
- * back therefore restarts the count instead of freezing it, and no sequence of
- * clock changes can reach thirty counted days without thirty real days: every
- * backwards step wipes what the forward steps earned, at most two days a check.
+ * `binCountedAt` = now. The row's `binnedAt` is never rewritten: a clock that
+ * fell back (a flat clock battery saying 2000) would otherwise move a true stamp
+ * into the past for good. A clock put back therefore restarts the count instead
+ * of freezing it, and every backwards step wipes what forward steps earned. Each
+ * check counts at most two days, so only a clock moved forward step by step, on
+ * purpose, could empty the bin sooner than thirty real days.
  * @param {any} row
  * @param {number} [now] milliseconds since 1970
  * @returns {{ add: number, binSeenMs: number, binCountedAt: number,
- *   binnedAt?: string, changed: boolean }} `changed` is true when the row has to
- *   be written back, and `binnedAt` is set only when the row's stamp has to move
- *   to now (a clock that was ahead when it went in)
+ *   changed: boolean }} `changed` is true when the row has to be written back
  */
 export function binCountFor(row, now = Date.now()) {
   const seen = binSeenMsOf(row);
@@ -582,9 +576,7 @@ export function binCountFor(row, now = Date.now()) {
     return { add: 0, binSeenMs: 0, binCountedAt: now, changed: true };
   }
   if (Number.isFinite(now) && countedAt - now > BIN_CLOCK_SLACK_MS) {
-    const reset = { add: 0, binSeenMs: 0, binCountedAt: now, changed: true };
-    if (binStampAhead(row, now)) reset.binnedAt = new Date(now).toISOString();
-    return reset;
+    return { add: 0, binSeenMs: 0, binCountedAt: now, changed: true };
   }
   if (!(Number.isFinite(now) && now > countedAt)) {
     return { add: 0, binSeenMs: seen, binCountedAt: countedAt, changed: false };
@@ -645,7 +637,9 @@ export function binAboutToGo(row, seenMs = 0, now = Date.now()) {
   if (!row || !row.binnedAt) return false;
   const seen = Number.isFinite(seenMs) && seenMs > 0 ? seenMs : 0;
   if (seen < BIN_MS) return false;
-  return binExpired(row.binnedAt, now);
+  // A stamp in the future came from a clock that was ahead when it went in; its
+  // own thirty counted days are what decide then, or it would wait for that date.
+  return binExpired(row.binnedAt, now) || binStampAhead(row, now);
 }
 
 /**

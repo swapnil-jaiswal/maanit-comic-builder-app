@@ -627,9 +627,8 @@ export class CastStore {
           daysLeft,
           // Its days are up and it is still here: it can still be taken back.
           waiting: daysLeft === 0,
-          // Its stamp says its time is up while its own count says it is not:
-          // the clock cannot account for that row, the same rule My comics
-          // keeps (projects.js binList).
+          // This check saw the laptop's clock jump and the row still has days
+          // left (the same rule My comics keeps, projects.js binList).
           clockWrong: Boolean(clockWrong) && daysLeft > 0,
         };
       })
@@ -679,9 +678,6 @@ export class CastStore {
               ...row,
               binSeenMs: count.binSeenMs,
               binCountedAt: new Date(count.binCountedAt).toISOString(),
-              // Only when a clock that was ahead put the item's own stamp in
-              // the future: it went in now, and counts from here.
-              ...(count.binnedAt ? { binnedAt: count.binnedAt } : {}),
             });
           }
         }
