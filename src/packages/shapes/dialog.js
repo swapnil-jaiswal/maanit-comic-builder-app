@@ -80,6 +80,12 @@ const WARNING_TEXT = Object.freeze({
 /** The preview picture's width, in device pixels. A thumbnail is plenty. */
 const PREVIEW_WIDTH = 360;
 
+/** The keys that scroll a dialog: a press of one is the child's own scroll. */
+const SCROLL_KEYS = ['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '];
+
+/** How wide the strip at a dialog's right edge is, where its scrollbar sits. */
+const SCROLLBAR_GRAB = 24;
+
 /** @typedef {{ kind: string, pageNumber: number, pageId: string, objectId?: string }} Warning */
 
 /**
@@ -176,16 +182,21 @@ export function createShapeDialog(editor) {
   /** The id of the last page copy, until the dialog is opened again. */
   let lastCopyId = null;
   /**
-   * The dialog's `scrollTop` as this code last left it.
+   * Has the child taken the dialog's scroll into their own hands?
    *
-   * The dialog scrolls itself to keep the warnings readable. A child can scroll
-   * it too, and a re-scroll after the preview's picture decodes would then pull
-   * the dialog back out from under their finger: a picture decode can take a
-   * moment on a phone, and in that moment the child may already be reading the
-   * preview. So the code only re-scrolls while the dialog is still where it put
-   * it -- if it has moved since, the scroll was the child's and is left alone.
+   * The re-scrolls after the preview arrives, fails or finishes decoding are
+   * there to keep the warnings readable, but they must never pull the dialog
+   * back out from under a child who scrolled it while the picture was being
+   * made. Where the scroll is cannot answer that: a browser trims the scroll
+   * range on its own (a shorter preview box, scroll anchoring after a reflow)
+   * and moves `scrollTop` with nobody touching anything, which then looks
+   * exactly like the child's own scroll and left the warnings under the footer.
+   * So the child's own input is watched instead (wheel, finger, scrolling keys,
+   * a press on the scrollbar) and nothing else counts as the child. It is put
+   * back to false when the dialog opens and whenever a new plan is shown
+   * (review fix 5).
    */
-  let ourScroll = 0;
+  let childScrolled = false;
 
   const dialog = /** @type {HTMLDialogElement} */ (el('dialog', 'shapes-dialog'));
   dialog.setAttribute('aria-labelledby', 'shapes-title');
@@ -358,20 +369,53 @@ export function createShapeDialog(editor) {
       dialog.scrollTop += box.top - visibleTop;
     } else if (box.bottom > footerTop + 0.5) dialog.scrollTop += box.bottom - footerTop;
     else if (box.top < visibleTop - 0.5) dialog.scrollTop -= visibleTop - box.top;
-    ourScroll = dialog.scrollTop;
   }
 
   /**
-   * Has the child scrolled the dialog since this code last placed it?
-   *
-   * Every scroll this code makes records where it left the dialog; anything
-   * else that moves it is the child's (a finger, a wheel, a scrollbar). The
-   * re-scroll after the preview's picture decodes asks this first, so it never
-   * overrides a scroll the child just made (review fix 5's own re-scroll).
+   * A press on the dialog's own scrollbar: the dialog itself is the target (a
+   * press on any of its controls is not), and the pointer is in the strip at
+   * its right edge where the bar sits.
+   * @param {PointerEvent} event
    * @returns {boolean}
    */
-  function childHasScrolled() {
-    return Math.abs(Number(dialog.scrollTop) - ourScroll) > 1;
+  function pressedTheScrollbar(event) {
+    if (event.target !== dialog) return false;
+    const view = dialog.getBoundingClientRect();
+    return event.clientX >= view.right - SCROLLBAR_GRAB;
+  }
+
+  /**
+   * Watch the input that scrolls the dialog, and nothing else.
+   *
+   * A wheel, a finger on the content, a scrolling key, or a press on the
+   * scrollbar is the child taking the scroll; a `scrollTop` that moved by
+   * itself (a browser trim, scroll anchoring) is not, and must not stop the
+   * warnings being scrolled clear (review fix 5).
+   */
+  function watchScrollInput() {
+    const take = () => { childScrolled = true; };
+    dialog.addEventListener('wheel', take, { passive: true });
+    dialog.addEventListener('touchstart', take, { passive: true });
+    dialog.addEventListener('touchmove', take, { passive: true });
+    dialog.addEventListener('pointerdown', (event) => {
+      if (pressedTheScrollbar(event)) take();
+    });
+    dialog.addEventListener('keydown', (event) => {
+      if (!SCROLL_KEYS.includes(event.key)) return;
+      // Space on a button is that button's press, not a scroll of the dialog.
+      const target = event.target;
+      if (event.key === ' ' && target !== dialog && target !== document.body) return;
+      take();
+    });
+  }
+
+  /**
+   * A re-scroll the child may have pre-empted: only while they have not
+   * scrolled the dialog themselves since the plan was shown.
+   */
+  function scrollWarningsIfChildKept() {
+    if (childScrolled) return;
+    scrollWarningsIntoView();
   }
 
   /**
@@ -389,6 +433,9 @@ export function createShapeDialog(editor) {
 
   /** Work the picked shape out from the comic as it is now, warnings included. */
   function refreshPlan() {
+    // A new plan is a new thing to read: a scroll the child made for the last
+    // one no longer pre-empts the re-scroll of this one.
+    childScrolled = false;
     const current = shapeOf(editor.comic.page);
     if (selected === current) {
       plan = null;
@@ -439,18 +486,20 @@ export function createShapeDialog(editor) {
       picture.hidden = false;
       previewNote.textContent = '';
       // A shown picture is taller than the empty box it replaced: the warnings
-      // below it have just moved down, possibly under the footer (fix 4).
-      scrollWarningsIntoView();
+      // below it have just moved down, possibly under the footer (fix 4). A
+      // child who scrolled the dialog while the picture was being made keeps
+      // their place instead (review fix 5).
+      scrollWarningsIfChildKept();
       // The box grows again once the browser has decoded the picture and knows
       // its real height, which can take a moment after `src` is set, so the
       // warnings are scrolled clear again then (review fix 5). A window whose
       // images have no decode() keeps the call above and nothing else. Only
-      // while the dialog is still where it was left: a child who scrolled it
-      // while the picture was decoding keeps their place, rather than being
-      // pulled back to the warnings.
+      // while the child has not scrolled the dialog themselves: a wheel or a
+      // finger while the picture was decoding is theirs to keep, and a
+      // `scrollTop` the browser moved by itself is not.
       if (typeof picture.decode === 'function') {
         picture.decode()
-          .then(() => { if (token === previewToken && !childHasScrolled()) scrollWarningsIntoView(); })
+          .then(() => { if (token === previewToken && !childScrolled) scrollWarningsIntoView(); })
           .catch(() => {});
       }
     } catch (error) {
@@ -459,8 +508,9 @@ export function createShapeDialog(editor) {
       picture.hidden = true;
       previewNote.textContent = 'The picture could not be made, but Change still works.';
       // The note takes the picture's place and can wrap to two lines on a
-      // phone, which moves the warnings too (fix 4).
-      scrollWarningsIntoView();
+      // phone, which moves the warnings too (fix 4) -- unless the child has
+      // scrolled the dialog themselves, whose place is theirs (review fix 5).
+      scrollWarningsIfChildKept();
     }
   }
 
@@ -734,8 +784,7 @@ export function createShapeDialog(editor) {
     lastCopyId = null;
     openCopy.hidden = true;
     // A dialog opened again starts at the top: any scroll it had is gone with
-    // the closing, and the first place this code leaves it is its own.
-    ourScroll = dialog.scrollTop;
+    // the closing, and `refreshPlan` below clears the child's scroll with it.
     refreshPlan();
     paint();
     if (!dialog.open) {
@@ -758,6 +807,10 @@ export function createShapeDialog(editor) {
     if (typeof dialog.close === 'function' && dialog.open) dialog.close();
     else dialog.removeAttribute('open');
   }
+
+  // The child's own scrolling of the dialog, watched from the start, so it is
+  // never mistaken for this code's own re-scroll (review fix 5).
+  watchScrollInput();
 
   // Esc closes, in every browser: the dialog's own cancel event where there is
   // one, and the key itself for the windows that do not send it.

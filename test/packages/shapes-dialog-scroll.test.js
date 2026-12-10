@@ -64,7 +64,7 @@ describe('Change shape: the warnings stay clear of the footer', () => {
    * Wide page, with the dialog's geometry stubbed.
    * @returns {{ dialog: HTMLElement, footer: HTMLElement, area: HTMLElement,
    *   picture: HTMLElement, note: HTMLElement, layout: object, editor: Editor,
-   *   scrolled: () => number, scrollTo: (v: number) => void }}
+   *   scrolled: () => number, scrollTo: (v: number) => void, wheel: () => void }}
    */
   function start() {
     const comic = createComic('Scroll test');
@@ -116,6 +116,8 @@ describe('Change shape: the warnings stay clear of the footer', () => {
       editor,
       scrolled: () => scrollTop,
       scrollTo: (value) => { scrollTop = value; },
+      /** The child turns the wheel over the dialog. */
+      wheel: () => { dialog.dispatchEvent(new window.Event('wheel', { bubbles: true })); },
     };
   }
 
@@ -191,11 +193,85 @@ describe('Change shape: the warnings stay clear of the footer', () => {
     });
     await pickWide(h);
     expect(h.scrolled(), 'the warnings were scrolled clear when they arrived').toBe(40);
-    // The child scrolls down to read the rest of the dialog.
+    // The child turns the wheel, and the dialog follows their finger.
+    h.wheel();
     h.scrollTo(300);
     decoded();
     await settle();
     expect(h.scrolled(), "the decode left the child's scroll where the child put it").toBe(300);
+  });
+
+  it('keeps the place of a child who scrolled while the picture was being made', async () => {
+    const h = start();
+    // A decode that settles later, and a wheel the browser has not acted on
+    // yet: the child is scrolling, but `scrollTop` is still where this code put
+    // it, so the position alone would take the wheel for the code's own scroll.
+    let decoded = null;
+    let grown = false;
+    h.picture.decode = () => new Promise((resolve) => { decoded = resolve; });
+    const area = h.area.getBoundingClientRect;
+    h.area.getBoundingClientRect = () => {
+      const shift = grown ? 200 : (h.picture.hidden ? 0 : 120);
+      const now = area();
+      return { top: now.top + shift, bottom: now.bottom + shift, height: now.height };
+    };
+    await pickWide(h);
+    expect(h.scrolled(), 'the warnings were scrolled clear while the picture loaded').toBe(160);
+    h.wheel();
+    expect(h.scrolled(), 'the wheel has not moved the dialog yet').toBe(160);
+    grown = true;
+    decoded();
+    await settle();
+    expect(h.scrolled(), 'the decode did not pull the dialog back from the child').toBe(160);
+  });
+
+  it('re-scrolls when the browser trims the scroll and the child did not', async () => {
+    const h = start();
+    // The browser trims the scroll range itself -- a shorter preview box, or
+    // scroll anchoring after a reflow -- with nobody touching anything. That
+    // moved `scrollTop`, but it is not the child, so the warnings must still be
+    // scrolled clear when the picture arrives.
+    let decoded = null;
+    let grown = false;
+    h.picture.decode = () => new Promise((resolve) => { decoded = resolve; });
+    const area = h.area.getBoundingClientRect;
+    h.area.getBoundingClientRect = () => {
+      const shift = grown ? 200 : (h.picture.hidden ? 0 : 120);
+      const now = area();
+      return { top: now.top + shift, bottom: now.bottom + shift, height: now.height };
+    };
+    await pickWide(h);
+    expect(h.scrolled(), 'the warnings were scrolled clear while the picture loaded').toBe(160);
+    h.scrollTo(120); // the browser's own trim: no wheel, no finger, no key
+    grown = true;
+    decoded();
+    await settle();
+    expect(h.scrolled(), 'the trim was not taken for the child scrolling').toBe(240);
+  });
+
+  it('leaves a child who is scrolling alone when the picture fails', async () => {
+    let fail = null;
+    renderPageImage.mockImplementation(() => new Promise((resolve, reject) => { fail = reject; }));
+    const h = start();
+    const area = h.area.getBoundingClientRect;
+    h.area.getBoundingClientRect = () => {
+      // The failure note takes two lines where the picture would have been.
+      const failed = h.note.textContent.startsWith('The picture could not be made');
+      const now = area();
+      const shift = failed ? 120 : 0;
+      return { top: now.top + shift, bottom: now.bottom + shift, height: now.height };
+    };
+    h.dialog.querySelector('.shape-card[data-shape="wide"]').click();
+    expect(h.dialog.querySelectorAll('.shapes-warning').length).toBeGreaterThan(0);
+    expect(h.scrolled(), 'the warnings were clear of the footer while the picture was made').toBe(40);
+    // The renderer is loaded on the fly, so the call is a moment after the tap.
+    await settle();
+    expect(typeof fail, 'the dialog asked for the picture').toBe('function');
+    h.wheel();
+    fail(new Error('no picture'));
+    await settle();
+    expect(h.note.textContent).toBe('The picture could not be made, but Change still works.');
+    expect(h.scrolled(), 'the failure did not pull the dialog back from the child').toBe(40);
   });
 
   it('scrolls them clear again when the preview fails', async () => {

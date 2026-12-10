@@ -48,19 +48,33 @@ const SMALL_ON_SCREEN = 3 * 44;
  * builds it (`this[handler] = this[handler].bind(this)`) and gives the bound
  * copies to `addEventListener`, so noting which object a `bind` call is bound
  * to leaves this file holding the very canvas the page drew with, and nothing
- * in src/ knows a test is running. The patch puts `bind` back the moment the
- * canvas is caught, so only the app's own start-up ever goes through it.
+ * in src/ knows a test is running.
+ *
+ * Only a canvas inside #stage will do, and the newest one wins. Fabric builds
+ * other interactive canvases of its own -- every picture the app renders (the
+ * shape dialog's preview, an export) gets one, off the document -- so the first
+ * one caught is not necessarily the child's page. A canvas mounted in #stage is
+ * the page, and a later one replaces an earlier one: the canvas is rebuilt when
+ * a comic is opened, and the stale one would answer for a page nobody is
+ * looking at any more. The patch therefore stays in place for the run (its
+ * check is a property test, and only a Fabric canvas passes it) so a rebuilt
+ * page canvas is caught too, and `measure` refuses a canvas that is not the one
+ * in #stage any more.
  */
 async function ready(page) {
   await page.addInitScript(() => {
     const nativeBind = Function.prototype.bind;
+    /** The element of a Fabric canvas, whichever shape `elements.lower` has. */
+    const lowerEl = (owner) => owner.elements.lower.el || owner.elements.lower;
     Function.prototype.bind = function patchedBind(...args) {
       const bound = nativeBind.apply(this, args);
       const owner = args[0];
-      // An interactive Fabric canvas holds both of its elements; that is it.
+      // An interactive Fabric canvas holds both of its elements; the page's own
+      // is the one mounted in #stage.
       if (owner && owner.elements && owner.elements.lower && owner.elements.upper) {
-        globalThis.__fabricCanvas = owner;
-        Function.prototype.bind = nativeBind;
+        const stage = document.getElementById('stage');
+        // Newest wins: a rebuilt canvas is the one on screen now.
+        if (stage && stage.contains(lowerEl(owner))) globalThis.__fabricCanvas = owner;
       }
       return bound;
     };
@@ -109,10 +123,21 @@ async function measure(page, ref) {
   return page.evaluate((wanted) => {
     const canvas = globalThis.__fabricCanvas;
     if (!canvas) throw new Error('The page never showed its Fabric canvas, so the handles cannot be read.');
+    // The canvas this file holds has to be the one in #stage: a picture render
+    // builds a canvas of its own off the document, and a rebuilt page would
+    // leave an older one behind.
+    const stage = document.getElementById('stage');
+    const lower = canvas.elements.lower.el || canvas.elements.lower;
+    if (!stage || !stage.contains(lower)) throw new Error('The Fabric canvas this file caught is not the one in #stage.');
     // The picker selects what it placed, so the selection is the sticker just
-    // added for `wanted`; reading it off the live canvas is what draws it.
-    const fo = canvas.getActiveObject();
+    // added: exactly one object, and the one drawn from `wanted`. Reading it off
+    // the live canvas is what draws it.
+    const active = canvas.getActiveObjects();
+    const fo = active[0];
     if (!fo) throw new Error(`Nothing is selected on the canvas, so there is no sticker for ${wanted}.`);
+    /** The pack item a live sticker was drawn from (its own `stickerKey`). */
+    const refOf = (obj) => (typeof obj.stickerKey === 'string' ? obj.stickerKey.split('|')[2] : '');
+    const placed = canvas.getObjects().filter((obj) => refOf(obj) === wanted);
     fo.setCoords();
     const zoom = fo.canvas.getZoom();
     const width = Math.abs(fo.width * fo.scaleX) * zoom;
@@ -167,6 +192,16 @@ async function measure(page, ref) {
       handles,
       coveredShare: covered / (steps * steps),
       onArtwork: onArtwork.map((h) => h.key),
+      // What is selected, so the numbers above are known to be about the
+      // sticker this file just placed and not about something else on the page.
+      selection: {
+        count: active.length,
+        id: fo.comicId,
+        ref: refOf(fo),
+        isPlaced: placed.length === 1 && placed[0] === fo,
+        placedCount: placed.length,
+        placedIds: placed.map((obj) => obj.comicId),
+      },
     };
   }, ref);
 }
@@ -183,6 +218,16 @@ for (const size of SIZES) {
       // Only a touch screen has this problem, and only a small object needs
       // the handles moved: the laptop runs this project too, and skips.
       test.skip(!seen.coarse, 'the handles only stand off an object on a touch screen');
+
+      // What is selected is the sticker this test placed: one active object,
+      // drawn from the ref the picker gave it, and its id is that sticker's.
+      expect(seen.selection.count, 'a finger on a phone selects one object').toBe(1);
+      expect(seen.selection.ref, 'the selection is not the sticker that was just placed').toBe(ref);
+      expect(seen.selection.placedCount, 'the page does not hold exactly one of that sticker').toBe(1);
+      expect(seen.selection.isPlaced, 'the selection is not the sticker that was just placed').toBe(true);
+      expect(typeof seen.selection.id, 'the selected object has no comic id').toBe('string');
+      expect(seen.selection.placedIds, 'the selection is not the sticker that was just placed')
+        .toEqual([seen.selection.id]);
 
       // The premise: this sticker really is small on this phone, and the
       // handle is still the phone's own size with a fingertip's target.

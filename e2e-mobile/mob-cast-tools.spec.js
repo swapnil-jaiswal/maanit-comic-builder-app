@@ -190,10 +190,11 @@ test.describe('the tools of 🎭 My cast on a phone', () => {
     // the "is in the bin" line (p.mychars-message) lies over ↩️ Put back (the
     // button sits at y 92-136 of a 390 px window), so the bin's own button
     // cannot be pressed. That overlap is the dialog's layout, not the tools or
-    // the picture, and it is outside this piece's files, so the landscape
-    // window stays skipped and the portrait phone runs the whole test.
-    const frame = page.viewportSize();
-    test.skip(Boolean(frame) && frame.width > frame.height, 'the "is in the bin" line lies over ↩️ Put back in the 844x390 landscape window');
+    // the picture, and it is outside this piece's files. It is that one window
+    // and not "every landscape window": the skip names the 844x390 project, and
+    // the laptop and the iPad (landscape too) run the whole test and pass it.
+    test.skip(test.info().project.name === 'webkit-iphone-844x390',
+      'the "is in the bin" line lies over ↩️ Put back in the 844x390 landscape window');
     const errors = [];
     page.on('pageerror', (e) => errors.push(e.message));
     // WebKit does not know Android's interactive-widget key and says so once.
