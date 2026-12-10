@@ -327,8 +327,10 @@ async function saveOnce() {
     });
     lastDownload = Date.now();
     // The file is in the child's hands from here: a press that lands within the
-    // double-tap window below is the same tap, not a request for a second copy.
+    // double-tap window below, on the same comic, is the same tap, not a
+    // request for a second copy.
     offeredAt = lastDownload;
+    offeredText = comicText(comic);
     ready.say(offer ? 'Your comic is ready. Tap “Share or save”.' : '');
   } catch (e) {
     // A press the app never got to: there is no `say` to call, so the child
@@ -368,6 +370,31 @@ const SAVE_TAP_MS = 600;
 /** When the last file was offered (ms), for the double tap above. */
 let offeredAt = 0;
 
+/**
+ * The comic that file held, as text. A press inside the window is only the same
+ * tap if the comic is still exactly this: a child who changes something and
+ * saves again at once wants the new file (and so does every test that saves,
+ * changes a sticker and saves again).
+ * @type {string | null}
+ */
+let offeredText = null;
+
+/** The comic as text, or null if it cannot be written out (then never "same"). */
+function comicText(comic) {
+  try {
+    return JSON.stringify(comic);
+  } catch {
+    return null;
+  }
+}
+
+/** True when a press now would make the very file that was just offered. */
+function sameTapAsOffered() {
+  if (pendingSave || !offeredAt || Date.now() - offeredAt >= SAVE_TAP_MS) return false;
+  const now = savers && savers.editor ? comicText(savers.editor.comic) : null;
+  return now !== null && now === offeredText;
+}
+
 const saveButton = /** @type {HTMLButtonElement | null} */ (document.getElementById('save-file'));
 // A module that is evaluated twice (a stale cached chunk, a re-import in a
 // test) must not leave the button with the FIRST copy's listener: that copy's
@@ -378,7 +405,7 @@ if (saveButton) {
   const press = () => {
     // The same double tap, not a second file: nothing is said, because nothing
     // went wrong - the file from the first tap is already on its way.
-    if (!pendingSave && offeredAt && Date.now() - offeredAt < SAVE_TAP_MS) return null;
+    if (sameTapAsOffered()) return null;
     if (!pendingSave) {
       pendingSave = saveOnce().finally(() => { pendingSave = null; });
     }

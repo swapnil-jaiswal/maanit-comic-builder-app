@@ -84,6 +84,21 @@ describe('a double tap on Save', () => {
     expect(offered[0].title).toBe('Double tap');
   });
 
+  it('a change between the taps makes a second file at once', async () => {
+    const ui = await import('../../src/save/ui.js');
+    const editor = fakeEditor({ id: 'comic-d3', title: 'Changed', assets: {}, pages: [] });
+    await ui.setupSaving(editor, fakeStore(), { say: () => {} });
+
+    const button = /** @type {HTMLElement} */ (document.getElementById('save-file'));
+    button.click();
+    await vi.waitFor(() => expect(offered).toHaveLength(1));
+    // Something changed, then Save again inside the window: that is a new file.
+    editor.comic = { ...editor.comic, title: 'Changed again' };
+    button.click();
+    await vi.waitFor(() => expect(offered).toHaveLength(2));
+    expect(offered[1].title).toBe('Changed again');
+  });
+
   it('a press after the double-tap window is a new press, and makes a file', async () => {
     const ui = await import('../../src/save/ui.js');
     const editor = fakeEditor({ id: 'comic-d2', title: 'Saved twice', assets: {}, pages: [] });
