@@ -14,6 +14,7 @@ import { removeObject, updateObject } from './core/edits.js';
 import { setupEditWords } from './ui/editWords.js';
 import { renderToolRail, watchRailScroll } from './ui/toolRail.js';
 import { setupShellHint } from './ui/shellHint.js';
+import { setupPageKeys } from './ui/pageKeys.js';
 import { setupDock } from './ui/dock.js';
 import './ui/dock.css';
 import { setupMobileShell } from './ui/mobileShell.js';
@@ -549,6 +550,9 @@ async function main() {
       if (tool) setActive(tool);
     }
   });
+
+  // Page Up and Page Down turn the page (piece A3b), unless the pen owns it.
+  setupPageKeys(editor, { isBusy: () => Boolean(activeTool && activeTool.id === 'draw') });
 
   // The one contextual dock (round 2, Fable #6) is made before the packages,
   // because each of them puts its object bar or style panel into it as it sets

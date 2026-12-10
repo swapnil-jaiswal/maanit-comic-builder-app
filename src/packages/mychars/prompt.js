@@ -37,8 +37,8 @@ export const COPY_MESSAGE = 'Press Ctrl+C to copy the words, then open ChatGPT.'
 /** What the child does after the words were copied, one line each. */
 export const STEPS = [
   'Paste the words in ChatGPT.',
-  'Download the picture.',
-  'Come back and press ➕ New character from a picture.',
+  'Right-click the picture → Copy image.',
+  'Come back here and press Ctrl+V.',
 ];
 
 /**
