@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  SHEET_COLS, SHEET_ROWS, gridCells, cellPixels, splitSheet, posePrompt,
+  SHEET_COLS, SHEET_ROWS, gridCells, cellPixels, splitSheet, splitCell, looksLikeSheet, posePrompt,
 } from '../../src/packages/mychars/poseSheet.js';
 import { POSES } from '../../src/packages/mychars/prompt.js';
 
@@ -160,6 +160,51 @@ describe('splitSheet', () => {
   it('gives nothing for a picture with no size', () => {
     expect(splitSheet(picture(1, 1), 0, 0)).toEqual([]);
     expect(splitSheet(null, 400, 400)).toEqual([]);
+  });
+});
+
+describe('looksLikeSheet (fix B2-2: one hero is not four poses)', () => {
+  it('says yes to a 2x2 sheet: plain space runs through its middle', () => {
+    const data = picture(400, 400);
+    for (const cell of gridCells(400, 400)) block(data, 400, cell.x + 60, cell.y + 50, 80, 100);
+    expect(looksLikeSheet(data, 400, 400)).toBe(true);
+  });
+
+  it('says yes to a sheet drawn on a coloured page, not only on white', () => {
+    const cream = [250, 244, 230, 255];
+    const data = picture(400, 400, cream);
+    for (const cell of gridCells(400, 400)) block(data, 400, cell.x + 60, cell.y + 50, 80, 100);
+    expect(looksLikeSheet(data, 400, 400)).toBe(true);
+  });
+
+  it('says no to one hero standing across the middle of the picture', () => {
+    const data = picture(400, 400);
+    // One tall subject, centred: it crosses both the middle row and the middle column.
+    block(data, 400, 100, 40, 200, 320);
+    expect(looksLikeSheet(data, 400, 400)).toBe(false);
+  });
+
+  it('says no to a picture with no size, and to data that is too short', () => {
+    expect(looksLikeSheet(null, 400, 400)).toBe(false);
+    expect(looksLikeSheet(picture(400, 400), 0, 0)).toBe(false);
+    expect(looksLikeSheet(new Uint8ClampedArray(16), 40, 40)).toBe(false);
+  });
+});
+
+describe('splitCell', () => {
+  it('cuts one cell exactly as splitSheet cuts it', () => {
+    const data = picture(401, 399);
+    const cells = gridCells(401, 399);
+    for (const cell of cells) block(data, 401, cell.x + 20, cell.y + 20, 30, 50);
+    const all = splitSheet(data, 401, 399);
+    cells.forEach((cell, at) => {
+      const one = splitCell(data, 401, cell);
+      expect(one.cell).toEqual(cell);
+      expect(one.empty).toBe(all[at].empty);
+      expect(one.width).toBe(all[at].width);
+      expect(one.height).toBe(all[at].height);
+      expect([...one.data]).toEqual([...all[at].data]);
+    });
   });
 });
 

@@ -20,7 +20,7 @@ import { MAX_POSES } from '../../format/comic.js';
 import { clipboardPicture } from '../images/paste.js';
 import { fitInside } from '../images/resize.js';
 import { COPY_MESSAGE, POSES } from './prompt.js';
-import { posePrompt, splitSheet } from './poseSheet.js';
+import { gridCells, looksLikeSheet, posePrompt, splitCell } from './poseSheet.js';
 import { addCharacterPose } from './save.js';
 
 /** The step's title: also the words on the button that opens it (plan B2-ui). */
@@ -35,6 +35,8 @@ const NOT_THIS = '❌ Not this one';
 const CLOSE_WORD = '✖️ Close';
 const WORKING = '⏳ Working…';
 const READ_FAILED = 'That picture could not be read. Please try another one.';
+/** A single hero cut into quarters would be four pieces of one pose. */
+const NOT_A_GRID = "That doesn't look like 4 poses in a grid. Ask ChatGPT again with the words above.";
 const SAVE_FAILED = 'The character could not be saved. Please try again.';
 
 /**
@@ -168,6 +170,80 @@ function toPng(image) {
 }
 
 /**
+ * Let the page paint before the next cell is cut: one frame where there is
+ * one, and at most 50 ms otherwise, so the ⏳ line and the thumbnails that are
+ * already there stay on screen while the wand runs (four wands in one go froze
+ * the tab for about half a second). The timer is the floor as well as the
+ * ceiling: a browser stops asking for frames while its tab is in the
+ * background, and a read that never came back would look hung.
+ * @returns {Promise<void>}
+ */
+function breathe() {
+  return new Promise((resolve) => {
+    let done = false;
+    const go = () => {
+      if (done) return;
+      done = true;
+      resolve();
+    };
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => setTimeout(go, 0));
+    setTimeout(go, 50);
+  });
+}
+
+/**
+ * The pictures of the sheet that is leaving the screen, minus the ones the
+ * sheet arriving now uses.
+ *
+ * ChatGPT draws the same pose byte for byte often enough that a second sheet
+ * over the first holds the FIRST sheet's hashes. Letting those go took the
+ * pictures out of the store while the new sheet was showing them, so saving
+ * it lost the poses (fix B2-1).
+ * @param {string[]} previous hashes the step held before
+ * @param {{ entry?: { hash: string } }[]} next the cells now on screen
+ * @returns {string[]} the previous hashes the new sheet does not use
+ */
+export function hashesToDiscard(previous, next) {
+  const used = new Set((next || []).map((cell) => cell && cell.entry && cell.entry.hash).filter(Boolean));
+  return (previous || []).filter((hash) => !used.has(hash));
+}
+
+/**
+ * The one line a child reads when a pose of the sheet is not going to be
+ * added, because the character already has that pose or has no room left for
+ * it. Both reasons come in ONE line, so the child is never left guessing why
+ * the save button says 2 when the sheet shows 4 (fix B2-4).
+ * @param {{ name: string, on: boolean }[]} cells the sheet's cells
+ * @param {{ taken: Set<string>, room: number }} state the character as it is now
+ * @returns {string} empty when every switched-on pose will be added
+ */
+export function leftOutLine(cells, { taken, room }) {
+  const names = [];
+  let fitted = 0;
+  let over = 0;
+  for (const cell of cells || []) {
+    if (!cell || !cell.on) continue;
+    const name = cleanLabel(cell.name);
+    const key = name.toLowerCase();
+    if (!key) continue;
+    if (taken.has(key)) {
+      if (!names.includes(name)) names.push(name);
+      continue;
+    }
+    fitted += 1;
+    if (fitted > room) over += 1;
+  }
+  const said = [];
+  if (over) {
+    said.push(room > 0
+      ? `Only ${room} more ${room === 1 ? 'pose fits' : 'poses fit'} (${MAX_POSES} is the most).`
+      : `No more poses fit (${MAX_POSES} is the most).`);
+  }
+  for (const name of names) said.push(`${shownName(name)} is already a pose — left out.`);
+  return said.join(' ');
+}
+
+/**
  * The step itself: the words, a place to paste the sheet, four thumbnails with
  * their pose names, and one button that adds them.
  * @param {import('../../core/editor.js').Editor} editor
@@ -230,6 +306,8 @@ export function openPoseSheet(editor, character) {
   /** Object URLs for the thumbnails, let go when they leave the screen. */
   let urls = [];
   let busy = false;
+  /** The step has been taken off the screen: a read still running stops. */
+  let closed = false;
 
   function say(text) { message.textContent = text || ''; }
 
@@ -301,6 +379,15 @@ export function openPoseSheet(editor, character) {
     saveButton.disabled = busy || count === 0;
   }
 
+  /**
+   * One line saying what will NOT be added, when the sheet holds more poses
+   * than the character has room for, or one it already has (see leftOutLine).
+   * @returns {string}
+   */
+  function leftOut() {
+    return leftOutLine(cells, live());
+  }
+
   /** The four thumbnails, each with its pose name; the name switches it off. */
   function drawCells() {
     releaseUrls();
@@ -323,6 +410,7 @@ export function openPoseSheet(editor, character) {
         cell.on = !cell.on;
         name.setAttribute('aria-pressed', String(cell.on));
         updateSave();
+        say(leftOut());
       });
       name.className = 'mychars-btn mychars-name';
       name.setAttribute('aria-pressed', String(cell.on));
@@ -342,7 +430,7 @@ export function openPoseSheet(editor, character) {
 
   /** Read a pasted sheet: cut it, then show what came out. */
   async function readSheet(file) {
-    if (busy) return;
+    if (busy || closed) return;
     if (!editor.assets) { say('Pictures cannot be saved yet. Please try again in a moment.'); return; }
     busy = true;
     saveButton.disabled = true;
@@ -352,24 +440,44 @@ export function openPoseSheet(editor, character) {
     cells = [];
     try {
       const image = await pixelsOf(file);
-      const found = splitSheet(image.data, image.width, image.height);
+      if (closed) { discardHashes(wrote); return; }
+      // A single hero would be cut into four quarters of one pose: plain
+      // space runs through the middle of a sheet, and it does not run through
+      // the middle of one picture standing there by itself (fix B2-2).
+      if (!looksLikeSheet(image.data, image.width, image.height)) {
+        cells = before;
+        drawCells();
+        say(NOT_A_GRID);
+        return;
+      }
+      const squares = gridCells(image.width, image.height);
       const read = [];
-      for (let i = 0; i < found.length; i++) {
-        const cell = found[i];
+      // ⏳ goes on screen before the first wand starts, not after it.
+      await breathe();
+      for (let i = 0; i < squares.length; i++) {
+        // Cut ONE cell at a time, letting the page paint in between: four
+        // wands in one go froze the tab for about half a second (fix B2-3).
+        if (closed) { discardHashes(wrote); return; }
+        const cell = splitCell(image.data, image.width, squares[i]);
         // A blank quarter of the sheet (or a picture that is not a sheet) is
         // not a pose: it is left out rather than added as an empty picture.
-        if (!cell || cell.empty) continue;
-        const blob = await toPng(new ImageData(cell.data, cell.width, cell.height));
-        // The picture goes into the store the moment the sheet is read, so
-        // pressing Save is one transaction with nothing to wait for: the step
-        // closes and the poses land together, with no gap to undo in between.
-        const fresh = !(await editor.assets.has(await hashBlob(blob)));
-        const entry = await editor.assets.put(blob, { width: cell.width, height: cell.height });
-        // Only the pictures this step wrote are ever taken back; bytes that
-        // were already on the laptop may belong to another comic.
-        if (fresh) wrote.push(entry.hash);
-        read.push({ name: POSES[i] || `pose ${i + 1}`, blob, entry, on: true });
+        if (cell && !cell.empty) {
+          const blob = await toPng(new ImageData(cell.data, cell.width, cell.height));
+          if (closed) { discardHashes(wrote); return; }
+          // The picture goes into the store the moment its cell is read, so
+          // pressing Save is one transaction with nothing to wait for: the
+          // step closes and the poses land together, with no gap to undo in
+          // between.
+          const fresh = !(await editor.assets.has(await hashBlob(blob)));
+          const entry = await editor.assets.put(blob, { width: cell.width, height: cell.height });
+          // Only the pictures this step wrote are ever taken back; bytes that
+          // were already on the laptop may belong to another comic.
+          if (fresh) wrote.push(entry.hash);
+          read.push({ name: POSES[i] || `pose ${i + 1}`, blob, entry, on: true });
+        }
+        await breathe();
       }
+      if (closed) { discardHashes(wrote); return; }
       cells = read;
       if (!cells.length) {
         discardHashes(wrote);
@@ -378,11 +486,16 @@ export function openPoseSheet(editor, character) {
         say(READ_FAILED);
         return;
       }
-      // This sheet replaces the last one: its pictures are no longer shown.
-      releaseStored();
-      stored = wrote;
+      // This sheet replaces the last one. Its pictures go, EXCEPT the ones the
+      // new sheet shows again: ChatGPT often draws a pose byte for byte twice,
+      // so the new sheet holds the old one's hashes, and letting those go left
+      // the poses it was about to save with no picture (fix B2-1).
+      const used = new Set(read.map((cell) => cell.entry.hash));
+      const reused = stored.filter((hash) => used.has(hash));
+      releaseStored(read);
+      stored = [...new Set([...reused, ...wrote])];
       drawCells();
-      say('');
+      say(leftOut());
     } catch (e) {
       console.error('Could not split the pose sheet:', e);
       discardHashes(wrote);
@@ -391,7 +504,7 @@ export function openPoseSheet(editor, character) {
       say(READ_FAILED);
     } finally {
       busy = false;
-      updateSave();
+      if (!closed) updateSave();
     }
   }
 
@@ -449,15 +562,21 @@ export function openPoseSheet(editor, character) {
     for (const hash of hashes) discardIfUnused(assets, hash, comic, editor.comic).catch(() => false);
   }
 
-  /** Let go of the pictures of the sheet that is leaving the screen. */
-  function releaseStored() {
+  /**
+   * Let go of the pictures of the sheet that is leaving the screen, except the
+   * ones the sheet arriving now shows (the same bytes drawn twice: see
+   * hashesToDiscard, fix B2-1).
+   * @param {{ entry?: { hash: string } }[]} [next] the cells arriving
+   */
+  function releaseStored(next = []) {
     if (!stored.length) return;
-    discardHashes(stored);
+    discardHashes(hashesToDiscard(stored, next));
     stored = [];
   }
 
   /** Take the step off the screen and let its pictures go. */
   function finish() {
+    closed = true;
     dialog.removeEventListener('paste', onPaste);
     releaseUrls();
     cells = [];

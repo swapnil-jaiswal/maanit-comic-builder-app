@@ -109,13 +109,71 @@ function cropBox(data, width, box) {
  */
 export function splitSheet(data, width, height) {
   if (!data) return [];
-  return gridCells(width, height).map((cell) => {
-    const pixels = cellPixels(data, width, cell);
-    removeBackground(pixels, cell.w, cell.h);
-    const box = trimTransparent(pixels, cell.w, cell.h);
-    if (!box) return { cell, data: pixels, width: cell.w, height: cell.h, empty: true };
-    return { cell, data: cropBox(pixels, cell.w, box), width: box.w, height: box.h, empty: false };
-  });
+  return gridCells(width, height).map((cell) => splitCell(data, width, cell));
+}
+
+/**
+ * ONE cell of a sheet, wanded and trimmed: the same work splitSheet does, for
+ * a caller that shows progress and yields to the page between cells (four
+ * whole wands in one go froze the tab for about half a second).
+ * @param {Uint8ClampedArray | Uint8Array} data RGBA bytes of the whole sheet
+ * @param {number} width sheet width in px
+ * @param {{ x: number, y: number, w: number, h: number }} cell
+ * @returns {{ cell: { x: number, y: number, w: number, h: number },
+ *   data: Uint8ClampedArray, width: number, height: number, empty: boolean }}
+ */
+export function splitCell(data, width, cell) {
+  const pixels = cellPixels(data, width, cell);
+  removeBackground(pixels, cell.w, cell.h);
+  const box = trimTransparent(pixels, cell.w, cell.h);
+  if (!box) return { cell, data: pixels, width: cell.w, height: cell.h, empty: true };
+  return { cell, data: cropBox(pixels, cell.w, box), width: box.w, height: box.h, empty: false };
+}
+
+/** How much of the centre cross must be plain background for a sheet (0-1). */
+export const SHEET_CROSS_SHARE = 0.8;
+/** How far a pixel may be from the plain colour and still count as background. */
+const PLAIN_TOLERANCE = 40;
+
+/** Is this pixel the plain background colour (see-through counts as plain)? */
+function isPlain(data, at, plain) {
+  if (data[at + 3] < 16) return true;
+  return Math.abs(data[at] - plain[0]) <= PLAIN_TOLERANCE
+    && Math.abs(data[at + 1] - plain[1]) <= PLAIN_TOLERANCE
+    && Math.abs(data[at + 2] - plain[2]) <= PLAIN_TOLERANCE;
+}
+
+/**
+ * Is the picture a 2x2 sheet at all, rather than one pose?
+ *
+ * A sheet is four pictures with plain space between them, so the row and the
+ * column through the middle are (nearly) all plain background. A single hero
+ * stands across that cross, and cutting it into quarters would give four
+ * pieces of one pose. The plain colour is read from the picture's own corner,
+ * so a sheet on a coloured page still counts.
+ * @param {Uint8ClampedArray | Uint8Array} data RGBA bytes, 4 per pixel
+ * @param {number} width
+ * @param {number} height
+ * @returns {boolean} true when the cross is mostly plain, so it can be split
+ */
+export function looksLikeSheet(data, width, height) {
+  const w = Math.floor(Number(width));
+  const h = Math.floor(Number(height));
+  if (!data || !(w > 1) || !(h > 1)) return false;
+  if (data.length < w * h * 4) return false;
+  const corner = 0; // the top-left pixel: the sheet's own plain colour
+  const plain = [data[corner], data[corner + 1], data[corner + 2]];
+  const middleX = Math.floor(w / 2);
+  const middleY = Math.floor(h / 2);
+  let alongRow = 0;
+  let alongColumn = 0;
+  for (let x = 0; x < w; x++) {
+    if (isPlain(data, (middleY * w + x) * 4, plain)) alongRow++;
+  }
+  for (let y = 0; y < h; y++) {
+    if (isPlain(data, (y * w + middleX) * 4, plain)) alongColumn++;
+  }
+  return alongRow / w >= SHEET_CROSS_SHARE && alongColumn / h >= SHEET_CROSS_SHARE;
 }
 
 /**

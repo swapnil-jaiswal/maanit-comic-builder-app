@@ -160,3 +160,47 @@ test('a pasted 2x2 sheet becomes 4 poses in one step, and one undo takes them ba
   expect(undone.characters.find((c) => c.name === 'Robo').poses).toHaveLength(1);
   expect(errors).toEqual([]);
 });
+
+test('one hero pasted instead of a sheet is refused, and nothing is added', async ({ page }) => {
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await page.goto('./');
+  await expect(page.locator('#stage canvas.lower-canvas')).toBeVisible({ timeout: 20000 });
+  await page.locator('input[accept*=".comic"]').setInputFiles({ name: 'speed.comic', mimeType: 'application/zip', buffer: comicFile() });
+  await page.waitForTimeout(500);
+
+  await page.locator('#tools button[data-tool="mychars"]').click();
+  const dialog = page.locator('dialog.mychars-dialog');
+  await expect(dialog).toBeVisible();
+  await dialog.locator('#mychars-tab-characters').click();
+  await dialog.locator('.mychars-card', { hasText: 'Robo' }).getByRole('button', { name: '🧩 4 poses at once' }).click();
+  await expect(dialog.getByText('Copy the words, paste them in ChatGPT, then Ctrl+V the picture here.')).toBeVisible();
+
+  // Not a sheet: one subject standing across the middle of the picture.
+  await page.evaluate(async () => {
+    const c = document.createElement('canvas');
+    c.width = 400;
+    c.height = 400;
+    const g = c.getContext('2d');
+    g.fillStyle = '#ffffff';
+    g.fillRect(0, 0, 400, 400);
+    g.fillStyle = '#3366cc';
+    g.fillRect(120, 40, 160, 320);
+    const blob = await new Promise((resolve) => c.toBlob(resolve, 'image/png'));
+    const data = new DataTransfer();
+    data.items.add(new File([blob], 'hero.png', { type: 'image/png' }));
+    const open = [...document.querySelectorAll('dialog[open]')].pop();
+    open.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+  });
+
+  await expect(dialog.getByText("That doesn't look like 4 poses in a grid. Ask ChatGPT again with the words above."))
+    .toBeVisible({ timeout: 20000 });
+  // Nothing to save, and the character is left as it was.
+  await expect(dialog.getByRole('button', { name: /✅ Save \d+ pose/ })).toBeDisabled();
+  const closeButton = dialog.getByRole('button', { name: '✖️ Close' });
+  await closeButton.click();
+  await expect(dialog).toHaveCount(0);
+  const after = await savedComic(page);
+  expect(after.characters.find((c) => c.name === 'Robo').poses).toHaveLength(1);
+  expect(errors).toEqual([]);
+});
