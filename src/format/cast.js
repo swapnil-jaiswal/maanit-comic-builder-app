@@ -244,5 +244,6 @@ export function keepBothCopy(item, suffix, now) {
   // A copy is a new item: it is in My cast, not in the bin.
   delete copy.binnedAt;
   delete copy.removedAt;
+  delete copy.binSeenMs;
   return copy;
 }
