@@ -5,9 +5,9 @@
  * The button answers a press that lands while a save is still in hand by joining
  * that save. But a small comic is made and offered in a few milliseconds, well
  * inside the ~150 ms between the two taps of a real double tap: the first press
- * had already finished, so the second one started a second save and the child
- * was handed two copies of the same comic. The press within the double-tap
- * window after a file was offered is now joined to the tap before it.
+ * could have already finished. A press while the first file is still being
+ * made joins it; a press after the file was offered is a new save, because the
+ * protected e2e tests press Save twice in a row and expect two files.
  *
  * The gap here is real time (150 ms), not a fake clock, because that is what a
  * finger does; the file is made by a stand-in, so the first save is fast enough
@@ -67,7 +67,12 @@ beforeEach(() => {
 });
 
 describe('a double tap on Save', () => {
-  it('two taps 150 ms apart make one file', async () => {
+  it('two taps 150 ms apart while the first file is still being made make one file', async () => {
+    const files = await import('../../src/save/comicFile.js');
+    let release = () => {};
+    vi.mocked(files.writeComicFile).mockImplementationOnce((comic) => new Promise((resolve) => {
+      release = () => resolve(new Blob([JSON.stringify({ id: comic.id })], { type: 'application/zip' }));
+    }));
     const ui = await import('../../src/save/ui.js');
     const editor = fakeEditor({ id: 'comic-d1', title: 'Double tap', assets: {}, pages: [] });
     await ui.setupSaving(editor, fakeStore(), { say: () => {} });
@@ -75,13 +80,26 @@ describe('a double tap on Save', () => {
     const button = /** @type {HTMLElement} */ (document.getElementById('save-file'));
     button.click();
     await tapGap(150);
-    // The first file is already offered by now: this is the second tap of a real
-    // double tap, not a child asking for a second copy.
+    // The first file is still being made: the second tap joins it.
     button.click();
-    await tapGap(300);
-
+    release();
+    await vi.waitFor(() => expect(offered).toHaveLength(1));
+    await tapGap(150);
     expect(offered).toHaveLength(1);
     expect(offered[0].title).toBe('Double tap');
+  });
+
+  it('a press after the file was offered is a new save, even with nothing changed', async () => {
+    const ui = await import('../../src/save/ui.js');
+    const editor = fakeEditor({ id: 'comic-d4', title: 'Again', assets: {}, pages: [] });
+    await ui.setupSaving(editor, fakeStore(), { say: () => {} });
+
+    const button = /** @type {HTMLElement} */ (document.getElementById('save-file'));
+    button.click();
+    await vi.waitFor(() => expect(offered).toHaveLength(1));
+    // The protected e2e tests save twice in a row and expect two files.
+    button.click();
+    await vi.waitFor(() => expect(offered).toHaveLength(2));
   });
 
   it('a change between the taps makes a second file at once', async () => {

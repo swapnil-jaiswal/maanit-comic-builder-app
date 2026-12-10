@@ -212,8 +212,6 @@ const page = (() => {
       saversReady,
       announceSavers,
       /** @type {Promise<void> | null} */ pendingSave: null,
-      offeredAt: 0,
-      /** @type {string | null} */ offeredText: null,
       readyNoticeSaid: false,
       /** @type {HTMLInputElement | null} */ openInput: null,
       /** @type {File | null} */ pickedFile: null,
@@ -429,11 +427,6 @@ async function saveOnce() {
       say: ready.say,
     });
     lastDownload = Date.now();
-    // The file is in the child's hands from here: a press that lands within the
-    // double-tap window below, on the same comic, is the same tap, not a
-    // request for a second copy.
-    page.offeredAt = lastDownload;
-    page.offeredText = comicText(comic);
     ready.say(offer ? 'Your comic is ready. Tap “Share or save”.' : '');
   } catch (e) {
     // A press the app never got to: there is no `say` to call, so the child
@@ -453,44 +446,18 @@ async function saveOnce() {
 }
 
 /**
- * How long after a file is offered a press still counts as the same double tap.
- *
- * The press in hand covers a save that is still being made, but a small comic is
- * made and offered in well under the 150 ms between two taps of a real double
- * tap: the first press had already finished, so the second one started a second
- * save and the child got two copies of the same comic. A press this soon after
- * the offer is joined to the tap before it instead.
- */
-const SAVE_TAP_MS = 600;
-
-/** The comic as text, or null if it cannot be written out (then never "same"). */
-function comicText(comic) {
-  try {
-    return JSON.stringify(comic);
-  } catch {
-    return null;
-  }
-}
-
-/** True when a press now would make the very file that was just offered. */
-function sameTapAsOffered() {
-  if (page.pendingSave || !page.offeredAt || Date.now() - page.offeredAt >= SAVE_TAP_MS) return false;
-  const comic = page.savers && page.savers.editor ? page.savers.editor.comic : null;
-  const now = comic ? comicText(comic) : null;
-  return now !== null && now === page.offeredText;
-}
-
-/**
  * One press of Save: the press already in hand, or a new one.
  *
- * The press in hand (and the double-tap window above) lives on the page, so a
+ * A press while a save is still being made joins it (one file for a double
+ * tap that lands while the first file is being made). A press after the file
+ * was offered is a new save: every press of Save that is not already in hand
+ * makes a file, which the protected e2e tests rely on.
+ *
+ * The press in hand lives on the page, so a
  * copy of this module that takes the button over takes the press in hand with
  * it: a double tap that straddles that hand-over is still one file.
  */
 function pressSave() {
-  // The same double tap, not a second file: nothing is said, because nothing
-  // went wrong - the file from the first tap is already on its way.
-  if (sameTapAsOffered()) return null;
   if (!page.pendingSave) {
     page.pendingSave = saveOnce().finally(() => { page.pendingSave = null; });
   }

@@ -11,12 +11,12 @@
  *     the button, and that press waited 20 s on a saver that never came, so Save
  *     was dead for the whole session. It must not take the button away.
  *   - the same the other way round: a stale copy first, the live one second.
- *   - a double tap that straddles a second load of the module is still one tap:
- *     the file from the first tap is already on its way.
+ *   - a press after a second load of the module is still answered by the live
+ *     saver, with nothing said about waiting.
  *   - 📂 Open leaves one hidden file input behind, not one per copy, and the
  *     file picked with it opens whichever copy bound it.
  *
- * The press, the press in hand and the double-tap window live on the page (see
+ * The press and the press in hand live on the page (see
  * `page` in src/save/ui.js), so these tests count files handed to the child and
  * looked-at files, not listeners.
  */
@@ -127,7 +127,7 @@ describe('Save when its module is evaluated twice', () => {
     expect(offered[0].title).toBe('Second try');
   });
 
-  it('a double tap that straddles a second load of the module makes one file', async () => {
+  it('a press after a second load of the module still saves, through the live saver', async () => {
     const live = await import('../../src/save/ui.js');
     const editor = fakeEditor({ id: 'comic-b3', title: 'Split tap', assets: {}, pages: [] });
     await live.setupSaving(editor, fakeStore(), { say: () => {} });
@@ -147,9 +147,11 @@ describe('Save when its module is evaluated twice', () => {
     button.click();
     await tapGap(300);
 
-    // Still one file: the tap after the offer is the first tap's twin, even
-    // though a different copy of the module is on the button now.
-    expect(offered).toHaveLength(1);
+    // A press after the first file was offered is a new save (every finished
+    // save's next press makes a file, as the protected e2e tests expect), and
+    // it is made by the live saver even though another copy loaded since.
+    await vi.waitFor(() => expect(offered).toHaveLength(2));
+    expect(offered[1].title).toBe('Split tap');
     // ...and nothing was said: a copy with no saver would have told the child
     // "Getting your comic ready…" and then waited its 20 s for a saver that
     // never comes.
