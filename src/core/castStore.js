@@ -382,8 +382,13 @@ export class CastStore {
         // out of the bin (an explicit open) starts them again from nothing. The
         // mark it was counted up to goes with the count, or the same stretch of
         // time would be counted twice.
-        keep('binSeenMs', takeOutOfBin);
-        keep('binCountedAt', takeOutOfBin);
+        //
+        // Neither stamp is ever taken from the item itself when this is a row
+        // the store did not have: an item that arrives from a file, a backup or
+        // another device never brings a count with it — its time in the bin
+        // starts here, from nothing.
+        keep('binSeenMs', takeOutOfBin || !before);
+        keep('binCountedAt', takeOutOfBin || !before);
         keep('removedAt', clearRemoved);
         try {
           checkRoom(rows.result, before, row);
@@ -663,7 +668,7 @@ export class CastStore {
         for (const row of rows.result) {
           if (!row || !row.binnedAt) continue;
           const count = binCountFor(row, now);
-          if (binAboutToGo(row, count.add, now)) {
+          if (binAboutToGo(row, count.binSeenMs, now)) {
             store.delete(row.castId);
             putGone(t, row.castId, at);
             gone.push(row.castId);
@@ -674,6 +679,9 @@ export class CastStore {
               ...row,
               binSeenMs: count.binSeenMs,
               binCountedAt: new Date(count.binCountedAt).toISOString(),
+              // Only when a clock that was ahead put the item's own stamp in
+              // the future: it went in now, and counts from here.
+              ...(count.binnedAt ? { binnedAt: count.binnedAt } : {}),
             });
           }
         }

@@ -250,8 +250,16 @@ describe('what one check adds to a binned cast item', () => {
       expect(await castStore.purgeBin(T0 + 40 * DAY)).toEqual([]);
       expect(await castStore.purgeBin(T0)).toEqual([]);
     }
+    // The last check was the clock put back, so the mark it was counted up to is
+    // in the future: the count starts again from nothing, and its stamp never
+    // moved (it was binned today).
+    expect((await castStore.get('zap')).binSeenMs).toBe(0);
+    expect((await castStore.get('zap')).binCountedAt).toBe(new Date(T0).toISOString());
+    expect((await castStore.binList())[0]).toMatchObject({ castId: 'zap', daysLeft: BIN_DAYS });
+    // One forward leg after that earns its two days and no more: a bouncing
+    // clock never ages the item.
+    expect(await castStore.purgeBin(T0 + 40 * DAY)).toEqual([]);
     expect((await castStore.get('zap')).binSeenMs).toBe(2 * DAY);
-    expect((await castStore.get('zap')).binCountedAt).toBe(new Date(T0 + 40 * DAY).toISOString());
     expect((await castStore.binList())[0]).toMatchObject({ castId: 'zap', daysLeft: BIN_DAYS - 2 });
     expect(await comicStore.list()).toEqual([]);
   });

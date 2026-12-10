@@ -72,7 +72,7 @@ describe('what one check counts, and what it refuses', () => {
     expect(binCountFor(row(now - 40 * DAY), now).add).toBe(2 * DAY);
     // The clock going back counts nothing and does not move the mark back: the
     // same time can never be counted twice.
-    expect(binCountFor(row(now + 40 * DAY), now)).toMatchObject({ add: 0, binCountedAt: now + 40 * DAY, changed: false });
+    expect(binCountFor(row(now + 40 * DAY), now)).toMatchObject({ add: 0, binSeenMs: 0, binCountedAt: now, changed: true });
     expect(binCountFor(row(now), now)).toMatchObject({ add: 0, changed: false });
     // A row binned before the mark existed starts here, with nothing counted.
     expect(binCountFor({ binnedAt: new Date(now - 40 * DAY).toISOString() }, now))
@@ -101,17 +101,21 @@ describe('what one check counts, and what it refuses', () => {
     // Its stamp is old, but nothing has been counted for it: it stays.
     expect(binAboutToGo({ binnedAt }, 2 * DAY, now)).toBe(false);
     // Its count is up, but its stamp is not 30 days behind this clock: it stays.
-    expect(binAboutToGo({ binnedAt: new Date(now - DAY).toISOString(), binSeenMs: BIN_MS }, 0, now)).toBe(false);
-    // Both: it may go.
-    expect(binAboutToGo({ binnedAt, binSeenMs: BIN_MS }, 0, now)).toBe(true);
+    expect(binAboutToGo({ binnedAt: new Date(now - DAY).toISOString(), binSeenMs: BIN_MS }, BIN_MS, now)).toBe(false);
+    // Both: it may go. The count passed in is the one THIS check worked out
+    // (binCountFor's post-check total), not one read off the row.
+    expect(binAboutToGo({ binnedAt, binSeenMs: BIN_MS }, BIN_MS, now)).toBe(true);
+    // The row's stored count alone is not enough: a check that reset it to
+    // nothing (a mark in the future) passes 0, and the row stays.
+    expect(binAboutToGo({ binnedAt, binSeenMs: BIN_MS }, 0, now)).toBe(false);
     // Not binned at all: never.
-    expect(binAboutToGo({ binSeenMs: BIN_MS }, 0, now)).toBe(false);
+    expect(binAboutToGo({ binSeenMs: BIN_MS }, BIN_MS, now)).toBe(false);
   });
 
   it('is the rule My comics keeps too, through its own entry points', () => {
-    // The baseline moves on with the clock, so a jump is not relived at every
-    // later open; the count on the rows is what keeps the bin safe.
-    expect(nextBinCheck(now - DAY, now)).toBe(now);
+    // The record only says when My comics last opened; what keeps the bin safe
+    // is the count on each row.
+    expect(nextBinCheck(now)).toBe(now);
   });
 });
 

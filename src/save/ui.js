@@ -11,7 +11,7 @@ import {
 import { keepCopy, saveNewComic } from './backup.js';
 import { setupDrive } from './drive/ui.js';
 import { CastStore } from '../core/castStore.js';
-import { purgeCastBin } from '../packages/mychars/castBin.js';
+import { purgeCastBin, markBinCheck as markCastBinCheck } from '../packages/mychars/castBin.js';
 import { readDriveState } from './drive/syncState.js';
 import { offerFile, isPhoneView, PHONE_QUERY } from '../core/shareFile.js';
 // The button's own words, in one place for the Drive line and the tests too
@@ -945,12 +945,12 @@ export function readBinCheck() {
  * (finding 1): this open's own time. A jump still moves the baseline on, because
  * one left at the old time would look like a jump at every later open — what
  * keeps the bin safe across a jump is each row's own count of time in the bin
- * (`binSeenMs`), not this stamp.
- * @param {number | null} lastOpenedAt the baseline before this open
+ * (`binSeenMs`), not this stamp. There is nothing to compare it with, so this
+ * open's time is the whole answer.
  * @param {number} now
- * @returns {number | null} the baseline after this open
+ * @returns {number} the baseline after this open
  */
-export function nextBinCheck(lastOpenedAt, now) {
+export function nextBinCheck(now) {
   return now;
 }
 
@@ -961,10 +961,9 @@ export function nextBinCheck(lastOpenedAt, now) {
  * or full storage only costs the clock check its history: the bin then counts
  * from the newest comic it holds.
  * @param {number} [now]
- * @param {number | null} [lastOpenedAt] the baseline before this open
  */
-export function markBinCheck(now = Date.now(), lastOpenedAt = null) {
-  const at = nextBinCheck(lastOpenedAt, now);
+export function markBinCheck(now = Date.now()) {
+  const at = nextBinCheck(now);
   const storage = binStorage();
   if (!storage || typeof at !== 'number') return;
   try {
@@ -2339,15 +2338,19 @@ function setupMyComics(editor, store, saver, say, openComics) {
    * cast too, or its record and its pictures sit there for ever.
    *
    * It counts and purges (castBin's purgeCastBin), then lets go of the pictures
-   * nothing wants any more. A store that will not open is not a reason to stop
-   * opening My comics, so a failure is only complained about.
+   * nothing wants any more, and records the cast bin's own stamp once the check
+   * has resolved — the same rule the comics bin keeps below, so opening the My
+   * cast bin later is not told the clock looks wrong for a gap this check
+   * already counted.
+   * A store that will not open is not a reason to stop opening My comics, so a
+   * failure is only complained about.
    * @param {number} now
    * @returns {Promise<string[]>} the castIds that were let go
    */
   async function checkCastBin(now) {
     try {
       const castStore = await CastStore.open(undefined, { assets: editor.assets });
-      return await purgeCastBin({
+      const gone = await purgeCastBin({
         castStore,
         assets: editor.assets,
         // The saved comics keep the pictures they show, and the bin lets go of
@@ -2356,6 +2359,8 @@ function setupMyComics(editor, store, saver, say, openComics) {
         getOpenComic: () => editor.comic,
         now,
       });
+      markCastBinCheck(now);
+      return gone;
     } catch (e) {
       console.warn('Could not check the bin of My cast:', e);
       return [];
@@ -2391,27 +2396,29 @@ function setupMyComics(editor, store, saver, say, openComics) {
     const seen = readBinCheck();
     const step = binCheckStep(seen.at, now);
     let expired = 0;
+    // The stamp below only vouches for a check that really happened, so it is
+    // written after the purge has resolved: one written for a check that threw
+    // would hide the next gap behind a time nothing was counted at.
+    let counted = false;
     try {
       expired = (await store.purgeBin(now, {
         openId: editor.comic.id,
         isOpenElsewhere: (id) => openComics.ask(id),
       })).length;
+      counted = true;
     } catch (e) {
       console.error(e);
     }
+    if (counted) markBinCheck(now);
     // The My cast bin is counted at the same moments as this one.
     await checkCastBin(now);
-    // The stamp is only for the message about a clock that looks wrong, so it is
-    // written after the check has resolved: one written first would vouch for a
-    // check that never happened.
-    markBinCheck(now, seen.at);
     const binned = await refreshLists(step.jumped);
     drive.refresh();
     dialog.showModal();
     nameInput.focus();
     if (expired) {
       say(`${comicCount(expired)} ${expired === 1 ? 'was' : 'were'} in the bin for ${BIN_DAYS} days, so ${expired === 1 ? 'it is' : 'they are'} gone now.`);
-    } else if (binned.length && (step.jumped || binned.some((entry) => entry.clockWrong))) {
+    } else if (binned.length && step.jumped) {
       // Said out loud, because nothing visible moved: the bin still holds the
       // comics. Only when there is something in it — with an empty bin there is
       // nothing the clock could have got wrong.

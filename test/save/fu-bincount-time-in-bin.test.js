@@ -101,7 +101,7 @@ describe('what one check adds to a binned comic', () => {
     expect((await allRows(store))[0].binSeenMs).toBe(2 * DAY);
   });
 
-  it('counts nothing when the clock went back, never a negative amount', async () => {
+  it('starts again when the clock went back, never a negative amount', async () => {
     const store = await openStore('back');
     const comic = createComic('Not younger');
     await store.save(comic);
@@ -109,9 +109,14 @@ describe('what one check adds to a binned comic', () => {
     await store.purgeBin(T0 + 5 * DAY);
     expect((await allRows(store))[0].binSeenMs).toBe(2 * DAY);
 
-    // The clock is put back 40 days: the count stands, it does not shrink.
+    // The clock is put back 40 days: the mark the check left is now in the
+    // future, and nothing it counted can be trusted. The count restarts from
+    // nothing — it neither shrinks nor is frozen — so a corrected clock counts
+    // its thirty days again rather than never.
     expect(await store.purgeBin(T0 - 35 * DAY)).toEqual([]);
-    expect((await allRows(store))[0].binSeenMs).toBe(2 * DAY);
+    const [row] = await allRows(store);
+    expect(row.binSeenMs).toBe(0);
+    expect(row.binCountedAt).toBe(new Date(T0 - 35 * DAY).toISOString());
   });
 
   it('starts an old-format row at zero, marks it now, and counts from there', async () => {

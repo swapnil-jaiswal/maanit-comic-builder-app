@@ -65,8 +65,8 @@ describe('My comics keeps the bin\'s last open in one key', () => {
   });
 
   it('is a record the next open moves on', () => {
-    expect(nextBinCheck(T0, T0 + DAY)).toBe(T0 + DAY);
-    expect(nextBinCheck(null, T0)).toBe(T0);
+    expect(nextBinCheck(T0 + DAY)).toBe(T0 + DAY);
+    expect(nextBinCheck(T0)).toBe(T0);
   });
 });
 

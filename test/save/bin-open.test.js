@@ -402,18 +402,11 @@ describe('a comic the clock check could not judge', () => {
 describe('the "last opened" time the clock guard is measured against', () => {
   const now = Date.parse('2027-12-01T00:00:00.000Z');
 
-  it('moves forward on a normal-looking clock', () => {
-    expect(nextBinCheck(now - 1 * DAY_MS, now)).toBe(now);
-    expect(nextBinCheck(now - 2 * DAY_MS, now)).toBe(now);
-    // The first open on this laptop has nothing to compare with.
-    expect(nextBinCheck(null, now)).toBe(now);
-  });
-
-  it('moves on even when the clock jumped, so the bin is not stuck for ever', () => {
-    const before = Date.parse('2026-12-01T00:00:00.000Z');
-    // The open that sees the jump keeps its items (the guard skipped the
-    // delete), but the baseline moves on: left behind, it would look like a
-    // jump at every later open, and the bin would never empty again.
-    expect(nextBinCheck(before, now)).toBe(now);
+  it('is this open\'s own time, and nothing is compared with the one before', () => {
+    // The baseline is not what keeps the bin safe any more — each row's own
+    // count does — so there is no reason to weigh this open against the last
+    // one. Whatever the old value was, this open's own time is the answer.
+    expect(nextBinCheck(now)).toBe(now);
+    expect(nextBinCheck(now - 1 * DAY_MS)).toBe(now - 1 * DAY_MS);
   });
 });

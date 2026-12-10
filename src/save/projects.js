@@ -221,14 +221,13 @@ export class ComicStore {
    * delete — a window has it open: it is listed rather than hidden, because a
    * comic that is stored but shown nowhere can be neither seen nor taken back.
    *
-   * `clockWrong` is carried on every entry, for the one line that explains a
-   * clock this laptop cannot be trusted with, and it is true in two cases: the
-   * check that made this list saw a gap no laptop can account for (`clockWrong`),
-   * or the row itself disagrees — its stamp says its time is up while its own
-   * count says it is not, which is what a clock that moved, or a row written
-   * before the count existed, leaves behind (the protected e2e/comics.spec.js
-   * clock-guard test pins both). The days themselves are still the count's: a
-   * leapt clock can only ever miss time, so it is never a reason to hide them.
+   * `clockWrong` is what the check that made this list saw in the laptop's clock
+   * (`binCheckStep`), carried on every entry that still has days to run: it is
+   * only ever true for a row whose days are not up, so the one line that
+   * explains a clock this laptop cannot be trusted with is said over a bin the
+   * child can still take things back from. The days themselves are always the
+   * count's: a leapt clock can only ever miss time, so it is never a reason to
+   * hide them.
    * @param {{ clockWrong?: boolean, now?: number }} [options] `clockWrong` is
    *   what the check this list follows made of the laptop's clock
    * @returns {Promise<BinEntry[]>}
@@ -325,7 +324,7 @@ export class ComicStore {
     }
     const keep = await comicsAnotherWindowHas(this, (row) => {
       const count = counts.get(row.id);
-      return Boolean(count) && binAboutToGo(row, count.add, now);
+      return Boolean(count) && binAboutToGo(row, count.binSeenMs, now);
     }, { openId, isOpenElsewhere });
     const gone = await writeInOneTransaction(this.db, (store, done) => {
       const ids = [];
@@ -341,7 +340,7 @@ export class ComicStore {
           // A row that changed since the read was not asked about: it is counted
           // from what it is now, and kept this time.
           const count = unchanged ? counts.get(row.id) : binCountFor(row, now);
-          if (unchanged && binAboutToGo(row, count.add, now) && !keep.has(row.id)) {
+          if (unchanged && binAboutToGo(row, count.binSeenMs, now) && !keep.has(row.id)) {
             store.delete(row.id);
             ids.push(row.id);
           } else if (count.changed) {
@@ -352,6 +351,10 @@ export class ComicStore {
               ...row,
               binSeenMs: count.binSeenMs,
               binCountedAt: new Date(count.binCountedAt).toISOString(),
+              // Set only when a clock that was ahead put the stamp itself in
+              // the future: the comic went in now, as far as a real calendar
+              // goes, and counts its 30 days from here.
+              ...(count.binnedAt ? { binnedAt: count.binnedAt } : {}),
             });
           }
         }
@@ -527,6 +530,21 @@ export function binCountedAtOf(row) {
 }
 
 /**
+ * Is a row's own stamp more than BIN_CLOCK_SLACK_MS ahead of this clock? A
+ * comic binned while the clock was a year ahead carries a `binnedAt` no calendar
+ * can explain, and `binExpired` would otherwise keep it in the bin for that
+ * year after the clock was put right.
+ * @param {any} row
+ * @param {number} now
+ * @returns {boolean}
+ */
+function binStampAhead(row, now) {
+  const stamp = row && row.binnedAt;
+  const at = typeof stamp === 'string' ? Date.parse(stamp) : NaN;
+  return Number.isFinite(at) && Number.isFinite(now) && at - now > BIN_CLOCK_SLACK_MS;
+}
+
+/**
  * What one check at `now` adds to one binned row, and what the row keeps.
  *
  * The add comes from the row's OWN mark, never from anything this device wrote
@@ -541,16 +559,32 @@ export function binCountedAtOf(row) {
  * A row with no mark starts here, with nothing counted: `binCountedAt` = now and
  * `binSeenMs` 0, which gives it its whole time in the bin again rather than
  * deleting it on a guess.
+ *
+ * A mark MORE THAN BIN_CLOCK_SLACK_MS ahead of this clock is the other half of
+ * the same rule: that check was taken by a clock that was wrong, and nothing it
+ * counted can be trusted. The row starts again from nothing — `binSeenMs` 0 and
+ * `binCountedAt` = now — and, when its `binnedAt` is that far ahead too (it went
+ * in while the clock was wrong), the stamp moves to now as well. A clock put
+ * back therefore restarts the count instead of freezing it, and no sequence of
+ * clock changes can reach thirty counted days without thirty real days: every
+ * backwards step wipes what the forward steps earned, at most two days a check.
  * @param {any} row
  * @param {number} [now] milliseconds since 1970
- * @returns {{ add: number, binSeenMs: number, binCountedAt: number, changed: boolean }}
- *   `changed` is true when the row has to be written back
+ * @returns {{ add: number, binSeenMs: number, binCountedAt: number,
+ *   binnedAt?: string, changed: boolean }} `changed` is true when the row has to
+ *   be written back, and `binnedAt` is set only when the row's stamp has to move
+ *   to now (a clock that was ahead when it went in)
  */
 export function binCountFor(row, now = Date.now()) {
   const seen = binSeenMsOf(row);
   const countedAt = binCountedAtOf(row);
   if (countedAt === null) {
     return { add: 0, binSeenMs: 0, binCountedAt: now, changed: true };
+  }
+  if (Number.isFinite(now) && countedAt - now > BIN_CLOCK_SLACK_MS) {
+    const reset = { add: 0, binSeenMs: 0, binCountedAt: now, changed: true };
+    if (binStampAhead(row, now)) reset.binnedAt = new Date(now).toISOString();
+    return reset;
   }
   if (!(Number.isFinite(now) && now > countedAt)) {
     return { add: 0, binSeenMs: seen, binCountedAt: countedAt, changed: false };
@@ -561,15 +595,16 @@ export function binCountFor(row, now = Date.now()) {
 
 /**
  * The time a row has really counted in the bin: its own `binSeenMs`, or 0 for a
- * row binned before this was recorded (or a damaged one). Zero is the safe
- * direction: it gives the comic its whole time in the bin again rather than
- * deleting it on a guess.
+ * row binned before this was recorded (or a damaged one). Only a finite number
+ * is a count: a string (`"4e9"`, a stamp written into the wrong field), NaN and
+ * negatives are all 0 — zero is the safe direction, it gives the comic its whole
+ * time in the bin again rather than deleting it on a guess.
  * @param {any} row
  * @returns {number}
  */
 export function binSeenMsOf(row) {
-  const seen = Number(row && row.binSeenMs);
-  return Number.isFinite(seen) && seen > 0 ? seen : 0;
+  const seen = row && row.binSeenMs;
+  return typeof seen === 'number' && Number.isFinite(seen) && seen > 0 ? seen : 0;
 }
 
 /**
@@ -596,18 +631,20 @@ export function binDaysInLeft(seenMs) {
  * - its own stamp is a whole BIN_MS behind this clock, so a clock put back — and
  *   a row whose count ran high across a leap — is not thrown away either.
  *
- * `addMs` is what this check earned for this row (`binCountFor`), counted before the
- * decision. A damaged or future stamp is never a reason to throw a comic away:
- * deleting cannot be undone.
+ * `seenMs` is the row's count AFTER this check (`binCountFor(...).binSeenMs`),
+ * never the stored count plus the add: a check that reset a row to nothing
+ * because its mark was in the future must not delete it on the count the bad
+ * clock left behind. A damaged or future stamp is never a reason to throw a
+ * comic away: deleting cannot be undone.
  * @param {any} row
- * @param {number} [addMs] what this check adds to the row's count
+ * @param {number} [seenMs] the row's counted time in the bin after this check
  * @param {number} [now]
  * @returns {boolean}
  */
-export function binAboutToGo(row, addMs = 0, now = Date.now()) {
+export function binAboutToGo(row, seenMs = 0, now = Date.now()) {
   if (!row || !row.binnedAt) return false;
-  const add = Number.isFinite(addMs) && addMs > 0 ? addMs : 0;
-  if (binSeenMsOf(row) + add < BIN_MS) return false;
+  const seen = Number.isFinite(seenMs) && seenMs > 0 ? seenMs : 0;
+  if (seen < BIN_MS) return false;
   return binExpired(row.binnedAt, now);
 }
 
@@ -682,12 +719,14 @@ export function binExpired(binnedAt, now = Date.now()) {
 
 /**
  * @typedef {{ id: string, title: string, updatedAt: string, savedAt: string,
- *   binnedAt: string, binSeenMs: number, daysLeft: number, waiting: boolean }} BinEntry
+ *   binnedAt: string, binSeenMs: number, daysLeft: number, waiting: boolean,
+ *   clockWrong: boolean }} BinEntry
  *   `binSeenMs` is the time the comic has counted in the bin; `waiting` is true
  *   for a comic the last check could not judge (a clock that looked wrong) or
  *   whose days ran out while a window still had it open — it is listed rather
  *   than hidden, because a comic that is stored but shown nowhere can be
- *   neither seen nor taken back
+ *   neither seen nor taken back; `clockWrong` is what the check that made the
+ *   list saw in the laptop's clock, and is only set on a row with days left
  */
 
 /**
