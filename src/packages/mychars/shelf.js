@@ -13,6 +13,7 @@
  * (test/packages/mychars-shelf.test.js).
  */
 import { fitInBox, pastePlace } from '../images/paste.js';
+import { placeInFrame } from '../../core/placeInPanel.js';
 import { MAX_SHELF_LABEL, SHELF_TAGS } from '../../format/comic.js';
 import { chargeGrowth, guardGrowth, jsonBytes } from '../../core/sizeBudget.js';
 import { STARTER_TAB_LABEL, appendStarterTab, renderStarter, starterItems } from './starter.js';
@@ -189,4 +190,18 @@ export function objectPlace(width, height, pageSize, panel) {
  */
 export function backgroundPlace(width, height, pageSize, panel) {
   return pastePlace(width, height, pageSize, panel);
+}
+
+/**
+ * Where a picture that is landing from My stuff goes, when the caller knows the
+ * frame it should land in: the same helper the paste and the drop use
+ * (src/core/placeInPanel.js), so one rule puts everything on a panel floor.
+ * @param {'character' | 'object' | 'background'} kind
+ * @param {number} width  the picture's own width in pixels
+ * @param {number} height the picture's own height in pixels
+ * @param {{ id: string | null, x: number, y: number, w: number, h: number }} frame
+ * @returns {{ x: number, y: number, w: number, h: number, panelId: string | null }}
+ */
+export function landingPlace(kind, width, height, frame) {
+  return placeInFrame(kind, width, height, frame);
 }

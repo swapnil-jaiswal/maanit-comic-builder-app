@@ -185,8 +185,8 @@ describe('the lists and the words the dialog shows', () => {
     // The steps are a list of three, shown only once the words are copied.
     expect(STEPS).toEqual([
       'Paste the words in ChatGPT.',
-      'Download the picture.',
-      'Come back and press ➕ New character from a picture.',
+      'Right-click the picture → Copy image.',
+      'Come back here and press Ctrl+V.',
     ]);
   });
 });

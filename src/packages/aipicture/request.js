@@ -237,12 +237,12 @@ export const STEPS_FOR = Object.freeze({
   ]),
   character: Object.freeze([
     'Paste the words in ChatGPT.',
-    'Download the picture (or right-click it and choose Copy image).',
+    'Right-click the picture → Copy image.',
     'Come back here, open 🧺 My stuff and press ➕ New character from a picture.',
   ]),
   object: Object.freeze([
     'Paste the words in ChatGPT.',
-    'Download the picture (or right-click it and choose Copy image).',
+    'Right-click the picture → Copy image.',
     'Come back here, open 🧺 My stuff → 📦 Objects and press ➕ New object from a picture.',
   ]),
   sticker: Object.freeze([

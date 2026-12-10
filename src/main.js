@@ -14,6 +14,7 @@ import { removeObject, updateObject } from './core/edits.js';
 import { setupEditWords } from './ui/editWords.js';
 import { renderToolRail, watchRailScroll } from './ui/toolRail.js';
 import { setupShellHint } from './ui/shellHint.js';
+import { setupPageKeys } from './ui/pageKeys.js';
 import { setupDock } from './ui/dock.js';
 import './ui/dock.css';
 import { setupMobileShell } from './ui/mobileShell.js';
@@ -561,6 +562,10 @@ async function main() {
   // over now never will be, and the 🔲 Layout pop-up says so in words a child
   // can act on ("did not start. Reload the page.") instead of "still loading".
   shapeDialogStartupDone();
+  // Page Up and Page Down turn the page (piece A3b), unless the pen owns it or
+  // a package has already taken the key: it goes after the packages, so their
+  // handlers have run first.
+  setupPageKeys(editor, { isBusy: () => Boolean(activeTool && activeTool.id === 'draw') });
   renderTools();
   if (failed.length) say(`Some tools could not start: ${failed.map((f) => f.name).join(', ')}.`, { sticky: true });
 
