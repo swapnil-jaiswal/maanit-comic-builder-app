@@ -16,6 +16,7 @@ import { exifChunk, memoryAssets, png } from './helpers.js';
 
 const H = (n) => String(n).repeat(64).slice(0, 64);
 const BIN_SEEN_KEY = 'comic-studio.cast-bin-checked';
+const BIN_CHECK_KEY = 'comic-studio.cast-bin-check';
 
 /** One cast item, with the pictures it names. */
 function character(castId, { kind = 'object', name = `Zap ${castId}` } = {}) {
@@ -167,10 +168,14 @@ describe('the bin\'s clock check', () => {
     const { castStore, comicStore, assets } = await stores();
     setCastSource(castStore);
     const old = Date.now() - 400 * 24 * 60 * 60 * 1000;
+    // A device that has only the key this file used to keep: it is read once,
+    // and the one key written in its place is what the next check counts from.
     localStorage.setItem(BIN_SEEN_KEY, String(old));
     const bin = renderCastBin(container, { castStore, assets, comicStore });
     await bin.refresh();
-    const kept = Number(localStorage.getItem(BIN_SEEN_KEY));
+    const kept = JSON.parse(localStorage.getItem(BIN_CHECK_KEY)).at;
     expect(kept).toBeGreaterThan(old + 100 * 24 * 60 * 60 * 1000);
+    // One key now, not a pair.
+    expect(localStorage.getItem(BIN_SEEN_KEY)).toBe(null);
   });
 });

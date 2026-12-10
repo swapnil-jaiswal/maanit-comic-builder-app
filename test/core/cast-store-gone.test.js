@@ -9,6 +9,7 @@ import { IDBFactory } from 'fake-indexeddb';
 import { describe, it, expect } from 'vitest';
 import { openDatabase, CAST_GONE_STORE, CAST_STORE, COMICS_STORE } from '../../src/core/assets.js';
 import { CastStore } from '../../src/core/castStore.js';
+import { BIN_MS } from '../../src/save/projects.js';
 
 const H = (n) => [...String(n)].map((ch) => ch.charCodeAt(0).toString(16)).join('').padEnd(64, '0').slice(0, 64);
 const NOW = '2026-12-08T10:00:00.000Z';
@@ -93,6 +94,8 @@ describe('the record of the items My cast deleted for good', () => {
     await cast.put(item('binned'), { bytes: 10 });
     await cast.bin('old', { now: now - 31 * 24 * 60 * 60 * 1000 });
     await cast.bin('binned', { now });
+    // The checks the old item lived through counted its whole time in the bin.
+    await cast.change('old', (row) => { row.binSeenMs = BIN_MS; });
 
     expect(await cast.purgeBin(now)).toEqual(['old']);
     const agreed = (await cast.binList({ now })).map(({ castId, binnedAt }) => ({ castId, binnedAt }));

@@ -209,12 +209,12 @@ describe('a keep-both whose rename is refused', () => {
 });
 
 describe('the bin clock baseline', () => {
-  it('moves on after a jump, so the bin is not stuck for ever', () => {
+  it('is a record of this open\'s own time, and nothing is compared with the last', () => {
     const DAY = 24 * 60 * 60 * 1000;
     const last = 1_000_000;
     const now = last + 400 * DAY;
-    expect(nextBinCheck(last, now)).toBe(now);
+    expect(nextBinCheck(now)).toBe(now);
     // An ordinary open still records the open's own time.
-    expect(nextBinCheck(last, last + DAY)).toBe(last + DAY);
+    expect(nextBinCheck(last + DAY)).toBe(last + DAY);
   });
 });

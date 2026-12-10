@@ -1,15 +1,18 @@
 // @vitest-environment jsdom
 /**
- * The bin's clock rule, as the final review found it (Opus and Sol).
+ * The bin's clock rule, as the final review found it (Opus and Sol), and where
+ * the owner's follow-up of 2026-12-10 leaves it.
  *
  * Opus: an ordinary gap of more than two days counted as a clock that leapt, so
  * a child who opens the app every few days started a 30-day hold every time and
- * their bin was never emptied. Only a move bigger than the bin itself is a leap
- * now, and a hold that has run out is not renewed by an ordinary gap.
+ * their bin was never emptied. The hold is gone. What protects the bin now is
+ * each row's own count of time in it (`binSeenMs`), which a leapt clock can only
+ * ever make SHORTER, so a gap no longer freezes anything.
  *
  * Sol: a move BACK cleared an active hold, so "jump forward 60 days, then back
  * 5" made the check after it look normal and delete an item binned yesterday.
- * A move back never shortens a hold now.
+ * A clock that moved back now counts nothing at all — never a negative amount —
+ * so no move of the clock can add time that was not lived.
  *
  * The rule itself is one exported function in src/save/projects.js, imported by
  * both bins (no second copy).
@@ -22,7 +25,7 @@ import { openDatabase } from '../../src/core/assets.js';
 import { CastStore } from '../../src/core/castStore.js';
 import { setCastSource } from '../../src/core/castGuard.js';
 import { createComic } from '../../src/format/comic.js';
-import { binCheckStep, BIN_MS, ComicStore } from '../../src/save/projects.js';
+import { binCheckStep, binCountFor, BIN_MS, ComicStore } from '../../src/save/projects.js';
 import { purgeCastBin } from '../../src/packages/mychars/castBin.js';
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -62,131 +65,118 @@ async function stores() {
   return { castStore: new CastStore(db), comicStore: new ComicStore(db), assets: fakeAssets() };
 }
 
-/** One cast item in the bin, binned at `binnedAt`, with its picture stored. */
-async function binnedItem(castId, binnedAt) {
+/**
+ * One cast item in the bin, binned at `binnedAt`, with its picture stored. When
+ * `seenMs` is given the checks before this one are taken to have counted it
+ * (the count is written on the row, the way purgeBin would have).
+ */
+async function binnedItem(castId, binnedAt, seenMs = 0) {
   const all = await stores();
   const item = castItem(castId);
   await all.castStore.put(item, { bytes: 10 });
   all.assets.rows.set(item.hash, new Blob(['x'], { type: 'image/png' }));
   await all.castStore.bin(castId, { now: binnedAt });
+  if (seenMs) await all.castStore.change(castId, (row) => { row.binSeenMs = seenMs; });
   setCastSource(all.castStore);
   return { ...all, item };
 }
 
 describe('a gap between opens (2-day slack, pinned by the protected e2e clock-guard test)', () => {
-  it('inside the slack is not a clock that leapt, so the bin works on time', () => {
-    const step = binCheckStep(NOW - DAY, NOW, 0);
+  it('inside the slack is not a clock that leapt', () => {
+    const step = binCheckStep(NOW - DAY, NOW);
     expect(step.jumped).toBe(false);
-    expect(step.mayPurge).toBe(true);
-    expect(step.hold).toBe(0);
+    expect(step.at).toBe(NOW);
+    // A first open has nothing to compare with, so nothing is claimed.
+    expect(binCheckStep(null, NOW).jumped).toBe(false);
   });
 
-  it('purges an item whose 30 days are up, in My cast', async () => {
-    // Binned 31 days ago; the app was last opened 3 days ago, as it is most
-    // weeks. Before the fix the 3-day gap read as a leap and started a 30-day
-    // hold, so this call returned [] and the item stayed for ever.
-    const { castStore, comicStore, assets, item } = await binnedItem('old', NOW - 31 * DAY);
+  it('past the slack is reported, and counts only the two days a check may count', () => {
+    const step = binCheckStep(NOW - 3 * DAY, NOW);
+    expect(step.jumped).toBe(true);
+    // The count is the row's own (projects.js binCountFor): a gap of three days
+    // past its mark counts two.
+    const row = { binnedAt: new Date(NOW - 31 * DAY).toISOString(), binCountedAt: new Date(NOW - 3 * DAY).toISOString(), binSeenMs: 0 };
+    expect(binCountFor(row, NOW).add).toBe(2 * DAY);
+    // The protected test's own numbers: ten days since the last open.
+    expect(binCheckStep(NOW - 10 * DAY, NOW).jumped).toBe(true);
+  });
+
+  it('does not freeze the bin: an item whose 30 days are counted goes after a gap of days', async () => {
+    // Binned 31 days ago, and the checks it lived through counted the whole 30
+    // days (a child who opens the app every few days). Before the per-row count
+    // the 3-day gap read as a leap and started a 30-day hold, so the item stayed
+    // for ever.
+    const { castStore, comicStore, assets, item } = await binnedItem('old', NOW - 31 * DAY, BIN_MS);
     // `put` keeps its claim on the bytes for CLAIM_GRACE_MS after a save, so let
     // that run out first: the sweep happens inside this one purge.
     await new Promise((resolve) => setTimeout(resolve, 1100));
-    const gone = await purgeCastBin({
-      castStore, assets, comicStore, now: NOW, lastOpenedAt: NOW - DAY, holdUntil: 0,
-    });
+    const gone = await purgeCastBin({ castStore, assets, comicStore, now: NOW });
     expect(gone).toEqual(['old']);
     expect(await castStore.get('old')).toBe(null);
     expect(assets.rows.has(item.hash)).toBe(false);
   });
 
-  it('purges an item whose 30 days are up, in My comics', async () => {
+  it('purges it in My comics the same way', async () => {
     const { comicStore } = await stores();
     const comic = createComic('Old but trusted');
     await comicStore.save(comic);
     await comicStore.bin(comic.id, { now: NOW - 31 * DAY });
-    const gone = await comicStore.purgeBin(NOW, { lastOpenedAt: NOW - DAY });
+    await comicStore.tx('readwrite', (store) => {
+      const get = store.get(comic.id);
+      get.onsuccess = () => store.put({ ...get.result, binSeenMs: BIN_MS });
+      return get;
+    });
+    const gone = await comicStore.purgeBin(NOW);
     expect(gone).toEqual([comic.id]);
-  });
-
-  it('does not renew a hold that has already run out', () => {
-    // The hold ended yesterday and the app is next opened after an ordinary
-    // one-day gap: the bin works, and the old hold is not stretched out.
-    const step = binCheckStep(NOW - DAY, NOW, NOW - DAY);
-    expect(step.mayPurge).toBe(true);
-    expect(step.hold).toBe(0);
-    // And one ordinary gap later it still works.
-    expect(binCheckStep(step.at, step.at + DAY, step.hold).mayPurge).toBe(true);
-  });
-  it('past the slack waits a period, and nothing is deleted then', () => {
-    const step = binCheckStep(NOW - 3 * DAY, NOW, 0);
-    expect(step.jumped).toBe(true);
-    expect(step.mayPurge).toBe(false);
-    expect(step.hold).toBe(NOW + BIN_MS);
-  });
-
-  it('a hold left years ahead by a wrong clock is cut to one period', () => {
-    const step = binCheckStep(NOW - DAY, NOW, NOW + 3650 * DAY);
-    expect(step.mayPurge).toBe(false);
-    expect(step.hold).toBe(NOW + BIN_MS);
   });
 });
 
 describe('a clock that really leapt (Sol)', () => {
-  it('starts a hold on a 60-day jump forward', () => {
+  it('counts its two days and deletes nothing binned yesterday', async () => {
+    const { castStore, comicStore, assets, item } = await binnedItem('yesterday', NOW - DAY);
+
+    // The clock leaps 60 days: the check is reported, and it may count two days
+    // — which is nothing against a comic binned yesterday.
     const jumped = NOW + 60 * DAY;
-    const step = binCheckStep(NOW - DAY, jumped, 0);
+    const step = binCheckStep(NOW - DAY, jumped);
     expect(step.jumped).toBe(true);
-    expect(step.mayPurge).toBe(false);
-    expect(step.hold).toBe(jumped + BIN_MS);
-  });
-
-  it('keeps the hold when the clock is put back 5 days', () => {
-    const jumped = NOW + 60 * DAY;
-    const first = binCheckStep(NOW - DAY, jumped, 0);
-    const back = binCheckStep(first.at, first.at - 5 * DAY, first.hold);
-    expect(back.jumped).toBe(true);
-    expect(back.mayPurge).toBe(false);
-    // A full period from this clock: no time has really passed since the leap,
-    // so the real wait left is still the whole period.
-    expect(back.hold).toBe(back.at + BIN_MS);
-  });
-
-  it('starts no hold of its own when the clock is put back, so the bin is not frozen', () => {
-    // With no hold to keep, a clock put back blocks this check only: nothing
-    // can look 30 days old on a clock that went backwards.
-    const back = binCheckStep(NOW + 40 * DAY, NOW, 0);
-    expect(back.mayPurge).toBe(false);
-    expect(back.hold).toBe(0);
-    expect(binCheckStep(back.at, back.at + MINUTE, back.hold).mayPurge).toBe(true);
+    expect(await purgeCastBin({
+      castStore, assets, comicStore, now: jumped,
+    })).toEqual([]);
+    expect(await castStore.get('yesterday')).not.toBe(null);
+    expect(assets.rows.has(item.hash)).toBe(true);
+    expect((await castStore.get('yesterday')).binSeenMs).toBe(2 * DAY);
   });
 
   it('deletes nothing binned yesterday after forward 60 then back 5', async () => {
-    const { castStore, comicStore, assets, item } = await binnedItem('yesterday', NOW - DAY);
+    const { castStore, comicStore, assets, item } = await binnedItem('put-back', NOW - DAY);
 
-    // The clock leaps 60 days: the check refuses and holds the bin.
+    // The clock leaps 60 days, then is put back 5. Neither move may add time:
+    // the leap counts two days, the move back counts nothing (never a negative
+    // amount), so the item keeps its whole time in the bin.
     const jumped = NOW + 60 * DAY;
-    const first = binCheckStep(NOW - DAY, jumped, 0);
     expect(await purgeCastBin({
-      castStore, assets, comicStore, now: jumped, lastOpenedAt: NOW - DAY, holdUntil: 0,
+      castStore, assets, comicStore, now: jumped,
     })).toEqual([]);
-
-    // The clock is put back 5 days. The old code cleared the hold here, so the
-    // next check — a minute later, looking perfectly normal — deleted an item
-    // binned yesterday for good.
-    const back = binCheckStep(first.at, first.at - 5 * DAY, first.hold);
-    const next = binCheckStep(back.at, back.at + MINUTE, back.hold);
-    expect(next.mayPurge).toBe(false);
+    const back = jumped - 5 * DAY;
     expect(await purgeCastBin({
-      castStore, assets, comicStore, now: back.at + MINUTE, lastOpenedAt: back.at, holdUntil: back.hold,
+      castStore, assets, comicStore, now: back,
     })).toEqual([]);
-    expect(await castStore.get('yesterday')).not.toBe(null);
+    // And a minute later the clock reads normally: still nothing goes, because
+    // the item's own count has barely moved.
+    expect(await purgeCastBin({
+      castStore, assets, comicStore, now: back + MINUTE,
+    })).toEqual([]);
+    expect(await castStore.get('put-back')).not.toBe(null);
     expect(assets.rows.has(item.hash)).toBe(true);
   });
 
   it('never purges an item that is younger than the bin on the current clock', async () => {
-    // Even when a check is allowed to purge, an item binned yesterday is not
-    // 30 days old on this clock, so it stays.
-    const { castStore, comicStore, assets } = await binnedItem('fresh', NOW - DAY);
+    // Its count is a whole period, but its own stamp is not: a count that ran
+    // high across a leap is no reason to delete it.
+    const { castStore, comicStore, assets } = await binnedItem('fresh', NOW - DAY, BIN_MS);
     expect(await purgeCastBin({
-      castStore, assets, comicStore, now: NOW, lastOpenedAt: NOW - MINUTE, holdUntil: 0,
+      castStore, assets, comicStore, now: NOW,
     })).toEqual([]);
     expect(await castStore.get('fresh')).not.toBe(null);
   });
@@ -202,5 +192,12 @@ describe('the rule itself', () => {
       expect(src).not.toMatch(/function binCheckStep\b/);
       expect(src).toMatch(/import \{[^}]*\bbinCheckStep\b[^}]*\} from '[^']*projects\.js';/s);
     }
+  });
+
+  it('hands out a verdict and a baseline, and no hold to obey', () => {
+    expect(Object.keys(binCheckStep(NOW - 40 * DAY, NOW)).sort()).toEqual(['at', 'jumped']);
+    // The same verdict on a clock that moved back.
+    expect(binCheckStep(NOW + 40 * DAY, NOW).jumped).toBe(true);
+    expect(binCheckStep(NOW - 40 * DAY, NOW).jumped).toBe(true);
   });
 });

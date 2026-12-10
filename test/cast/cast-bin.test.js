@@ -4,7 +4,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { openDatabase } from '../../src/core/assets.js';
 import { CastFullError, CastStore } from '../../src/core/castStore.js';
 import { CLAIM_GRACE_MS, setCastSource } from '../../src/core/castGuard.js';
-import { ComicStore } from '../../src/save/projects.js';
+import { BIN_MS, ComicStore } from '../../src/save/projects.js';
 import { createComic } from '../../src/format/comic.js';
 import { purgeCastBin, renderCastBin, sweepFreedPictures } from '../../src/packages/mychars/castBin.js';
 
@@ -202,9 +202,6 @@ describe('the bin of My cast', () => {
 describe('purgeCastBin', () => {
   it('purgeCastBin deletes records older than 30 days, then their pictures', async () => {
     const { castStore, comicStore, assets } = await stores();
-    // Today, not a fixed date: the bin's clock-jump guard compares this with
-    // the last check, stamped by the real clock, and refuses to purge across a
-    // jump of more than two days (a fixed date turned these red two days on).
     const now = Date.now();
     const old = character('old');
     const young = character('young');
@@ -214,6 +211,8 @@ describe('purgeCastBin', () => {
       assets.rows.set(hash, new Blob(['x'], { type: 'image/png' }));
     }
     await castStore.bin('old', { now: now - 31 * DAY });
+    // The checks it lived through counted its whole time in the bin.
+    await castStore.change('old', (row) => { row.binSeenMs = BIN_MS; });
     await castStore.bin('young', { now: now - 2 * DAY });
     setCastSource(castStore);
     await afterGrace();
@@ -238,9 +237,6 @@ describe('purgeCastBin', () => {
 
   it('purgeCastBin keeps a picture another binned item still holds', async () => {
     const { castStore, comicStore, assets } = await stores();
-    // Today, not a fixed date: the bin's clock-jump guard compares this with
-    // the last check, stamped by the real clock, and refuses to purge across a
-    // jump of more than two days (a fixed date turned these red two days on).
     const now = Date.now();
     const old = character('old');
     const kept = character('kept', { kind: 'object' });
@@ -252,6 +248,8 @@ describe('purgeCastBin', () => {
     await castStore.put(kept, { bytes: 10 });
     assets.rows.set(shared, new Blob(['x'], { type: 'image/png' }));
     await castStore.bin('old', { now: now - 31 * DAY });
+    // The checks it lived through counted its whole time in the bin.
+    await castStore.change('old', (row) => { row.binSeenMs = BIN_MS; });
     setCastSource(castStore);
 
     expect(await purgeCastBin({ castStore, assets, comicStore, now })).toEqual(['old']);

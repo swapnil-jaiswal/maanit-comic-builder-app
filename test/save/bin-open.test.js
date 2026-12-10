@@ -12,7 +12,7 @@
  */
 import 'fake-indexeddb/auto';
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { ComicStore, prepareImport, binExpired, BIN_DAYS } from '../../src/save/projects.js';
+import { ComicStore, prepareImport, BIN_DAYS, BIN_MS } from '../../src/save/projects.js';
 import { createSync } from '../../src/save/drive/sync.js';
 import { writeComicFile, readComicFile } from '../../src/save/comicFile.js';
 import { createComic, createPage, createObject } from '../../src/format/comic.js';
@@ -40,6 +40,26 @@ function realComic(title) {
   page.objects.push(createObject('caption', { text: 'Hello there' }));
   comic.pages.push(page);
   return comic;
+}
+
+/**
+ * Put time in the bin on a comic's row, as the checks that came before would
+ * have (each one adds the gap it covered, cut to two days). The stamp is left
+ * alone, so a test can say "this comic went in long ago AND was seen for long
+ * enough" without thirty checks.
+ * @param {ComicStore} store
+ * @param {string} id
+ * @param {number} seenMs
+ */
+async function countInBin(store, id, seenMs) {
+  await new Promise((resolve, reject) => {
+    const t = store.db.transaction('comics', 'readwrite');
+    const rows = t.objectStore('comics');
+    const get = rows.get(id);
+    get.onsuccess = () => { rows.put({ ...get.result, binSeenMs: seenMs }); };
+    t.oncomplete = () => resolve(undefined);
+    t.onerror = () => reject(t.error);
+  });
 }
 
 /** localStorage, as a Map, for the Drive state and the sync session. */
@@ -253,6 +273,8 @@ describe('deleting a comic that is open', () => {
     for (const comic of [mine, theirs]) {
       await store.save(comic);
       await store.bin(comic.id);
+      // Both have been in the bin long enough for the checks to have counted it.
+      await countInBin(store, comic.id, BIN_MS);
     }
     vi.setSystemTime(new Date('2027-01-01T00:00:00.000Z'));
 
@@ -280,6 +302,7 @@ describe('deleting a comic that is open', () => {
     const comic = realComic('Nobody has it');
     await store.save(comic);
     await store.bin(comic.id);
+    await countInBin(store, comic.id, BIN_MS);
     vi.setSystemTime(new Date('2027-01-01T00:00:00.000Z'));
 
     const gone = await store.purgeBin(Date.now(), { isOpenElsewhere: async () => false });
@@ -322,8 +345,8 @@ describe('deleting a comic that is open', () => {
   });
 });
 
-describe('a comic the clock guard would not delete', () => {
-  it('is still shown in the bin, waiting, and can be taken back', async () => {
+describe('a comic the clock check could not judge', () => {
+  it('is still shown in the bin with the days it really has, and can be taken back', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(new Date('2026-12-01T00:00:00.000Z'));
     const store = await openStore('waiting');
@@ -333,13 +356,19 @@ describe('a comic the clock guard would not delete', () => {
 
     // My comics was opened yesterday, then the laptop's clock jumps a year.
     vi.setSystemTime(new Date('2027-12-01T00:00:00.000Z'));
-    const lastOpenedAt = Date.parse('2026-12-01T00:00:00.000Z');
-    expect(await store.purgeBin(Date.now(), { lastOpenedAt })).toEqual([]);
+    expect(await store.purgeBin(Date.now())).toEqual([]);
 
-    // It is stored, so the bin must show it: not "0 days left", but waiting.
-    const [entry] = await store.binList();
-    expect(entry).toMatchObject({ id: comic.id, daysLeft: 0, waiting: true });
-    expect(binExpired(entry.binnedAt, Date.now())).toBe(true);
+    // It is stored, and it counted two days of that year, not a year: the row's
+    // own mark is what it counts from, so a leapt clock can only ever miss time.
+    // Its stamp is behind us, but two days of thirty is not up, so it stays and
+    // the list shows the days it really has.
+    const [entry] = await store.binList({ clockWrong: true });
+    expect(entry).toMatchObject({ id: comic.id, daysLeft: BIN_DAYS - 2, waiting: false, clockWrong: true });
+    // With a clock the check could trust, the same days are shown and nothing
+    // blames the clock: a row whose own count lags its stamp is normal for a
+    // child who opens the app now and then (each open counts at most 2 days).
+    const [trusted] = await store.binList();
+    expect(trusted).toMatchObject({ daysLeft: BIN_DAYS - 2, waiting: false, clockWrong: false });
 
     // And it is still the child's comic: taking it back works as it always did.
     const back = await store.restore(comic.id);
@@ -348,31 +377,36 @@ describe('a comic the clock guard would not delete', () => {
     expect((await store.list()).map((row) => row.id)).toEqual([comic.id]);
   });
 
-  it('says waiting only for a comic whose days are up', async () => {
+  it('says waiting only for a comic whose days are up and which was kept', async () => {
     const store = await openStore('not-waiting');
     const comic = realComic('Fresh');
     await store.save(comic);
     await store.bin(comic.id);
     const [entry] = await store.binList();
     expect(entry).toMatchObject({ daysLeft: BIN_DAYS, waiting: false });
+    // A clock that looked wrong rides along on the entry, but it is not what
+    // makes a comic "waiting": the days it shows are its own count.
+    expect((await store.binList({ clockWrong: true }))[0])
+      .toMatchObject({ daysLeft: BIN_DAYS, waiting: false, clockWrong: true });
+    // Its days are up and it is still here (a window had it open): that is what
+    // "waiting" means, and it can still be taken back.
+    await store.tx('readwrite', (s) => {
+      const get = s.get(comic.id);
+      get.onsuccess = () => s.put({ ...get.result, binSeenMs: BIN_MS });
+      return get;
+    });
+    expect((await store.binList())[0]).toMatchObject({ daysLeft: 0, waiting: true });
   });
 });
 
 describe('the "last opened" time the clock guard is measured against', () => {
   const now = Date.parse('2027-12-01T00:00:00.000Z');
 
-  it('moves forward on a normal-looking clock', () => {
-    expect(nextBinCheck(now - 1 * DAY_MS, now)).toBe(now);
-    expect(nextBinCheck(now - 2 * DAY_MS, now)).toBe(now);
-    // The first open on this laptop has nothing to compare with.
-    expect(nextBinCheck(null, now)).toBe(now);
-  });
-
-  it('moves on even when the clock jumped, so the bin is not stuck for ever', () => {
-    const before = Date.parse('2026-12-01T00:00:00.000Z');
-    // The open that sees the jump keeps its items (the guard skipped the
-    // delete), but the baseline moves on: left behind, it would look like a
-    // jump at every later open, and the bin would never empty again.
-    expect(nextBinCheck(before, now)).toBe(now);
+  it('is this open\'s own time, and nothing is compared with the one before', () => {
+    // The baseline is not what keeps the bin safe any more — each row's own
+    // count does — so there is no reason to weigh this open against the last
+    // one. Whatever the old value was, this open's own time is the answer.
+    expect(nextBinCheck(now)).toBe(now);
+    expect(nextBinCheck(now - 1 * DAY_MS)).toBe(now - 1 * DAY_MS);
   });
 });
