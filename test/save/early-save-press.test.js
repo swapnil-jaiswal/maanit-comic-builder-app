@@ -35,6 +35,9 @@ vi.mock('../../src/core/shareFile.js', () => ({
 vi.mock('../../src/save/comicFile.js', async (importOriginal) => ({
   ...(await importOriginal()),
   writeComicFile: vi.fn(async (comic) => new Blob([JSON.stringify({ id: comic.id })], { type: 'application/zip' })),
+  // A real `.comic` is a zip; a test file's bytes are not worth unpacking here,
+  // so a picked file reads as a comic and the Open path can be followed past it.
+  readComicFile: vi.fn(async () => ({ id: 'from-file', title: 'From file', assets: {}, pages: [] })),
 }));
 
 /** The smallest editor setupSaving will take: nothing fires, nothing changes. */
@@ -139,7 +142,7 @@ describe('one press of Save at a time', () => {
     expect(offered).toHaveLength(1);
   });
 
-  it('a tap while the file is being made joins it, and the next tap after it is new', async () => {
+  it('a tap while the file is being made joins it, and a tap a moment later is new', async () => {
     const ui = await import('../../src/save/ui.js');
     const editor = fakeEditor({ id: 'comic-5', title: 'Queued once', assets: {}, pages: [] });
     await ui.setupSaving(editor, fakeStore(), { say: () => {} });
@@ -148,9 +151,11 @@ describe('one press of Save at a time', () => {
     button.click();
     button.click();
     await vi.waitFor(() => expect(offered).toHaveLength(1));
-    // The pending press is cleared once the file has been offered, so a later
-    // press is answered with a new file rather than silence.
-    await new Promise((r) => setTimeout(r, 20));
+    // The pending press is cleared once the file has been offered, so a press a
+    // moment later is answered with a new file rather than silence. "A moment"
+    // is after the double-tap window: a press inside it is the first tap's twin
+    // and makes no second copy (see the tidy-save double-tap test).
+    await new Promise((r) => setTimeout(r, 700));
     button.click();
     await vi.waitFor(() => expect(offered).toHaveLength(2));
   });
@@ -283,8 +288,8 @@ describe('a file chosen before the app has started', () => {
     return seen;
   }
 
-  it('is answered after 20 s, and nothing is opened', async () => {
-    await import('../../src/save/ui.js');
+  it('is told it is coming, told plainly at 20 s, and still opened when the app is ready', async () => {
+    const ui = await import('../../src/save/ui.js');
     const seen = watchMessages();
     const opened = [];
     const editor = fakeEditor({ id: 'comic-11', title: 'Mine', assets: {}, pages: [] });
@@ -300,15 +305,24 @@ describe('a file chosen before the app has started', () => {
     Object.defineProperty(input, 'files', { configurable: true, value: [file] });
     input.dispatchEvent(new Event('change'));
 
-    // Still starting, so nothing is opened and nothing is said yet.
+    // Still starting: nothing is opened yet, but the pick is answered with the
+    // same words a press of Save gets, so it does not look ignored.
     await vi.advanceTimersByTimeAsync(0);
+    expect(seen).toEqual(['Getting your comic ready…']);
     expect(opened).toHaveLength(0);
     expect(saves).toBe(0);
 
+    // 20 s in and the app is still starting: told plainly to try again - but the
+    // picked file is kept, so a late start still opens it.
     await vi.advanceTimersByTimeAsync(READY_MS);
-    expect(seen).toEqual(['Still starting — try again in a moment.']);
+    expect(seen).toEqual(['Getting your comic ready…', 'Still starting — try again in a moment.']);
     expect(opened).toHaveLength(0);
-    expect(saves).toBe(0);
+
+    await ui.setupSaving(editor, store, { say: (m) => seen.push(m) });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(opened).toHaveLength(1);
+    expect(opened[0].id).toBe('from-file');
+    expect(saves).toBe(1);
   });
 });
 

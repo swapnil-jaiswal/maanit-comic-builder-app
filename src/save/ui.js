@@ -248,6 +248,18 @@ function announce(message) {
 let readyNoticeSaid = false;
 
 /**
+ * Tell the child the press is being worked on, if the app is still starting and
+ * nothing has been said yet. Both file buttons use it: a press of Save and a
+ * file picked with Open land in the same gap, and both look ignored without it.
+ */
+function noteStarting() {
+  if (!savers && !readyNoticeSaid) {
+    readyNoticeSaid = true;
+    announce(READY_NOTICE);
+  }
+}
+
+/**
  * The saver, once the app has finished starting — or a rejection after
  * SAVE_READY_MS, because a press that waits on a start-up which never finishes
  * would wait in silence forever.
@@ -276,15 +288,35 @@ function waitForSavers() {
   });
 }
 
+/**
+ * The wait an early Open makes: the file the child picked is kept, not dropped.
+ *
+ * The 20 s limit above exists so a start-up that never finishes does not leave a
+ * press of Save hanging in silence. A chosen file is different: the child has
+ * already spent a press and a file chooser on it, and dropping it meant they had
+ * to find the file again. So the file waits for the app, and after the same 20 s
+ * the child is told plainly to try again - but the pick stays in hand, and a
+ * start-up that arrives late still opens it.
+ * @returns {Promise<NonNullable<typeof savers>>}
+ */
+function waitForSaverForFile() {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      announce(NOT_READY_NOTICE);
+    }, SAVE_READY_MS);
+    saversReady.then((ready) => {
+      clearTimeout(timer);
+      resolve(ready);
+    });
+  });
+}
+
 /** One press of Save: wait for the saver, flush, make the file, offer it. */
 async function saveOnce() {
   try {
     // Still starting, and the child has had no answer yet: say it is coming, so
     // the press does not look ignored.
-    if (!savers && !readyNoticeSaid) {
-      readyNoticeSaid = true;
-      announce(READY_NOTICE);
-    }
+    noteStarting();
     const ready = await waitForSavers();
     await ready.saver.flush();
     const comic = ready.editor.comic;
@@ -294,6 +326,9 @@ async function saveOnce() {
       say: ready.say,
     });
     lastDownload = Date.now();
+    // The file is in the child's hands from here: a press that lands within the
+    // double-tap window below is the same tap, not a request for a second copy.
+    offeredAt = lastDownload;
     ready.say(offer ? 'Your comic is ready. Tap “Share or save”.' : '');
   } catch (e) {
     // A press the app never got to: there is no `say` to call, so the child
@@ -319,19 +354,41 @@ async function saveOnce() {
  */
 let pendingSave = null;
 
+/**
+ * How long after a file is offered a press still counts as the same double tap.
+ *
+ * The press in hand covers a save that is still being made, but a small comic is
+ * made and offered in well under the 150 ms between two taps of a real double
+ * tap: the first press had already finished, so the second one started a second
+ * save and the child got two copies of the same comic. A press this soon after
+ * the offer is joined to the tap before it instead.
+ */
+const SAVE_TAP_MS = 600;
+
+/** When the last file was offered (ms), for the double tap above. */
+let offeredAt = 0;
+
 const saveButton = /** @type {HTMLButtonElement | null} */ (document.getElementById('save-file'));
 // A module that is evaluated twice (a stale cached chunk, a re-import in a
-// test) must not put a second listener on the button: two listeners would
-// answer one press with two files. The mark is on the element itself, so it
-// outlives the module.
-if (saveButton && !saveButton.dataset.saveBound) {
-  saveButton.dataset.saveBound = '1';
-  saveButton.addEventListener('click', () => {
+// test) must not leave the button with the FIRST copy's listener: that copy's
+// `savers` is never set, so its press would wait 20 s and be dropped while the
+// copy that really set up the saver never saw the press. The listener is kept on
+// the element and the newest copy replaces it, so one press is still one file.
+if (saveButton) {
+  const press = () => {
+    // The same double tap, not a second file: nothing is said, because nothing
+    // went wrong - the file from the first tap is already on its way.
+    if (!pendingSave && offeredAt && Date.now() - offeredAt < SAVE_TAP_MS) return null;
     if (!pendingSave) {
       pendingSave = saveOnce().finally(() => { pendingSave = null; });
     }
     return pendingSave;
-  });
+  };
+  const bound = /** @type {{ __comicSavePress?: () => unknown }} */ (saveButton);
+  if (bound.__comicSavePress) saveButton.removeEventListener('click', bound.__comicSavePress);
+  bound.__comicSavePress = press;
+  saveButton.dataset.saveBound = '1';
+  saveButton.addEventListener('click', press);
 }
 
 openInput.addEventListener('change', async () => {
@@ -339,11 +396,13 @@ openInput.addEventListener('change', async () => {
   openInput.value = '';
   if (!file) return;
   try {
-    // The same wait, and the same 20 s limit, as a press of Save: a file chosen
-    // on the first second of the page waits for the store and the saver, and a
-    // start-up that never finishes is answered instead of leaving the chooser
-    // hanging with nothing said.
-    const ready = await waitForSavers();
+    // The same note as a press of Save: a file picked in the first second of the
+    // page is worked on, not ignored. Then the same wait, but the picked file is
+    // kept until the store and the saver are there (no 20 s drop): a start-up
+    // that never finishes is answered instead of leaving the chooser hanging
+    // with nothing said, and a late one still opens the file.
+    noteStarting();
+    const ready = await waitForSaverForFile();
     await ready.saver.flush();
     // A file with the same id and the same contents simply opens. A different
     // version of a comic saved here is a question (finding 3), never a silent

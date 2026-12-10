@@ -106,18 +106,38 @@ function elementFor(id) {
 const statusText = countingText();
 const statusClose = fakeElement();
 
+/**
+ * Every `app-message` listener the page registers, in order.
+ *
+ * The channel has exactly one listener, added at module level. A second one
+ * added later inside main() would show every message twice - and would not show
+ * the first second's messages at all, which is the bug the module-level one
+ * fixes. Counting the registrations is what catches it, whether or not a message
+ * happens to be sent after that line has run.
+ */
+const messagesListened = [];
+
 describe('src/main.js and the messages said while it starts', () => {
   beforeAll(() => {
     elements.set('status', fakeElement({
       querySelector: (selector) => (selector === '[data-status-text]' ? statusText : statusClose),
     }));
     document.getElementById = (id) => elementFor(id);
+    const addEventListener = document.addEventListener.bind(document);
+    document.addEventListener = (type, listener, options) => {
+      if (type === 'app-message') messagesListened.push(listener);
+      return addEventListener(type, listener, options);
+    };
   });
 
-  it('shows "Getting your comic ready…" while the app is still starting', async () => {
+  /** Import main() for real and let it run as far as the start-up that hangs. */
+  async function startMain() {
     await import('../src/main.js');
-    // main() runs as far as the start-up that never finishes.
     await new Promise((resolve) => { setTimeout(resolve, 0); });
+  }
+
+  it('shows "Getting your comic ready…" while the app is still starting', async () => {
+    await startMain();
 
     // What src/save/ui.js sends when Save is pressed on a cold page.
     document.dispatchEvent(new CustomEvent('app-message', { detail: { message: 'Getting your comic ready…' } }));
@@ -129,12 +149,33 @@ describe('src/main.js and the messages said while it starts', () => {
   });
 
   it('shows the 20 s answer on the same line, once per message', async () => {
+    // This case stands on its own: it imports main() itself rather than leaning
+    // on the case above having done it, and it counts from that moment, so the
+    // number below is this message's write and nobody else's.
+    await startMain();
+    const before = statusText.writes;
+
     document.dispatchEvent(new CustomEvent('app-message', {
       detail: { message: 'Still starting — try again in a moment.' },
     }));
 
     expect(statusText.textContent).toBe('Still starting — try again in a moment.');
     // One more message, one more write: the listener is not doubled.
-    expect(statusText.writes).toBe(2);
+    expect(statusText.writes).toBe(before + 1);
+  });
+
+  it('hears the channel on one listener, added before main() and not again in it', async () => {
+    await startMain();
+
+    // The listener that answers the first second of the page is the only one:
+    // main() must not add a second one later (a late one would double every
+    // message after it, and could never hear the early ones).
+    expect(messagesListened).toHaveLength(1);
+
+    // And the line it writes to still answers exactly once per message.
+    const before = statusText.writes;
+    document.dispatchEvent(new CustomEvent('app-message', { detail: { message: 'Hello' } }));
+    expect(statusText.textContent).toBe('Hello');
+    expect(statusText.writes).toBe(before + 1);
   });
 });
