@@ -14,17 +14,16 @@
  */
 import * as fabric from 'fabric';
 import { registry } from '../../core/registry.js';
-import { addObject, addPage, updateObject } from '../../core/edits.js';
+import { addObject, updateObject } from '../../core/edits.js';
 import { hashBlob } from '../../core/assets.js';
 import { discardIfUnused, setCastSource } from '../../core/castGuard.js';
 import { CastStore } from '../../core/castStore.js';
 import { ComicStore } from '../../save/projects.js';
-import { createObject, createPage, MAX_POSES } from '../../format/comic.js';
+import { createObject, MAX_POSES } from '../../format/comic.js';
 import { currentDock } from '../../ui/dock.js';
 import { buildObject, renderContext } from '../../canvas/page.js';
 import { checkPictureBytes, checkPictureFile } from '../images/files.js';
 import { cropToCover } from '../images/cropCover.js';
-import { placement } from '../../core/placeInPanel.js';
 import { suggestName } from '../images/smartImport.js';
 import { fitInside } from '../images/resize.js';
 import { clipboardPicture, panelForPaste, rememberedPanel } from '../images/paste.js';
@@ -36,11 +35,12 @@ import {
 } from './poses.js';
 import { renderPhotoButton, renderPoseButtons } from './addHelpers.js';
 import {
-  addCharacterPose, addPictureCharacter, addShelfPicture, placeShelfPicture, removeCharacterPose, removeShelfPicture, shelveAsset,
+  addCharacterPose, addPictureCharacter, addShelfPicture, placeBackgroundOnFrame, placeShelfPicture,
+  removeCharacterPose, removeShelfPicture, shelveAsset,
 } from './save.js';
 import { castDiffers, saveToCast, updateSaved, useFromCast } from './cast.js';
 import { renderCastTab } from './castTab.js';
-import { copyToNextPanel } from './nextPanel.js';
+import { copyToNextPanel, copyToNewPage } from './nextPanel.js';
 import { openPoseSheet } from './poseSheetStep.js';
 import { promoteToCharacter } from './promote.js';
 import { openRecentTray } from './recentTray.js';
@@ -986,6 +986,13 @@ let savedNote = null;
 /** Redraws the pose bar; setup() puts it here, so a save can ask for one. */
 let redrawPoseBar = null;
 
+/**
+ * True while the paste card (images/index.js) is up. The card says so with
+ * 'pastecard:opened' and 'pastecard:closed' — the contract between the two
+ * pieces: the card has the bars' one spot on the page, so they step aside.
+ */
+let pasteCardUp = false;
+
 /** Forget the saved line and redraw the bar without it. */
 function forgetSavedNote() {
   if (!savedNote) return;
@@ -1108,7 +1115,18 @@ function shelfCard(shelf, entry) {
   }
   const row = document.createElement('div');
   row.className = 'mychars-row';
-  row.append(button('➕ Put on page', () => putOnPage(entry.hash, shelf)));
+  const put = button('➕ Put on page', async () => {
+    // One press, one picture: the button is dead until the press is finished,
+    // so a second tap while a background is being cut (which takes a moment)
+    // cannot put the same picture on the page twice.
+    put.disabled = true;
+    try {
+      await putOnPage(entry.hash, shelf);
+    } finally {
+      put.disabled = false;
+    }
+  });
+  row.append(put);
   const remove = button('🗑️', () => askRemove(entry.hash));
   remove.setAttribute('aria-label', 'Remove');
   row.append(remove);
@@ -1125,64 +1143,57 @@ function shelfCard(shelf, entry) {
  *
  * A background is the one picture the format cannot stretch: an image object
  * has no crop, and the renderer draws the whole picture inside its box, so a
- * wide picture put over a tall panel would be squashed. With a panel chosen
- * (or an object selected in one) its bytes are therefore cut to the panel's
- * shape first (cropToCover) and the cut copy is stored as its own picture: the
- * picture on the shelf stays exactly as the child made it.
+ * wide picture put over a tall panel would be squashed. It therefore goes
+ * through the ONE crop-and-store path (mychars/save.js placeBackgroundOnFrame):
+ * its bytes are cut to the panel's shape first, and the cut copy is stored as
+ * its own picture, so the picture on the shelf stays exactly as the child made
+ * it.
  * @param {string} hash
  * @param {'object' | 'background'} shelf the tab the picture was picked from
  */
 async function putOnPage(hash, shelf) {
   if (!current) return;
-  const { editor } = current;
+  const { editor, dialog } = current;
+  // Without a picture store nothing can be read or cut: say so, rather than
+  // throwing out of a press.
+  if (!editor.assets) {
+    say('Pictures cannot be saved yet. Please try again in a moment.');
+    return;
+  }
   const page = editor.currentPage;
-  const panel = panelForPaste(page, selectedObjects(editor), rememberedPanel(editor.currentPageId));
+  const pageId = editor.currentPageId;
+  const panel = panelForPaste(page, selectedObjects(editor), rememberedPanel(pageId));
   // Where the child is working, for a background too. With nothing chosen the
   // picture keeps the place and the shape it has always had.
   const where = landingWhere(editor);
+  // The comic, the page and the dialog this press is for: a job that outlives
+  // any of them must stop and give back what it wrote.
+  const stale = () => !current || current.dialog !== dialog || current.editor !== editor
+    || editor.comic !== current.comic || editor.currentPageId !== pageId;
   try {
-    if (shelf === 'background' && where) await putBackgroundInPanel(editor, hash, where);
-    else placeShelfPicture(editor, hash, panel, where ? { where } : {});
+    if (shelf === 'background' && where) {
+      await putBackgroundInPanel(editor, hash, where, stale);
+    } else {
+      placeShelfPicture(editor, hash, panel, where ? { where } : {});
+    }
   } catch (e) {
-    say(e.message);
+    say((e && e.message) || 'That picture could not be put on the page.');
     return;
   }
+  if (stale() || !current) return;
   closeDialog();
 }
 
 /**
- * A background over the frame the child is working in: the picture is cut to
- * that frame's shape, the cut copy is stored, and both the copy and the object
- * go in behind the panel colours — one undo step, 'put picture'.
+ * A background over the frame the child is working in, through the shared
+ * crop-and-store path in mychars/save.js (the same one "🕘 Use again" uses).
  * @param {import('../../core/editor.js').Editor} editor
  * @param {string} hash the picture on the shelf (its bytes are not touched)
  * @param {{ selected: object[], rememberedId: string | null }} where
+ * @param {() => boolean} stale  true once the comic, the page or the dialog moved on
  */
-async function putBackgroundInPanel(editor, hash, where) {
-  const comic = editor.comic;
-  const entry = comic.assets ? comic.assets[hash] : null;
-  if (!entry) throw new Error('That picture is not in this comic any more.');
-  const width = Number(entry.width) > 0 ? Number(entry.width) : 100;
-  const height = Number(entry.height) > 0 ? Number(entry.height) : 100;
-  const landed = placement(comic, editor.currentPage, 'background', width, height, where);
-  const blob = await editor.assets.get(hash);
-  if (!blob) throw new Error('That picture could not be read. Please try another one.');
-  const cut = await cropToCover(blob, width, height, landed.frame);
-  if (cut.blob === blob) {
-    // The picture already has the panel's shape: no copy to store.
-    placeShelfPicture(editor, hash, null, { where, kind: 'background' });
-    return;
-  }
-  const fresh = !(await editor.assets.has(await hashBlob(cut.blob)));
-  const made = await editor.assets.put(cut.blob, { width: cut.width, height: cut.height });
-  try {
-    placeShelfPicture(editor, made.hash, null, { where, entry: made, kind: 'background' });
-  } catch (e) {
-    // The object never went in: the bytes this call wrote are not shown by
-    // anything, so take them back out (a copy another comic shows stays).
-    if (fresh) discardIfUnused(editor.assets, made.hash, comic, editor.comic).catch(() => false);
-    throw e;
-  }
+async function putBackgroundInPanel(editor, hash, where, stale) {
+  return placeBackgroundOnFrame(editor, hash, where, { crop: cropToCover, isStale: stale });
 }
 
 /**
@@ -1898,28 +1909,40 @@ export function setup(editor) {
   };
 
   // ➡️ Next panel and 🕘 Use again: the same character again, one panel later,
-  // and a picture this comic already has. They are NOT in the pose bar: the
-  // pose bar is exactly one button per pose (e2e/mychars.spec.js counts them),
-  // so these two get their own bar, given to the page's dock so it sits beside
-  // the posed character instead of floating over the pose bar. In the dock the
-  // bar is one more section and takes no bar class, so the page keeps exactly
-  // one floating `.mychars-bar` (the pose bar, as speed-quick-fixes counts it);
-  // with no dock to join it wears the pose bar's own class and look.
+  // and a picture this comic already has. They are NOT one button per pose: the
+  // pose bar is exactly one button per pose (e2e/mychars.spec.js counts them).
+  // With a dock they are a section of the dock (so they sit beside the posed
+  // character); with NO dock they go into the pose bar's own row — never a
+  // second floating bar parked in the pose bar's one spot on the page.
+  /** The next-panel buttons, when the dock has a section for them. */
   /** @type {HTMLDivElement | null} */
   let tools = null;
   /** @type {{ remove: () => void } | null} */
   let docked = null;
-  const buildTools = () => {
-    injectStyle();
-    tools = document.createElement('div');
-    tools.setAttribute('role', 'toolbar');
-    tools.setAttribute('aria-label', 'Next panel');
+  /** Why the last "📄 Add a page? — ✔️ Yes" could not add one; '' when none. */
+  let problem = '';
+
+  /**
+   * Where the next-panel buttons live this time: the dock's own section, or
+   * the pose bar's row when there is no dock to join.
+   * @param {HTMLDivElement} bar the pose bar
+   * @returns {HTMLElement} the element the buttons are appended to
+   */
+  const seatFor = (bar) => {
     const dock = currentDock();
-    docked = dock ? dock.add({ id: 'next-panel', title: NEXT_PANEL, order: 20, element: tools }) : null;
-    if (!docked) {
-      tools.className = 'mychars-bar';
-      document.body.append(tools);
+    if (!dock) {
+      if (docked) { docked.remove(); docked = null; }
+      if (tools) { tools.remove(); tools = null; }
+      return bar;
     }
+    if (!docked) {
+      if (tools) tools.remove();
+      tools = document.createElement('div');
+      tools.setAttribute('role', 'toolbar');
+      tools.setAttribute('aria-label', 'Next panel');
+      docked = dock.add({ id: 'next-panel', title: NEXT_PANEL, order: 20, element: tools });
+    }
+    return tools;
   };
   // True while the bar asks "📄 Add a page?" — the question replaces its buttons.
   let asking = false;
@@ -1930,20 +1953,30 @@ export function setup(editor) {
     refresh();
   };
 
-  /** Add the page the child just said yes to, after this one, in one undo step. */
-  const addPageAfterThis = () => {
-    const at = editor.comic.pages.findIndex((p) => p.id === editor.currentPageId);
-    const page = createPage('story', '1');
-    editor.stack.sealLast();
-    editor.stack.execute(addPage(editor.comic, page, at < 0 ? undefined : at + 1));
-    editor.stack.sealLast();
-    editor.setCurrentPage(page.id);
-  };
-
   /** ➡️ Next panel: the copy in the next panel, or the question at the last one. */
   const nextPanel = (object) => {
+    problem = '';
     const result = copyToNextPanel(editor, object.id);
     if (result && result.atEnd) askForPage();
+  };
+
+  /**
+   * ✔️ Yes to "📄 Add a page?": the page AND the hero in its first panel, in
+   * one 'next panel' step, still selected. A comic at its page limit adds
+   * nothing (the step is rolled back) and the reason is said in the bar.
+   * @param {object} object the picture character's object
+   */
+  const addPageWithCopy = (object) => {
+    problem = '';
+    asking = false;
+    try {
+      copyToNewPage(editor, object.id);
+    } catch (e) {
+      problem = (e && e.message) || 'That page could not be added.';
+      refresh();
+      return;
+    }
+    refresh();
   };
 
   const refresh = () => {
@@ -1963,7 +1996,7 @@ export function setup(editor) {
     const { object, character } = picked;
     // The paste card has the bars' place while it is up (the same spot on the
     // page), and asks for them again when it closes.
-    if (document.querySelector('[data-paste-card]')) {
+    if (pasteCardUp || document.querySelector('[data-paste-card]')) {
       removeBar();
       if (tools) tools.hidden = true;
       return;
@@ -2009,27 +2042,34 @@ export function setup(editor) {
 
     // The next-panel bar stands where the pose bar stands: it leaves with the
     // paste card too, so the two bars and the card never share the spot.
-    if (!tools) buildTools();
-    tools.hidden = false;
-    tools.textContent = '';
-    tools.setAttribute('aria-label', `${character.name} next panel`);
+    const row = seatFor(bar);
+    if (row !== bar) {
+      row.hidden = false;
+      row.textContent = '';
+      row.setAttribute('aria-label', `${character.name} next panel`);
+    }
+    if (problem) {
+      // The reason "✔️ Yes" could not add a page, on the bar the child pressed:
+      // it stays until the next thing they press.
+      const note = document.createElement('span');
+      note.className = 'mychars-note';
+      note.textContent = problem;
+      row.append(note);
+    }
     if (asking) {
       const line = document.createElement('span');
       line.className = 'mychars-note';
       line.textContent = ADD_PAGE_ASK;
-      const yes = button('✔️ Yes', () => {
-        asking = false;
-        addPageAfterThis();
-      });
+      const yes = button('✔️ Yes', () => addPageWithCopy(object));
       const no = button('✖️ No', () => {
         asking = false;
         refresh();
       });
-      tools.append(line, yes, no);
+      row.append(line, yes, no);
       return;
     }
-    tools.append(button(NEXT_PANEL, () => nextPanel(object)));
-    tools.append(button(USE_AGAIN, () => openRecentTray(editor)));
+    row.append(button(NEXT_PANEL, () => nextPanel(object)));
+    row.append(button(USE_AGAIN, () => openRecentTray(editor)));
   };
 
   /** Fields that keep every key, as src/main.js means it. */
@@ -2048,6 +2088,16 @@ export function setup(editor) {
     if (document.querySelector('dialog[open]')) return; // keys belong to the open dialog
     if ([...document.querySelectorAll('[role="dialog"]')]
       .some((node) => !node.hidden && node.getClientRects().length > 0)) return;
+    // Esc answers "📄 Add a page?" with No: the question goes, the hero and the
+    // page stay as they are. (The stage's own Esc — leave the tool and drop the
+    // selection — is what takes the ask away anyway; this keeps the selection.)
+    if (event.key === 'Escape' && asking) {
+      event.preventDefault();
+      event.stopPropagation();
+      asking = false;
+      refresh();
+      return;
+    }
     const picked = selectedPicture();
     if (!picked) return;
     if (event.key === ']') {
@@ -2059,13 +2109,25 @@ export function setup(editor) {
     const pose = (picked.character.poses || [])[Number(event.key) - 1];
     if (!pose) return;
     event.preventDefault();
+    problem = '';
     change(picked.object, picked.character, pose.name);
   }
-  document.addEventListener('keydown', onKeyDown);
+  // Capture, so Esc is answered while the ask is up before src/main.js's own
+  // Escape (which leaves the tool and drops the selection) can take the hero.
+  document.addEventListener('keydown', onKeyDown, true);
 
-  // The paste card stands where these bars stand: when it closes, the bars come
-  // back (this package never sees the other one's events otherwise).
-  const onPasteCardClosed = () => refresh();
+  // The paste card stands where these bars stand: it is up, so the bars go;
+  // when it closes, the bars come back. (The other package owns the card, so
+  // these two events are the whole of what this side sees of it.)
+  const onPasteCardOpened = () => {
+    pasteCardUp = true;
+    refresh();
+  };
+  const onPasteCardClosed = () => {
+    pasteCardUp = false;
+    refresh();
+  };
+  document.addEventListener('pastecard:opened', onPasteCardOpened);
   document.addEventListener('pastecard:closed', onPasteCardClosed);
   redrawPoseBar = refresh;
 
@@ -2075,8 +2137,9 @@ export function setup(editor) {
   ];
   return () => {
     for (const off of offs) if (typeof off === 'function') off();
+    document.removeEventListener('pastecard:opened', onPasteCardOpened);
     document.removeEventListener('pastecard:closed', onPasteCardClosed);
-    document.removeEventListener('keydown', onKeyDown);
+    document.removeEventListener('keydown', onKeyDown, true);
     if (redrawPoseBar === refresh) redrawPoseBar = null;
     if (docked) docked.remove(); else if (tools) tools.remove();
     removeBar();

@@ -303,7 +303,11 @@ describe('saving a picture character', () => {
     const { editor, entry } = fresh();
     const object = addPictureCharacter(editor, { name: 'Mia', poseName: 'standing', entry });
     const comic = editor.comic;
-    expect(comic.assets[entry.hash]).toEqual({ hash: entry.hash, mime: 'image/png', width: 300, height: 600 });
+    // The entry carries the time it came into the comic (`addedAt`), which is
+    // what "🕘 Use again" sorts on.
+    expect(comic.assets[entry.hash]).toEqual({
+      hash: entry.hash, mime: 'image/png', width: 300, height: 600, addedAt: expect.any(String),
+    });
     expect(comic.characters).toHaveLength(1);
     expect(comic.characters[0].name).toBe('Mia');
     expect(comic.characters[0].poses).toEqual([{ name: 'standing', hash: entry.hash }]);

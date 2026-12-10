@@ -18,8 +18,10 @@
  * recent.js simply does not find it. Nothing in the bin comes back.
  */
 import { rememberedPanel } from '../images/paste.js';
+import { cropToCover } from '../images/cropCover.js';
 import { KIND_LABELS } from '../images/smartImport.js';
 import { ensureMycharsStyles } from './index.js';
+import { placeBackgroundOnFrame } from './save.js';
 import { recentItems, useRecent } from './recent.js';
 
 /** The words the popover uses. */
@@ -162,14 +164,30 @@ export function openRecentTray(editor = null) {
   });
 
   const where = whereNow(target);
+  const comic = target.comic;
+  const pageId = target.currentPageId;
 
   /** Put one picture back, in one undo step, and say so if it is gone. */
-  const use = (item) => {
+  const use = async (item) => {
+    // The picture can have left the comic since the list was drawn: checked
+    // just before it is placed, never on the strength of the drawn row.
+    const stopped = () => !showing || showing.dialog !== dialog
+      || target.comic !== comic || target.currentPageId !== pageId;
     try {
-      useRecent(target, item, where);
+      if (item.kind === 'background') {
+        // A background is cut to the panel's shape first, exactly as "➕ Put
+        // on page" does it in My stuff: one shared crop-and-store path.
+        const object = await placeBackgroundOnFrame(target, item.hash, where, {
+          crop: cropToCover,
+          isStale: stopped,
+        });
+        if (!object) return; // the comic or the page changed under it
+      } else {
+        useRecent(target, item, where);
+      }
     } catch (e) {
       console.warn('Could not use that picture again:', e);
-      message.textContent = GONE_TEXT;
+      message.textContent = (e && e.message) || GONE_TEXT;
       fill(); // it is not here any more: show what is
       return;
     }
@@ -216,6 +234,10 @@ export function setupRecentTray(editor) {
     if ((event.key || '').toLowerCase() !== 'u') return;
     if (event.target instanceof Element && event.target.closest(TYPING)) return;
     if (document.querySelector('dialog[open]')) return; // keys belong to the open dialog
+    // A popover that is on screen keeps its keys too, as the pose bar's own
+    // ']' and digit guards decide it (mychars/index.js).
+    if ([...document.querySelectorAll('[role="dialog"]')]
+      .some((node) => !node.hidden && node.getClientRects().length > 0)) return;
     event.preventDefault();
     openRecentTray(editor);
   }

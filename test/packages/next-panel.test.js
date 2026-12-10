@@ -1,9 +1,9 @@
 import { describe, it, expect } from 'vitest';
 import { Editor } from '../../src/core/editor.js';
 import { addObject } from '../../src/core/edits.js';
-import { createComic, createObject, createPage } from '../../src/format/comic.js';
+import { LIMITS, createComic, createObject, createPage } from '../../src/format/comic.js';
 import { panelsForLayout } from '../../src/packages/panels/layouts.js';
-import { carryBox, copyToNextPanel, nextFrameOf } from '../../src/packages/mychars/nextPanel.js';
+import { carryBox, copyToNewPage, copyToNextPanel, nextFrameOf } from '../../src/packages/mychars/nextPanel.js';
 
 /** Three saved panels: one on top, two under it, read 1 -> 2 -> 3. */
 const PANELS = [
@@ -67,6 +67,22 @@ describe('nextFrameOf', () => {
     expect(nextFrameOf(comic, page, object)).toEqual({ frame: { ...PANELS[1] }, index: 1 });
   });
 
+  it('follows the box, not a panelId left behind when the hero was dragged', () => {
+    const { comic, page } = threePanelPage();
+    // Placed in panel 1, then dragged down into panel 2 by hand: the object was
+    // never re-paneled, so its panelId still says p1.
+    const object = heroIn(comic, { x: 200, y: 800, panelId: 'p1' });
+    expect(nextFrameOf(comic, page, object)).toEqual({ frame: { ...PANELS[2] }, index: 2 });
+  });
+
+  it('still trusts the panelId when the box fits no panel at all', () => {
+    const { comic, page } = threePanelPage();
+    // Hung over the line between two panels: frameOf wants 80% of the area, so
+    // it finds none and the remembered panel is the only answer left.
+    const object = heroIn(comic, { x: 100, y: 500, w: 1000, h: 400, panelId: 'p2' });
+    expect(nextFrameOf(comic, page, object)).toEqual({ frame: { ...PANELS[2] }, index: 2 });
+  });
+
   it('has nothing after the last panel', () => {
     const { comic, page } = threePanelPage();
     const object = heroIn(comic, { x: 700, y: 800, panelId: 'p3' });
@@ -128,6 +144,21 @@ describe('carryBox', () => {
     // The feet stay the same gap above the floor, shrunk with the copy.
     expect(box.y + box.h).toBe(1262);
     expect(box.w / box.h).toBeCloseTo(300 / 400, 3);
+  });
+
+  it('keeps a turned hero its own size', () => {
+    const { comic } = threePanelPage();
+    // 80 x 80 turned right round in panel 1: x/y is the far corner, so the box
+    // it covers is (0, 0) - (80, 80) in a 100 x 100 panel. Turned about that
+    // far corner, a naive left offset of 80 would halve it; the copy stays 80.
+    const object = heroIn(comic, { x: 80, y: 80, w: 80, h: 80, rotation: 180 });
+    const box = carryBox(object, { id: 'p1', x: 0, y: 0, w: 100, h: 100 },
+      { id: 'p2', x: 100, y: 0, w: 100, h: 100 });
+    expect(box.w).toBe(80);
+    expect(box.h).toBe(80);
+    // Its turned box lands exactly where it stood in the first panel.
+    expect(box.x).toBe(180);
+    expect(box.y).toBe(80);
   });
 
   it('never leaves a copy hanging outside the panel', () => {
@@ -220,5 +251,72 @@ describe('copyToNextPanel', () => {
     const { comic, page } = threePanelPage();
     const editor = editorWith(comic, page, heroIn(comic));
     expect(() => copyToNextPanel(editor, 'obj_ghost')).toThrow();
+  });
+
+  it('leaves the joined group behind with the object it came from', () => {
+    const { comic, page } = threePanelPage();
+    // A bubble that shares a joinId with the bubbles beside it: the copy is its
+    // own thing, or a group of two would become a group of three and be drawn
+    // with a connector of its own.
+    const object = createObject('caption', { x: 200, y: 200, w: 300, h: 400, panelId: 'p1', joinId: 'join-1' });
+    const editor = editorWith(comic, page, object);
+
+    const copy = copyToNextPanel(editor, object.id).object;
+
+    expect(object.joinId).toBe('join-1');
+    expect(copy.joinId).toBeUndefined();
+  });
+});
+
+describe('copyToNewPage', () => {
+  it('adds the page and the copy in its first panel, in ONE undo step', () => {
+    const { comic, page } = threePanelPage();
+    const object = heroIn(comic, { x: 700, y: 800, panelId: 'p3' });
+    const editor = editorWith(comic, page, object);
+    const steps = editor.stack.done.length;
+    const pages = comic.pages.length;
+
+    const made = copyToNewPage(editor, object.id);
+
+    expect(comic.pages).toHaveLength(pages + 1);
+    // Right after the page the hero came from.
+    expect(comic.pages[comic.pages.findIndex((p) => p.id === page.id) + 1].id).toBe(made.page.id);
+    const copy = made.object;
+    expect(copy.characterId).toBe(object.characterId);
+    expect(made.page.objects).toHaveLength(1);
+    expect(made.page.objects[0].id).toBe(copy.id);
+    // The first panel of a fresh page is one layout frame, with no id.
+    expect(copy.panelId).toBeNull();
+    expect(copy.w).toBe(object.w);
+    expect(copy.h).toBe(object.h);
+    // It is the selected thing, and the editor is showing its page.
+    expect(editor.currentPageId).toBe(made.page.id);
+    expect(editor.selection).toEqual([copy.id]);
+    // One step, labelled as the one the child asked for.
+    expect(editor.stack.done).toHaveLength(steps + 1);
+    expect(editor.stack.done[editor.stack.done.length - 1].label).toBe('next panel');
+
+    editor.stack.undo();
+    expect(comic.pages).toHaveLength(pages);
+    expect(page.objects.some((o) => o.id === copy.id)).toBe(false);
+  });
+
+  it('adds nothing at all when the comic is full of pages', () => {
+    const { comic, page } = threePanelPage();
+    const object = heroIn(comic, { x: 700, y: 800, panelId: 'p3' });
+    // The comic is already at its page limit.
+    while (comic.pages.length < LIMITS.maxPages) {
+      const extra = createPage('story', '1');
+      comic.pages.push(extra);
+    }
+    const editor = editorWith(comic, page, object);
+    const steps = editor.stack.done.length;
+    const before = comic.pages.length;
+
+    expect(() => copyToNewPage(editor, object.id)).toThrow(/up to \d+ pages/);
+
+    expect(comic.pages).toHaveLength(before);
+    expect(editor.stack.done).toHaveLength(steps);
+    expect(page.objects).toHaveLength(1);
   });
 });

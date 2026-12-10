@@ -156,7 +156,9 @@ test('u opens the tray only on a key press, and the first card lands in the sele
   const { file, treeHash } = comicFile({ shelved: true });
   await openComic(page, file);
   await selectPicture(page);
-  await expect(page.getByText('🕘 Use again')).toHaveCount(0);
+  // Nothing of the tray is up yet: no open dialog with its title. (The words
+  // are also on the sheet's own buttons, so the words alone prove nothing.)
+  await expect(page.locator('dialog[open]', { hasText: '🕘 Use again' })).toHaveCount(0);
 
   await page.keyboard.press('u');
   const tray = page.locator('dialog', { hasText: '🕘 Use again' });

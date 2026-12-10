@@ -39,15 +39,18 @@ export const MAX_RECENT = 8;
 const LABEL = 'use again';
 
 /**
- * The time an asset entry carries, or '' when it has none.
+ * The time an asset entry carries, or '' when it has none: the NEWEST of its
+ * `addedAt` (when the picture came into the comic) and its `shelvedAt` (when it
+ * was kept in My stuff), so a picture kept on a shelf again is the newest one.
+ * Both are ISO times, so the newer is the larger string.
  * @param {{ addedAt?: unknown, shelvedAt?: unknown } | null | undefined} entry
  * @returns {string}
  */
 function stampOf(entry) {
   if (!entry) return '';
-  if (typeof entry.addedAt === 'string' && entry.addedAt) return entry.addedAt;
-  if (typeof entry.shelvedAt === 'string' && entry.shelvedAt) return entry.shelvedAt;
-  return '';
+  const added = typeof entry.addedAt === 'string' ? entry.addedAt : '';
+  const shelved = typeof entry.shelvedAt === 'string' ? entry.shelvedAt : '';
+  return added > shelved ? added : shelved;
 }
 
 /**
@@ -131,13 +134,23 @@ export function recentItems(comic, max = MAX_RECENT) {
   return found.slice(0, wanted).map((row) => row.item);
 }
 
+/** What a picture that has left the comic says, wherever it is noticed. */
+const GONE = 'That picture is not in this comic any more.';
+
 /**
  * Put one picture from the tray on the current page, in one undo step.
+ *
+ * The entry is checked again HERE, just before it is placed — the list was read
+ * when the popover opened, and a picture can leave the comic in between (taken
+ * off its shelf, moved to the other shelf, a character binned): a row that is
+ * no longer what it says is not placed, and the caller says the same "not in
+ * this comic any more" line the rest of the app uses.
  *
  * A character copy is a character object (same character, first pose, same
  * flip), standing where a new character stands in the panel that `where` picks.
  * A shelf picture lands through placeShelfPicture() with the same `where`, so a
- * background covers the whole panel at the back.
+ * background covers the whole panel at the back (the popover goes through
+ * save.js placeBackgroundOnFrame instead, which also crops it to the panel).
  *
  * @param {import('../../core/editor.js').Editor} editor
  * @param {{ kind: 'character' | 'object' | 'background', id?: string, hash?: string }} item
@@ -150,15 +163,21 @@ export function useRecent(editor, item, where = {}) {
   const comic = editor.comic;
   const kind = item && item.kind;
   if (kind === 'object' || kind === 'background') {
-    if (!item.hash) throw new Error('That picture is not in this comic any more.');
-    return placeShelfPicture(editor, item.hash, null, { where });
+    const hash = item.hash;
+    const entry = comic.assets && typeof hash === 'string' ? comic.assets[hash] : null;
+    if (!entry || shelfOf(entry) !== kind) throw new Error(GONE);
+    return placeShelfPicture(editor, hash, null, { where });
   }
   if (kind !== 'character') throw new Error('That is not a kind of picture I can use again.');
 
   const character = comic.characters.find((c) => c.id === item.id);
-  if (!character) throw new Error('That character is not in this comic any more.');
+  // A binned or deleted character is not here any more: nothing in the bin
+  // comes back (the list leaves it out, and this catches a bin made since).
+  if (!character || character.binnedAt || character.removedAt || character.style !== PICTURE_STYLE) {
+    throw new Error('That character is not in this comic any more.');
+  }
   const hash = poseHashes(character).find((h) => comic.assets && Object.prototype.hasOwnProperty.call(comic.assets, h));
-  if (!hash) throw new Error('That picture is not in this comic any more.');
+  if (!hash) throw new Error(GONE);
   const entry = comic.assets[hash];
   const width = Number(entry.width) > 0 ? Number(entry.width) : 100;
   const height = Number(entry.height) > 0 ? Number(entry.height) : 100;
