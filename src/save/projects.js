@@ -398,28 +398,71 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 export const BIN_MS = BIN_DAYS * DAY_MS;
 
 /**
- * How far past the last time My comics was opened the clock may move before
- * the bin stops deleting anything (review fix 5). A laptop clock that jumps
- * forward — a flat battery, a wrong time zone, a Tuesday spent on 2031 — makes
- * every comic in the bin look 30 days old, and emptying the bin cannot be
- * undone. Two days is more than a weekend without opening the app, so a child
- * who comes back on Monday is still trusted; anything further is taken as a
- * broken clock, the comics are kept, and the next open (which records its own
- * time) sorts it out.
+ * How far past the last time My comics was opened the clock may move BACK before
+ * the bin stops deleting anything (review fix 5); a leap forward is judged
+ * against BIN_MS instead (`binCheckStep`), because a gap of a few days is an
+ * ordinary week, not a broken clock. A laptop clock put back — a flat battery, a
+ * wrong time zone — leaves every stamp in the future, where nothing expires, so
+ * one check is refused and the rest sorts itself out. Two days is more than a
+ * weekend without opening the app.
  */
 export const BIN_CLOCK_SLACK_MS = 2 * DAY_MS;
+
+/**
+ * What one check of the bin may do, and what to keep for the next check: the
+ * one rule both bins are emptied by (My comics, src/save/ui.js, and My cast,
+ * src/packages/mychars/castBin.js), so the two bins on one laptop can never
+ * disagree about the clock.
+ *
+ * A move bigger than BIN_MS is a clock that leapt: no comic binned before the
+ * leap can be told from one binned 30 days ago on the leapt clock, so nothing is
+ * purged until a hold of BIN_MS has run out. From the leap the clock ticks at
+ * the same pace as real time, so by the end of the hold every comic binned
+ * before it really is 30 days old.
+ *
+ * An ordinary gap — My comics opened after a few days, or after a holiday — is
+ * NOT a leap: it is the same length as, or longer than, the delay it causes, so
+ * a child who opens every few days still sees their bin emptied on time, and a
+ * long holiday costs one more period at the most (the safe direction).
+ *
+ * A jump BACK never makes anything look 30 days old (a stamp in the future is
+ * never expired), but it must never shorten a hold either: a hold that is
+ * cleared by a clock put back would let the very next check delete a comic
+ * binned yesterday on the leapt clock. So a backward move blocks this check and
+ * keeps the hold, rebasing it to at least `now + BIN_MS`; with no hold to keep
+ * it starts none, so a clock put back does not freeze the bin for a month. A
+ * hold that has already run out is not renewed by an ordinary gap: `now >= hold`
+ * is what lets the bin work again.
+ * @param {number | null} lastOpenedAt the baseline before this check
+ * @param {number} now
+ * @param {number} [holdUntil] the hold the last check left, in milliseconds
+ * @returns {{ mayPurge: boolean, jumped: boolean, at: number, hold: number }}
+ */
+export function binCheckStep(lastOpenedAt, now, holdUntil = 0) {
+  const known = typeof lastOpenedAt === 'number' && Number.isFinite(lastOpenedAt);
+  const moved = known ? now - lastOpenedAt : 0;
+  const forward = moved > BIN_MS;
+  const backward = moved < -BIN_CLOCK_SLACK_MS;
+  const kept = typeof holdUntil === 'number' && Number.isFinite(holdUntil) && holdUntil > 0 ? holdUntil : 0;
+  const rebased = Math.max(kept, now + BIN_MS);
+  const hold = forward ? rebased : backward && kept ? rebased : kept;
+  return { mayPurge: !forward && !backward && now >= hold, jumped: forward || backward, at: now, hold };
+}
 
 /**
  * Has the clock moved further than a laptop plausibly can since My comics was
  * last opened? With no history (the first open, or storage blocked) nothing is
  * assumed, so the bin behaves as it always did.
+ *
+ * The same rule as `binCheckStep`, so a purge the store is asked for by hand
+ * refuses exactly what the check refused: a leap forward, and a clock put back.
  * @param {number | null | undefined} lastOpenedAt milliseconds since 1970
  * @param {number} now milliseconds since 1970
  * @returns {boolean}
  */
 export function binClockJumped(lastOpenedAt, now) {
   if (typeof lastOpenedAt !== 'number' || !Number.isFinite(lastOpenedAt)) return false;
-  return now - lastOpenedAt > BIN_CLOCK_SLACK_MS;
+  return binCheckStep(lastOpenedAt, now).jumped;
 }
 
 /**

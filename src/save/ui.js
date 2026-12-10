@@ -6,7 +6,7 @@ import { nextEpisodeComic } from '../packages/export/episode.js';
 import { createShapeChooser } from '../packages/shapes/chooser.js';
 import { writeComicFile, readComicFile, comicFileName, discardPicturesWrittenBy } from './comicFile.js';
 import {
-  autoSave, prepareImport, renameComic, BIN_CLOCK_SLACK_MS, BIN_DAYS, BIN_MS, MAX_TITLE_CHARS,
+  autoSave, prepareImport, renameComic, binCheckStep, BIN_DAYS, MAX_TITLE_CHARS,
 } from './projects.js';
 import { keepCopy, saveNewComic } from './backup.js';
 import { setupDrive } from './drive/ui.js';
@@ -761,39 +761,6 @@ function sizeText(bytes) {
 /** Where the time My comics was last opened is kept, for the bin's clock check. */
 const BIN_SEEN_KEY = 'comic-studio:bin-seen';
 
-/**
- * What one check of the bin may do, and what to keep for the next one
- * (finding 1). My cast's own bin keeps the same rule (src/packages/mychars/
- * castBin.js): the two bins are emptied by the same clock on the same laptop.
- *
- * A clock that has moved further than a laptop plausibly can is never trusted
- * with a delete, forward or back. The dangerous one is a jump FORWARD by D:
- * every comic binned before it is stamped with the old clock, so on the jumped
- * clock those comics look D days older than they really are, and a purge on the
- * very next open would throw away a comic binned yesterday. Moving the baseline
- * with the clock cannot stop that — it no longer looks like a jump — so the jump
- * also starts a `hold`: BIN_MS of the jumped clock must pass before anything is
- * purged. From the moment of the jump the clock ticks at the same pace as real
- * time, so by the end of the hold every comic binned before the jump really is
- * 30 days old, whenever it was binned.
- *
- * A jump BACK cannot make anything look 30 days old (a stamp in the future is
- * never expired), so it starts no hold and drops a running one: a clock that was
- * put back does not leave the bin stuck for ever.
- * @param {number | null} lastOpenedAt the baseline before this open
- * @param {number} now
- * @param {number} [holdUntil] the hold the last open left, in milliseconds
- * @returns {{ mayPurge: boolean, jumped: boolean, at: number, hold: number }}
- */
-export function binCheckStep(lastOpenedAt, now, holdUntil = 0) {
-  const known = typeof lastOpenedAt === 'number' && Number.isFinite(lastOpenedAt);
-  const moved = known ? now - lastOpenedAt : 0;
-  const forward = moved > BIN_CLOCK_SLACK_MS;
-  const backward = moved < -BIN_CLOCK_SLACK_MS;
-  const kept = typeof holdUntil === 'number' && Number.isFinite(holdUntil) && holdUntil > 0 ? holdUntil : 0;
-  const hold = forward ? Math.max(kept, now + BIN_MS) : backward ? 0 : kept;
-  return { mayPurge: !forward && !backward && now >= hold, jumped: forward || backward, at: now, hold };
-}
 
 /**
  * Where the time before which nothing may be purged is kept, beside the time My
