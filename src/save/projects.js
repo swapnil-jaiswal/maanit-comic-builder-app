@@ -398,28 +398,72 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 export const BIN_MS = BIN_DAYS * DAY_MS;
 
 /**
- * How far past the last time My comics was opened the clock may move before
- * the bin stops deleting anything (review fix 5). A laptop clock that jumps
- * forward — a flat battery, a wrong time zone, a Tuesday spent on 2031 — makes
- * every comic in the bin look 30 days old, and emptying the bin cannot be
- * undone. Two days is more than a weekend without opening the app, so a child
- * who comes back on Monday is still trusted; anything further is taken as a
- * broken clock, the comics are kept, and the next open (which records its own
- * time) sorts it out.
+ * How far past the last time My comics was opened the clock may move BACK before
+ * the bin stops deleting anything (review fix 5), and how far forward it may
+ * move before the bin waits a period (`binCheckStep`). A laptop clock put back — a flat battery, a
+ * wrong time zone — leaves every stamp in the future, where nothing expires, so
+ * one check is refused and the rest sorts itself out. Two days is more than a
+ * weekend without opening the app.
  */
 export const BIN_CLOCK_SLACK_MS = 2 * DAY_MS;
+
+/**
+ * What one check of the bin may do, and what to keep for the next check: the
+ * one rule both bins are emptied by (My comics, src/save/ui.js, and My cast,
+ * src/packages/mychars/castBin.js), so the two bins on one laptop can never
+ * disagree about the clock.
+ *
+ * A move forward of more than BIN_CLOCK_SLACK_MS is treated as a clock that
+ * may have leapt (the protected e2e/comics.spec.js clock-guard test pins this:
+ * ten days since the last open refuses to delete): no comic binned before it can
+ * be told from one binned 30 days ago on a leapt clock, so nothing is purged
+ * until a hold of BIN_MS has run out. This is the safe direction; a child who
+ * opens only every few days can see the bin wait longer (a per-item count of
+ * time in the bin is the planned follow-up, owner's OK 2026-12-10).
+ *
+ * A jump BACK never makes anything look 30 days old (a stamp in the future is
+ * never expired), but it must never shorten a hold either: a hold that is
+ * cleared by a clock put back would let the very next check delete a comic
+ * binned yesterday on the leapt clock. So a backward move blocks this check and
+ * keeps the hold, rebasing it to at least `now + BIN_MS`; with no hold to keep
+ * it starts none, so a clock put back does not freeze the bin for a month. A
+ * hold that has already run out is not renewed by an ordinary gap: `now >= hold`
+ * is what lets the bin work again.
+ * @param {number | null} lastOpenedAt the baseline before this check
+ * @param {number} now
+ * @param {number} [holdUntil] the hold the last check left, in milliseconds
+ * @returns {{ mayPurge: boolean, jumped: boolean, at: number, hold: number }}
+ */
+export function binCheckStep(lastOpenedAt, now, holdUntil = 0) {
+  const known = typeof lastOpenedAt === 'number' && Number.isFinite(lastOpenedAt);
+  const moved = known ? now - lastOpenedAt : 0;
+  const forward = moved > BIN_CLOCK_SLACK_MS;
+  const backward = moved < -BIN_CLOCK_SLACK_MS;
+  // A hold still to run, never more than one period ahead: a clock set years
+  // ahead and then put right must not leave a hold years away (no real hold is
+  // ever more than BIN_MS ahead, so the time really left to wait never shrinks).
+  // A hold that has run out is no hold at all.
+  const valid = typeof holdUntil === 'number' && Number.isFinite(holdUntil) && holdUntil > now;
+  const kept = valid ? Math.min(holdUntil, now + BIN_MS) : 0;
+  const rebased = Math.max(kept, now + BIN_MS);
+  const hold = forward ? rebased : backward && kept ? rebased : kept;
+  return { mayPurge: !forward && !backward && now >= hold, jumped: forward || backward, at: now, hold };
+}
 
 /**
  * Has the clock moved further than a laptop plausibly can since My comics was
  * last opened? With no history (the first open, or storage blocked) nothing is
  * assumed, so the bin behaves as it always did.
+ *
+ * The same rule as `binCheckStep`, so a purge the store is asked for by hand
+ * refuses exactly what the check refused: a leap forward, and a clock put back.
  * @param {number | null | undefined} lastOpenedAt milliseconds since 1970
  * @param {number} now milliseconds since 1970
  * @returns {boolean}
  */
 export function binClockJumped(lastOpenedAt, now) {
   if (typeof lastOpenedAt !== 'number' || !Number.isFinite(lastOpenedAt)) return false;
-  return now - lastOpenedAt > BIN_CLOCK_SLACK_MS;
+  return binCheckStep(lastOpenedAt, now).jumped;
 }
 
 /**

@@ -289,12 +289,17 @@ function encodePng(data, width, height) {
  *   a picture, the picture could not be read, or nothing was left of it
  */
 export async function makeStickerFromPicture(blob) {
-  // The same cap every other picked picture has, checked before decoding.
+  // The file's own limits first, from its size and name alone so no byte is
+  // read for them: an empty file, one over the cap every other picked picture
+  // has, or one whose name and type are no picture at all.
   const check = checkPictureFile(blob);
   if (!check.ok) throw new Error(check.message);
-  // And the same limit on the picture's own size, read from its bytes: a
+  // Then the picture itself, in ONE read of its head: that same read answers
+  // both of the remaining checks - the real type (a file named .png that is
+  // really a JPEG is refused) and the limit on the picture's own size, so a
   // 9000 px photo is refused here rather than decoded and filling the memory
-  // of the old laptop. Its wording is the app's own friendly line.
+  // of the old laptop. Its wording is the app's own friendly line, and the
+  // head is not asked for a second time: one answer, used twice.
   const bytes = await checkPictureBytes(blob);
   if (!bytes.ok) throw new Error(bytes.message);
   const image = await decodePixels(blob);

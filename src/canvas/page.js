@@ -112,29 +112,6 @@ function keepHandlesClear(fo) {
 }
 
 /**
- * A window on to what this module built, for the phone tests and only for
- * them: `e2e-mobile/mob-small-select.spec.js` reads a handle's place from the
- * Fabric object itself rather than guessing it from a screenshot. The test
- * sets `globalThis.__COMIC_HANDLES_PROBE__` before the page loads (its
- * `addInitScript`); nothing in the app sets it, so nothing is kept, and no
- * test-only branch changes what is drawn.
- */
-const PROBE = typeof globalThis !== 'undefined' && globalThis.__COMIC_HANDLES_PROBE__ === true;
-/** @type {Map<string, { view: import('fabric').FabricObject, model: object }> | null} */
-const probed = PROBE ? new Map() : null;
-if (probed) globalThis.__comicObjectsProbe = probed;
-
-/**
- * Remember the object this module drew, so a test can ask it where its handles
- * are. A rebuild replaces the view for the same id.
- * @param {import('fabric').FabricObject} fo
- * @param {object} object
- */
-function noteForProbe(fo, object) {
-  if (probed) probed.set(object.id, { view: fo, model: object });
-}
-
-/**
  * @param {object} comic
  * @param {object | null} assets
  * @returns {import('../core/renderers.js').RenderContext}
@@ -244,7 +221,6 @@ export async function buildObject(object, ctx) {
   fo.comicId = object.id;
   keepHandlesClear(fo);
   applyGeometry(fo, object);
-  noteForProbe(fo, object);
   return fo;
 }
 

@@ -202,7 +202,10 @@ describe('the bin of My cast', () => {
 describe('purgeCastBin', () => {
   it('purgeCastBin deletes records older than 30 days, then their pictures', async () => {
     const { castStore, comicStore, assets } = await stores();
-    const now = Date.parse('2026-12-08T12:00:00Z');
+    // Today, not a fixed date: the bin's clock-jump guard compares this with
+    // the last check, stamped by the real clock, and refuses to purge across a
+    // jump of more than two days (a fixed date turned these red two days on).
+    const now = Date.now();
     const old = character('old');
     const young = character('young');
     await castStore.put(old, { bytes: 10 });
@@ -235,7 +238,10 @@ describe('purgeCastBin', () => {
 
   it('purgeCastBin keeps a picture another binned item still holds', async () => {
     const { castStore, comicStore, assets } = await stores();
-    const now = Date.parse('2026-12-08T12:00:00Z');
+    // Today, not a fixed date: the bin's clock-jump guard compares this with
+    // the last check, stamped by the real clock, and refuses to purge across a
+    // jump of more than two days (a fixed date turned these red two days on).
+    const now = Date.now();
     const old = character('old');
     const kept = character('kept', { kind: 'object' });
     // The one picture of the object is also a pose of the character.

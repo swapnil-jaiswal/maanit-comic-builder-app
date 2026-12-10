@@ -76,23 +76,26 @@ const FLAGS = jobLines(WORKFLOW, 'mobile-e2e-tests').join('\n');
  * next step's, so a condition on that step is visible and a later step's is
  * not.
  *
- * A step starts with any of `- name:`, `- run:` or `- uses:`, not only a named
- * one: a step's text that ran on into the next step let a deleted `if:` stay
- * green, because the following step's own `if:` was read as this one's. The
- * boundary is the step's own indent, so a `- name:` nested inside a run block
- * or a string is still part of the step it belongs to.
+ * A step starts with a `- ` at its own indent and ANY key after it (`- name:`,
+ * `- run:`, `- uses:`, `- id:`, `- if:`...), not only the three keys this file
+ * happens to name. Breaking only on the known keys read a `- id:`-first step as
+ * part of the one above it, so that step's `if:` was still "inside" the step
+ * under test and deleting a guard left the check green. The boundary is the
+ * step's own indent, so a `- name:` nested inside a run block or a string is
+ * still part of the step it belongs to.
  *
  * @param {string} name
+ * @param {string} [text]  the job text to read; the leg job by default
  * @returns {string}
  */
-function stepText(name) {
-  const lines = FLAGS.split('\n');
+function stepText(name, text = FLAGS) {
+  const lines = text.split('\n');
   const at = lines.findIndex((line) => line.trim() === `- name: ${name}`);
   expect(at, `no ${name} step`).toBeGreaterThan(-1);
   const stepIndent = indentOf(lines[at]);
   const out = [];
   for (const line of lines.slice(at + 1)) {
-    if (indentOf(line) <= stepIndent && /^\s*-\s+(name|run|uses):/.test(line)) break;
+    if (indentOf(line) <= stepIndent && /^\s*-(?:\s|$)/.test(line)) break;
     out.push(line);
   }
   return out.join('\n');
@@ -351,6 +354,29 @@ describe('the phone suite workflow', () => {
     const build = stepText('A build of main, to compare the laptop against');
     expect(build).not.toMatch(/^\s*-\s+name:/m);
     expect(build).not.toContain('git -C "$RUNNER_TEMP/main-build"');
+  });
+
+  it('reads one step only when the next step starts with any key at all', () => {
+    // A step does not have to open with `name:`, `run:` or `uses:`: `- id:`,
+    // `- shell:`, `- timeout-minutes:` are steps too. Breaking only on the
+    // three known keys ran one step's text on into the next, so a guard
+    // deleted from the step above was still "read" from the step below.
+    const job = [
+      '    steps:',
+      '      - name: a named step',
+      '        run: echo one',
+      '      - id: probe',
+      '        if: always()',
+      '        run: echo two',
+      '      - shell: bash',
+      '        run: echo three',
+    ].join('\n');
+    const step = stepText('a named step', job);
+    expect(step, 'the step below is not part of this one').not.toContain('if: always()');
+    expect(step).not.toContain('echo two');
+    expect(step).not.toContain('echo three');
+    // What it does read: its own lines, up to the step's own indent.
+    expect(step).toContain('run: echo one');
   });
 
   it('keeps the engines between runs, and installs them only on a cache miss', () => {

@@ -6,7 +6,7 @@ import { nextEpisodeComic } from '../packages/export/episode.js';
 import { createShapeChooser } from '../packages/shapes/chooser.js';
 import { writeComicFile, readComicFile, comicFileName, discardPicturesWrittenBy } from './comicFile.js';
 import {
-  autoSave, prepareImport, renameComic, BIN_CLOCK_SLACK_MS, BIN_DAYS, BIN_MS, MAX_TITLE_CHARS,
+  autoSave, prepareImport, renameComic, binCheckStep, BIN_DAYS, MAX_TITLE_CHARS,
 } from './projects.js';
 import { keepCopy, saveNewComic } from './backup.js';
 import { setupDrive } from './drive/ui.js';
@@ -173,28 +173,121 @@ export function createImportQuestion(doc = globalThis.document) {
 const importQuestion = createImportQuestion();
 
 /**
- * The hidden file input and its listeners are made when this module loads, not
- * when setupSaving finishes, so a child who clicks "📂 Open file" on the first
- * second the page is up still gets the file chooser (fix 8). The chosen file is
- * held until setupSaving has the store and the saver.
- * @type {{ editor: import('../core/editor.js').Editor, store: import('./projects.js').ComicStore, saver: { flush: () => Promise<void> }, say: (text: string, opts?: { sticky?: boolean, soft?: boolean }) => boolean | void } | null}
+ * The editor, the store and the saver at once: what a press of Save or a file
+ * picked with Open needs, and what `page.saversReady` hands over once
+ * setupSaving has made them.
+ * @typedef {{ editor: import('../core/editor.js').Editor, store: import('./projects.js').ComicStore, saver: { flush: () => Promise<void> }, say: (text: string, opts?: { sticky?: boolean, soft?: boolean }) => boolean | void }} Savers
  */
-let savers = null;
-/** @type {(value: NonNullable<typeof savers>) => void} */
-let announceSavers = () => {};
-const saversReady = new Promise((resolve) => {
-  announceSavers = resolve;
-});
 
-const openInput = document.createElement('input');
-openInput.type = 'file';
-openInput.accept = '.comic,application/zip';
-openInput.hidden = true;
-document.body.append(openInput);
+/**
+ * The state a press of Save, or a file picked with Open, works on — kept on the
+ * page rather than in this module's own variables.
+ *
+ * The page loads this module once, but a browser can hold a stale cached chunk
+ * beside a fresh one and run both. Each copy would then have its own `savers`
+ * (only the copy that ran setupSaving has one), its own press in hand and its
+ * own double-tap window. That is what killed Save: a copy that evaluated after
+ * the live one took the button over with a press that waited 20 s on a saver
+ * that was never coming. Everything below is shared by every copy, and the two
+ * file buttons carry a marker naming the handler that is live on them
+ * (`__comicSavePress`, `__comicOpenChange`), so whichever copy takes the press —
+ * or is handed the buttons by the last setupSaving — answers it with the saver
+ * the page really has, and a double tap split across two copies still makes one
+ * file.
+ *
+ * The buttons are the anchor: a rebuilt page (a test's fresh body) is a new set
+ * of buttons, and the state starts over with them.
+ */
+const page = (() => {
+  const holder = /** @type {any} */ (document);
+  const saved = holder.__comicSavePage;
+  const button = document.getElementById('save-file');
+  if (!saved || (button && saved.button !== button)) {
+    /** @type {(value: Savers) => void} */
+    let announceSavers = () => {};
+    const saversReady = new Promise((resolve) => { announceSavers = resolve; });
+    holder.__comicSavePage = {
+      button,
+      /** @type {Savers | null} */ savers: null,
+      saversReady,
+      announceSavers,
+      /** @type {Promise<void> | null} */ pendingSave: null,
+      readyNoticeSaid: false,
+      /** @type {HTMLInputElement | null} */ openInput: null,
+      /** @type {File | null} */ pickedFile: null,
+      /** @type {Promise<void> | null} */ openInHand: null,
+    };
+  }
+  return holder.__comicSavePage;
+})();
 
-/** @type {HTMLButtonElement | null} */
-const openButton = /** @type {HTMLButtonElement | null} */ (document.getElementById('open-file'));
-if (openButton) openButton.addEventListener('click', () => openInput.click());
+/**
+ * The one hidden file input on the page.
+ *
+ * It is made when this module loads, not when setupSaving finishes, so a child
+ * who presses "📂 Open file" on the first second the page is up still gets the
+ * file chooser (fix 8); the chosen file is held until setupSaving has the store
+ * and the saver. It is made once per page, so a second copy of this module does
+ * not leave a second input behind.
+ * @returns {HTMLInputElement}
+ */
+function pageOpenInput() {
+  if (!page.openInput) {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = '.comic,application/zip';
+    input.hidden = true;
+    document.body.append(input);
+    page.openInput = input;
+  }
+  return page.openInput;
+}
+
+/** "📂 Open file": ask the page's one hidden input for a file. */
+function openChooser() {
+  pageOpenInput().click();
+}
+
+/**
+ * Put this copy's press on the Save button, replacing whatever was there.
+ *
+ * The button is plain HTML, on screen and enabled from the first moment the page
+ * is parsed, so it is bound when this module loads (a press in the first second
+ * is answered rather than lost) and bound again by setupSaving — the copy that
+ * has the saver is then the copy that owns the button. The marker on the element
+ * is what lets one copy take the button from another: the element outlives both.
+ * The press itself reads the page's saver (see `page`), so a copy that never got
+ * one can neither steal a press nor lose one.
+ * @param {HTMLButtonElement | null} button
+ */
+function bindSavePress(button) {
+  if (!button) return;
+  const bound = /** @type {{ __comicSavePress?: () => unknown }} */ (button);
+  if (bound.__comicSavePress) button.removeEventListener('click', bound.__comicSavePress);
+  bound.__comicSavePress = pressSave;
+  button.dataset.saveBound = '1';
+  button.addEventListener('click', pressSave);
+}
+
+/**
+ * Put this copy's Open handler on the button and on the page's hidden input,
+ * replacing whatever was there (the same mark-and-replace as `bindSavePress`).
+ */
+function bindOpenHandler() {
+  const input = pageOpenInput();
+  const bound = /** @type {{ __comicOpenChange?: (event: Event) => unknown }} */ (input);
+  if (bound.__comicOpenChange) input.removeEventListener('change', bound.__comicOpenChange);
+  bound.__comicOpenChange = onPickedFile;
+  input.addEventListener('change', onPickedFile);
+
+  const openButton = /** @type {HTMLButtonElement | null} */ (document.getElementById('open-file'));
+  if (!openButton) return;
+  const press = /** @type {{ __comicOpenPress?: () => unknown }} */ (openButton);
+  if (press.__comicOpenPress) openButton.removeEventListener('click', press.__comicOpenPress);
+  press.__comicOpenPress = openChooser;
+  openButton.addEventListener('click', openChooser);
+}
+
 
 // The last time a `.comic` file was handed to the browser, for the backup
 // reminder. It lives here, beside the button, because the button works from the
@@ -212,8 +305,8 @@ watchSaveLabel();
  * "💾 Save a copy", the backup file — or, on a phone that can share files, the
  * fresh "Share or save" tap (src/core/shareFile.js).
  *
- * The press is taken here, when the module loads, and not once setupSaving has
- * finished, for the same reason as the Open button above (fix 8): the button is
+ * The press is taken when the module loads, and again once setupSaving has
+ * the saver, for the same reason as the Open button above (fix 8): the button is
  * plain HTML, on screen and enabled from the first moment the page is parsed,
  * while the code that makes a file needs the packages loaded, the comic store
  * opened and the recovery question answered. A press in that gap used to do
@@ -233,6 +326,12 @@ watchSaveLabel();
 const SAVE_READY_MS = 20 * 1000;
 const READY_NOTICE = 'Getting your comic ready…';
 const NOT_READY_NOTICE = 'Still starting — try again in a moment.';
+/**
+ * What an early Open is told at 20 s. Its picked file is kept, so the child must
+ * not be asked to pick it again: picking again while the first pick is still in
+ * hand is what used to make two opens race for one comic.
+ */
+const FILE_NOT_READY_NOTICE = 'Still starting — your comic will open in a moment.';
 
 /**
  * Say something on the app's own message line. Before setupSaving has run
@@ -244,14 +343,23 @@ function announce(message) {
   document.dispatchEvent(new CustomEvent('app-message', { detail: { message } }));
 }
 
-/** True once "Getting your comic ready…" has been said: once is enough. */
-let readyNoticeSaid = false;
+/**
+ * Tell the child the press is being worked on, if the app is still starting and
+ * nothing has been said yet. Both file buttons use it: a press of Save and a
+ * file picked with Open land in the same gap, and both look ignored without it.
+ */
+function noteStarting() {
+  if (!page.savers && !page.readyNoticeSaid) {
+    page.readyNoticeSaid = true;
+    announce(READY_NOTICE);
+  }
+}
 
 /**
  * The saver, once the app has finished starting — or a rejection after
  * SAVE_READY_MS, because a press that waits on a start-up which never finishes
  * would wait in silence forever.
- * @returns {Promise<NonNullable<typeof savers>>}
+ * @returns {Promise<Savers>}
  */
 function waitForSavers() {
   return new Promise((resolve, reject) => {
@@ -259,7 +367,7 @@ function waitForSavers() {
       timer = 0;
       reject(new Error(NOT_READY_NOTICE));
     }, SAVE_READY_MS));
-    saversReady.then(
+    page.saversReady.then(
       (ready) => {
         if (!timer) return;
         clearTimeout(timer);
@@ -276,15 +384,40 @@ function waitForSavers() {
   });
 }
 
+/**
+ * The wait an early Open makes: the file the child picked is kept, not dropped.
+ *
+ * The 20 s limit above exists so a start-up that never finishes does not leave a
+ * press of Save hanging in silence. A chosen file is different: the child has
+ * already spent a press and a file chooser on it, and dropping it meant they had
+ * to find the file again. So the file waits for the app, and after the same 20 s
+ * the child is told plainly that it is still coming - but the pick stays in hand,
+ * and a start-up that arrives late still opens it.
+ *
+ * The notice hands the "already said" flag back, exactly as saveOnce does when
+ * its own wait runs out: a child who gives up on the file and presses Save must
+ * get "Getting your comic ready…", not silence.
+ * @returns {Promise<Savers>}
+ */
+function waitForSaverForFile() {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      page.readyNoticeSaid = false;
+      announce(FILE_NOT_READY_NOTICE);
+    }, SAVE_READY_MS);
+    page.saversReady.then((ready) => {
+      clearTimeout(timer);
+      resolve(ready);
+    });
+  });
+}
+
 /** One press of Save: wait for the saver, flush, make the file, offer it. */
 async function saveOnce() {
   try {
     // Still starting, and the child has had no answer yet: say it is coming, so
     // the press does not look ignored.
-    if (!savers && !readyNoticeSaid) {
-      readyNoticeSaid = true;
-      announce(READY_NOTICE);
-    }
+    noteStarting();
     const ready = await waitForSavers();
     await ready.saver.flush();
     const comic = ready.editor.comic;
@@ -303,47 +436,89 @@ async function saveOnce() {
     // A press that gave up waiting for the start-up has had its answer: the
     // next press starts over, so it says "Getting your comic ready…" again
     // rather than waiting a second time in silence.
-    if (e && e.message === NOT_READY_NOTICE) readyNoticeSaid = false;
+    if (e && e.message === NOT_READY_NOTICE) page.readyNoticeSaid = false;
     // A storage error can arrive with no message at all (WebKit rejects some
     // transactions with a null error), and the child still needs an answer.
     const message = (e && e.message) || 'The comic could not be saved. Please try again.';
-    if (savers) savers.say(message, { sticky: true });
+    if (page.savers) page.savers.say(message, { sticky: true });
     else announce(message);
   }
 }
 
 /**
- * The press already in hand, if any. Cleared once its file has been offered
- * (or it has failed), so the next press after that is a fresh one.
- * @type {Promise<void> | null}
+ * One press of Save: the press already in hand, or a new one.
+ *
+ * A press while a save is still being made joins it (one file for a double
+ * tap that lands while the first file is being made). A press after the file
+ * was offered is a new save: every press of Save that is not already in hand
+ * makes a file, which the protected e2e tests rely on.
+ *
+ * The press in hand lives on the page, so a
+ * copy of this module that takes the button over takes the press in hand with
+ * it: a double tap that straddles that hand-over is still one file.
  */
-let pendingSave = null;
-
-const saveButton = /** @type {HTMLButtonElement | null} */ (document.getElementById('save-file'));
-// A module that is evaluated twice (a stale cached chunk, a re-import in a
-// test) must not put a second listener on the button: two listeners would
-// answer one press with two files. The mark is on the element itself, so it
-// outlives the module.
-if (saveButton && !saveButton.dataset.saveBound) {
-  saveButton.dataset.saveBound = '1';
-  saveButton.addEventListener('click', () => {
-    if (!pendingSave) {
-      pendingSave = saveOnce().finally(() => { pendingSave = null; });
-    }
-    return pendingSave;
-  });
+function pressSave() {
+  if (!page.pendingSave) {
+    page.pendingSave = saveOnce().finally(() => { page.pendingSave = null; });
+  }
+  return page.pendingSave;
 }
 
-openInput.addEventListener('change', async () => {
-  const file = openInput.files && openInput.files[0];
-  openInput.value = '';
+/**
+ * The file the child picked with Open, one open at a time, newest pick wins.
+ *
+ * A pick that lands while an earlier one is still waiting for the app to start
+ * (or is being read) replaces it, so only the newest file the child chose is
+ * opened; the older pick is dropped before anything is read from it. Opened one
+ * after another rather than at the same time, the second file meets what the
+ * first one wrote, so the "you already have this comic" question is asked
+ * instead of one open quietly winning over the other.
+ * @param {File} file
+ * @returns {Promise<void>}
+ */
+function pickFile(file) {
+  page.pickedFile = file;
+  if (page.openInHand) return page.openInHand;
+  page.openInHand = (async () => {
+    try {
+      while (page.pickedFile) {
+        const next = page.pickedFile;
+        page.pickedFile = null;
+        await openPickedFile(next);
+      }
+    } finally {
+      page.openInHand = null;
+    }
+  })();
+  return page.openInHand;
+}
+
+/** The `change` handler of the page's file input: take the picked file. */
+function onPickedFile() {
+  const input = pageOpenInput();
+  const file = input.files && input.files[0];
+  input.value = '';
   if (!file) return;
+  pickFile(file);
+}
+
+/**
+ * Open one picked file — unless a newer pick replaced it while the app was still
+ * starting, in which case the newest pick is opened instead (see `pickFile`).
+ * @param {File} file
+ */
+async function openPickedFile(file) {
   try {
-    // The same wait, and the same 20 s limit, as a press of Save: a file chosen
-    // on the first second of the page waits for the store and the saver, and a
-    // start-up that never finishes is answered instead of leaving the chooser
-    // hanging with nothing said.
-    const ready = await waitForSavers();
+    // The same note as a press of Save: a file picked in the first second of the
+    // page is worked on, not ignored. Then the same wait, but the picked file is
+    // kept until the store and the saver are there (no 20 s drop): a start-up
+    // that never finishes is answered instead of leaving the chooser hanging
+    // with nothing said, and a late one still opens the file.
+    noteStarting();
+    const ready = await waitForSaverForFile();
+    // A newer pick is waiting: that one is the child's choice, so this file is
+    // not read at all.
+    if (page.pickedFile) return;
     await ready.saver.flush();
     // A file with the same id and the same contents simply opens. A different
     // version of a comic saved here is a question (finding 3), never a silent
@@ -377,10 +552,18 @@ openInput.addEventListener('change', async () => {
     // Nothing to say it on yet (the 20 s wait above gave up before the app
     // started): the message line hears it, the same way a press of Save says it.
     const message = (e && e.message) || 'That file could not be opened. Please try again.';
-    if (savers) savers.say(message, { sticky: true });
+    if (page.savers) page.savers.say(message, { sticky: true });
     else announce(message);
   }
-});
+}
+
+// The two file buttons work from the first moment the page is up, before
+// setupSaving has the store and the saver: a press or a pick then waits for
+// them rather than doing nothing. setupSaving binds them again, so the copy that
+// owns the saver also owns the buttons.
+bindSavePress(/** @type {HTMLButtonElement | null} */ (document.getElementById('save-file')));
+bindOpenHandler();
+
 
 /** The channel every window of the app names on, to say which comic it has open. */
 const OPEN_CHANNEL = 'comic-studio:open-comic';
@@ -479,9 +662,9 @@ export function createOpenComics(getId, { Channel = globalThis.BroadcastChannel,
 /**
  * @param {import('../core/editor.js').Editor} editor
  * @param {import('./projects.js').ComicStore} store
- * @param {{ say: (text: string, opts?: { sticky?: boolean, soft?: boolean }) => boolean | void }} ui
+ * @param {{ say: (text: string, opts?: { sticky?: boolean, soft?: boolean }) => boolean | void, onSavers?: () => void }} ui
  */
-export async function setupSaving(editor, store, { say }) {
+export async function setupSaving(editor, store, { say, onSavers }) {
   if (navigator.storage && navigator.storage.persist) {
     navigator.storage.persist().catch(() => false);
   }
@@ -541,16 +724,18 @@ export async function setupSaving(editor, store, { say }) {
     if (document.visibilityState === 'hidden') saver.flush();
   });
   // An early Open click is waiting on this: now the store and saver are here.
-  savers = { editor, store, saver, say };
-  announceSavers(savers);
-
-  // The "💾 Save a copy" button's own listener is made when this module loads
-  // (see the top of this file), so a press on the first second the page is up
-  // is answered rather than lost; it waits for `savers` like the Open button
-  // does. Nothing to wire here.
-
-  // Open a .comic file. The input and its listeners live at module level (see
-  // the top of this file), so they work from the first moment the page is up.
+  page.savers = { editor, store, saver, say };
+  page.announceSavers(page.savers);
+  // The copy that has the saver is now the copy that owns the two file buttons
+  // (see `bindSavePress`): whatever copy bound them when the module loaded, a
+  // press and a picked file are answered by the code that can make or open a
+  // file.
+  bindSavePress(/** @type {HTMLButtonElement | null} */ (document.getElementById('save-file')));
+  bindOpenHandler();
+  // Said once the saver is really there, and before anything below can throw:
+  // whoever is watching (src/main.js's "saving is set up" flag) must not be told
+  // Save and Open are dead when they are not.
+  if (typeof onSavers === 'function') onSavers();
 
   const drive = setupMyComics(editor, store, saver, say, openComics);
 
@@ -675,39 +860,6 @@ function sizeText(bytes) {
 /** Where the time My comics was last opened is kept, for the bin's clock check. */
 const BIN_SEEN_KEY = 'comic-studio:bin-seen';
 
-/**
- * What one check of the bin may do, and what to keep for the next one
- * (finding 1). My cast's own bin keeps the same rule (src/packages/mychars/
- * castBin.js): the two bins are emptied by the same clock on the same laptop.
- *
- * A clock that has moved further than a laptop plausibly can is never trusted
- * with a delete, forward or back. The dangerous one is a jump FORWARD by D:
- * every comic binned before it is stamped with the old clock, so on the jumped
- * clock those comics look D days older than they really are, and a purge on the
- * very next open would throw away a comic binned yesterday. Moving the baseline
- * with the clock cannot stop that — it no longer looks like a jump — so the jump
- * also starts a `hold`: BIN_MS of the jumped clock must pass before anything is
- * purged. From the moment of the jump the clock ticks at the same pace as real
- * time, so by the end of the hold every comic binned before the jump really is
- * 30 days old, whenever it was binned.
- *
- * A jump BACK cannot make anything look 30 days old (a stamp in the future is
- * never expired), so it starts no hold and drops a running one: a clock that was
- * put back does not leave the bin stuck for ever.
- * @param {number | null} lastOpenedAt the baseline before this open
- * @param {number} now
- * @param {number} [holdUntil] the hold the last open left, in milliseconds
- * @returns {{ mayPurge: boolean, jumped: boolean, at: number, hold: number }}
- */
-export function binCheckStep(lastOpenedAt, now, holdUntil = 0) {
-  const known = typeof lastOpenedAt === 'number' && Number.isFinite(lastOpenedAt);
-  const moved = known ? now - lastOpenedAt : 0;
-  const forward = moved > BIN_CLOCK_SLACK_MS;
-  const backward = moved < -BIN_CLOCK_SLACK_MS;
-  const kept = typeof holdUntil === 'number' && Number.isFinite(holdUntil) && holdUntil > 0 ? holdUntil : 0;
-  const hold = forward ? Math.max(kept, now + BIN_MS) : backward ? 0 : kept;
-  return { mayPurge: !forward && !backward && now >= hold, jumped: forward || backward, at: now, hold };
-}
 
 /**
  * Where the time before which nothing may be purged is kept, beside the time My

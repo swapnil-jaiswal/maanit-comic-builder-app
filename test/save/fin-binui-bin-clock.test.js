@@ -10,19 +10,18 @@
  * the jumped clock have gone by, by which time anything binned before the jump
  * really is 30 days old — and a jump back starts none, so the bin is never stuck.
  *
- * Both bins keep the same rule (src/save/ui.js for My comics, and
- * src/packages/mychars/castBin.js for My cast), so both are asked here.
+ * Both bins keep the same rule, as ONE function in src/save/projects.js that
+ * both import (src/save/ui.js for My comics, src/packages/mychars/castBin.js
+ * for My cast), so the two bins cannot disagree.
  */
 import { IDBFactory } from 'fake-indexeddb';
 import { describe, it, expect } from 'vitest';
 import { openDatabase } from '../../src/core/assets.js';
 import { CastStore } from '../../src/core/castStore.js';
 import { setCastSource } from '../../src/core/castGuard.js';
-import { BIN_MS, ComicStore } from '../../src/save/projects.js';
-import { binCheckStep, purgeCastBin } from '../../src/packages/mychars/castBin.js';
-import {
-  binCheckStep as myComicsBinCheckStep, nextBinCheck, nextBinCheckHold,
-} from '../../src/save/ui.js';
+import { binCheckStep, BIN_MS, ComicStore } from '../../src/save/projects.js';
+import { purgeCastBin } from '../../src/packages/mychars/castBin.js';
+import { nextBinCheck, nextBinCheckHold } from '../../src/save/ui.js';
 
 const DAY = 24 * 60 * 60 * 1000;
 const MINUTE = 60 * 1000;
@@ -134,22 +133,17 @@ describe('what one check of the bin may do about the clock (finding 1)', () => {
     expect(next.hold).toBe(0);
   });
 
-  it('is the same rule in My comics and in My cast', () => {
-    const cases = [
-      [null, now, 0],
-      [now - MINUTE, now, 0],
-      [now - 40 * DAY, now, 0],
-      [now + 40 * DAY, now, 0],
-      [now - 40 * DAY, now, now + 5 * DAY],
-    ];
-    for (const [at, when, hold] of cases) {
-      expect(myComicsBinCheckStep(at, when, hold)).toEqual(binCheckStep(at, when, hold));
-    }
-    // And the stamps My comics writes: the baseline moves on, and the hold is
-    // what protects the bin.
+  it('is the rule My comics keeps too, through its own entry points', () => {
+    // The stamps My comics writes: the baseline moves on, and the hold is what
+    // protects the bin.
     expect(nextBinCheck(now - DAY, now)).toBe(now);
     expect(nextBinCheckHold(now - DAY, now)).toBe(0);
     expect(nextBinCheckHold(now - DAY, now + 40 * DAY)).toBe(now + 40 * DAY + BIN_MS);
+    // A gap inside the two-day slack starts no hold, and a hold that has run
+    // out is dropped rather than kept or renewed.
+    expect(nextBinCheckHold(now - DAY, now, now - DAY)).toBe(0);
+    // A gap past the slack waits a period (the protected clock-guard test).
+    expect(nextBinCheckHold(now - 3 * DAY, now)).toBe(now + BIN_MS);
   });
 });
 

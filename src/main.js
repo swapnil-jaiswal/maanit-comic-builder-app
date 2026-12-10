@@ -251,6 +251,17 @@ function setupZoom(view) {
   show();
 }
 
+/**
+ * True once the Save and Open code has been set up with a store.
+ *
+ * The failed-start catch at the bottom of this file turns the two file buttons
+ * off, because a press would wait for a saver that never comes. But start-up can
+ * also fail LATER - after setupSaving has run, when the canvas or the page strip
+ * is made - and then the saver is there and a press still works. Only a start-up
+ * that never set saving up turns them off.
+ */
+let savingSetUp = false;
+
 async function main() {
   // PR 14 removed the online AI service: its old key keeps only the Drive PIN
   // hash now (src/save/aiKey.js).
@@ -575,7 +586,14 @@ async function main() {
   const shell = setupMobileShell(editor);
 
   if (assets) {
-    await setupSaving(editor, new ComicStore(assets.db), { say });
+    // The "saving is set up" flag is set the moment setupSaving announces the
+    // saver, not when this await returns: a start-up that throws later (My
+    // comics, the canvas, the page strip) must leave Save and Open working, and
+    // the failed-start catch at the bottom of this file must not turn them off.
+    await setupSaving(editor, new ComicStore(assets.db), {
+      say,
+      onSavers: () => { savingSetUp = true; },
+    });
   } else {
     /** @type {HTMLButtonElement} */ (document.getElementById('open-file')).disabled = true;
     /** @type {HTMLButtonElement} */ (document.getElementById('save-file')).disabled = true;
@@ -675,10 +693,17 @@ if (insideAnotherPage()) {
     // moment the page is parsed, so they are turned off here exactly as the
     // no-assets path does: nothing can make a file when the app did not start,
     // and a press would wait for a saver that is never coming.
-    for (const id of ['open-file', 'save-file']) {
-      /** @type {HTMLButtonElement | null} */
-      const button = document.getElementById(id);
-      if (button) button.disabled = true;
+    //
+    // Only when that is true: start-up can fail after setupSaving has run (the
+    // canvas or the page strip), and then Save and Open work - a press makes a
+    // file, and turning them off would take away the one part of the app that
+    // still works. The editor is half-built either way.
+    if (!savingSetUp) {
+      for (const id of ['open-file', 'save-file']) {
+        /** @type {HTMLButtonElement | null} */
+        const button = document.getElementById(id);
+        if (button) button.disabled = true;
+      }
     }
   });
 }

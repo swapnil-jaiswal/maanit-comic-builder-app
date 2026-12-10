@@ -307,7 +307,8 @@ export function panelAround(object, panels) {
  *     panel id it was saved with (see panelAround) — which may shrink the
  *     step to just fit the nearest edge. That limit only applies to a sticker
  *     that already sat wholly inside that panel: a sticker left hanging over
- *     an edge on purpose just scales about its centre, where the child put it.
+ *     an edge on purpose just scales about its centre, where the child put it,
+ *     and is held only to the page itself (it may never grow past the sheet).
  *     On a page with no panel under it, the page frame is the limit instead;
  *   - STICKER_MIN_SIDE on its shorter side, which may shrink the step to land
  *     exactly there instead of under it.
@@ -328,10 +329,11 @@ export function sizePatch(object, direction, panels, page = PAGE_SIZE) {
   if (!(w > 0) || !(h > 0)) return null;
   const short = Math.min(w, h);
   const panel = panelAround(object, panels);
+  const pageBox = page || PAGE_SIZE;
   // The frame the sticker is kept inside, or null when it is free to grow
   // past a panel edge it was already over.
   const frame = (panel && sitsInside(object, panel) ? panel : null)
-    || (panel ? null : { x: 0, y: 0, w: (page || PAGE_SIZE).width, h: (page || PAGE_SIZE).height });
+    || (panel ? null : { x: 0, y: 0, w: pageBox.width, h: pageBox.height });
   const cx = Number(object.x) + w / 2;
   const cy = Number(object.y) + h / 2;
   let factor = direction > 0 ? SIZE_STEP : 1 / SIZE_STEP;
@@ -342,6 +344,12 @@ export function sizePatch(object, direction, panels, page = PAGE_SIZE) {
       const roomX = (2 * Math.min(cx - frame.x, frame.x + frame.w - cx)) / w;
       const roomY = (2 * Math.min(cy - frame.y, frame.y + frame.h - cy)) / h;
       factor = Math.min(factor, roomX, roomY);
+    } else {
+      // Hanging over a panel edge on purpose: no panel holds it, but the page
+      // still does. A sticker must never grow past the sheet it is drawn on -
+      // a step that would is cut back to the page, and a press at the page's
+      // own size closes Bigger instead of growing it off the edge.
+      factor = Math.min(factor, pageBox.width / w, pageBox.height / h);
     }
   } else {
     if (short <= STICKER_MIN_SIDE) return null; // already as small as it goes

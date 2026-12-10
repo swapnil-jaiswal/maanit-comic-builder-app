@@ -58,6 +58,11 @@ const META_FIELDS = 'id,name,size,version,modifiedTime,appProperties,trashed';
 // Drive v3 answers with only the fields the mask names, so `nextPageToken`
 // has to be asked for by name; without it every listing stops at page one.
 const LIST_FIELDS = `nextPageToken,files(${META_FIELDS})`;
+/**
+ * The most pages one listing will follow. 100 pages of 100 files is 10,000
+ * comics in a folder; beyond that the answer is not a real Drive listing.
+ */
+export const MAX_LIST_PAGES = 100;
 const MESSAGES = {
   auth: 'Google Drive needs a grown-up to sign in again.',
   offline: 'No internet. Your comic is still safe on this laptop.',
@@ -247,14 +252,20 @@ export function createDriveApi({
    * Run a files.list query and follow `nextPageToken` to the end, so a folder
    * with more than one page of files is never half-listed. The token is only
    * sent because LIST_FIELDS names it: Drive answers with just the mask's fields.
+   *
+   * Two brakes keep a bad answer from becoming an endless listing: a token
+   * Drive has already handed out means the pages are not moving forward, and
+   * MAX_LIST_PAGES stops a listing that keeps inventing fresh tokens. Either
+   * way what has been read so far is returned.
    * @param {string} q
    * @param {{ pageSize?: number, orderBy?: string }} [options]
    * @returns {Promise<Array<object>>}
    */
   async function queryPages(q, { pageSize = 100, orderBy = '' } = {}) {
     const out = [];
+    const seen = new Set();
     let pageToken = '';
-    for (;;) {
+    for (let page = 0; page < MAX_LIST_PAGES; page += 1) {
       const params = [`q=${encodeURIComponent(q)}`, 'spaces=drive', `pageSize=${pageSize}`, `fields=${encodeURIComponent(LIST_FIELDS)}`];
       if (orderBy) params.push(`orderBy=${encodeURIComponent(orderBy)}`);
       if (pageToken) params.push(`pageToken=${encodeURIComponent(pageToken)}`);
@@ -264,6 +275,8 @@ export function createDriveApi({
       for (const raw of (data && data.files) || []) out.push(toMeta(raw));
       pageToken = data && typeof data.nextPageToken === 'string' ? data.nextPageToken : '';
       if (!pageToken) break;
+      if (seen.has(pageToken)) break;
+      seen.add(pageToken);
     }
     return out;
   }

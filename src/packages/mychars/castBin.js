@@ -21,7 +21,7 @@
 import { assetInUse } from '../../core/assetEdits.js';
 import { discardHashes } from '../../core/castGuard.js';
 import { CAST_FULL_MESSAGE } from '../../core/castStore.js';
-import { BIN_CLOCK_SLACK_MS, BIN_DAYS, BIN_MS } from '../../save/projects.js';
+import { binCheckStep, BIN_DAYS } from '../../save/projects.js';
 
 /** The words that name each kind of cast item, with the tab's own picture. */
 const KIND_WORDS = Object.freeze({
@@ -188,15 +188,18 @@ async function freePictures(castStore, hashes, { assets, comicStore, getOpenComi
  * registered with the guard.
  *
  * A clock that has jumped is not trusted with the bin, exactly as My comics
- * does not trust it (BIN_CLOCK_SLACK_MS): if this device's clock has moved
- * further than a laptop plausibly can since the bin was last checked — forward
- * or back — every item in the bin looks 30 days old, and throwing one away
- * cannot be undone. Nothing goes.
+ * does not trust it (`binCheckStep`, the one rule both bins keep): if this
+ * device's clock has moved further than a laptop plausibly can since the bin was
+ * last checked — a leap forward bigger than the bin itself, or any move back —
+ * every item in the bin looks 30 days old, and throwing one away cannot be
+ * undone. Nothing goes.
  *
- * A jump FORWARD also starts a `hold` (see binCheckStep): the check that saw the
- * jump cannot tell yesterday's binned item from a 30-day-old one, so neither can
- * the check after it, and nothing is purged until the hold has run out. A jump
- * back starts no hold, so the bin is never stuck by it.
+ * A leap FORWARD also starts a `hold`: the check that saw the leap cannot tell
+ * yesterday's binned item from a 30-day-old one, so neither can the check after
+ * it, and nothing is purged until the hold has run out. A move BACK keeps the
+ * hold it finds rather than clearing it — a hold cleared by a clock put back
+ * lets the very next check delete yesterday's item — and starts none of its own,
+ * so the bin is never stuck by it.
  *
  * `lastOpenedAt` and `holdUntil` are what the caller read with readBinCheck();
  * left out, the stamps this device keeps are read here, so a caller that forgets
@@ -255,44 +258,11 @@ function daysText(entry) {
 
 /**
  * Where this device keeps the time the bin was last checked, so a clock that
- * jumped can be told apart from 30 days really going by (BIN_CLOCK_SLACK_MS,
- * the same rule My comics keeps its own bin by).
+ * jumped can be told apart from 30 days really going by (`binCheckStep`, the
+ * same rule My comics keeps its own bin by).
  */
 const BIN_SEEN_KEY = 'comic-studio.cast-bin-checked';
 
-/**
- * What one check of the bin may do, and what to keep for the next one
- * (finding 1). The same rule My comics keeps its own bin by (src/save/ui.js):
- * the two bins are emptied by the same clock on the same laptop.
- *
- * A clock that has moved further than a laptop plausibly can is never trusted
- * with a delete, forward or back. The dangerous one is a jump FORWARD by D:
- * every item binned before it is stamped with the old clock, so on the jumped
- * clock those items look D days older than they really are, and a purge on the
- * very next check would throw away an item binned yesterday. A baseline that
- * leapt with the clock cannot stop that — it no longer looks like a jump — so
- * the jump also starts a `hold`: BIN_MS of the jumped clock must pass before
- * anything is purged. From the moment of the jump the clock ticks at the same
- * pace as real time, so by the end of the hold every item binned before the
- * jump really is 30 days old, whenever it was binned.
- *
- * A jump BACK cannot make anything look 30 days old (a stamp in the future is
- * never expired), so it starts no hold and drops a running one: a clock that was
- * put back does not leave the bin stuck for ever.
- * @param {number | null} lastOpenedAt the baseline before this check
- * @param {number} now
- * @param {number} [holdUntil] the hold the last check left, in milliseconds
- * @returns {{ mayPurge: boolean, jumped: boolean, at: number, hold: number }}
- */
-export function binCheckStep(lastOpenedAt, now, holdUntil = 0) {
-  const known = typeof lastOpenedAt === 'number' && Number.isFinite(lastOpenedAt);
-  const moved = known ? now - lastOpenedAt : 0;
-  const forward = moved > BIN_CLOCK_SLACK_MS;
-  const backward = moved < -BIN_CLOCK_SLACK_MS;
-  const kept = typeof holdUntil === 'number' && Number.isFinite(holdUntil) && holdUntil > 0 ? holdUntil : 0;
-  const hold = forward ? Math.max(kept, now + BIN_MS) : backward ? 0 : kept;
-  return { mayPurge: !forward && !backward && now >= hold, jumped: forward || backward, at: now, hold };
-}
 
 /**
  * Where the time before which nothing may be purged is kept, beside the time of

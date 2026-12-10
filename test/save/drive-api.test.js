@@ -572,8 +572,15 @@ describe('paging through files.list', () => {
     for (const mask of masks) {
       // Drive v3 returns only what the mask names: without nextPageToken here,
       // listing stops after one page.
-      expect(String(mask)).toContain('nextPageToken');
-      expect(String(mask)).toContain('files(id,name,size,version,modifiedTime,appProperties,trashed)');
+      const text = String(mask);
+      expect(text).toContain('nextPageToken');
+      // The file fields may be listed in any order; what matters is that every
+      // one META_FIELDS names is asked for, and nothing else.
+      const files = /files\(([^)]*)\)/.exec(text);
+      expect(files, `no files(...) in fields mask: ${text}`).not.toBeNull();
+      // Sorted on both sides: the order META_FIELDS is written in is not
+      // something the mask has to promise, the set of names is.
+      expect(files[1].split(',').sort(), `fields in ${text}`).toEqual(['appProperties', 'id', 'modifiedTime', 'name', 'size', 'trashed', 'version']);
     }
   });
 
