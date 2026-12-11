@@ -30,11 +30,23 @@ import { addObject } from '../../core/edits.js';
 import { addAssetCommand } from '../../core/assetEdits.js';
 import { createObject } from '../../format/comic.js';
 import { KINDS, backIndex, pageFrame, placeInFrame, targetFrame } from '../../core/placeInPanel.js';
+import { ComicStore } from '../../save/projects.js';
 import { effectivePanels } from '../panels/effective.js';
-import { addPictureCharacter, addShelfPicture } from '../mychars/save.js';
+import { addPictureCharacter, shelveAsset } from '../mychars/save.js';
 import { backgroundProblem, removeBackground, trimTransparent } from '../mychars/background.js';
 import { ensureMycharsStyles } from '../mychars/index.js';
-import { MAX_BATCH, batchFiles, batchPlan, noEmptyPanelMessage, refusalLines } from './batch.js';
+import {
+  LIST_DUPLICATE,
+  MAX_BATCH,
+  batchFiles,
+  batchPlan,
+  emptyPanelFrames,
+  freePressPictures,
+  noEmptyPanelMessage,
+  pressLedger,
+  refusalLines,
+  storePicture,
+} from './batch.js';
 import { cropToCover } from './cropCover.js';
 import { checkPictureBytes, checkPictureFile } from './files.js';
 import { rememberedPanel } from './paste.js';
@@ -160,6 +172,33 @@ async function decodePicture(file) {
     return createImageBitmap(file, { imageOrientation: 'from-image' });
   }
   return imageOf(file);
+}
+
+/**
+ * Can this picture really be read? Its bytes first, then its pixels: a file
+ * that is a PNG by its name but not by its bytes, or whose pixels will not
+ * decode, is left out here — with its reason — instead of being given a row in
+ * a tray that could not use it.
+ * @param {File} file
+ * @returns {Promise<{ ok: true } | { ok: false, reason: string }>}
+ */
+async function readsAsPicture(file) {
+  const checked = await checkPictureBytes(file);
+  if (!checked.ok) return { ok: false, reason: checked.message };
+  let drawn;
+  try {
+    drawn = await decodePicture(file);
+  } catch (e) {
+    return { ok: false, reason: messageOf(e) };
+  }
+  try {
+    const width = drawn.width || drawn.naturalWidth || 0;
+    const height = drawn.height || drawn.naturalHeight || 0;
+    if (!width || !height) return { ok: false, reason: 'That picture is empty.' };
+    return { ok: true };
+  } finally {
+    if (typeof drawn.close === 'function') drawn.close();
+  }
 }
 
 /** @param {HTMLCanvasElement} canvas */
@@ -299,36 +338,61 @@ function wandCrop(pixels) {
  * The tray itself.
  * @param {import('../../core/editor.js').Editor} editor
  * @param {{ files: File[], point?: { x: number, y: number } | null }} input
- * @returns {{ opened: boolean, ok: File[], refused: { name: string, reason: string }[] }}
+ * @returns {Promise<{ opened: boolean, ok: File[], refused: { name: string, reason: string }[] }>}
  *   `ok` is what the caller may hand to the single-picture door when only one
- *   picture survived, and `refused` is every file that was left out, with its reason.
+ *   picture survived, and `refused` is every file that was left out, with its
+ *   reason. A picture whose bytes or pixels cannot be read is not "ok", so a
+ *   broken file never keeps a good one out of the single door.
  */
-export function openBatchDialog(editor, { files, point = null }) {
+export async function openBatchDialog(editor, { files, point = null }) {
   const { ok, refused } = batchFiles(files);
-  if (ok.length < 2) {
-    // One good picture is not a batch: the caller's single door has it, and
-    // says why the others were left out.
-    return { opened: false, ok, refused };
+  // Route by fully read pictures: the bytes first, then the pixels.
+  const usable = [];
+  const unreadable = [];
+  for (const file of ok) {
+    const read = await readsAsPicture(file);
+    if (read.ok) usable.push(file);
+    else unreadable.push({ name: nameOf(file), reason: read.reason });
   }
+  if (usable.length < 2) {
+    // One good picture is not a batch: the caller's single door has it, and
+    // says why the others were left out. A second copy of a picture in the same
+    // drop is not worth a line when no list was ever shown.
+    const reasons = [...refused, ...unreadable].filter((one) => one.reason !== LIST_DUPLICATE);
+    return { opened: false, ok: usable, refused: reasons };
+  }
+  const rejected = [...refused, ...unreadable];
   // The tray is drawn in My stuff's own classes, so My stuff's stylesheet has
   // to be on the page even when 🧺 My stuff was never opened.
   ensureMycharsStyles();
   const comic = editor.comic;
   const page = editor.currentPage;
-  /** The tray's token: a Close, an Escape or a new comic ends this tray's work. */
+  const pageId = page ? page.id : null;
+  /**
+   * The tray's token: a Close, an Escape, a page change or a new comic ends
+   * this tray's work. `cancelled` is set the moment the child says so, never
+   * waiting for the platform's queued `close` event.
+   */
   const token = { cancelled: false, committed: false };
-  /** The pictures this batch has already stored, to take back if it is stopped. */
-  const stored = [];
+  /**
+   * The saved comics, for the shared-picture question every free asks: a hash
+   * another saved comic shows is never taken away. Null when this comic has no
+   * store yet (nothing saved to look in).
+   */
+  const store = editor.assets && editor.assets.db ? new ComicStore(editor.assets.db) : null;
 
   /** @typedef {{ file: File, kind: string, name: string, url: string,
    *              thumb: HTMLImageElement | null, el: HTMLElement | null,
    *              show: (() => void) | null, guessed: boolean }} Row */
   /** @type {Row[]} */
   const rows = [];
-  /** The lines the child reads: refused files, then anything left out by Use. */
-  const lines = refusalLines(refused);
+  /** The reasons the child may still read: refused files, then what Use left out. */
+  const lines = refusalLines(rejected);
+  /** What the tray is saying right now for a moment (never one of `lines`). */
+  let note = '';
   let busy = false;
   let guessing = false;
+  let focusedUse = false;
 
   const dialog = document.createElement('dialog');
   dialog.className = 'mychars-dialog';
@@ -346,9 +410,9 @@ export function openBatchDialog(editor, { files, point = null }) {
 
   const body = document.createElement('div');
   body.className = 'mychars-body';
-  const message = document.createElement('p');
-  message.className = 'mychars-message';
-  message.textContent = lines.join(' ');
+  // One line per reason, each in a My stuff message of its own (no new CSS,
+  // and a reason is never joined onto another with a space).
+  const messages = document.createElement('div');
   const grid = document.createElement('div');
   grid.className = 'mychars-grid';
   const foot = document.createElement('div');
@@ -358,20 +422,38 @@ export function openBatchDialog(editor, { files, point = null }) {
   use.className = 'mychars-btn';
   use.textContent = USE_LABEL;
   foot.append(use);
-  body.append(message, grid, foot);
+  body.append(messages, grid, foot);
   dialog.append(head, body);
   document.body.append(dialog);
 
-  /** @param {string} text */
+  /** Draw the reasons and the moment's note, one line each. */
+  function drawLines() {
+    const shown = note ? [...lines, note] : lines;
+    messages.replaceChildren();
+    for (const line of shown) {
+      const one = document.createElement('p');
+      one.className = 'mychars-message';
+      one.textContent = line;
+      messages.append(one);
+    }
+  }
+  drawLines();
+
+  /** Say something for now; the reasons stay where they are. @param {string} text */
   function say(text) {
-    message.textContent = text;
+    note = typeof text === 'string' ? text : '';
+    drawLines();
   }
 
-  /** @param {string} line */
+  /**
+   * Keep a reason the child must still be able to read: it is the last word on
+   * a picture that did not come in.
+   * @param {string} line
+   */
   function addLine(line) {
     if (!line || lines.includes(line)) return;
     lines.push(line);
-    say(lines.join(' '));
+    drawLines();
   }
 
   /**
@@ -446,7 +528,10 @@ export function openBatchDialog(editor, { files, point = null }) {
       chip.addEventListener('click', () => {
         if (busy || row.kind === kind) return;
         row.kind = kind;
+        // A name belongs to a character: a row that leaves the character kind
+        // gives its name up, so a background is never shelved as "Hero 2".
         if (kind === 'character' && !row.name) row.name = freeName();
+        else if (kind !== 'character') row.name = '';
         show();
       });
       chipButtons.push(chip);
@@ -511,10 +596,17 @@ export function openBatchDialog(editor, { files, point = null }) {
           one = { ok: false, reason: messageOf(e) };
         }
         if (one.url) row.url = one.url;
-        if (!dialog.open || !rows.includes(row)) {
+        if (!dialog.open) {
           if (row.url) URL.revokeObjectURL(row.url);
           row.url = '';
           return;
+        }
+        if (!rows.includes(row)) {
+          // The row was left out while it was being looked at: this picture is
+          // nobody's now, and the OTHER rows still get their guess.
+          if (row.url) URL.revokeObjectURL(row.url);
+          row.url = '';
+          continue;
         }
         if (!one.ok) {
           addLine(`${nameOf(row.file)}: ${one.reason}`);
@@ -530,18 +622,36 @@ export function openBatchDialog(editor, { files, point = null }) {
       }
     } finally {
       guessing = false;
-      if (dialog.open) count();
+      if (dialog.open) {
+        count();
+        // The keyboard goes to "✅ Use these" once, when it can really be
+        // pressed: focusing a disabled button leaves the focus on the page.
+        if (!focusedUse && !use.disabled) {
+          focusedUse = true;
+          use.focus();
+        }
+      }
     }
   }
 
-  addRows(ok);
+  addRows(usable);
 
+  /**
+   * The child said no. The token is set HERE and now, not when the platform
+   * gets round to the `close` event: a press of Close in the same moment as the
+   * last await must not let the batch reach the page.
+   */
   const closeDialog = () => {
+    token.cancelled = true;
     if (!dialog.open) return;
     dialog.close();
   };
 
   close.addEventListener('click', closeDialog);
+  // Escape is the platform's own way out of a dialog: it is the same "no".
+  dialog.addEventListener('cancel', () => {
+    token.cancelled = true;
+  });
   dialog.addEventListener('close', () => {
     token.cancelled = true;
     for (const row of rows) if (row.url) URL.revokeObjectURL(row.url);
@@ -554,20 +664,37 @@ export function openBatchDialog(editor, { files, point = null }) {
     busy = true;
     say('');
     count();
+    // One ledger per press: only the bytes THIS press writes may be freed.
+    const ledger = pressLedger();
     try {
-      const result = await useBatch(editor, rows.slice(), { comic, page, point, token, stored });
+      const result = await useBatch(editor, rows.slice(), {
+        comic,
+        page,
+        pageId,
+        point,
+        token,
+        ledger,
+        store,
+        // The tray's own state: a dialog that has closed is a stopped press,
+        // whatever the platform's event queue is doing.
+        isOpen: () => dialog.open,
+      });
       if (result.cancelled) {
         if (dialog.open) addLine(CHANGED);
         return;
       }
       for (const row of result.addedRows) removeRow(row);
+      // A background with no empty panel is out of the tray for good: pressing
+      // Use again must not say the same thing twice.
+      for (const row of result.leftOutRows) removeRow(row);
       for (const line of result.leftOut) addLine(line);
       if (!result.addedRows.length && !result.leftOut.length) {
-        addLine('Those pictures could not be added.');
+        say('Those pictures could not be added.');
         return;
       }
-      // Everything went in and there is nothing left to read: the tray is done.
-      if (!rows.length && !result.leftOut.length) closeDialog();
+      // Nothing left to add and nothing left to read: the tray is done. A
+      // reason that has not been read yet keeps it open.
+      if (!rows.length && !lines.length) closeDialog();
     } catch (e) {
       console.warn('The pictures were not added:', e);
       say(messageOf(e));
@@ -582,24 +709,23 @@ export function openBatchDialog(editor, { files, point = null }) {
   // sends a paste or a drop here instead of opening a paste card over it.
   openTray = { add: addRows };
   count();
-  use.focus();
-  return { opened: true, ok, refused };
+  return { opened: true, ok: usable, refused: rejected };
 }
 
 /**
- * Store one prepared picture and remember that this batch put it there.
+ * Store one prepared picture for this press.
+ *
+ * The bytes are shared by every comic, My cast and saved comic, so the ledger
+ * is told about them ONLY when the store did not have them before this write:
+ * the press never frees a picture that was already there.
  * @param {import('../../core/editor.js').Editor} editor
  * @param {Blob} blob
  * @param {number} width
  * @param {number} height
- * @param {object} comic
- * @param {string[]} stored
+ * @param {{ note: (hash: string) => void }} ledger
  */
-async function keep(editor, blob, width, height, comic, stored) {
-  const entry = await editor.assets.put(blob, { width, height });
-  const known = !!(comic && comic.assets && Object.prototype.hasOwnProperty.call(comic.assets, entry.hash));
-  if (!known && !stored.includes(entry.hash)) stored.push(entry.hash);
-  return entry;
+async function keep(editor, blob, width, height, ledger) {
+  return storePicture(editor.assets, blob, { width, height }, ledger);
 }
 
 /**
@@ -609,10 +735,9 @@ async function keep(editor, blob, width, height, comic, stored) {
  * @param {{ item: object, kind: string, frame: object | null }} line
  * @param {object} frame  the frame it goes in
  * @param {object} page
- * @param {object} comic
- * @param {string[]} stored
+ * @param {{ note: (hash: string) => void }} ledger
  */
-async function prepareOne(editor, line, frame, page, comic, stored) {
+async function prepareOne(editor, line, frame, page, ledger) {
   const file = line.item.file;
   const checked = checkPictureFile(file);
   if (!checked.ok) throw new Error(checked.message);
@@ -623,7 +748,7 @@ async function prepareOne(editor, line, frame, page, comic, stored) {
 
   if (line.kind === 'background') {
     const covered = await cropToCover(read.blob, read.width, read.height, frame);
-    const entry = await keep(editor, covered.blob, covered.width, covered.height, comic, stored);
+    const entry = await keep(editor, covered.blob, covered.width, covered.height, ledger);
     const box = placeInFrame('background', covered.width, covered.height, frame);
     return {
       row,
@@ -652,7 +777,7 @@ async function prepareOne(editor, line, frame, page, comic, stored) {
     const width = wand ? wand.box.w : read.width;
     const height = wand ? wand.box.h : read.height;
     const blob = wand ? await cutOut(read.pixels, wand.box) : read.blob;
-    const entry = await keep(editor, blob, width, height, comic, stored);
+    const entry = await keep(editor, blob, width, height, ledger);
     return {
       row,
       entry,
@@ -665,7 +790,7 @@ async function prepareOne(editor, line, frame, page, comic, stored) {
   const width = wand ? wand.box.w : read.width;
   const height = wand ? wand.box.h : read.height;
   const blob = wand ? await cutOut(read.pixels, wand.box) : read.blob;
-  const entry = await keep(editor, blob, width, height, comic, stored);
+  const entry = await keep(editor, blob, width, height, ledger);
   const box = placeInFrame('object', width, height, frame);
   return {
     row,
@@ -690,36 +815,50 @@ async function prepareOne(editor, line, frame, page, comic, stored) {
  * picture never stops the others: it is named with its reason instead.
  *
  * The tray's token is checked after every await and again just before the
- * commit: a Close, an Escape or a new comic means nothing goes on the page,
- * and the pictures this batch had already stored are taken back out.
+ * commit: a Close, an Escape, a new page or a new comic means nothing goes on
+ * the page, and the pictures THIS press stored are taken back out through the
+ * shared-picture guards (src/core/castGuard.js) — never with a raw delete.
  * @param {import('../../core/editor.js').Editor} editor
  * @param {{ file: File, kind: string, name: string }[]} rows
- * @param {{ comic: object, page: object, point: { x: number, y: number } | null,
- *           token: { cancelled: boolean, committed: boolean }, stored: string[] }} ctx
- * @returns {Promise<{ addedRows: object[], leftOut: string[], cancelled: boolean }>}
+ * @param {{ comic: object, page: object, pageId: string | null,
+ *           point: { x: number, y: number } | null,
+ *           token: { cancelled: boolean, committed: boolean },
+ *           ledger: { note: Function, list: Function, mark: Function, since: Function,
+ *                     forget: Function, clear: Function },
+ *           store: object | null, isOpen: () => boolean }} ctx
+ * @returns {Promise<{ addedRows: object[], leftOutRows: object[], leftOut: string[],
+ *           cancelled: boolean }>}
  */
 async function useBatch(editor, rows, ctx) {
-  const { comic, page, point, token, stored } = ctx;
-  const nothing = { addedRows: [], leftOut: [], cancelled: false };
+  const { comic, page, pageId, point, token, ledger, store, isOpen } = ctx;
+  const nothing = { addedRows: [], leftOutRows: [], leftOut: [], cancelled: false };
   if (!rows.length) return nothing;
   if (!page || !comic.pages.includes(page)) return { ...nothing, cancelled: true };
   if (!editor.assets) throw new Error('Pictures cannot be saved yet. Please try again in a moment.');
 
-  const stopped = () => token.cancelled || editor.comic !== comic || !comic.pages.includes(page);
-  /** Take back every picture this batch stored and never put on the page. */
-  const discard = async () => {
-    const hashes = stored.splice(0, stored.length);
-    for (const hash of hashes) {
-      try {
-        await editor.assets.delete(hash);
-      } catch (e) {
-        console.warn('A picture left by the tray was not taken back:', e);
-      }
-    }
+  /**
+   * Has the child ended this press? A Close or an Escape (the token and the
+   * dialog's own state), another comic, the page gone, or another page switched
+   * to: the batch is bound to the page it was opened on, so nothing may be
+   * added anywhere but there.
+   */
+  const stopped = () => token.cancelled || !isOpen() || editor.comic !== comic
+    || !comic.pages.includes(page) || editor.currentPageId !== pageId;
+
+  /**
+   * Take back the pictures this press wrote and nothing else: the shared
+   * picture guards decide, per hash, whether the bytes are really unwanted.
+   * @param {string[]} hashes
+   */
+  const free = async (hashes) => {
+    const list = (Array.isArray(hashes) ? hashes : []).filter(Boolean);
+    if (!list.length) return [];
+    ledger.forget(list);
+    return freePressPictures(editor.assets, list, { store, comics: [comic, editor.comic] });
   };
   const halt = async () => {
-    await discard();
-    return { addedRows: [], leftOut: [], cancelled: true };
+    await free(ledger.list());
+    return { addedRows: [], leftOutRows: [], leftOut: [], cancelled: true };
   };
 
   if (stopped()) return halt();
@@ -733,14 +872,19 @@ async function useBatch(editor, rows, ctx) {
     selected,
     rememberedId: rememberedPanel(page.id),
   });
+  // One background per EMPTY panel: a panel that already shows a picture is
+  // not covered again (src/packages/storyboard/kit.js's own cover test).
+  const emptyFrames = emptyPanelFrames(frames, page.objects);
   const plan = batchPlan(
     rows.map((row) => ({ row, file: row.file, kind: row.kind, name: row.name })),
     frames,
-    { objectFrame },
+    { objectFrame, backgroundFrames: emptyFrames },
   );
   const whole = pageFrame(comic.page);
   /** @type {string[]} */
   const leftOut = [];
+  /** The rows left out for want of an empty panel: they come out of the tray. */
+  const leftOutRows = [];
   /** @type {object[]} */
   const prepared = [];
   let noPanel = 0;
@@ -748,23 +892,18 @@ async function useBatch(editor, rows, ctx) {
   for (const line of plan) {
     if (line.leftOut === 'background') {
       noPanel += 1;
+      if (line.item.row) leftOutRows.push(line.item.row);
       continue;
     }
     if (stopped()) return halt();
     const name = nameOf(line.item.file);
-    const mark = stored.length;
+    const mark = ledger.mark();
     try {
-      prepared.push(await prepareOne(editor, line, line.frame || whole, page, comic, stored));
+      prepared.push(await prepareOne(editor, line, line.frame || whole, page, ledger));
     } catch (e) {
-      // This row's own pictures, if any, go back out of the store.
-      const extra = stored.splice(mark, stored.length - mark);
-      for (const hash of extra) {
-        try {
-          await editor.assets.delete(hash);
-        } catch (gone) {
-          console.warn('A picture of a row that failed was not taken back:', gone);
-        }
-      }
+      // This row's own pictures, if any, go back out of the store — through the
+      // guards, and only the bytes this row itself wrote.
+      await free(ledger.since(mark));
       console.warn('A picture of the batch was left out:', e);
       leftOut.push(`${name}: ${messageOf(e)}`);
     }
@@ -773,8 +912,8 @@ async function useBatch(editor, rows, ctx) {
   if (noPanel) leftOut.push(noEmptyPanelMessage(noPanel));
   if (stopped()) return halt();
   if (!prepared.length) {
-    await discard();
-    return { addedRows: [], leftOut, cancelled: false };
+    await free(ledger.list());
+    return { addedRows: [], leftOutRows, leftOut, cancelled: false };
   }
 
   editor.stack.sealLast();
@@ -783,7 +922,9 @@ async function useBatch(editor, rows, ctx) {
       editor.stack.execute(addAssetCommand(comic, one.entry));
       if (one.shelf) {
         try {
-          addShelfPicture(editor, { shelf: one.shelf, label: one.label, entry: one.entry });
+          // The entry is in the comic already (the command above): shelving it
+          // must not store the same picture a second time.
+          shelveAsset(editor, one.entry.hash, { shelf: one.shelf, label: one.label });
         } catch (e) {
           // My stuff is full, or the comic is: the background still goes on the page.
           console.warn('The background was not kept in My stuff:', e);
@@ -811,5 +952,12 @@ async function useBatch(editor, rows, ctx) {
   });
   editor.stack.sealLast();
   token.committed = true;
-  return { addedRows: prepared.map((one) => one.row).filter(Boolean), leftOut, cancelled: false };
+  // On the page now: these bytes are the comic's, never this press's to free.
+  ledger.clear();
+  return {
+    addedRows: prepared.map((one) => one.row).filter(Boolean),
+    leftOutRows,
+    leftOut,
+    cancelled: false,
+  };
 }

@@ -201,7 +201,13 @@ test('one bad picture is named and left out; the two good ones still go in', asy
   });
 
   await page.getByRole('button', { name: '✅ Use these' }).click();
-  await expect(page.getByText('📥 2 pictures')).toBeHidden();
+  // The two good pictures are on the page, and the reason for the third is
+  // still on the screen: a tray never closes away a line the child has not
+  // read yet. It goes when the child says so.
+  await expect(page.getByRole('button', { name: '✅ Use these' })).toBeDisabled();
+  await expect(page.getByText(/^broken\.png: /)).toBeVisible();
+  await page.getByRole('button', { name: '✖️ Close' }).click();
+  await expect(page.getByText('📥 2 pictures')).toHaveCount(0);
   const added = await savedComic(page);
   expect(added.pages[0].objects).toHaveLength(2);
   expect(errors).toEqual([]);

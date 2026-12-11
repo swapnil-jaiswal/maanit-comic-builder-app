@@ -6,11 +6,19 @@
  * can check the whole batch without a browser. The tray that shows the plan
  * lives in ./batchDialog.js.
  */
+import { hashBlob } from '../../core/assets.js';
+import { assetInUse } from '../../core/assetEdits.js';
+import { discardHashes } from '../../core/castGuard.js';
+import { picturesStillUsed } from '../../save/comicFile.js';
 import { checkPictureFile } from './files.js';
 import { readingOrder } from '../publish/panelOrder.js';
+import { coversFrame } from '../storyboard/kit.js';
 
 /** The most pictures one tray may hold. */
 export const MAX_BATCH = 12;
+
+/** Said when the very same file is in the tray (or in the drop) twice. */
+export const LIST_DUPLICATE = 'Already in the list.';
 
 /** The words for pictures left out because the tray was already full. */
 export function overflowMessage(leftOut) {
@@ -91,7 +99,7 @@ export function batchFiles(fileList, { room = MAX_BATCH, taken = [] } = {}) {
     }
     const key = fileKey(file);
     if (seen.has(key)) {
-      refused.push({ name, reason: 'Already in the list.' });
+      refused.push({ name, reason: LIST_DUPLICATE });
       continue;
     }
     if (ok.length >= roomFor) {
@@ -137,19 +145,142 @@ function framesInReadingOrder(frames) {
 }
 
 /**
+ * The frames of a page that no picture covers yet: the panels a background may
+ * still fill. A picture covers a frame when it sits exactly on it (the same
+ * test the 4-page adventure kit uses), so a panel that already shows a
+ * background is not offered a second one.
+ * @param {{ id: string | null, x: number, y: number, w: number, h: number }[]} frames
+ * @param {object[]} objects  the page's objects
+ * @returns {object[]} the empty frames, in reading order
+ */
+export function emptyPanelFrames(frames, objects) {
+  const list = framesInReadingOrder(frames);
+  const pictures = (Array.isArray(objects) ? objects : []).filter((one) => one && one.type === 'image');
+  if (!pictures.length) return list;
+  return list.filter((frame) => !pictures.some((picture) => coversFrame(picture, [frame])));
+}
+
+/**
+ * What one press of '✅ Use these' wrote into the picture store.
+ *
+ * Picture bytes are stored once per hash and shared by every comic, My cast and
+ * saved comic, so a press may free only the bytes IT put there — bytes that
+ * were already in the store belong to someone and are never the press's to
+ * take away. The ledger is made fresh for each press, so a picture an earlier
+ * press of the same tray committed is not in it.
+ * @returns {{ note: (hash: string) => void, list: () => string[],
+ *             mark: () => Set<string>, since: (mark: Set<string>) => string[],
+ *             forget: (hashes: string[]) => void, clear: () => void }}
+ */
+export function pressLedger() {
+  /** @type {Set<string>} */
+  const written = new Set();
+  return {
+    /** Remember that this press wrote these bytes. @param {string} hash */
+    note(hash) {
+      if (typeof hash === 'string' && hash) written.add(hash);
+    },
+    /** @returns {string[]} the bytes this press may still free */
+    list() {
+      return [...written];
+    },
+    /** A mark to ask later which bytes a step wrote. @returns {Set<string>} */
+    mark() {
+      return new Set(written);
+    },
+    /**
+     * The bytes written since a mark.
+     * @param {Set<string>} mark
+     * @returns {string[]}
+     */
+    since(mark) {
+      return [...written].filter((hash) => !mark.has(hash));
+    },
+    /** Forget bytes that are no longer the press's to free. @param {string[]} hashes */
+    forget(hashes) {
+      for (const hash of Array.isArray(hashes) ? hashes : []) written.delete(hash);
+    },
+    /** The press put its pictures on the page: nothing is left to take back. */
+    clear() {
+      written.clear();
+    },
+  };
+}
+
+/**
+ * Store one picture's bytes for a press, and note them only when the store did
+ * not have them before the write.
+ * @param {{ has?: Function, put: Function }} assets
+ * @param {Blob} blob
+ * @param {{ width: number, height: number }} size
+ * @param {{ note: (hash: string) => void }} ledger
+ * @returns {Promise<{ hash: string, mime: string, width: number, height: number }>}
+ */
+export async function storePicture(assets, blob, { width, height }, ledger) {
+  if (!assets || typeof assets.put !== 'function') {
+    throw new Error('Pictures cannot be saved yet. Please try again in a moment.');
+  }
+  // Asked BEFORE the write: afterwards the store holds the bytes and there is
+  // no way to tell them from every other comic's.
+  const hash = await hashBlob(blob);
+  let known;
+  try {
+    known = typeof assets.has === 'function' ? await assets.has(hash) : true;
+  } catch {
+    known = true; // a store that cannot answer keeps its bytes
+  }
+  const entry = await assets.put(blob, { width, height });
+  if (!known && ledger) ledger.note(entry.hash);
+  return entry;
+}
+
+/**
+ * Take back the pictures ONE stopped press wrote — never anything else.
+ *
+ * The bytes are shared, so a hash goes only when nothing wants it: no other
+ * saved comic shows it (`picturesStillUsed`, the question save/comicFile.js
+ * asks), 🧺 My cast does not hold it, and neither this comic nor the comic that
+ * is open shows it. Passing them through the guard means the pictures lock, My
+ * cast and the saves in flight all have their say.
+ * @param {{ has?: Function, delete: Function } | null} assets
+ * @param {string[]} hashes  what this press wrote and nothing took
+ * @param {{ store?: object | null, comics?: (object | null | undefined)[] }} [options]
+ *   store: the saved comics; comics: the comics to look in (this one, the open one)
+ * @returns {Promise<string[]>} the hashes whose bytes were taken away
+ */
+export async function freePressPictures(assets, hashes, { store = null, comics = [] } = {}) {
+  const list = (Array.isArray(hashes) ? hashes : []).filter((hash) => typeof hash === 'string' && hash);
+  if (!list.length || !assets || typeof assets.delete !== 'function') return [];
+  const held = (Array.isArray(comics) ? comics : []).filter(Boolean);
+  const ours = held[0] || null;
+  try {
+    return await discardHashes(assets, list, {
+      used: () => picturesStillUsed(store, ours ? ours.id : null),
+      holds: (hash) => held.some((comic) => assetInUse(comic, hash)),
+    });
+  } catch (e) {
+    console.warn('The pictures left by the tray were not taken back:', e);
+    return [];
+  }
+}
+
+/**
  * Where each picture of a batch goes.
  *
  * Characters walk the panels in reading order (one per panel, then round
- * again); backgrounds take the panels in reading order too, but one panel each
- * and never twice — a background with no panel of its own left is left out
- * (`leftOut: 'background'`) instead of being stacked on a panel that already
- * got one. Objects all go into the one working frame the caller picked with
+ * again); backgrounds take the empty panels in reading order too, but one panel
+ * each and never twice — a background with no empty panel of its own left is
+ * left out (`leftOut: 'background'`) instead of being stacked on a panel that
+ * already got one, or on a panel that already shows a picture. Objects all go
+ * into the one working frame the caller picked with
  * src/core/placeInPanel.js's rules (`where.objectFrame`), else the first panel.
- * A page with no frames leaves every frame null (the page itself).
+ * A page with no panels takes ONE background (the page itself).
  * @param {{ name?: string, kind?: string }[]} items  the pictures kept, in order
  * @param {{ id: string | null, x: number, y: number, w: number, h: number }[]} frames
  *   the page's frames, from effectivePanels
- * @param {{ objectFrame?: object | null }} [where]  the frame objects go in (targetFrame)
+ * @param {{ objectFrame?: object | null, backgroundFrames?: object[] | null }} [where]
+ *   objectFrame: the frame objects go in (targetFrame); backgroundFrames: the
+ *   panels no picture covers yet (emptyPanelFrames), in reading order
  * @returns {{ item: object, kind: 'character'|'object'|'background', frame: object | null,
  *             leftOut: 'background' | null }[]}
  */
@@ -157,6 +288,7 @@ export function batchPlan(items, frames, where = {}) {
   const order = framesInReadingOrder(frames);
   const opts = where && typeof where === 'object' ? where : {};
   const objectFrame = opts.objectFrame && typeof opts.objectFrame === 'object' ? opts.objectFrame : null;
+  const empty = Array.isArray(opts.backgroundFrames) ? framesInReadingOrder(opts.backgroundFrames) : order;
   let characters = 0;
   let backgrounds = 0;
   /** @type {{ item: object, kind: string, frame: object | null, leftOut: string | null }[]} */
@@ -170,8 +302,10 @@ export function batchPlan(items, frames, where = {}) {
       if (order.length) frame = order[characters % order.length];
       characters += 1;
     } else if (kind === 'background') {
-      if (!order.length) frame = null; // no panels at all: the whole page
-      else if (backgrounds < order.length) frame = order[backgrounds];
+      if (!order.length) {
+        // A page with no panels at all takes ONE background: the page itself.
+        if (backgrounds > 0) leftOut = 'background';
+      } else if (backgrounds < empty.length) frame = empty[backgrounds];
       else leftOut = 'background';
       backgrounds += 1;
     } else {

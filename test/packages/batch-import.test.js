@@ -2,17 +2,29 @@
  * Piece C1-core: many pictures at once, the pure rules.
  *
  * Covers the fix round's rules: a refusal for every file (C1-2), the limit
- * being the tray's, not one call's (C1-3), and a background never wrapping
- * onto a panel that already got one (C1-7).
+ * being the tray's, not one call's (C1-3), a background never wrapping onto a
+ * panel that already got one (C1-7), one background per EMPTY panel (D1-4), and
+ * the press's own ledger: a stopped press frees only the bytes it wrote, never
+ * a picture another comic or My cast shows (D1-1).
  */
-import { describe, it, expect } from 'vitest';
+import 'fake-indexeddb/auto';
+import { describe, it, expect, beforeAll, afterEach } from 'vitest';
+import { AssetStore, hashBlob } from '../../src/core/assets.js';
+import { CastStore } from '../../src/core/castStore.js';
+import { setCastSource } from '../../src/core/castGuard.js';
+import { createComic } from '../../src/format/comic.js';
+import { ComicStore } from '../../src/save/projects.js';
 import {
   MAX_BATCH,
   batchFiles,
   batchPlan,
+  emptyPanelFrames,
+  freePressPictures,
   noEmptyPanelMessage,
   overflowMessage,
+  pressLedger,
   refusalLines,
+  storePicture,
 } from '../../src/packages/images/batch.js';
 
 const png = (name, size = 1000) => ({ name, type: 'image/png', size });
@@ -147,6 +159,37 @@ describe('batchPlan', () => {
     expect(plan[0].leftOut).toBe(null);
   });
 
+  it('takes ONE background on a page with no panels: the rest are left out (D1-4)', () => {
+    const plan = batchPlan([item('a', 'background'), item('b', 'background'), item('c', 'background')], []);
+    expect(plan.map((p) => p.frame)).toEqual([null, null, null]);
+    expect(plan.map((p) => p.leftOut)).toEqual([null, 'background', 'background']);
+    expect(noEmptyPanelMessage(plan.filter((p) => p.leftOut).length)).toBe('No empty panel for 2 backgrounds.');
+  });
+
+  it('gives the backgrounds only the panels nothing covers yet (D1-4)', () => {
+    // The first two panels already show a picture over the whole panel.
+    const cover = (frame, name) => ({ type: 'image', name, x: frame.x, y: frame.y, w: frame.w, h: frame.h });
+    const covered = [cover(topLeft, 'one'), cover(topRight, 'two')];
+    const empty = emptyPanelFrames(frames, covered);
+    expect(empty.map((f) => f.id)).toEqual(['p3']);
+
+    const plan = batchPlan(
+      [item('bg1', 'background'), item('bg2', 'background')],
+      frames,
+      { backgroundFrames: empty },
+    );
+    expect(plan.map((p) => p.frame && p.frame.id)).toEqual(['p3', null]);
+    expect(plan.map((p) => p.leftOut)).toEqual([null, 'background']);
+  });
+
+  it('counts a frame as empty again when the picture over it is not an image (D1-4)', () => {
+    const colour = { type: 'panelColour', x: topLeft.x, y: topLeft.y, w: topLeft.w, h: topLeft.h };
+    expect(emptyPanelFrames([topLeft], [colour]).map((f) => f.id)).toEqual(['p1']);
+    // A picture a couple of pixels off the frame still covers it (the kit's ±1).
+    const nearly = { type: 'image', x: topLeft.x + 1, y: topLeft.y - 1, w: topLeft.w, h: topLeft.h };
+    expect(emptyPanelFrames([topLeft], [nearly])).toEqual([]);
+  });
+
   it('3 characters and 2 backgrounds on a 3-panel page: characters fill panels 1-3, backgrounds panels 1-2', () => {
     const items = [
       item('h1', 'character'), item('bg1', 'background'), item('h2', 'character'),
@@ -169,5 +212,160 @@ describe('batchPlan', () => {
 
   it('is an empty plan for no pictures', () => {
     expect(batchPlan([], frames)).toEqual([]);
+  });
+});
+
+/**
+ * D1-1: closing the tray, or a row that fails, may free ONLY the bytes that
+ * press wrote — picture bytes are shared by hash by every comic, My cast and
+ * every saved comic. These run against the real picture store (fake-indexeddb)
+ * and the real guards, so the question the app asks is the one asked here.
+ */
+describe('a press takes back only its own pictures (D1-1)', () => {
+  /** A real 20×20 PNG (the store's own tests use the same one). */
+  const PNG = new Uint8Array(
+    Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAABQAAAAUCAIAAAAC64paAAAAGElEQVR4nGOYRQFgGNU8qnlU86jmgdUMAIFM0f8MM3lOAAAAAElFTkSuQmCC',
+      'base64',
+    ),
+  );
+  let assets = null;
+  let comics = null;
+
+  /** A picture of its own: one byte changed is a different hash, same type. */
+  function picture(seed) {
+    const bytes = new Uint8Array(PNG);
+    bytes[bytes.length - 6] = seed;
+    return new Blob([bytes], { type: 'image/png' });
+  }
+
+  /** A comic with no pages of its own: only its asset list matters here. */
+  function comicWith(hashes) {
+    const comic = createComic('Other comic', 'tall');
+    for (const hash of hashes) comic.assets[hash] = { hash, mime: 'image/png', width: 20, height: 20 };
+    return comic;
+  }
+
+  beforeAll(async () => {
+    assets = await AssetStore.open();
+    comics = new ComicStore(assets.db, { requests: null });
+  });
+
+  afterEach(() => {
+    setCastSource(null);
+  });
+
+  it('stores a picture and notes it, then frees it when the press stops', async () => {
+    const ledger = pressLedger();
+    const blob = picture(11);
+    const entry = await storePicture(assets, blob, { width: 20, height: 20 }, ledger);
+    expect(entry.hash).toBe(await hashBlob(blob));
+    expect(ledger.list()).toEqual([entry.hash]);
+    expect(await assets.has(entry.hash)).toBe(true);
+
+    const gone = await freePressPictures(assets, ledger.list(), {
+      store: comics,
+      comics: [comicWith([])],
+    });
+    expect(gone).toEqual([entry.hash]);
+    expect(await assets.has(entry.hash)).toBe(false);
+  });
+
+  it('never notes bytes the store already had, and never frees them', async () => {
+    const blob = picture(12);
+    // Someone else's picture, already in the store (another comic's, say).
+    const first = await assets.put(blob, { width: 20, height: 20 });
+
+    const ledger = pressLedger();
+    const entry = await storePicture(assets, blob, { width: 20, height: 20 }, ledger);
+    expect(entry.hash).toBe(first.hash);
+    expect(ledger.list()).toEqual([]);
+
+    const gone = await freePressPictures(assets, ledger.list(), { store: comics, comics: [comicWith([])] });
+    expect(gone).toEqual([]);
+    expect(await assets.has(first.hash)).toBe(true);
+  });
+
+  it('leaves a picture another saved comic shows', async () => {
+    const ledger = pressLedger();
+    const entry = await storePicture(assets, picture(13), { width: 20, height: 20 }, ledger);
+    // Comic A shows the very same picture: this press must not take its bytes.
+    await comics.save(comicWith([entry.hash]));
+
+    const gone = await freePressPictures(assets, ledger.list(), {
+      store: comics,
+      comics: [comicWith([])],
+    });
+    expect(gone).toEqual([]);
+    expect(await assets.has(entry.hash)).toBe(true);
+  });
+
+  it('leaves a picture My cast holds', async () => {
+    const ledger = pressLedger();
+    const entry = await storePicture(assets, picture(14), { width: 20, height: 20 }, ledger);
+    const cast = new CastStore(assets.db, { assets });
+    await cast.put({ castId: 'cast_hill', kind: 'background', name: 'Hill', hash: entry.hash, width: 20, height: 20 });
+    setCastSource(cast);
+
+    const gone = await freePressPictures(assets, ledger.list(), {
+      store: comics,
+      comics: [comicWith([])],
+    });
+    expect(gone).toEqual([]);
+    expect(await assets.has(entry.hash)).toBe(true);
+  });
+
+  it('leaves a picture a page of the comic being used shows', async () => {
+    const ledger = pressLedger();
+    const entry = await storePicture(assets, picture(15), { width: 20, height: 20 }, ledger);
+    const open = comicWith([]);
+    open.pages[0].objects.push({
+      id: 'obj_1', type: 'image', assetHash: entry.hash, x: 0, y: 0, w: 20, h: 20, panelId: null,
+    });
+    const gone = await freePressPictures(assets, ledger.list(), { store: comics, comics: [open] });
+    expect(gone).toEqual([]);
+    expect(await assets.has(entry.hash)).toBe(true);
+  });
+
+  it('keeps a background an earlier press of the same tray committed', async () => {
+    // Press one: the background goes on the page, so its bytes are the comic's.
+    const first = pressLedger();
+    const kept = await storePicture(assets, picture(16), { width: 20, height: 20 }, first);
+    first.clear(); // the transaction committed
+
+    // Press two: another row, then Close while it works.
+    const second = pressLedger();
+    const written = await storePicture(assets, picture(17), { width: 20, height: 20 }, second);
+    expect(second.list()).toEqual([written.hash]);
+
+    const gone = await freePressPictures(assets, second.list(), {
+      store: comics,
+      comics: [comicWith([])],
+    });
+    expect(gone).toEqual([written.hash]);
+    expect(await assets.has(kept.hash)).toBe(true);
+  });
+
+  it('frees only the bytes a marked step wrote, not the whole press', async () => {
+    const ledger = pressLedger();
+    const first = await storePicture(assets, picture(18), { width: 20, height: 20 }, ledger);
+    const mark = ledger.mark();
+    const second = await storePicture(assets, picture(19), { width: 20, height: 20 }, ledger);
+    expect(ledger.since(mark)).toEqual([second.hash]);
+
+    const gone = await freePressPictures(assets, ledger.since(mark), {
+      store: comics,
+      comics: [comicWith([])],
+    });
+    expect(gone).toEqual([second.hash]);
+    ledger.forget(gone);
+    expect(ledger.list()).toEqual([first.hash]);
+    expect(await assets.has(first.hash)).toBe(true);
+  });
+
+  it('says nothing and does nothing without bytes to free', async () => {
+    expect(await freePressPictures(assets, [], {})).toEqual([]);
+    expect(await freePressPictures(null, ['abc'], {})).toEqual([]);
+    expect(pressLedger().list()).toEqual([]);
   });
 });
