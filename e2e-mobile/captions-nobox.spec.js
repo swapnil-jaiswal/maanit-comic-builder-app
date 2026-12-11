@@ -147,7 +147,7 @@ test('the panel offers both No box looks, the snap buttons and Pick for me', asy
   await expect(panel.getByRole('button', { name: 'Snap to the top' })).toBeVisible();
   await expect(panel.getByRole('button', { name: 'Snap to the bottom' })).toBeVisible();
   await expect(panel.getByRole('button', { name: 'Snap to the corner' })).toBeVisible();
-  await expect(panel.getByRole('button', { name: 'Pick letters that read on the picture' })).toBeVisible();
+  await expect(panel.getByRole('button', { name: 'Colours that read on the picture' })).toBeVisible();
 
   // A snap is a move, one undo step, and it keeps the caption's size.
   await panel.getByRole('button', { name: 'Snap to the bottom' }).click();

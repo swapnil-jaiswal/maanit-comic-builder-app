@@ -1043,7 +1043,9 @@ function setupStylePopover(editor) {
   }
   anyColour(wordsRow, 'Words: any colour',
     (object, hex) => applyLook(editor, object, { color: hex }, 'word colour'));
-  button(wordsRow, '🎯 Pick for me', 'Pick letters that read on the picture',
+  // The spoken name avoids the word "letter": a spec (and a screen reader)
+  // looking for the PDF's "Letter" paper must not land on this button.
+  button(wordsRow, '🎯 Pick for me', 'Colours that read on the picture',
     (object) => applyPick(editor, object),
     () => false);
 
