@@ -10,6 +10,8 @@ import {
 } from './projects.js';
 import { keepCopy, saveNewComic } from './backup.js';
 import { setupDrive } from './drive/ui.js';
+import { createOpenComics } from './openComics.js';
+import { afterFirstPaint, binCheckAtStart } from './binStartup.js';
 import { CastStore } from '../core/castStore.js';
 import { purgeCastBin, markBinCheck as markCastBinCheck } from '../packages/mychars/castBin.js';
 import { readDriveState } from './drive/syncState.js';
@@ -559,6 +561,8 @@ async function openPickedFile(file) {
   }
 }
 
+export { createOpenComics };
+
 // The two file buttons work from the first moment the page is up, before
 // setupSaving has the store and the saver: a press or a pick then waits for
 // them rather than doing nothing. setupSaving binds them again, so the copy that
@@ -566,100 +570,6 @@ async function openPickedFile(file) {
 bindSavePress(/** @type {HTMLButtonElement | null} */ (document.getElementById('save-file')));
 bindOpenHandler();
 
-
-/** The channel every window of the app names on, to say which comic it has open. */
-const OPEN_CHANNEL = 'comic-studio:open-comic';
-/** How long the bin waits for another window to answer about a comic. */
-const ASK_MS = 300;
-
-/**
- * Which comic the other windows of this app have open, so the bin can refuse a
- * comic another window is working on: its auto-save there would write it
- * straight back into My comics, and the child would see it reappear (review fix
- * 3). Chromium 112 has BroadcastChannel; the app is Chromium 112 only.
- *
- * A window answers only "is this the comic I have open?", never the list of
- * everything it holds, and the answer comes back within a few milliseconds; a
- * window that stays silent for ASK_MS is treated as not having the comic, so a
- * sleeping window can never block the bin. With no channel at all (a test, or a
- * browser that has none) nothing is refused here, and the store's own `openId`
- * check still keeps this window's comic safe.
- *
- * @param {() => string | null | undefined} getId the comic this window has open
- * @param {{ Channel?: typeof BroadcastChannel, timeoutMs?: number }} [options]
- */
-export function createOpenComics(getId, { Channel = globalThis.BroadcastChannel, timeoutMs = ASK_MS } = {}) {
-  /** @type {BroadcastChannel | null} */
-  let channel = null;
-  /** @type {Map<string, (answer: boolean) => void>} */
-  const asking = new Map();
-
-  /** Say which comic is open now, or none for a window being closed. */
-  function announce(id = getId() || null) {
-    if (channel) channel.postMessage({ type: 'open', id });
-  }
-
-  /** @param {MessageEvent} event */
-  function onMessage(event) {
-    const data = event && event.data;
-    if (!data || typeof data !== 'object') return;
-    if (data.type === 'who-has') {
-      if (channel && data.id && data.id === getId()) channel.postMessage({ type: 'it-is-here', token: data.token });
-      return;
-    }
-    if (data.type === 'it-is-here') {
-      const answer = asking.get(data.token);
-      if (answer) answer(true);
-    }
-  }
-
-  return {
-    /** Answer the other windows from now on, and say which comic is open. */
-    start() {
-      if (channel) return true;
-      if (typeof Channel !== 'function') return false;
-      try {
-        channel = new Channel(OPEN_CHANNEL);
-      } catch {
-        return false;
-      }
-      channel.addEventListener('message', onMessage);
-      announce();
-      return true;
-    },
-    announce,
-    /**
-     * Is that comic open in another window? Asked, and waited for only briefly.
-     * @param {string} id
-     * @returns {Promise<boolean>}
-     */
-    ask(id) {
-      if (!channel || !id) return Promise.resolve(false);
-      return new Promise((resolve) => {
-        const token = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-        let timer = 0;
-        /** @param {boolean} answer */
-        const finish = (answer) => {
-          asking.delete(token);
-          clearTimeout(timer);
-          resolve(answer);
-        };
-        timer = setTimeout(() => finish(false), timeoutMs);
-        asking.set(token, finish);
-        channel.postMessage({ type: 'who-has', id, token });
-      });
-    },
-    /** This window is closing: it has no comic open any more. */
-    stop() {
-      if (!channel) return;
-      announce(null);
-      channel.removeEventListener('message', onMessage);
-      if (typeof channel.close === 'function') channel.close();
-      channel = null;
-      for (const finish of [...asking.values()]) finish(false);
-    },
-  };
-}
 
 /**
  * @param {import('../core/editor.js').Editor} editor
@@ -2367,6 +2277,13 @@ function setupMyComics(editor, store, saver, say, openComics) {
     }
   }
 
+  /**
+   * The start-up bin check while it runs (null otherwise): one shared guard, so
+   * it and a My comics press never purge at the same time.
+   * @type {Promise<unknown> | null}
+   */
+  let startupBinCheck = null;
+
   button.addEventListener('click', async () => {
     nameInput.value = '';
     shapeChooser.reset();
@@ -2375,6 +2292,9 @@ function setupMyComics(editor, store, saver, say, openComics) {
     } catch (e) {
       console.error(e);
     }
+    // A start-up check still purging must finish first, so the two never purge
+    // at the same moment; this press then runs its own check as before.
+    if (startupBinCheck) await startupBinCheck;
     // Comics are counted against the bin the moment My comics opens, whether or
     // not the bin itself is opened: each row adds the time past its OWN mark of
     // where it was counted up to, cut to two days (projects.js binCountFor), and
@@ -2424,6 +2344,31 @@ function setupMyComics(editor, store, saver, say, openComics) {
       // nothing the clock could have got wrong.
       say('The time on this laptop looks wrong, so the bin counted only a little of the time since it was last opened. Everything in it is still there to take back.');
     }
+  });
+
+  // The bin is also checked once the first paint is done and the page is idle,
+  // so a comic whose 30 days are up leaves without My comics being opened.
+  // Quiet: no message, no dialog; the list is redrawn only if My comics is
+  // already open. A jump in the clock is left for the press above to report.
+  afterFirstPaint(() => {
+    startupBinCheck = binCheckAtStart({
+      now: Date.now(),
+      readSeen: () => readBinCheck().at,
+      markSeen: markBinCheck,
+      purge: (now) => store.purgeBin(now, {
+        openId: editor.comic ? editor.comic.id : null,
+        isOpenElsewhere: (id) => openComics.ask(id),
+      }),
+      checkCast: checkCastBin,
+    }).then(async (result) => {
+      if (dialog.open) await refreshLists();
+      return result;
+    }).catch((e) => {
+      console.warn('The bin check at start-up failed:', e);
+    }).finally(() => {
+      startupBinCheck = null;
+    });
+    return startupBinCheck;
   });
 
   return drive;
