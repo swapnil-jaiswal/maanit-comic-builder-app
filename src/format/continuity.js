@@ -5,7 +5,14 @@
  *
  *   assets[hash].scene = { at, words?, mode?, choice?, continued?, camera?, photo? }
  *   comic.artLook      = { style?, light? }
+ *
+ * `scene.at` and `chatgpt.savedAt` are read by ONE date-time rule, ISO_DATE_TIME
+ * in chatgpt.js (seconds optional), so the two fields cannot drift apart.
  */
+
+/** The one date-time rule of the comic file (chatgpt.js owns it): the same
+ * regex reads `chatgpt.savedAt` and `scene.at`, with seconds optional. */
+import { ISO_DATE_TIME } from './chatgpt.js';
 
 /** The three ways a new scene follows the last one. */
 export const CONTINUE_CHOICES = Object.freeze(['moment', 'newTime', 'newPlace']);
@@ -17,12 +24,11 @@ export const SCENE_CAMERAS = Object.freeze(['eye', 'above', 'close', 'far']);
 export const LOOK_STYLES = Object.freeze(['cartoon', 'modern', 'blocky', 'blockworld']);
 /** request.js LIGHTS keys. */
 export const LOOK_LIGHTS = Object.freeze(['day', 'sunset', 'night', 'cave']);
-/** A full ISO 8601 date-time: date, `T`, time with seconds, then Z or an offset. */
-const ISO_DATE_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/;
 
 /**
  * Check one asset's optional `scene` field. Reports through err (path, msg):
- * not an object; `at` missing or not a valid ISO time; `words` not a string or
+ * not an object; `at` missing or not an ISO time (the shared ISO_DATE_TIME:
+ * seconds optional); `words` not a string or
  * longer than MAX_SCENE_WORDS; `mode` not 'scene'|'panel'; `choice` not in
  * CONTINUE_CHOICES; `continued` / `photo` not boolean; `camera` not in
  * SCENE_CAMERAS. Unknown extra keys are ignored (forward compatible).

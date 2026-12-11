@@ -79,6 +79,24 @@ describe('renderChatCard', () => {
     expect(h.onNewChat).toHaveBeenCalledTimes(1);
   });
 
+  it('the steps are numbered once (by the list), and the grown-up line is short', () => {
+    // The <ol> adds its own numbers: a 1️⃣/2️⃣ in the text numbered them twice.
+    for (const line of ASK_STEPS) expect(line).not.toMatch(/^\d\ufe0f?\u20e3/);
+    expect(ASK_STEPS[0].startsWith('In ChatGPT, after you send')).toBe(true);
+    expect(PROJECT_HELP).toBe('Grown-ups: a ChatGPT Project link works too.');
+  });
+
+  it('saved: a refused press shows its one sentence', () => {
+    const msg = 'This comic is full. Rub something out or delete a frame or a page.';
+    const root = renderChatCard(model({ saved: true, message: msg }), handlers());
+    const p = root.querySelector('p.aipic-message');
+    expect(p.textContent).toBe(msg);
+    expect(p.getAttribute('role')).toBe('alert');
+    expect(root.dataset.chat).toBe('saved');
+    // and nothing extra when there is no message
+    expect(renderChatCard(model({ saved: true }), handlers()).querySelector('.aipic-message')).toBeNull();
+  });
+
   it('no inline styles (no new colours/borders/shadows)', () => {
     for (const m of [model({ asking: true, message: 'x' }), model({ saved: true })]) {
       const root = renderChatCard(m, handlers());

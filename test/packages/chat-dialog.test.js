@@ -78,6 +78,7 @@ const { Editor } = await import('../../src/core/editor.js');
 const { registry } = await import('../../src/core/registry.js');
 const { createComic } = await import('../../src/format/comic.js');
 const { setup } = await import('../../src/packages/aipicture/index.js');
+const { addToHistory } = await import('../../src/packages/aipicture/history.js');
 
 const CHAT = 'https://chatgpt.com/c/abc-123';
 let cleanUp = null;
@@ -190,6 +191,52 @@ describe('one ChatGPT chat per comic, in the dialog', () => {
     buttonWith(/New chat/).click();
     expect(editor.comic.chatgpt).toBeUndefined();
     for (const a of dialog().querySelectorAll('a.aipic-btn')) expect(a.getAttribute('href')).toBe(HOME);
+  });
+
+  it('the ask waits below the mode cards on the pick screen, and on top once a request starts', () => {
+    open();
+    copyLink().click();
+    close();
+    registry.get('ai-picture').activate(editor);
+    const c = card();
+    expect(c).not.toBeNull();
+    expect(c.dataset.chat).toBe('asking');
+    // The four "what do you want to make?" cards stay first: the ask does not
+    // push them down.
+    const body = dialog().querySelector('.aipic-body');
+    expect(body.querySelector('.aipic-cards')).not.toBeNull();
+    expect(body.lastElementChild).toBe(c);
+    buttonWith(/A scene/).click();
+    buttonWith(/A place/).click();
+    expect(dialog().querySelector('.aipic-body').firstElementChild).toBe(card());
+  });
+
+  it('"Not now" holds for this comic for the whole opening; another comic asks again', () => {
+    open();
+    copyLink().click();
+    close();
+    open();
+    expect(card().dataset.chat).toBe('asking');
+    buttonWith(/^Not now$/).click();
+    expect(card()).toBeNull();
+    // A page change in the editor is the same comic: the answer still holds.
+    editor.emit('page', editor.currentPageId);
+    expect(card()).toBeNull();
+    // A different comic, which has also copied before, is a new question.
+    const other = createComic('Other comic');
+    other.id = 'other-comic-1';
+    addToHistory(window.localStorage, other.id, { mode: 'scene', what: 'x', text: 'Draw x' });
+    editor.loadComic(other);
+    expect(card() && card().dataset.chat).toBe('asking');
+  });
+
+  it('a copy in an earlier session still asks (the comic keeps its past requests)', () => {
+    // Nothing was copied in this session: only storage knows, as it would after
+    // a reload or a closed tab.
+    addToHistory(window.localStorage, editor.comic.id, { mode: 'scene', what: 'a castle', text: 'Draw a castle' });
+    open();
+    expect(card()).not.toBeNull();
+    expect(card().dataset.chat).toBe('asking');
   });
 
   it('the dialog keeps no address of its own', () => {

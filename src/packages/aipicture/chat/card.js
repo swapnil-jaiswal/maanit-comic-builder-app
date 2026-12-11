@@ -7,6 +7,7 @@
  * Root <section class="aipic-chat" data-chat="asking"|"saved">.
  * saved (wins over asking):
  *   <p class="aipic-tip">SAVED_LINE</p>  <button class="aipic-btn">NEW_CHAT_LABEL</button>
+ *   <p class="aipic-message" role="alert">model.message</p>   (only when model.message)
  * asking:
  *   <p class="aipic-question">ASK_TITLE</p>
  *   <ol class="aipic-steps"> one <li> per ASK_STEPS line </ol>
@@ -20,17 +21,17 @@
  */
 
 export const ASK_TITLE = 'Keep using this ChatGPT chat for this comic?';
+// The <ol> already numbers these; a 1️⃣/2️⃣ in the text numbered them twice.
 export const ASK_STEPS = Object.freeze([
-  '1️⃣ In ChatGPT, after you send, copy the address at the top (click it, Ctrl+C).',
-  '2️⃣ Come back and paste it here.',
+  'In ChatGPT, after you send, copy the address at the top (click it, Ctrl+C).',
+  'Come back and paste it here.',
 ]);
 export const PASTE_LABEL = 'The ChatGPT chat link';
 export const KEEP_LABEL = '📌 Keep this chat';
 export const NOT_NOW_LABEL = 'Not now';
 export const SAVED_LINE = '💬 This comic has its own ChatGPT chat ✓';
 export const NEW_CHAT_LABEL = '🆕 New chat';
-export const PROJECT_HELP = 'For grown-ups: a ChatGPT Project link (paid plans) works here too. '
-  + 'A free account just uses a normal chat link.';
+export const PROJECT_HELP = 'Grown-ups: a ChatGPT Project link works too.';
 /** The continue box's tip when the comic has a chat (replaces STAY_TIP). */
 export const SAVED_CHAT_TIP = "Your comic's ChatGPT chat opens by itself, so it remembers the last picture.";
 
@@ -87,6 +88,12 @@ export function renderChatCard(model, handlers) {
     card.dataset.chat = 'saved';
     card.append(el('p', 'aipic-tip', SAVED_LINE));
     card.append(button(NEW_CHAT_LABEL, () => handlers.onNewChat()));
+    // A refused press (the comic is full) still gets its one sentence here.
+    if (model.message) {
+      const message = el('p', 'aipic-message', model.message);
+      message.setAttribute('role', 'alert');
+      card.append(message);
+    }
     return card;
   }
   if (!model.asking) return null;

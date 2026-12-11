@@ -1,6 +1,6 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { createComic, validateComic } from '../src/format/comic.js';
-import { parseChatLink, validateChatgpt, CHATGPT_HOME, MAX_CHAT_URL, WRONG_LINK } from '../src/format/chatgpt.js';
+import { parseChatLink, validateChatgpt, CHATGPT_HOME, MAX_CHAT_URL, WRONG_LINK, ISO_DATE_TIME } from '../src/format/chatgpt.js';
 
 const errs = (fn) => { const e = []; fn((p, m) => e.push(`${p}: ${m}`)); return e; };
 const CHAT = 'https://chatgpt.com/c/6759a1b2-0c3d-8000-9e1f-123456789abc';
@@ -94,10 +94,55 @@ describe('validateComic', () => {
     const good = createComic('t');
     good.chatgpt = { url: CHAT, savedAt: '2026-12-11T10:00:00.000Z' };
     expect(validateComic(good)).toEqual({ ok: true, errors: [] });
-    const bad = createComic('t');
-    bad.chatgpt = { url: 'https://evil.example/c/x', savedAt: '2026-12-11T10:00:00.000Z' };
-    const r = validateComic(bad);
-    expect(r.ok).toBe(false);
-    expect(r.errors.join()).toMatch(/chatgpt\.url/);
+  });
+  it('a bad comic.chatgpt is dropped, not a reason to refuse the comic', () => {
+    // A newer build (a wider gate) or a hand-edited file must not cost the
+    // child the whole comic over one private link: it is warned about, left
+    // out of the loaded object, and the comic validates.
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      for (const bad of [
+        { url: 'https://evil.example/c/x', savedAt: '2026-12-11T10:00:00.000Z' },
+        { url: CHAT, savedAt: 'yesterday' },
+        'not an object',
+        null,
+      ]) {
+        const c = createComic('t');
+        c.chatgpt = bad;
+        expect(validateComic(c)).toEqual({ ok: true, errors: [] });
+        expect('chatgpt' in c).toBe(false);
+      }
+      expect(warn).toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+  it('a good chatgpt is kept untouched, and no warning is made', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const c = createComic('t');
+      const kept = { url: CHAT, savedAt: '2026-12-11T10:00Z' }; // seconds optional
+      c.chatgpt = { ...kept };
+      expect(validateComic(c)).toEqual({ ok: true, errors: [] });
+      expect(c.chatgpt).toEqual(kept);
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+});
+
+describe('ISO_DATE_TIME: one date-time rule for chatgpt.savedAt and scene.at', () => {
+  it('seconds are optional; a date with no time is not a date-time', () => {
+    expect(ISO_DATE_TIME.test('2026-12-11T10:00Z')).toBe(true);
+    expect(ISO_DATE_TIME.test('2026-12-11T10:00:00Z')).toBe(true);
+    expect(ISO_DATE_TIME.test('2026-12-11T10:00:00.123+05:30')).toBe(true);
+    expect(ISO_DATE_TIME.test('2026-12-11 10:00:00Z')).toBe(false);
+    expect(ISO_DATE_TIME.test('2026-12-11T10:00')).toBe(false);
+  });
+  it('continuity.js reads scene.at with that same rule', async () => {
+    const { validateScene } = await import('../src/format/continuity.js');
+    // Seconds are optional for a scene too: the two fields cannot drift apart.
+    expect(errs((err) => validateScene({ at: '2026-12-11T10:00Z' }, 's', err))).toEqual([]);
   });
 });

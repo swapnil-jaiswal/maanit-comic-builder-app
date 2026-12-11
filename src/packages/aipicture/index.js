@@ -454,11 +454,12 @@ function castStoreFor(editor) {
 let current = null;
 
 /**
- * The comics in which a request has already been copied in this session, by
- * comic id. The ✨ dialog offers to keep the chat the NEXT time it opens for
- * such a comic: by then ChatGPT has given the new chat its own address, and
- * the saved link is worth pasting. Kept in memory only, so the comic file is
- * untouched and a reload asks nothing.
+ * The comics in which a request has already been copied, by comic id. The ✨
+ * dialog offers to keep the chat the NEXT time it opens for such a comic: by
+ * then ChatGPT has given the new chat its own address, and the saved link is
+ * worth pasting. Kept in memory only, so the comic file is untouched; the
+ * per-comic request history in storage is the durable half of the same fact,
+ * and askAboutChat() reads both, so a reload or a closed tab still asks.
  * @type {Set<string>}
  */
 const copiedComics = new Set();
@@ -547,6 +548,8 @@ function openDialog(editor) {
     confirmingClear: false,
     /** the comic's own chat: asked at most once per opening (plan a) */
     chatAsked: false,
+    /** the id of the comic this opening asked about: a different comic asks afresh */
+    chatComicId: editor.comic ? editor.comic.id : null,
     /** true while the paste card is on the screen */
     chatAsking: false,
     /** the one sentence a wrong paste gets, else null */
@@ -629,6 +632,25 @@ function openDialog(editor) {
   }
 
   /**
+   * Has a request ever been copied in this comic? The in-memory Set knows this
+   * tab's copies; the comic's own request history knows every earlier one, so a
+   * child who copies at the end of the day and closes the tab is still asked
+   * when the comic comes back. A history that cannot be read says no.
+   * @returns {boolean}
+   */
+  function copiedBefore() {
+    const comic = editor.comic;
+    if (!comic || typeof comic.id !== 'string' || !comic.id) return false;
+    if (copiedComics.has(comic.id)) return true;
+    try {
+      return readHistory(storage, comic.id).length > 0;
+    } catch (error) {
+      console.warn('Could not read the past requests of this comic:', error);
+      return false;
+    }
+  }
+
+  /**
    * The dialog offers to keep the comic's chat the next time it opens, in a
    * comic whose request was copied earlier and which still has no chat of its
    * own: the copy's tab is a brand-new chat then, and only after the child has
@@ -640,8 +662,9 @@ function openDialog(editor) {
   function askAboutChat() {
     const comic = editor.comic;
     if (!comic || hasChat(comic) || state.chatAsked) return false;
-    if (!copiedComics.has(comic.id)) return false;
+    if (!copiedBefore()) return false;
     state.chatAsked = true;
+    state.chatComicId = comic.id;
     state.chatAsking = true;
     state.chatMessage = null;
     return true;
@@ -682,8 +705,11 @@ function openDialog(editor) {
       },
       onNewChat() {
         // Forgetting is one undoable step, and the next copy asks again only
-        // after the next opening (chatAsked is left as it was).
-        forgetChat(editor);
+        // after the next opening (chatAsked is left as it was). A refused
+        // command (a full comic) shows its sentence on the saved card.
+        const result = forgetChat(editor);
+        if (result && result.message) state.chatMessage = result.message;
+        else if (result && result.ok) state.chatMessage = null;
         render();
       },
       onDraft(text) {
@@ -1877,10 +1903,18 @@ function openDialog(editor) {
     if (state.step === 'history') frag.append(historyStep());
     else if (state.step === 'request') frag.append(requestStep());
     else frag.append(pickStep());
-    // The comic's own chat, at the top of the dialog whatever the step: the
-    // ask when it is due (the next opening after a copy), else the saved line.
+    // The comic's own chat. The saved line is not a question, so it sits at the
+    // top of whichever step is open. The ask waits until the child is writing a
+    // request: on the first screen the four "what do you want to make?" cards
+    // are the question (plan a: request and history steps), so there the card
+    // goes below them instead of pushing them down — it stays on the screen
+    // because the paste box is part of the ask and chat-integration.spec.js
+    // reaches it from this step.
     const chat = chatCard();
-    if (chat) frag.insertBefore(chat, frag.firstChild);
+    if (chat) {
+      if (chat.dataset.chat === 'asking' && state.step === 'pick') frag.append(chat);
+      else frag.insertBefore(chat, frag.firstChild);
+    }
     pinActions(frag);
     body.append(frag);
     foot.hidden = foot.childElementCount === 0;
@@ -1889,16 +1923,25 @@ function openDialog(editor) {
 
   /** A new comic or a new page while the dialog is open: start again. */
   function onChanged() {
-    if (state.step === 'pick') return;
+    // "Not now" answers this comic for this opening: only a different comic
+    // asks again (a page change or an undo must not bring the card back).
+    const id = editor.comic ? editor.comic.id : null;
+    const otherComic = id !== state.chatComicId;
+    if (otherComic) {
+      state.chatComicId = id;
+      state.chatAsked = false;
+      state.chatAsking = false;
+      state.chatMessage = null;
+      state.chatDraft = '';
+      askAboutChat();
+    }
+    if (state.step === 'pick') {
+      if (otherComic) render();
+      return;
+    }
     state.step = 'pick';
     state.copied = false;
     state.message = '';
-    // Another comic may have a chat of its own, or none: ask afresh.
-    state.chatAsked = false;
-    state.chatAsking = false;
-    state.chatMessage = null;
-    state.chatDraft = '';
-    askAboutChat();
     render();
   }
 

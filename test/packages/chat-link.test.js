@@ -20,6 +20,7 @@ const { createComic } = await import('../../src/format/comic.js');
 const { chatUrlFor, hasChat, setChatCommand, keepChat, forgetChat, CHATGPT_HOME, WRONG_LINK } =
   await import('../../src/packages/aipicture/chat/link.js');
 const { CHATGPT_URL } = await import('../../src/packages/mychars/prompt.js');
+const { ComicFullError } = await import('../../src/core/sizeBudget.js');
 
 const URL1 = 'https://chatgpt.com/c/abc-123';
 const URL2 = 'https://chatgpt.com/c/def-456';
@@ -91,13 +92,33 @@ describe('keepChat / forgetChat', () => {
   });
   it('forgets as ONE undoable step; nothing to forget is a no-op', () => {
     const editor = new Editor({ comic: createComic('t') });
-    expect(forgetChat(editor)).toBe(false);
+    expect(forgetChat(editor)).toEqual({ ok: false, message: '' });
     expect(editor.stack.canUndo).toBe(false);
     keepChat(editor, URL1);
-    expect(forgetChat(editor)).toBe(true);
+    expect(forgetChat(editor)).toEqual({ ok: true, message: '' });
     expect(chatUrlFor(editor.comic)).toBe(CHATGPT_HOME);
     editor.stack.undo();
     expect(chatUrlFor(editor.comic)).toBe(URL1);
+  });
+  it('a full comic: the refusal comes back as its sentence, never a thrown press', () => {
+    // guardGrowth throws ComicFullError at the 8 MB ceiling; the ✨ press must
+    // read that sentence instead of dying inside the click handler.
+    const full = 'This comic is full. Rub something out or delete a frame or a page.';
+    const editor = {
+      comic: { id: 'c1' },
+      stack: { execute: () => { throw new ComicFullError(full); } },
+    };
+    expect(keepChat(editor, URL1)).toEqual({ ok: false, message: full });
+    expect('chatgpt' in editor.comic).toBe(false);
+    editor.comic.chatgpt = { url: URL1, savedAt: NOW.toISOString() };
+    expect(forgetChat(editor)).toEqual({ ok: false, message: full });
+    expect(editor.comic.chatgpt).toEqual({ url: URL1, savedAt: NOW.toISOString() });
+  });
+  it('any other failure still escapes, so a real bug is not swallowed', () => {
+    const editor = { comic: { id: 'c1' }, stack: { execute: () => { throw new Error('boom'); } } };
+    expect(() => keepChat(editor, URL1)).toThrow('boom');
+    editor.comic.chatgpt = { url: URL1, savedAt: NOW.toISOString() };
+    expect(() => forgetChat(editor)).toThrow('boom');
   });
 });
 

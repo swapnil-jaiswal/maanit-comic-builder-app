@@ -26,7 +26,14 @@ const ID = '[A-Za-z0-9_-]{1,100}';
 const CHAT_PATH = new RegExp(`^/c/${ID}$`);
 const PROJECT_PATH = new RegExp(`^/g/g-p-${ID}/project$`);
 const PROJECT_CHAT_PATH = new RegExp(`^/g/g-p-${ID}/c/${ID}$`);
-const ISO_DATE_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/;
+/**
+ * The one date-time rule of the comic file, shared with continuity.js so a
+ * `chatgpt.savedAt` and a `scene.at` are read the same way: date, `T`, hours
+ * and minutes, optional seconds (with optional fraction), then Z or an offset.
+ * Seconds are optional because an older writer may have dropped them; every
+ * value this app writes has them.
+ */
+export const ISO_DATE_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/;
 
 /**
  * Read a pasted link. Accepted, after trimming white space (and only these):
@@ -73,7 +80,8 @@ export function parseChatLink(text) {
  * Check the comic's optional `chatgpt` field (caller skips undefined). Reports
  * through err(path, msg): not an object -> ('chatgpt', ...); url not a string
  * or not canonical (parseChatLink(url)?.url !== url) -> ('chatgpt.url', ...);
- * savedAt missing or not a full ISO date-time -> ('chatgpt.savedAt', ...).
+ * savedAt missing or not an ISO date-time (ISO_DATE_TIME above, seconds
+ * optional) -> ('chatgpt.savedAt', ...).
  * @param {unknown} value
  * @param {(path: string, msg: string) => void} err
  */
