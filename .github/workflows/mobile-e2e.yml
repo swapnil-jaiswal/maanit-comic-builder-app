@@ -26,9 +26,9 @@ name: Mobile E2E
 # Two things a container job brings with it, both handled in the leg job where
 # they bite: its steps run under `sh` unless the job says otherwise (these
 # scripts are bash), and git refuses a checkout it does not own until the job
-# adds it to safe.directory itself. The runner's HOME, its PLAYWRIGHT_BROWSERS_PATH
-# and its apt are not these legs': the image's are, and /ms-playwright is where
-# the engines are.
+# adds it to safe.directory itself. What the legs read and write is the
+# container's, not the runner's: HOME is /github/home, npm's cache follows it,
+# and the engines are in /ms-playwright.
 
 on:
   pull_request:
@@ -249,7 +249,11 @@ jobs:
           echo "engines in $store:"
           missing=0
           for engine in ${{ matrix.browsers }}; do
-            dir=$(ls -d "$store/$engine"-* 2>/dev/null | head -n1)
+            # `|| true`, because `shell: bash` runs this file with -o pipefail:
+            # a store with no such engine makes `ls` exit 2, and `set -e` would
+            # end the step on that alone -- before the line below says which
+            # engine is missing, which is the only reason this step exists.
+            dir=$(ls -d "$store/$engine"-* 2>/dev/null | head -n1 || true)
             if [ -n "$dir" ]; then
               echo "  $engine: $dir"
             else
