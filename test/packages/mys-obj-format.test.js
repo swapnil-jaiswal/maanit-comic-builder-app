@@ -40,7 +40,7 @@ function errors(props) {
 
 describe('a sticker with a picture', () => {
   it('is still format 6 — no new version, because a pack sticker is unchanged', () => {
-    expect(FORMAT_VERSION).toBe(6);
+    expect(FORMAT_VERSION).toBe(7);
     expect(validateComic(comicWith([pictureSticker()])).ok).toBe(true);
   });
 

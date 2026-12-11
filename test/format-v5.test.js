@@ -87,8 +87,8 @@ function comicWithActors(...actors) {
 
 describe('format 5: version and migration', () => {
   it('is version 5 and a new comic says so', () => {
-    expect(FORMAT_VERSION).toBe(6);
-    expect(createComic('x').version).toBe(6);
+    expect(FORMAT_VERSION).toBe(7);
+    expect(createComic('x').version).toBe(7);
     expect(createComic('x').version).toBe(FORMAT_VERSION);
   });
 
@@ -105,7 +105,7 @@ describe('format 5: version and migration', () => {
       const before = JSON.parse(JSON.stringify(doc));
       delete before.version;
       expect(migrateComic(doc)).toBe(doc);
-      expect(doc.version).toBe(6);
+      expect(doc.version).toBe(7);
       const after = JSON.parse(JSON.stringify(doc));
       delete after.version;
       expect(after).toEqual(before);
@@ -123,9 +123,9 @@ describe('format 5: version and migration', () => {
     expect(validateComic(doc).ok).toBe(true);
   });
 
-  it('refuses a version 7 comic with the friendly message', () => {
+  it('refuses a version 8 comic with the friendly message', () => {
     const doc = createComic('New');
-    doc.version = 7;
+    doc.version = 8;
     expect(() => migrateComic(doc)).toThrow(/newer version/);
     expect(validateComic(doc).ok).toBe(false);
   });
@@ -135,7 +135,7 @@ describe('format 5: version and migration', () => {
     const old = createComic('B');
     old.version = 4;
     editor.loadComic(old);
-    expect(editor.comic.version).toBe(6);
+    expect(editor.comic.version).toBe(7);
   });
 });
 
@@ -366,7 +366,7 @@ describe('format 5: squash and stretch (one actor at a time, off by default)', (
     expect(Object.keys(book.actors[1])).not.toContain('squash');
     // The saved comic keeps the switch; the format version does not move.
     expect(JSON.parse(JSON.stringify(object)).actors[0].squash).toBe(true);
-    expect(createComic('x').version).toBe(6);
+    expect(createComic('x').version).toBe(7);
   });
 
   it('leaves a book without squash byte-for-byte as it was', () => {

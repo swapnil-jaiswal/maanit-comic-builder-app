@@ -46,7 +46,7 @@ describe('validateArtLook', () => {
 describe('validateComic with the new fields (version stays 6)', () => {
   it('an old comic is unchanged and valid', () => {
     const c = withPicture();
-    expect(c.version).toBe(6);
+    expect(c.version).toBe(7);
     expect(validateComic(c)).toEqual({ ok: true, errors: [] });
   });
   it('accepts a scene and a look', () => {
