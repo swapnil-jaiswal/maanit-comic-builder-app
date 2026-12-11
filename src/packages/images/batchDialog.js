@@ -41,6 +41,7 @@ import {
   batchFiles,
   batchPlan,
   batchSceneCommands,
+  coverBlob,
   emptyPanelFrames,
   freePressPictures,
   noEmptyPanelMessage,
@@ -49,7 +50,7 @@ import {
   sideBySide,
   storePicture,
 } from './batch.js';
-import { cropToCover } from './cropCover.js';
+import { runSceneCommands } from './sceneRecord.js';
 import { checkPictureBytes, checkPictureFile } from './files.js';
 import { rememberedPanel } from './paste.js';
 import { fitInside } from './resize.js';
@@ -749,7 +750,9 @@ async function prepareOne(editor, line, frame, page, ledger) {
   const row = line.item.row || null;
 
   if (line.kind === 'background') {
-    const covered = await cropToCover(read.blob, read.width, read.height, frame);
+    // Cut to the panel in the file's own type: a JPEG photo stays a JPEG, so
+    // its scene can say so and the next request's box starts unticked.
+    const covered = await coverBlob(read, frame, bytes.mime);
     const entry = await keep(editor, covered.blob, covered.width, covered.height, ledger);
     const box = placeInFrame('background', covered.width, covered.height, frame);
     return {
@@ -987,8 +990,11 @@ async function useBatch(editor, rows, ctx) {
   editor.stack.transaction(BATCH_STEP, () => {
     for (const one of prepared) {
       editor.stack.execute(addAssetCommand(comic, one.entry));
-      // The asset is in the comic now, so its scene may be written onto it.
-      for (const command of one.scene || []) editor.stack.execute(command);
+      // The asset is in the comic now, so its scene may be written onto it —
+      // best-effort, each in its own nested step: a scene refused at the comic's
+      // byte ceiling undoes only itself, never the picture or the twelve-picture
+      // press (fix round, all three reviews).
+      runSceneCommands(editor.stack, one.scene);
       if (one.shelf) {
         try {
           // The entry is in the comic already (the command above): shelving it

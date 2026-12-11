@@ -11,6 +11,7 @@ import { assetInUse } from '../../core/assetEdits.js';
 import { discardHashes } from '../../core/castGuard.js';
 import { picturesStillUsed } from '../../save/comicFile.js';
 import { checkPictureFile } from './files.js';
+import { cropToCover } from './cropCover.js';
 import { placeInFrame } from '../../core/placeInPanel.js';
 import { readingOrder } from '../publish/panelOrder.js';
 import { coversFrame } from '../storyboard/kit.js';
@@ -207,6 +208,34 @@ export function pressLedger() {
       written.clear();
     },
   };
+}
+
+/**
+ * The type a background is kept in: a JPEG (a photo) stays a JPEG, so its
+ * scene can say `photo: true` and the continue box starts unticked
+ * (decision 5); anything else becomes the PNG the rest of the app uses — the
+ * bytes checked for a paste are only ever one of the two (./files.js).
+ * @param {string} mime  the file's own type, before any re-encode
+ * @returns {'image/jpeg' | 'image/png'}
+ */
+export function backgroundType(mime) {
+  return mime === 'image/jpeg' ? 'image/jpeg' : 'image/png';
+}
+
+/**
+ * One row's background cut to its panel, in the type its bytes came in.
+ *
+ * cropToCover re-encodes unless it is told the type, and its default is PNG: a
+ * cropped JPEG used to land as a PNG, so the tray's scene had no `photo` flag
+ * and the next ✨ request offered a photo as a reference (fix round, Sol).
+ * @param {{ blob: Blob, width: number, height: number }} read  the row's bytes, already decoded
+ * @param {{ w: number, h: number }} frame  the panel it fills
+ * @param {string} mime  the file's own type
+ * @returns {Promise<{ blob: Blob, width: number, height: number }>}
+ */
+export async function coverBlob(read, frame, mime) {
+  if (!read || !read.blob) throw new Error('That picture could not be prepared.');
+  return cropToCover(read.blob, Number(read.width) || 0, Number(read.height) || 0, frame, backgroundType(mime));
 }
 
 /**

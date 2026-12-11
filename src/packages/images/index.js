@@ -30,7 +30,7 @@ import { cardModel, renderPasteCard } from './pasteCard.js';
 import { openRecentTray } from '../mychars/recentTray.js';
 import { openBatchDialog, allFiles, isBatchOpen, addToOpenBatch } from './batchDialog.js';
 import { refusalLines } from './batch.js';
-import { backgroundSceneCommands } from './sceneRecord.js';
+import { runSceneCommands, backgroundSceneCommands } from './sceneRecord.js';
 import { isTouchView } from '../../core/shareFile.js';
 
 /** How much the "Clean paper" button whitens the paper. */
@@ -1024,7 +1024,8 @@ function wandCrop(pixels) {
  * @param {{ hash: string, mime: string, width: number, height: number }} entry
  * @param {{ x: number, y: number, w: number, h: number, panelId: string | null }} box
  * @param {number | undefined} index
- * @param {object[]} [extra] commands to run after the asset, before the object
+ * @param {object[]} [extra] scene commands to run after the asset, best-effort
+ *   (one that throws is warned about and leaves the picture in place)
  * @returns {object} the new object
  */
 function addImageObject(editor, comic, page, entry, box, index, extra = []) {
@@ -1039,7 +1040,11 @@ function addImageObject(editor, comic, page, entry, box, index, extra = []) {
   editor.stack.transaction('paste picture', () => {
     editor.stack.execute(addAssetCommand(comic, entry));
     // The asset has to be in the comic first: the scene is written onto it.
-    for (const command of extra) editor.stack.execute(command);
+    // Each scene command runs best-effort in its own nested step (fix round):
+    // a guardGrowth refusal at the comic's size ceiling then undoes only the
+    // scene, never the picture that is already in this step. The picture is
+    // what the child asked for; the scene is a memory of it.
+    runSceneCommands(editor.stack, extra);
     editor.stack.execute(addObject(comic, page.id, object, index));
   });
   editor.select([object.id]);
@@ -1406,6 +1411,10 @@ async function changeKind(editor, record, kind) {
   // layout frame) would wipe it.
   const point = record.point || middleOf(record.frame);
   if (!undoPaste(editor, record)) return; // the picture was changed: not ours to take out
+  // A chip that turns the picture into a background therefore takes it out and
+  // pastes it again as one: it goes through the same background branch as a
+  // first paste, so the scene is remembered there too (fix round, Opus's nit) —
+  // there is no second, scene-less way for a background to come in.
   await pasteFromClipboard(editor, file, point, kind);
 }
 
