@@ -113,8 +113,10 @@ describe('which comic the other windows have open', () => {
     const [channel] = FakeChannel.all;
     one.announce('comic-b');
     one.stop();
-    // start() announced comic-a, then comic-b, then none.
-    expect(channel.said).toEqual([
+    // start() said hello and announced comic-a, then comic-b, then none. A
+    // message now also carries the window's own `from` token (older follow-up
+    // O3), which the other windows use to tell who is still listening.
+    expect(channel.said.filter((message) => message.type !== 'hello')).toMatchObject([
       { type: 'open', id: 'comic-a' },
       { type: 'open', id: 'comic-b' },
       { type: 'open', id: null },
