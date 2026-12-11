@@ -479,14 +479,35 @@ function pictureHash(character, expression) {
 }
 
 /**
- * Turn every layer of a figure that has just been drawn, in the group's own
- * coordinates (before it goes into the group), so the turn is drawn once and
- * every place that shows this group gets it.
+ * Turn every layer of a figure, so the turn is drawn once and every place that
+ * shows this group gets it: in the box's own coordinates while the figure is
+ * being drawn (create), and through the plane the group has already put its
+ * layers in once it is drawn (update).
  * @param {object[]} parts the art, fitted to the box
  * @param {object} object the character object
+ * @param {{ x: number, y: number }} [plane] where the parts' own coordinates
+ *   start, in box coordinates (see turnCharacterPart)
  */
-function turnFigure(parts, object) {
-  for (const part of parts) turnCharacterPart(part, object);
+function turnFigure(parts, object, plane) {
+  for (const part of parts) turnCharacterPart(part, object, plane);
+}
+
+/**
+ * Where a part's own left/top starts, in box coordinates, once the art is
+ * inside the group Fabric made for it: a group centres its children on the
+ * children's bounds, and fixedGroup then moves the box back to its own (0, 0),
+ * so what is left of that move for every layer is a fixed shift. It is read
+ * once, after the group is made, and kept on it: 0 for art that fills its box
+ * exactly (a picture), half the box for a figure that hangs from its feet.
+ * @param {object[]} parts the layers, after the group has been made
+ * @param {{ left: number, top: number }[]} box where each layer was drawn
+ * @returns {{ x: number, y: number }}
+ */
+function characterPlane(parts, box) {
+  const part = parts[0];
+  const drawn = box[0];
+  if (!part || !drawn) return { x: 0, y: 0 };
+  return { x: Number(drawn.left) - Number(part.left || 0), y: Number(drawn.top) - Number(part.top || 0) };
 }
 
 /**
@@ -524,7 +545,7 @@ function updateCharacter(view, object, ctx) {
   // Same ink: a press of Turn, Tip or Flat only has to turn what is drawn.
   const turnKey = characterTurnKey(object);
   if ((view.characterTurnKey || '') !== turnKey) {
-    turnFigure(characterParts(view), object);
+    turnFigure(characterParts(view), object, view.characterPlane);
     view.characterTurnKey = turnKey;
     // The group keeps a cache of its own drawing, so it must be made again.
     view.dirty = true;
@@ -550,7 +571,12 @@ renderers.register({
     // still exactly w x h and the box never moves.
     const parts = await buildCharacter(object, ctx);
     turnFigure(parts, object);
+    // Where the art was drawn, before the group centres it on the children.
+    const boxed = parts.map((part) => ({ left: Number(part.left || 0), top: Number(part.top || 0) }));
     const view = ctx.fixedGroup(parts, object.w, object.h, { objectCaching: true });
+    // The plane the layers now live in, so a press can put them back exactly
+    // where this drawing put them.
+    view.characterPlane = characterPlane(parts, boxed);
     const character = (ctx.comic.characters || []).find((c) => c.id === object.characterId);
     if (character && character.style === MODERN_STYLE) {
       // What this group was drawn from, so update() can tell a move from a

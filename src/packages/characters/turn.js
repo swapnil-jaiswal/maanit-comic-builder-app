@@ -71,11 +71,16 @@ function num(value, fallback) {
 }
 
 /**
- * The art as it was made, before any turn, so a turn is always worked out from
- * this and never compounds the last one (a second press would shrink the
- * character away otherwise). Captured on the first turn and kept on the part.
- * A part that already holds a sticker's flat art hands that one over, so the
- * two ways of turning share one base.
+ * The art as it was made, before any turn, in the object's own box coordinates
+ * (0, 0)-(w, h), so a turn is always worked out from this and never compounds
+ * the last one (a second press would shrink the character away otherwise).
+ * Captured on the first turn and kept on the part. A part that already holds a
+ * sticker's flat art hands that one over, so the two ways of turning share one
+ * base.
+ *
+ * The base is always taken before the parts go into their group
+ * (create() turns the art and only then groups it), so it is in the box's own
+ * coordinates and never in the group's centred plane.
  * @param {object} part
  * @returns {{ left: number, top: number, scaleX: number, scaleY: number, skewX: number }}
  */
@@ -99,16 +104,28 @@ function baseOf(part) {
  *
  * The art is squeezed about the middle of the box across and about its floor
  * down, so the feet stay on the ground line and the box itself never moves.
+ *
+ * A box coordinate is not a part's own left/top once the art is inside a
+ * group: Fabric centres a group's children, so a fixed group's parts live in a
+ * plane shifted by half the box. `plane` is that shift (characters/index.js
+ * reads it off the group it made), and the art is written back into it; a part
+ * that is not grouped yet — a figure being drawn — passes nothing and is
+ * written in box coordinates.
  * @param {object} part
  * @param {object} object
+ * @param {{ x: number, y: number }} [plane] where the part's own coordinates
+ *   start, in box coordinates: (w/2, h/2) inside a fixed group, (0, 0) before
  * @returns {object}
  */
-export function turnCharacterPart(part, object) {
+export function turnCharacterPart(part, object, plane) {
   if (!part || typeof part.set !== 'function') return part;
   const base = baseOf(part);
   const turn = characterTurn(object);
   const w = Math.max(0, num(object && object.w, 0));
   const h = Math.max(0, num(object && object.h, 0));
+  // The plane the part's numbers live in, so a box position can be written.
+  const px = num(plane && plane.x, 0);
+  const py = num(plane && plane.y, 0);
   if (!turn.turnY && !turn.tipX) {
     // Flat: an art that was never turned is left exactly as it was made.
     if (part.characterTurned !== true) return part;
@@ -117,8 +134,8 @@ export function turnCharacterPart(part, object) {
     part.set({
       originX: 'left',
       originY: 'top',
-      left: base.left,
-      top: base.top,
+      left: base.left - px,
+      top: base.top - py,
       scaleX: base.scaleX,
       scaleY: base.scaleY,
       skewX: base.skewX,
@@ -132,8 +149,8 @@ export function turnCharacterPart(part, object) {
     originY: 'top',
     // Uniform about the box's middle line and its floor: every layer of a
     // figure is compressed the same way, so the figure foreshortens as one.
-    left: w / 2 + (base.left - w / 2) * turn.scaleX,
-    top: h + (base.top - h) * turn.scaleY,
+    left: w / 2 + (base.left - w / 2) * turn.scaleX - px,
+    top: h + (base.top - h) * turn.scaleY - py,
     scaleX: base.scaleX * turn.scaleX,
     scaleY: base.scaleY * turn.scaleY,
     skewX: base.skewX + turn.skewX,
