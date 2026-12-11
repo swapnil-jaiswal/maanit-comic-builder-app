@@ -31,6 +31,8 @@ import {
   SNAP_PLACES, NO_BOX_LOOKS, drawsPaper, isNoBox, noBoxPatch, pickPatch, frameFor, snapPatch,
 } from './noBox.js';
 import { chooseInk } from './contrast.js';
+import { effectivePanels, frameOf } from '../panels/effective.js';
+import { readingOrder } from '../publish/panelOrder.js';
 import { buildFancyParts, fancyFontReady } from './fancy/render.js';
 import { mountFancyPanel } from './fancy/panel.js';
 import { coverTitleObjects } from './fancy/cover.js';
@@ -116,37 +118,44 @@ function captionFrame(fabric, object, w, h, strokeWidth) {
   });
 }
 
-/**
- * The fancy title font is started as soon as this package is used, so the first
- * draw (editor, PNG, PDF, print) and every draw after it find it ready. A font
- * that never loads is not an error: the renderer falls back to a bold system
- * font, exactly as fancyFontReady() promises.
- */
-function startFancyFont() {
-  try {
-    return Promise.resolve(fancyFontReady());
-  } catch {
-    return Promise.resolve();
-  }
-}
-
-/** Resolves once the fancy title font has loaded (or failed and fallen back). */
-const fancyFontLoad = startFancyFont();
+/** The font load, once one is needed; null until the first fancy title. */
+let fancyFontLoad = null;
 /** True once the font needs no more waiting. */
 let fancyFontLoaded = false;
-fancyFontLoad.then(() => { fancyFontLoaded = true; }, () => { fancyFontLoaded = true; });
 
 /**
- * Ready to draw every caption: the exporter awaits this before it draws pages,
- * and so does the reader. It is the fancy title's font load, which is the only
- * part of a caption that has to be waited for; the paper and the letters have
- * none. PNG, PDF and print reach it through the renderer as well: the caption
- * renderer's create() is asynchronous and buildObject() awaits it (see
- * src/canvas/page.js, used by src/packages/export/pages.js and canvas/view.js).
+ * The fancy title's font, started by the first caption that actually carries a
+ * fancy title and waited on by every draw from then on. A comic with no fancy
+ * title never asks for it, so a plain page costs no font download at all (the
+ * font is loaded from the app's own origin, see fancy/render.js).
+ * @returns {Promise<void>}
+ */
+function loadFancyFont() {
+  if (!fancyFontLoad) {
+    try {
+      fancyFontLoad = Promise.resolve(fancyFontReady());
+    } catch {
+      fancyFontLoad = Promise.resolve();
+    }
+    fancyFontLoad.then(() => { fancyFontLoaded = true; }, () => { fancyFontLoaded = true; });
+  }
+  return fancyFontLoad;
+}
+
+/**
+ * Ready to draw the fancy titles: the bundled font, once it has loaded (or
+ * failed and fallen back to a bold system font).
+ *
+ * Nothing in the app awaits this. Every draw waits for the font itself,
+ * because the caption renderer's create() is asynchronous and buildObject()
+ * awaits it (src/canvas/page.js, which src/packages/export/pages.js and
+ * canvas/view.js both use), so the editor, PNG, PDF and print all draw with
+ * the font ready. A call made before any fancy title exists starts nothing and
+ * answers at once: a plain page has nothing to wait for.
  * @returns {Promise<void>}
  */
 export function captionsReady() {
-  return fancyFontLoad;
+  return fancyFontLoad || Promise.resolve();
 }
 
 /**
@@ -306,7 +315,7 @@ renderers.register({
   async create(object, ctx) {
     // buildObject() awaits create(), so the fancy title's font is loaded before
     // the first draw - in the editor, in a PNG, a PDF and in print alike.
-    if (object.fancy) await fancyFontLoad;
+    if (object.fancy) await loadFancyFont();
     const { parts, w, h } = captionParts(object, ctx);
     return boxGroup(ctx.fabric, parts, w, h);
   },
@@ -678,20 +687,65 @@ function inkUnder(editor, object) {
 }
 
 /**
- * The frame a caption snaps to: the panel it sits in, or - on a page whose
- * panels have no frames of their own - the page inside its margin.
+ * The frames of the page on screen: the panels the child saved, or - on a page
+ * whose panels are still empty - the frames its layout lays out. This is the
+ * helper the editor places objects with and the reader draws with
+ * (src/packages/panels/effective.js), so a caption snaps into the panel the
+ * child can see, not into a page that pretends to have no panels.
  * @param {import('../../core/editor.js').Editor} editor
- * @param {object} object
- * @returns {{ x: number, y: number, w: number, h: number }}
+ * @returns {{ id: string | null, x: number, y: number, w: number, h: number }[]}
  */
-function snapFrame(editor, object) {
-  const frame = frameFor(editor.currentPage, object);
-  if (frame) return frame;
+function snapFrames(editor) {
+  return effectivePanels(editor.comic, editor.currentPage);
+}
+
+/** One frame, copied so a caller can never change the page. */
+function frameAt(frame) {
+  return { x: frame.x, y: frame.y, w: frame.w, h: frame.h };
+}
+
+/** The page inside its margin: the frame of a page with no panels at all. */
+function marginFrame(editor) {
   const size = editor.comic.page;
   const margin = 40;
   return {
     x: margin, y: margin, w: Math.max(1, size.width - margin * 2), h: Math.max(1, size.height - margin * 2),
   };
+}
+
+/**
+ * The frame a caption snaps to: the panel it sits in (its own `panelId`, else
+ * the frame that holds it, else the nearest one), or - on a page with no
+ * panels at all - the page inside its margin.
+ *
+ * With no object it is the page's first panel in reading order (readingOrder,
+ * src/packages/publish/panelOrder.js): the cover frame the hero title is
+ * written across.
+ * @param {import('../../core/editor.js').Editor} editor
+ * @param {object | null} object
+ * @returns {{ x: number, y: number, w: number, h: number }}
+ */
+function snapFrame(editor, object) {
+  const frames = snapFrames(editor);
+  if (frames.length > 0) {
+    if (!object) {
+      const first = readingOrder(frames)[0];
+      return frameAt(frames[first >= 0 ? first : 0]);
+    }
+    const own = object.panelId ? frames.find((frame) => frame.id === object.panelId) : null;
+    if (own) return frameAt(own);
+    const at = frameOf(object, frames);
+    if (at >= 0) return frameAt(frames[at]);
+    const nearest = frameFor({ panels: frames }, object);
+    if (nearest) return nearest;
+  }
+  return marginFrame(editor);
+}
+
+/** Is the page on screen the comic's first page (the only one with a cover)? */
+function onCoverPage(editor) {
+  const first = editor.comic.pages[0];
+  return Boolean(first) && first.id === editor.currentPageId;
 }
 
 /**
@@ -747,7 +801,11 @@ function applyNoBoxLook(editor, object, look) {
  */
 function makeCoverTitle(editor) {
   const page = editor.currentPage;
-  if (!editor.comic.pages.length || editor.comic.pages[0].id !== page.id) return;
+  if (!onCoverPage(editor)) return;
+  // The frame is page 1's first panel in reading order (effectivePanels), so a
+  // new page whose panels are still empty gets its title across the panel the
+  // child sees, and a page with saved panels gets the same panel, not the one
+  // that happens to sit nearest the page's corner.
   const made = coverTitleObjects(editor.comic, page, snapFrame(editor, null));
   if (!Array.isArray(made) || made.length === 0) return;
   const objects = made.filter((o) => o && typeof o === 'object')
@@ -1182,7 +1240,9 @@ function setupStylePopover(editor) {
           const live = selectedCaption(editor);
           if (live && patch && typeof patch === 'object') applyFields(editor, live, patch, 'fancy title');
         },
-        onCover: () => makeCoverTitle(editor),
+        // "📖 Make my cover title" is a page-1 button only: without onCover the
+        // panel draws no cover section at all (fancy/panel.js).
+        onCover: onCoverPage(editor) ? () => makeCoverTitle(editor) : undefined,
       });
       fancyFor = object.id;
     } catch {
