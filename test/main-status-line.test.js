@@ -106,8 +106,8 @@ function getById(id) {
 /** @type {(msg: string, options?: { sticky?: boolean, soft?: boolean }) => boolean} */
 let say;
 
-/** Six seconds: STATUS_MS in src/main.js, pinned here as a literal. */
-const SIX_SECONDS = 6000;
+/** A routine line's time on screen: STATUS_MS in src/main.js, pinned here as a literal. */
+const STATUS_TIME = 4000;
 
 /** Say something the way a package does: on the app's own channel. */
 function sayOnChannel(message, options = {}) {
@@ -130,7 +130,7 @@ beforeEach(() => {
 });
 
 describe('a soft line: the desktop tip', () => {
-  // Only the line's own timer is faked, so 6000 ms can pass in a test.
+  // Only the line's own timer is faked, so its time can pass in a test.
   beforeEach(() => { vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] }); });
   afterEach(() => { vi.useRealTimers(); });
 
@@ -146,8 +146,8 @@ describe('a soft line: the desktop tip', () => {
     expect(statusText.textContent).toBe('Getting your comic ready…');
     expect(statusClose.hidden).toBe(true);
 
-    // Its six seconds are up: the tip is back, ✖ and all.
-    vi.advanceTimersByTime(SIX_SECONDS);
+    // Its time is up: the tip is back, ✖ and all.
+    vi.advanceTimersByTime(STATUS_TIME);
     expect(statusText.textContent).toBe(DESKTOP_TIP_TEXT);
     expect(statusClose.hidden).toBe(false);
   });
@@ -157,13 +157,13 @@ describe('a soft line: the desktop tip', () => {
     sayOnChannel('Your comic is ready. Tap “Share or save”.');
     expect(statusText.textContent).toBe('Your comic is ready. Tap “Share or save”.');
 
-    vi.advanceTimersByTime(SIX_SECONDS);
+    vi.advanceTimersByTime(STATUS_TIME);
     expect(statusText.textContent).toBe(DESKTOP_TIP_TEXT);
 
     // Another routine line stands over it again; the tip still comes back.
     sayOnChannel('Nothing changed.');
     expect(statusText.textContent).toBe('Nothing changed.');
-    vi.advanceTimersByTime(SIX_SECONDS);
+    vi.advanceTimersByTime(STATUS_TIME);
     expect(statusText.textContent).toBe(DESKTOP_TIP_TEXT);
   });
 
@@ -188,7 +188,7 @@ describe('a soft line: the desktop tip', () => {
     // The next routine line times out as any routine line does: no tip under it.
     sayOnChannel('Nothing changed.');
     expect(statusText.textContent).toBe('Nothing changed.');
-    vi.advanceTimersByTime(SIX_SECONDS);
+    vi.advanceTimersByTime(STATUS_TIME);
     expect(statusBox.hidden).toBe(true);
     expect(statusText.textContent).not.toBe(DESKTOP_TIP_TEXT);
   });
@@ -205,7 +205,7 @@ describe('a soft line: the desktop tip', () => {
     expect(statusText.textContent).toBe(error);
     expect(statusClose.hidden).toBe(false);
 
-    vi.advanceTimersByTime(SIX_SECONDS);
+    vi.advanceTimersByTime(STATUS_TIME);
     expect(statusText.textContent).toBe(error);
   });
 });
