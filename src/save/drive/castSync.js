@@ -95,7 +95,7 @@ function storageOf(given) {
  * @param {Storage} [storage]
  * @returns {{ deviceId: string, firstUploadDone: boolean,
  *   last: Record<string, { updatedAt: string, fileId: string, removed?: boolean }>,
- *   pending: Record<string, { copyId: string, fileId: string,
+ *   pending: Record<string, { copyId: string, fileId: string, startedAt?: string,
  *     remoteVersion?: number, remoteModifiedAt?: string }> }}
  */
 export function readCastSyncState(storage) {
@@ -529,19 +529,26 @@ async function runSync({
    * the change is the child's and is never written over by the version from
    * Drive.
    *
-   * A record `last` says nothing about — one written before the stamp was kept
-   * — counts as edited: there is nothing to compare, and the safe direction is
-   * to treat the row as the child's own work. Nothing is written over that way,
-   * and an edit made during a long pause is kept rather than quietly dropped.
+   * A row with no stamp at all is one saved before this laptop recorded stamps —
+   * a pair paused across an upgrade. The only time there is to compare with then
+   * is the record's own start (`startedAt`, written with the pair): a row saved
+   * after that is the child's edit, and one that has not moved since is not. So
+   * the first sync after an upgrade finishes the pair it found instead of
+   * laying down a second "(from Drive)" copy of the same version, and an edit
+   * made during the pause is still kept rather than quietly written over.
    * @param {string} castId
    * @param {object} row the row as it is here now
+   * @param {{ startedAt?: string } | null} [record] the pair's record
    * @returns {boolean}
    */
-  const editedSince = (castId, row) => {
+  const editedSince = (castId, row, record = null) => {
     if (!row) return false;
     const seen = castId ? last[castId] : null;
-    if (!seen || !seen.updatedAt) return true;
-    return String(seen.updatedAt) !== String(row.updatedAt || '');
+    if (seen && seen.updatedAt) return String(seen.updatedAt) !== String(row.updatedAt || '');
+    const started = record && record.startedAt ? Date.parse(record.startedAt) : NaN;
+    const written = Date.parse(String(row.updatedAt || ''));
+    if (!Number.isFinite(started) || !Number.isFinite(written)) return false;
+    return written > started;
   };
 
   /** What to call the item of an action: its own name if this run has read it,
@@ -630,13 +637,27 @@ async function runSync({
       const before = await remoteMetaOf(fileId, null);
       if (!before) throw new Error('The file is no longer on Drive, so it cannot be read.');
       const item = await readItem(fileId, castId);
-      const after = await remoteMetaOf(fileId, null);
-      if (after && sameRevision(before, after)) return { item, meta: after };
-      // The bytes are a version the file no longer holds: they are not kept.
+      // The read above holds a claim on the pictures it wrote. It is only let go
+      // by whoever keeps the item; a version that is thrown away, and a meta
+      // read that FAILS after the download (a client that stops answering), take
+      // the claim and the bytes back here — otherwise a downloaded version
+      // nobody kept would hold its pictures for ever.
+      let kept = false;
       try {
-        await discardCastPicturesWrittenBy(assets, comicsStore, item, comic);
-      } catch {
-        // The sweep could not answer, and it is not why this read is retried.
+        const after = await remoteMetaOf(fileId, null);
+        if (after && sameRevision(before, after)) {
+          kept = true;
+          return { item, meta: after };
+        }
+      } finally {
+        if (!kept) {
+          // The bytes are a version the file no longer holds: they are not kept.
+          try {
+            await discardCastPicturesWrittenBy(assets, comicsStore, item, comic);
+          } catch {
+            // The sweep could not answer, and it is not why this read is retried.
+          }
+        }
       }
     }
     throw new Error('The Drive copy changed again while it was being read.');
@@ -777,7 +798,15 @@ async function runSync({
     // bytes of one version recorded as another — and a record too old lets a
     // later run think the file has moved when it has not (or, worse, the other
     // way round). Only a client with no meta to give falls back to asking now.
-    pending[mine.castId] = { copyId: copy.castId, fileId, ...remoteStamp(readAt || await remoteMetaOf(fileId, null)) };
+    pending[mine.castId] = {
+      copyId: copy.castId,
+      fileId,
+      // When the pair was made here: the only time there is to compare a copy
+      // row's stamp with if a later build has to finish a pair this one recorded
+      // without one (see editedSince).
+      startedAt: new Date(now).toISOString(),
+      ...remoteStamp(readAt || await remoteMetaOf(fileId, null)),
+    };
     last[copy.castId] = { updatedAt: String(copy.updatedAt || ''), fileId: '' };
     // On disk before the renaming is asked for: a tab closed from here on comes
     // back with the pair recorded, not with a copy Drive never made.
@@ -855,11 +884,17 @@ async function runSync({
     }
     releaseCastPictures(theirs);
     written.add(saved.castId);
+    // The copy row was just written with a new time, and its stamp goes down
+    // with it: a run that stops before the file is relabelled (the row here
+    // still moving, the late version check throwing) must not leave this run's
+    // own write looking like an edit the child made — the next sync would read
+    // it as one, keep a second "(from Drive)" copy, and upload again.
+    last[saved.castId] = { updatedAt: String(saved.updatedAt || ''), fileId: '' };
+    remember();
     const renamed = await renameLocal(action.castId, mine);
     if (!renamed) {
       // The row here is still moving: both versions are here and the pair stays
       // recorded, so the next sync finishes it and says so.
-      remember();
       return true;
     }
     written.add(renamed.castId);
@@ -922,6 +957,13 @@ async function runSync({
     }
     const kept = await saveRead(keepBothCopy(theirs, 'from Drive', now));
     if (!kept) throw new Error('The newest copy from Drive could not be saved.');
+    // The row just saved is this run's own, and its stamp goes down with it. A
+    // run that ends before the pair is finished (the upload of the edit failing,
+    // a tab closed) would otherwise leave the row stamped nowhere, and the next
+    // sync would read this run's own copy as an edit: another "(from Drive)"
+    // copy of the same version, and another upload, on every sync after it.
+    last[kept.castId] = { updatedAt: String(kept.updatedAt || ''), fileId: '' };
+    remember();
     // A version came down and stayed, as its own row: it is counted like every
     // other received item, or the "…sent, …received" line is short by one.
     counts.received += 1;
@@ -932,8 +974,9 @@ async function runSync({
     written.add(copy.castId);
     counts.sent += 1;
     // The record names the new copy from here on, so a run that ends before the
-    // pair is finished cannot put the newest version over the edit.
-    const record2 = { ...record, copyId: kept.castId };
+    // pair is finished cannot put the newest version over the edit. Its start is
+    // this run's: the copy it names was saved now, not when the pair was made.
+    const record2 = { ...record, copyId: kept.castId, startedAt: new Date(now).toISOString() };
     pending[action.castId] = record2;
     remember();
     return finishPair(action, record2, mine, kept, readAt);
@@ -1034,7 +1077,7 @@ async function runSync({
     if (!meta || meta.trashed) return finishPair(action, record, mine, copy, null);
     // The copy was edited here since the record was made: the edit is the
     // child's own work and is never written over.
-    if (editedSince(record.copyId, copy)) return keepEditedCopy(action, record, mine, copy, meta);
+    if (editedSince(record.copyId, copy, record)) return keepEditedCopy(action, record, mine, copy, meta);
     if (movedSince(record, meta)) return keepNewestRemote(action, record, mine, copy, meta);
     return finishPair(action, record, mine, copy, meta);
   };
