@@ -253,6 +253,7 @@ export class CanvasView {
           hasControls: false,
           hasBorders: false,
           excludeFromExport: true,
+          isContinueMark: true,
         }));
       }
     } catch (e) {
@@ -417,12 +418,20 @@ export class CanvasView {
     // JPEG is exactly `width` pixels on every screen.
     const retina = typeof canvas.getRetinaScaling === 'function' ? canvas.getRetinaScaling() || 1 : 1;
     const cssWidth = Math.max(1, canvas.getWidth());
-    return canvas.toDataURL({
-      format: 'jpeg',
-      quality: 0.6,
-      multiplier: width / (cssWidth * retina),
-      enableRetinaScaling: true,
-    });
+    // The 🔗 marks are for the live stage only (excludeFromExport does not
+    // keep them out of toDataURL), so hide them for the one snapshot.
+    const marks = canvas.getObjects().filter((o) => o.isContinueMark && o.visible !== false);
+    for (const mark of marks) mark.visible = false;
+    try {
+      return canvas.toDataURL({
+        format: 'jpeg',
+        quality: 0.6,
+        multiplier: width / (cssWidth * retina),
+        enableRetinaScaling: true,
+      });
+    } finally {
+      for (const mark of marks) mark.visible = true;
+    }
   }
 
   /** True while the child is dragging, resizing or turning something. */

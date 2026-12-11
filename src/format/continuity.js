@@ -17,6 +17,8 @@ export const SCENE_CAMERAS = Object.freeze(['eye', 'above', 'close', 'far']);
 export const LOOK_STYLES = Object.freeze(['cartoon', 'modern', 'blocky', 'blockworld']);
 /** request.js LIGHTS keys. */
 export const LOOK_LIGHTS = Object.freeze(['day', 'sunset', 'night', 'cave']);
+/** A full ISO 8601 date-time: date, `T`, time with seconds, then Z or an offset. */
+const ISO_DATE_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/;
 
 /**
  * Check one asset's optional `scene` field. Reports through err (path, msg):
@@ -31,7 +33,7 @@ export const LOOK_LIGHTS = Object.freeze(['day', 'sunset', 'night', 'cave']);
  */
 export function validateScene(scene, path, err) {
   if (!isObj(scene)) return err(path, 'must be an object');
-  if (typeof scene.at !== 'string' || Number.isNaN(Date.parse(scene.at))) {
+  if (typeof scene.at !== 'string' || !ISO_DATE_TIME.test(scene.at) || Number.isNaN(Date.parse(scene.at))) {
     err(`${path}.at`, 'must be an ISO date and time');
   }
   if (scene.words !== undefined && (typeof scene.words !== 'string' || scene.words.length > MAX_SCENE_WORDS)) {
