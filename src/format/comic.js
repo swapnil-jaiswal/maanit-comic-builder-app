@@ -680,7 +680,8 @@ export function migrateComic(doc) {
 
 /**
  * Take the flat (0) turns off one object, and off every flipbook actor's own
- * object: an actor is a real object, so it follows the same rule.
+ * object: an actor is a real object, so it follows the same rule. It reads the
+ * field names, not the type, so a character's turns flatten here too.
  * @param {object} object
  * @returns {object} the same object
  */
