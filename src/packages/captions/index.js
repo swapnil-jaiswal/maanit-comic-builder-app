@@ -27,6 +27,13 @@ import {
 import { CAPTION_PRESETS, applyPreset } from './presets.js';
 import { SOUND_WORDS, artPath, gradientFor } from './sfxArt.js';
 import { storyLines, storyTextBox, STORY_MIN_FONT, STORY_MAX_FONT } from './story.js';
+import {
+  SNAP_PLACES, NO_BOX_LOOKS, drawsPaper, isNoBox, noBoxPatch, pickPatch, frameFor, snapPatch,
+} from './noBox.js';
+import { chooseInk } from './contrast.js';
+import { buildFancyParts, fancyFontReady } from './fancy/render.js';
+import { mountFancyPanel } from './fancy/panel.js';
+import { coverTitleObjects } from './fancy/cover.js';
 import { currentDock } from '../../ui/dock.js';
 
 /** The bundled body font, used for the narration and dialogue layer. */
@@ -110,8 +117,41 @@ function captionFrame(fabric, object, w, h, strokeWidth) {
 }
 
 /**
- * Build the parts of a caption, in box coordinates (0, 0 is the box's
- * top-left corner). The frame keeps the group's bounds exactly w x h.
+ * The fancy title font is started as soon as this package is used, so the first
+ * draw (editor, PNG, PDF, print) and every draw after it find it ready. A font
+ * that never loads is not an error: the renderer falls back to a bold system
+ * font, exactly as fancyFontReady() promises.
+ */
+function startFancyFont() {
+  try {
+    return Promise.resolve(fancyFontReady());
+  } catch {
+    return Promise.resolve();
+  }
+}
+
+/** Resolves once the fancy title font has loaded (or failed and fallen back). */
+const fancyFontLoad = startFancyFont();
+/** True once the font needs no more waiting. */
+let fancyFontLoaded = false;
+fancyFontLoad.then(() => { fancyFontLoaded = true; }, () => { fancyFontLoaded = true; });
+
+/**
+ * Ready to draw every caption: the exporter awaits this before it draws pages,
+ * and so does the reader. It is the fancy title's font load, which is the only
+ * part of a caption that has to be waited for; the paper and the letters have
+ * none. PNG, PDF and print reach it through the renderer as well: the caption
+ * renderer's create() is asynchronous and buildObject() awaits it (see
+ * src/canvas/page.js, used by src/packages/export/pages.js and canvas/view.js).
+ * @returns {Promise<void>}
+ */
+export function captionsReady() {
+  return fancyFontLoad;
+}
+
+/**
+ * The parts of a caption, in box coordinates (0, 0 is the box's top-left
+ * corner). The frame keeps the group's bounds exactly w x h.
  * @param {object} object
  * @param {import('../../core/renderers.js').RenderContext} ctx
  * @returns {{ parts: object[], w: number, h: number }}
@@ -120,6 +160,12 @@ function captionParts(object, ctx) {
   const { fabric } = ctx;
   const w = Math.max(1, object.w);
   const h = Math.max(1, object.h);
+  // A fancy title replaces the paper and the plain letters with its own art
+  // (src/packages/captions/fancy/render.js, piece D2).
+  if (object.fancy && typeof object.fancy === 'object') {
+    const parts = buildFancyParts(fabric, object, { w, h });
+    return { parts: Array.isArray(parts) ? parts : [], w, h };
+  }
   const family = ctx.fontFamily(object.font);
   const text = textOf(object, ' ');
   const strokeWidth = borderWidthOf(object);
@@ -131,7 +177,9 @@ function captionParts(object, ctx) {
   const measure = canvasMeasure(family);
   const fontSize = captionFontSize(object, innerW, innerH, measure);
   const look = textOptions(object, fontSize);
-  const frame = captionFrame(fabric, object, w, h, strokeWidth);
+  // A "No box" caption draws no paper at all, so it draws no box line either:
+  // the frame part is left out rather than made see-through.
+  const frame = drawsPaper(object) ? captionFrame(fabric, object, w, h, strokeWidth) : null;
   const words = new fabric.Textbox(text, {
     left: box.x + inset,
     top: box.y + inset,
@@ -151,7 +199,7 @@ function captionParts(object, ctx) {
   if (look.stroke) {
     words.set({ stroke: look.stroke, strokeWidth: look.strokeWidth, paintFirst: 'stroke' });
   }
-  return { parts: [frame, words], w, h };
+  return { parts: frame ? [frame, words] : [words], w, h };
 }
 
 /**
@@ -255,13 +303,20 @@ function replaceParts(ctx, view, parts, w, h) {
 
 renderers.register({
   type: 'caption',
-  create(object, ctx) {
+  async create(object, ctx) {
+    // buildObject() awaits create(), so the fancy title's font is loaded before
+    // the first draw - in the editor, in a PNG, a PDF and in print alike.
+    if (object.fancy) await fancyFontLoad;
     const { parts, w, h } = captionParts(object, ctx);
     return boxGroup(ctx.fabric, parts, w, h);
   },
   update(view, object, ctx) {
+    // update() is not awaited, so a fancy title whose font is still loading is
+    // rebuilt instead: buildObject() then waits for the font itself.
+    if (object.fancy && !fancyFontLoaded) return 'rebuild';
     const { parts, w, h } = captionParts(object, ctx);
     replaceParts(ctx, view, parts, w, h);
+    return undefined;
   },
 });
 
@@ -562,6 +617,152 @@ function applyCaptionPreset(editor, object, preset) {
 }
 
 /**
+ * The page colours under a caption, read from the canvas the page is drawn on.
+ *
+ * The caption itself is hidden for the moment of the reading, so its own paper
+ * and letters are never counted: what is measured is the picture beneath. A
+ * page that cannot be read (a picture from another site makes the canvas
+ * unreadable) gives no samples, and contrast.js then answers for a light page.
+ * @param {import('../../core/editor.js').Editor} editor
+ * @param {object} object the caption about to change colour
+ * @returns {number[][]} `[r, g, b, a]` pixels
+ */
+function sampleUnder(editor, object) {
+  const canvas = editor.view && editor.view.canvas;
+  const el = canvas && canvas.lowerCanvasEl;
+  const context = el && typeof el.getContext === 'function' ? el.getContext('2d') : null;
+  if (!context) return [];
+  const view = typeof canvas.getObjects === 'function'
+    ? canvas.getObjects().find((fo) => fo.comicId === object.id)
+    : null;
+  const wasVisible = view ? view.visible : undefined;
+  if (view) view.visible = false;
+  try {
+    if (typeof canvas.renderAll === 'function') canvas.renderAll();
+    const retina = typeof canvas.getRetinaScaling === 'function' ? canvas.getRetinaScaling() || 1 : 1;
+    const vt = canvas.viewportTransform || [1, 0, 0, 1, 0, 0];
+    /** @type {number[][]} */
+    const samples = [];
+    const cols = 5;
+    const rows = 3;
+    for (let i = 0; i < cols; i++) {
+      for (let j = 0; j < rows; j++) {
+        const px = Number(object.x) + (Number(object.w) * (i + 1)) / (cols + 1);
+        const py = Number(object.y) + (Number(object.h) * (j + 1)) / (rows + 1);
+        const x = Math.round((vt[0] * px + vt[2] * py + vt[4]) * retina);
+        const y = Math.round((vt[1] * px + vt[3] * py + vt[5]) * retina);
+        if (!(x >= 0 && y >= 0 && x < el.width && y < el.height)) continue;
+        try {
+          const d = context.getImageData(x, y, 1, 1).data;
+          samples.push([d[0], d[1], d[2], d[3]]);
+        } catch {
+          return [];
+        }
+      }
+    }
+    return samples;
+  } finally {
+    if (view) view.visible = wasVisible;
+    if (typeof canvas.renderAll === 'function') canvas.renderAll();
+  }
+}
+
+/**
+ * The ink that reads on the picture under a caption.
+ * @param {import('../../core/editor.js').Editor} editor
+ * @param {object} object
+ * @returns {{ color: string, outlineColor: string, dark: boolean }}
+ */
+function inkUnder(editor, object) {
+  return chooseInk(sampleUnder(editor, object));
+}
+
+/**
+ * The frame a caption snaps to: the panel it sits in, or - on a page whose
+ * panels have no frames of their own - the page inside its margin.
+ * @param {import('../../core/editor.js').Editor} editor
+ * @param {object} object
+ * @returns {{ x: number, y: number, w: number, h: number }}
+ */
+function snapFrame(editor, object) {
+  const frame = frameFor(editor.currentPage, object);
+  if (frame) return frame;
+  const size = editor.comic.page;
+  const margin = 40;
+  return {
+    x: margin, y: margin, w: Math.max(1, size.width - margin * 2), h: Math.max(1, size.height - margin * 2),
+  };
+}
+
+/**
+ * "No box": one tap takes the paper away, switches the thin letter outline on
+ * and gives the letters the ink that reads on the picture, all in one command.
+ * @param {import('../../core/editor.js').Editor} editor
+ * @param {object} object
+ */
+function applyNoBox(editor, object) {
+  applyFields(editor, object, noBoxPatch(object, inkUnder(editor, object)), 'no box');
+}
+
+/**
+ * "Pick for me": the letters' colour and outline chosen from the picture, for
+ * any caption. The child can still change the colour afterwards.
+ * @param {import('../../core/editor.js').Editor} editor
+ * @param {object} object
+ */
+function applyPick(editor, object) {
+  applyFields(editor, object, pickPatch(object, inkUnder(editor, object)), 'letters that read');
+}
+
+/**
+ * One snap button: the caption moves to that edge or corner of its panel, one
+ * command, one Undo step. Its size never changes.
+ * @param {import('../../core/editor.js').Editor} editor
+ * @param {object} object
+ * @param {'top' | 'bottom' | 'corner'} place
+ */
+function applySnap(editor, object, place) {
+  applyFields(editor, object, snapPatch(object, snapFrame(editor, object), place), 'snap caption');
+}
+
+/**
+ * One tap on a "No box" ready-made look: no paper, the thin outline, the ink
+ * that reads, the size and the place, all in one command. Its words are never
+ * written - the example is a placeholder in the panel, not text in the caption.
+ * @param {import('../../core/editor.js').Editor} editor
+ * @param {object} object
+ * @param {object} look one of NO_BOX_LOOKS
+ */
+function applyNoBoxLook(editor, object, look) {
+  const ink = inkUnder(editor, object);
+  const patch = { ...look.patch, ...noBoxPatch(object, ink) };
+  Object.assign(patch, snapPatch(object, snapFrame(editor, object), look.place));
+  applyFields(editor, object, patch, 'ready-made style');
+}
+
+/**
+ * "📖 Make my cover title": the hero title and the ribbon subtitle of page 1,
+ * added as one undo step (src/format/cover.js, piece D3, decides what they are).
+ * @param {import('../../core/editor.js').Editor} editor
+ */
+function makeCoverTitle(editor) {
+  const page = editor.currentPage;
+  if (!editor.comic.pages.length || editor.comic.pages[0].id !== page.id) return;
+  const made = coverTitleObjects(editor.comic, page, snapFrame(editor, null));
+  if (!Array.isArray(made) || made.length === 0) return;
+  const objects = made.filter((o) => o && typeof o === 'object')
+    .map((o) => (typeof o.id === 'string' && o.id ? o : createObject('caption', o)));
+  if (objects.length === 0) return;
+  const pageId = editor.currentPageId;
+  editor.stack.sealLast();
+  editor.stack.transaction('cover title', () => {
+    for (const object of objects) editor.stack.execute(addObject(editor.comic, pageId, object));
+  });
+  editor.stack.sealLast();
+  editor.select(objects.map((o) => o.id));
+}
+
+/**
  * One tap on a ready-made sound word: the word, its art, its two colours, its
  * outline and its sound, all in one command.
  * @param {import('../../core/editor.js').Editor} editor
@@ -842,6 +1043,9 @@ function setupStylePopover(editor) {
   }
   anyColour(wordsRow, 'Words: any colour',
     (object, hex) => applyLook(editor, object, { color: hex }, 'word colour'));
+  button(wordsRow, '🎯 Pick for me', 'Pick letters that read on the picture',
+    (object) => applyPick(editor, object),
+    () => false);
 
   const boxRow = group('Box');
   for (const colour of BOX_COLOURS) {
@@ -904,6 +1108,18 @@ function setupStylePopover(editor) {
       (object) => applyLook(editor, object, { box: shape.value }, 'box shape'),
       (object) => (object.box || 'square') === shape.value);
   }
+  // "No box" is written straight onto the caption, because a caption without
+  // paper also takes the thin letter outline and the ink that reads on the
+  // picture - one tap, one Undo step (src/packages/captions/noBox.js).
+  button(shapeRow, '🚫 No box', 'Box shape none', (object) => applyNoBox(editor, object),
+    (object) => isNoBox(object));
+
+  const snapRow = group('Snap');
+  for (const place of SNAP_PLACES) {
+    button(snapRow, place.label, `Snap to the ${place.text.toLowerCase()}`,
+      (object) => applySnap(editor, object, place.id),
+      () => false);
+  }
 
   const presetRow = group('⭐ Ready-made', true);
   presetRow.classList.add('captions-style-presets');
@@ -912,6 +1128,57 @@ function setupStylePopover(editor) {
       (object) => applyCaptionPreset(editor, object, preset),
       () => false).classList.add('captions-style-preset');
   }
+  for (const look of NO_BOX_LOOKS) {
+    const b = button(presetRow, `${look.emoji} ${look.label}`, `Ready-made ${look.label}`,
+      (object) => applyNoBoxLook(editor, object, look),
+      () => false);
+    b.title = look.hint;
+    b.classList.add('captions-style-preset');
+  }
+
+  // 🌟 Fancy title: the panel of src/packages/captions/fancy/panel.js (piece
+  // D3) is mounted inside this popover, and every change it makes is one
+  // command (onChange -> applyFields), so one Undo step per change.
+  const fancyRow = group('🌟 Fancy title', true);
+  /** @type {HTMLElement | null} */
+  const fancyHost = fancyRow.parentElement;
+  /** @type {{ update: (object: object) => void, destroy: () => void } | null} */
+  let fancyPanel = null;
+  /** @type {string | null} */
+  let fancyFor = null;
+  const closeFancy = () => {
+    if (fancyPanel) {
+      try {
+        fancyPanel.destroy();
+      } catch {
+        // A panel that is already gone needs no second good-bye.
+      }
+    }
+    fancyPanel = null;
+    fancyFor = null;
+  };
+  /** Mount the fancy panel for one caption, once. */
+  const openFancy = (object) => {
+    if (fancyPanel && fancyFor === object.id) return;
+    closeFancy();
+    if (!fancyHost) return;
+    try {
+      fancyPanel = mountFancyPanel(fancyHost, {
+        object,
+        onChange: (patch) => {
+          const live = selectedCaption(editor);
+          if (live && patch && typeof patch === 'object') applyFields(editor, live, patch, 'fancy title');
+        },
+        onCover: () => makeCoverTitle(editor),
+      });
+      fancyFor = object.id;
+    } catch {
+      fancyPanel = null;
+      fancyFor = null;
+    }
+  };
+  button(fancyRow, '🌟 Fancy title', 'Fancy title', (object) => openFancy(object),
+    (object) => Boolean(object.fancy));
 
   document.body.append(popover);
 
@@ -924,8 +1191,22 @@ function setupStylePopover(editor) {
   const refresh = () => {
     const object = selectedCaption(editor);
     popover.hidden = !object;
-    if (!object) return;
+    if (!object) {
+      closeFancy();
+      return;
+    }
     for (const mark of marks) mark.el.setAttribute('aria-pressed', String(mark.on(object)));
+    // A caption that carries a fancy title opens the fancy panel by itself, so
+    // a child who reloads the comic finds the controls where they left them.
+    if (object.fancy) openFancy(object);
+    if (fancyPanel && fancyFor === object.id) {
+      try {
+        fancyPanel.update(object);
+      } catch {
+        // A panel that cannot update is still the panel it was; the next
+        // selection or reload mounts a fresh one.
+      }
+    }
   };
   const offs = [
     editor.on('selection', refresh),
@@ -937,6 +1218,7 @@ function setupStylePopover(editor) {
 
   return () => {
     for (const off of offs) off();
+    closeFancy();
     popover.remove();
   };
 }
