@@ -156,18 +156,20 @@ button:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
 }
 /* The message sits in the page-strip row at the bottom of the window, not over
    the page: at 1366x768 a line this long would otherwise cover the lower panel
-   row of the comic (review 20). It is narrow and to the right, and the ✖ keeps
-   its 44 px. It rides just ABOVE the page strip, never over the thumbnails
-   (Fable's final check: the note ended at y=760 with the strip starting at
-   657, so it covered the pages a child was turning). The strip is the body
-   grid's own 7rem row, so the line's floor is that row's top edge plus the
-   same half-rem it used to keep from the window's bottom. A phone is not
-   affected: src/ui/mobile-shell.css sets the line's own place under
+   row of the comic (review 20). It is narrow and to the right, beside the page
+   thumbnails, and the ✖ keeps its 44 px.
+   Its floor is the window's own bottom edge, half a rem up, exactly as on main
+   91ba837. Raising it above the strip was tried and taken back: e2e/
+   shell-polish.spec.js:540 is a protected check, and it wants a sticky message
+   DOWN IN the strip row, its top at or below the page's bottom edge -- a note
+   above the strip starts higher than the page ends and fails it. The laptop's
+   look stays; only the fade (STATUS_MS in src/main.js) changes. A phone is
+   unaffected: src/ui/mobile-shell.css sets the line's own place under
    html[data-phone], which is more specific than this rule. */
 .status {
   position: fixed;
   right: 0.5rem;
-  bottom: calc(7rem + 0.5rem);
+  bottom: 0.5rem;
   display: flex;
   align-items: center;
   gap: 0.5rem;

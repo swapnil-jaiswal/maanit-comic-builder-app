@@ -199,28 +199,36 @@ const middleOf = (panel) => ({ x: panel.x + panel.w / 2, y: panel.y + panel.h / 
 
 
 // ------------------------------------------------------------------ Polish P6
-// Item 12: the note sits just above the page strip (never over its buttons) and
-// fades by itself after about 4 seconds.
-// Fails on main: "✅ Hero is in the panel." stays until ✖, over the page strip.
+// Item 12: the note is clear of the comic page and fades by itself after about
+// 4 seconds. Its place is main's (the window's bottom-right corner, in the page
+// strip row): the parent's decision was that the laptop's look stays and only
+// the fade changes, because raising the note above the strip broke the
+// protected e2e/shell-polish.spec.js:540, which wants a sticky message down in
+// the strip row, its top at or below the page's bottom edge.
+// Fails on main: "✅ Hero is in the panel." stays until ✖.
 
-test('polish P6: the note sits above the page strip and fades after about 4 seconds', async ({ page }) => {
+test('polish P6: the note is clear of the page and fades on its own after about 4 seconds', async ({ page }) => {
   await ready(page);
   await goToPage(page, 2);
   await pastePicture(page, 'stick');
   const note = page.locator('.status');
   await expect(page.locator('.status-text')).toHaveText(/is in the panel/);
+  // The timer starts when the words reach the screen, not when the run did:
+  // a slow paste under load must not eat the window this test measures.
+  const shownAt = Date.now();
   const box = await note.boundingBox();
-  const strip = await page.locator('#pages').boundingBox();
-  expect(box.y + box.height, 'the note ends above the page strip').toBeLessThanOrEqual(strip.y + 1);
-  const buttons = page.locator('#pages button');
-  const n = await buttons.count();
-  for (let i = 0; i < n; i += 1) {
-    const b = await buttons.nth(i).boundingBox();
-    if (!b) continue;
-    const overlap = box.x < b.x + b.width && b.x < box.x + box.width && box.y < b.y + b.height && b.y < box.y + box.height;
-    expect(overlap, `the note covers page-strip button ${i}`).toBe(false);
-  }
-  await page.waitForTimeout(2500);
+  const canvas = await page.locator('#stage canvas.upper-canvas').boundingBox();
+  const covers = box.x < canvas.x + canvas.width && canvas.x < box.x + box.width
+    && box.y < canvas.y + canvas.height && canvas.y < box.y + box.height;
+  expect(covers, 'the note covers the comic page').toBe(false);
+  // In the strip row at the bottom: below the page, still on screen.
+  expect(box.y, 'the note starts at or below the page').toBeGreaterThanOrEqual(canvas.y + canvas.height - 1);
+  expect(box.y + box.height, 'the note is on screen').toBeLessThanOrEqual(768);
+  // Four seconds from the moment the words appear: still there at three,
+  // gone by five. Rounded off the app's own clock, so a busy machine that
+  // shows the line late still passes.
+  const until = (ms) => page.waitForTimeout(Math.max(0, shownAt + ms - Date.now()));
+  await until(3000);
   await expect(note).toBeVisible();
-  await expect(note).toBeHidden({ timeout: 3000 });
+  await expect(note).toBeHidden({ timeout: 2500 });
 });

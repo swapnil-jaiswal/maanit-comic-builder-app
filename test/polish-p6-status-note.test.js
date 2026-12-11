@@ -26,4 +26,17 @@ describe('the yellow note', () => {
     // tell(text) is sticky by default; the success line must say false.
     for (const line of lines) expect(line).toMatch(/,\s*false\s*\)\s*;?\s*$/);
   });
+
+  it('keeps main\u2019s place at the window\u2019s bottom edge, not above the strip', () => {
+    // Lifting the note above the page strip broke the protected
+    // e2e/shell-polish.spec.js:540, which wants a sticky message down in the
+    // strip row, its top at or below the page's bottom edge; the parent's
+    // decision is that the laptop's look stays and only the fade changes.
+    const css = read('src/ui/app.css');
+    const at = css.indexOf('.status {');
+    expect(at).toBeGreaterThan(0);
+    const rule = css.slice(at, css.indexOf('}', at));
+    expect(rule).toMatch(/position:\s*fixed;/);
+    expect(rule).toMatch(/bottom:\s*0\.5rem;/);
+  });
 });
