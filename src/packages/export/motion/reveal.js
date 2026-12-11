@@ -127,9 +127,13 @@ export function stopOf(comic, page, object, plan) {
  * something moving in it, so a covered picture's moves can wait for it and only
  * start when the reader uncovers that panel.
  *
- * The bubbles that pop in after a slide travel with the slide's own group, and
- * are left out of the still picture, so they arrive when the slide ends and not
- * before.
+ * Each group carries the whole of its own picture from its lowest moving thing
+ * to the end of that picture's objects, in page order — the bubbles that pop in
+ * after a slide, and the still things the page draws on top of its movers (a
+ * character, a caption, a word over a zooming background). The layer paints
+ * them after the movers it sits on, so a mover can never hide what the page
+ * puts above it. Only what the page draws under the first picture's lowest
+ * mover is left for the one shared still picture at the bottom.
  *
  * @param {object} comic
  * @param {object} page
@@ -144,35 +148,45 @@ export function motionGroups(comic, page, opts = {}) {
   const whole = opts.whole === true || plan.whole || plan.rects.length < 2;
   /** @param {object} object @returns {number} */
   const stopOfThing = (object) => (whole ? 0 : stopOf(comic, page, object, plan));
-  /** @type {Map<number, object[]>} */
-  const groups = new Map();
-  /** The stops that hold a slide: their bubbles arrive when it ends. */
-  const slideStops = new Set();
-  for (const object of objects) {
+  if (whole) return { whole, groups: [{ stop: 0, page }], still: null };
+
+  // Where each stop's lowest moving thing sits in page order: everything the
+  // page draws before it stays under this picture on every layer.
+  /** @type {Map<number, number>} */
+  const lowest = new Map();
+  for (let i = 0; i < objects.length; i++) {
+    const object = objects[i];
     if (!object || !moving.has(object.id)) continue;
     const stop = stopOfThing(object);
-    if (!groups.has(stop)) groups.set(stop, []);
-    groups.get(stop).push(object);
-    if (typeof object.slideFrom === 'string' && object.slideFrom !== '') slideStops.add(stop);
+    if (!lowest.has(stop)) lowest.set(stop, i);
   }
-  if (!groups.size) return { whole, groups: [], still: null };
-  if (whole) return { whole, groups: [{ stop: 0, page }], still: null };
-  for (const object of objects) {
-    if (!object || object.type !== 'bubble' || moving.has(object.id)) continue;
+  if (!lowest.size) return { whole, groups: [], still: null };
+
+  /** @type {Map<number, object[]>} */
+  const groups = new Map();
+  for (const stop of lowest.keys()) groups.set(stop, []);
+  const taken = new Set();
+  for (let i = 0; i < objects.length; i++) {
+    const object = objects[i];
+    if (!object || typeof object !== 'object') continue;
+    const isMover = moving.has(object.id);
     const stop = stopOfThing(object);
-    if (!slideStops.has(stop) || !groups.has(stop)) continue;
-    if (!groups.get(stop).some((thing) => thing.id === object.id)) groups.get(stop).push(object);
+    const list = groups.get(stop);
+    // A thing the page draws before this picture's lowest mover is under it, so
+    // it is left to the shared still picture (or to a picture read earlier). A
+    // thing drawn after it — a bubble popping in after the slide, a character or
+    // a word over a zooming background — travels with this picture and is drawn
+    // after its movers, never under them.
+    if (!list || (!isMover && i < lowest.get(stop))) continue;
+    list.push(object);
+    taken.add(object.id);
   }
-  // The still picture has nothing moving in it and none of those bubbles: each
-  // layer above it draws its own, at the moment its panel is read.
-  const hidden = new Set();
-  for (const list of groups.values()) for (const object of list) hidden.add(object.id);
   return {
     whole,
     groups: [...groups.entries()]
       .sort((a, b) => a[0] - b[0])
       .map(([stop, list]) => ({ stop, page: { ...page, objects: list } })),
-    still: { ...page, objects: objects.filter((object) => object && !hidden.has(object.id)) },
+    still: { ...page, objects: objects.filter((object) => object && !taken.has(object.id)) },
   };
 }
 

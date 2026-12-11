@@ -13,6 +13,8 @@
  * Shake and spin play once when the page appears, and again on a tap on that
  * thing (a target that takes the pointer only over the thing itself; the layer
  * as a whole stays pointer-events:none, so Next, Pause and ▶ are never blocked).
+ * A tap does nothing while the layer is held by pause(), so Pause is never
+ * undone behind the child's back.
  *
  * Every element is placed with inline `style` (no new stylesheet, no new
  * colours), the way export/index.js already places the ▶ buttons. Animations
@@ -246,6 +248,8 @@ export async function mountMotion(opts = {}) {
   /** How to take each tap listener off again (destroy leaves nothing behind). */
   const unlisten = [];
   let destroyed = false;
+  /** Held still by pause(): a tap may not start a move again while it is set. */
+  let held = false;
   /** @type {null | (() => void)} */
   let finish = null;
   const finished = new Promise((resolve) => { finish = resolve; });
@@ -420,7 +424,13 @@ export async function mountMotion(opts = {}) {
       const shot = { node: img, plan: preset };
       shots.push(shot);
       // A Try-it preview plays its one round and goes away: it takes no taps.
-      if (!once && preset.replayOnTap) addTapTarget(holder, () => replayOne(shot));
+      // A tap while the layer is held (a covered panel, or the child's Pause)
+      // does nothing: a replay would start the move again under a still page.
+      if (!once && preset.replayOnTap) {
+        addTapTarget(holder, () => {
+          if (!held) replayOne(shot);
+        });
+      }
     }
   }
 
@@ -492,6 +502,7 @@ export async function mountMotion(opts = {}) {
   }
 
   function pause() {
+    held = true;
     for (const animation of animations) {
       try {
         animation.pause();
@@ -501,7 +512,9 @@ export async function mountMotion(opts = {}) {
     }
   }
 
+  /** Let the moves it was holding go on from where they stopped. */
   function play() {
+    held = false;
     for (const animation of animations) {
       try {
         animation.play();

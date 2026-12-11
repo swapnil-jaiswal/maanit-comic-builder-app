@@ -154,6 +154,26 @@ describe('a tap on a once-only move', () => {
     expect(made).toHaveLength(2);
   });
 
+  it('a tap does nothing while the layer is held by Pause', async () => {
+    const host = document.createElement('div');
+    const renderPageImage = vi.fn(async () => 'data:base');
+    const pg = page([obj('spinner', { move: 'spin' })]);
+    const m = await mountMotion({ host, comic: { pages: [pg] }, page: pg, assets: {}, renderPageImage });
+    const layer = host.firstElementChild;
+    const tap = [...layer.querySelectorAll('*')].filter((el) => el.style.pointerEvents === 'auto')[0];
+
+    m.pause();
+    tap.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    // Nothing restarts under a still page: the child pressed Pause.
+    expect(made).toHaveLength(1);
+
+    m.play();
+    tap.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    // Once it is playing again, a tap works as it always did.
+    expect(made).toHaveLength(2);
+    m.destroy();
+  });
+
   it('gives a looping move no tap target at all', async () => {
     const host = document.createElement('div');
     const renderPageImage = vi.fn(async () => 'data:base');

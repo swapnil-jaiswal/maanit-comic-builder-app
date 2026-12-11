@@ -509,9 +509,11 @@ function openReader(editor) {
 
   /**
    * One layer per reading stop, bottom first, each born held still. Only the
-   * bottom layer paints the still page, because each layer's own still would
-   * otherwise sit on top of the layer below and hide its moving things; the
-   * layers above carry a clear picture and only their own movers.
+   * bottom layer paints the still page (what the page draws under the first
+   * picture's lowest mover), because each layer's own still would otherwise sit
+   * on top of the layer below and hide its moving things. The layers above it
+   * carry a clear picture, their own movers and everything the page draws over
+   * those movers, so a zooming background never paints over a character.
    *
    * The layers are always split by reading stop, whatever the reader is looking
    * at now: a page read whole simply plays them all, and switching to panel by
@@ -561,7 +563,7 @@ function openReader(editor) {
       if (!layer) continue;
       // A layer starts playing the moment it is mounted; hold it here, so a
       // panel that is still covered never shows a finished move when its turn
-      // comes. play() starts it again from the beginning.
+      // comes. play() resumes the moves it was holding, from where it stopped.
       try {
         layer.pause();
       } catch (e) {
