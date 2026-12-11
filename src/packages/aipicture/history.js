@@ -263,6 +263,20 @@ export function readHistory(storage, comicId) {
 }
 
 /**
+ * Two requests count as the same words when the text matches and, for a
+ * character request, the five answers match too: copying the same request again
+ * moves it up rather than keeping a duplicate, while a different cast of the
+ * same words (the same pose, say) keeps its own place in the list.
+ * @param {string} text
+ * @param {{ who: string, clothes: string, colours: string, pose: string, style: string } | null} character
+ * @returns {string}
+ */
+function requestKey(text, character) {
+  if (!character) return text;
+  return [text, character.who, character.clothes, character.colours, character.pose, character.style].join('\u0000');
+}
+
+/**
  * Keep a request: newest at the top, the same words moved up rather than
  * copied, the list cut to MAX_PER_COMIC and the whole store to MAX_COMICS.
  * Bad input writes nothing and returns the comic's history unchanged.
@@ -289,7 +303,8 @@ export function addToHistory(storage, comicId, request, now = Date.now()) {
 
   const comics = readStore(storage);
   const existing = comics.get(comicId) || [];
-  const kept = existing.filter((entry) => entry.text !== text);
+  const key = requestKey(text, character);
+  const kept = existing.filter((entry) => requestKey(entry.text, cleanCharacter(entry.character)) !== key);
 
   /** @type {HistoryEntry} */
   const entry = { id: newId(at), at, mode, what, text };
@@ -344,4 +359,60 @@ export function clearHistory(storage, comicId) {
   writeStore(storage, comics);
 
   return [];
+}
+
+/**
+ * One character request as the defaults store hands it around (F2).
+ * @typedef {object} CharacterRequest
+ * @property {string} comicId which comic it was made in
+ * @property {number} at when it was made, in milliseconds
+ * @property {{ who: string, clothes: string, colours: string, pose: string, style: string }} character
+ */
+
+/**
+ * The character requests kept in the history, newest first, as fresh copies:
+ * all comics when no comicId is given, otherwise just that comic. Only entries
+ * recorded as characters with their five answers are returned, and the answers
+ * are re-checked on the way out, so a hand-edited value cannot leak into a form.
+ * @param {HistoryStorage | null | undefined} storage
+ * @param {string} [comicId]
+ * @returns {CharacterRequest[]} [] for a bad id, no history, broken JSON or broken storage
+ */
+export function characterForms(storage, comicId) {
+  if (comicId !== undefined && !validComicId(comicId)) return [];
+
+  /** @type {CharacterRequest[]} */
+  const out = [];
+  for (const [id, entries] of readStore(storage)) {
+    if (comicId !== undefined && id !== comicId) continue;
+    for (const entry of entries) {
+      const character = cleanCharacter(entry.character);
+      if (entry.mode !== 'character' || !character) continue;
+      out.push({ comicId: id, at: entry.at, character });
+    }
+  }
+  return out.sort((a, b) => b.at - a.at);
+}
+
+/**
+ * "Forget my saved character details" (F2): drops every character request of
+ * every comic from the history and keeps the other kinds. The whole key goes
+ * when no request is left, so a cleared store reads as empty.
+ * @param {HistoryStorage | null | undefined} storage
+ * @returns {boolean} true when something was removed; false for a broken or refusing storage
+ */
+export function forgetCharacterForms(storage) {
+  const comics = readStore(storage);
+  let changed = false;
+
+  for (const [comicId, entries] of [...comics]) {
+    const kept = entries.filter((entry) => entry.mode !== 'character' && !entry.character);
+    if (kept.length === entries.length) continue;
+    changed = true;
+    if (kept.length > 0) comics.set(comicId, kept);
+    else comics.delete(comicId);
+  }
+
+  if (changed) writeStore(storage, comics);
+  return changed;
 }
