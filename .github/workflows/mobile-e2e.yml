@@ -13,22 +13,23 @@ name: Mobile E2E
 # two -- so nine legs share the work instead of one queue of 612 checks. No leg
 # can eat the time another leg needs.
 #
-# Every leg runs inside the official Playwright image for the very version in
-# e2e-mobile/package-lock.json. The engines and all the system libraries they
-# need are already in it, so a leg spends its time on checks instead of on
-# `playwright install-deps` (apt): on 2026-12-11 one WebKit leg spent 12 of its
-# 15 minutes in apt and its own checks were cancelled. Nothing is downloaded
-# and nothing is kept between runs, so there is no store to warm, no key to
-# drift and no store to heal. The image tag is the pin; the two guards below
-# fail in seconds, with a message that names the mismatch, if the image ever
-# stops matching what the suite installs.
+# Setting a leg up is cheap without being clever: the downloaded browsers are
+# kept between runs (one store per group of legs and per runner image, keyed on
+# the suite's own lockfile, so a warm leg skips the download), and the system
+# libraries they link against are installed by apt from a cache of the .deb
+# files apt itself wrote on an earlier leg of the same engine. Both keys carry
+# the Playwright version, the runner image and the engine, so a Playwright bump
+# or a new Ubuntu image is a cold leg, never a leg reusing a package built for
+# the old one.
 #
-# Two things a container job brings with it, both handled in the leg job where
-# they bite: its steps run under `sh` unless the job says otherwise (these
-# scripts are bash), and git refuses a checkout it does not own until the job
-# adds it to safe.directory itself. What the legs read and write is the
-# container's, not the runner's: HOME is /github/home, npm's cache follows it,
-# and the engines are in /ms-playwright.
+# The legs ran inside Playwright's own container for a while, to skip apt
+# altogether. They cannot: in that image every Firefox launch is refused --
+# root, with HOME=/github/home owned by pwuser -- so all three phones legs were
+# red, and the image's fonts lay the cast bar out shorter than the runner's, so
+# e2e-mobile/mob-polish-cast.spec.js found nothing below the fold and failed on
+# Chromium too, on legs that are green on the runner (run 48867730212,
+# 2026-12-11). The runner is the machine the suite measures, so the runner is
+# what it runs on, and the apt cache below is what makes setting it up cheap.
 
 on:
   pull_request:
@@ -50,24 +51,10 @@ jobs:
   mobile-e2e-tests:
     name: mobile-e2e (${{ matrix.group }} ${{ matrix.shard }}/${{ matrix.shards }})
     runs-on: ubuntu-latest
-    # The suite's own Playwright, whole: the engines and their system libraries
-    # are in this image, so no leg runs `install-deps` (apt) or downloads a
-    # browser. The tag is the version pinned in e2e-mobile/package-lock.json and
-    # must move with it; `-noble` because ubuntu-latest is Ubuntu 24.04 and the
-    # libraries inside the image are built for it. The runner's own image and
-    # its `apt` are not used at all by these legs, which is the point.
-    # Left as the image's default user: Playwright launches Chromium with
-    # --no-sandbox on its own, and root can write the checkout and RUNNER_TEMP
-    # that the laptop legs' second build goes into.
-    container:
-      image: mcr.microsoft.com/playwright:v1.65.2-noble
-    # A job with a container runs its `run:` steps with `sh`, not `bash` -- the
-    # runner's own default does not follow it in. The scripts below are bash:
-    # the projects list is an array (`projects=()` and `"${projects[@]}"`). Under
-    # `sh` the suite step died before its first check with
-    # `Syntax error: "(" unexpected`, on every leg, forty seconds in (the run of
-    # 2026-12-11). Said once for the whole job, so a step added later inherits
-    # it rather than walking into the same trap.
+    # The scripts below are bash, not sh: the projects list is an array
+    # (`projects=()` and `"${projects[@]}"`). Said once for the whole job, so a
+    # step added later inherits it instead of running under whatever the runner
+    # happens to default to.
     defaults:
       run:
         shell: bash
@@ -160,16 +147,6 @@ jobs:
       PW_PROJECTS: ${{ matrix.projects }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      # Inside a container the checkout is not owned by the user the steps run
-      # as, so git refuses to read it -- `detected dubious ownership in
-      # repository at '<workspace>'` -- and the laptop legs' `git fetch` died
-      # with exit 128 on the run of 2026-12-11. The entry the runner adds itself
-      # is written under a temporary HOME on its way in, so it never reaches a
-      # step; this one lands in the job's HOME and covers every git command
-      # after it, the suite's own `rev-parse` of main's build included. The
-      # worktree needs no entry of its own: this job's user makes it.
-      - name: Let git read this checkout
-        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 22
@@ -220,32 +197,118 @@ jobs:
       # The suite's own Playwright, so its browser versions are its own.
       - run: npm ci
         working-directory: e2e-mobile
-      # The image has to be the suite's Playwright, exactly: the engines baked
-      # into it are the ones that version asks for, and its tag is the only
-      # thing that says so. The version is read back from the suite's own
-      # install, so a tag bumped without the lockfile (or the reverse) stops
-      # here, in seconds, with both versions in the message -- rather than as
-      # "Executable doesn't exist" out of one shard, late, looking like a flake.
-      - name: The image is the Playwright the suite pinned
+      # The engine the runner image provides (ImageOS, e.g. ubuntu24). A step's
+      # `with:` cannot read it -- ImageOS is the runner's own variable and is
+      # not in the `env` context, so an expression asking that context for it is
+      # always empty and the key silently dropped the image. So it is read into
+      # a step output instead.
+      - name: Runner image
+        id: image
+        run: echo "os=$ImageOS" >> "$GITHUB_OUTPUT"
+      # What both caches below are keyed on, read back from the suite's own
+      # install rather than pinned in this file: the Playwright version the
+      # lockfile resolves to, and the engines this leg launches. The path, not
+      # `npx`: npx would happily fall back to a globally installed Playwright
+      # and key a cache on a version that is not the one running the checks.
+      - name: The Playwright the suite pinned, and the engines this leg runs
+        id: pw
         run: |
-          pinned=1.65.2
-          # The path, not `npx`: npx would happily fall back to a globally
-          # installed Playwright and compare the wrong thing.
-          got=$(./node_modules/.bin/playwright --version | awk '{print $NF}')
-          echo "image tag: v$pinned (mcr.microsoft.com/playwright:v$pinned-noble)"
-          echo "e2e-mobile: $got"
-          if [ "$got" != "$pinned" ]; then
-            echo "::error::the container image is Playwright $pinned but e2e-mobile/package-lock.json installs $got: move the image tag and this pin together"
-            exit 1
-          fi
+          version=$(./node_modules/.bin/playwright --version | awk '{print $NF}')
+          # `chromium firefox` is a list, not a key: one word with a dash.
+          engines=$(echo "${{ matrix.browsers }}" | tr ' ' '-')
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "engines=$engines" >> "$GITHUB_OUTPUT"
+          echo "playwright $version, this leg's engines: $engines"
         working-directory: e2e-mobile
-      # The engines come with the image, under $PLAYWRIGHT_BROWSERS_PATH, built
-      # against its own system libraries: no download and no apt on any run,
-      # which is exactly what the twelve minutes of apt on 2026-12-11 was
-      # buying. Said out loud here, per engine, rather than discovered by a test.
-      - name: The image carries the engines this leg runs
+      # The engines a cold leg downloads once and every later leg of its own
+      # group reuses. Keyed on the leg's group, because each leg installs only
+      # the browsers its projects launch: one key for the whole run let a WebKit
+      # leg save its store first, every Chromium-only leg restore it, skip the
+      # install, and fail with "Executable doesn't exist". Keyed on the runner
+      # image too (from the step above), so a new image does not inherit
+      # browsers built for the old one's libraries. And on the suite's lockfile,
+      # so a Playwright upgrade is a new key and a full install.
+      - name: Keep the engines between runs
+        id: engines
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ steps.image.outputs.os }}-${{ matrix.group }}-${{ hashFiles('e2e-mobile/package-lock.json') }}
+      # No `--with-deps`: the system libraries are a step of their own below,
+      # installed from the package cache whether this store was cold or warm.
+      # With them folded in here, a warm store skipped them entirely and a cold
+      # one paid a full download for what the cache already held.
+      - name: Install the engines this leg runs
+        if: steps.engines.outputs.cache-hit != 'true'
+        run: npx playwright install ${{ matrix.browsers }}
+        working-directory: e2e-mobile
+      # A store saved by a leg whose download was cut short restores under the
+      # right key with no completion marker, and Playwright only notices the
+      # missing engine when a project launches it. So the engines are asked for
+      # again first -- no apt, no sudo: on a whole store this reads the marker
+      # and returns in seconds, on a partial one it fetches that engine again.
+      - name: Heal a store an earlier leg saved half way
+        if: steps.engines.outputs.cache-hit == 'true'
+        run: npx playwright install ${{ matrix.browsers }}
+        working-directory: e2e-mobile
+      # WebKit and Firefox need libraries a bare runner does not have, and
+      # `playwright install-deps` gets them with apt. apt is what cost a WebKit
+      # leg twelve of its fifteen minutes on 2026-12-11, so apt is given an
+      # archive directory of its own: the .deb files it downloads land there,
+      # a later leg of the same engine restores them, and the installs are
+      # local. `Dir::Cache::Archives` is the same option apt uses to read a
+      # package back, so nothing has to be reconciled between filling the cache
+      # and using it. Written to a file because Playwright runs apt-get under
+      # sudo, which drops the calling step's environment: an APT_CONFIG
+      # variable would never reach it, a file in apt.conf.d always does.
+      - name: Give apt an archive directory of its own
         run: |
-          store="${PLAYWRIGHT_BROWSERS_PATH:-/ms-playwright}"
+          dir="$HOME/.cache/playwright-deps"
+          sudo mkdir -p "$dir/partial"
+          sudo chown "$(id -u):$(id -g)" "$dir" "$dir/partial"
+          printf '%s\n' \
+            "Dir::Cache::Archives \"$dir\";" \
+            'Binary::apt-get::APT::Keep-Downloaded-Packages "true";' \
+            | sudo tee /etc/apt/apt.conf.d/99playwright-debs >/dev/null
+      # One store per Playwright version, runner image and engine: a .deb built
+      # for noble is not the package a jammy runner needs, and a Playwright bump
+      # can add a library to the list the version before it never fetched.
+      - name: Keep the packages the engines need between runs
+        id: debs
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.cache/playwright-deps
+          key: playwright-deps-${{ steps.pw.outputs.version }}-${{ steps.image.outputs.os }}-${{ steps.pw.outputs.engines }}
+      - name: Install the system libraries these engines need
+        run: npx playwright install-deps ${{ matrix.browsers }}
+        working-directory: e2e-mobile
+      # root wrote the packages, so the directory is handed back before it is
+      # cached, and apt's own `partial` (a lock file and half-downloads that the
+      # next apt would find stale) goes with it.
+      - name: Close apt's archive directory
+        if: steps.debs.outputs.cache-hit != 'true'
+        run: |
+          dir="$HOME/.cache/playwright-deps"
+          sudo rm -rf "$dir/partial"
+          sudo chown -R "$(id -u):$(id -g)" "$dir"
+      # Saved here, right after the installs, not by a post-step at the end of
+      # the leg: a leg whose checks fail is exactly the leg whose packages the
+      # next run wants, and a cache saved by a job that went red is a cache that
+      # does not exist.
+      - name: Keep the packages for the next leg
+        if: steps.debs.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.cache/playwright-deps
+          key: ${{ steps.debs.outputs.cache-primary-key }}
+      # The engines are installed by now (downloaded, or restored from the
+      # store), so each of this leg's engines is looked up under the store
+      # Playwright uses before any project launches one: a store that healed
+      # without the engine it needed would otherwise fail as "Executable
+      # doesn't exist" out of one shard, late, looking like a flake.
+      - name: The engines this leg runs are in the store
+        run: |
+          store="${PLAYWRIGHT_BROWSERS_PATH:-$HOME/.cache/ms-playwright}"
           echo "engines in $store:"
           missing=0
           for engine in ${{ matrix.browsers }}; do
@@ -253,11 +316,11 @@ jobs:
             # a store with no such engine makes `ls` exit 2, and `set -e` would
             # end the step on that alone -- before the line below says which
             # engine is missing, which is the only reason this step exists.
-            dir=$(ls -d "$store/$engine"-* 2>/dev/null | head -n1 || true)
+            dir=$(ls -d "$store/$engine"-[0-9]* 2>/dev/null | tail -n1 || true)
             if [ -n "$dir" ]; then
               echo "  $engine: $dir"
             else
-              echo "::error::$engine is not in $store: this image does not carry the engine this leg runs"
+              echo "::error::$engine is not in $store: this leg did not install the engine it runs"
               missing=1
             fi
           done

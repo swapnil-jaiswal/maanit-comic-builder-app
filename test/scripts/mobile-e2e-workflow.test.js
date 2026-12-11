@@ -4,10 +4,11 @@
  *
  * None of this runs on a child's machine, so a test keeps it honest: a leg with
  * no timeout can hold a runner for an hour, a shard plan that drops a third of
- * the checks looks green while testing less, a step that runs under `sh` in the
- * container fails the whole leg in forty seconds, a checkout git will not read
- * fails it the same way, and a screenshot allowance that creeps back up lets a
- * moved button through as "a few pixels".
+ * the checks looks green while testing less, a leg put back inside a container
+ * loses Firefox and the fonts the laptop is measured on, a package cache keyed
+ * on the wrong thing installs a library the engine cannot load, and a
+ * screenshot allowance that creeps back up lets a moved button through as "a
+ * few pixels".
  */
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -74,9 +75,9 @@ const FLAGS = jobLines(WORKFLOW, 'mobile-e2e-tests').join('\n');
 
 /**
  * The leg job without its comments: what it does, not what it says about
- * itself. The prose above the steps names `install-deps` and the browser store
- * on purpose -- to say they are gone -- and a check on the commands must not
- * read that as an install.
+ * itself. The prose above the steps names apt, the container and the browser
+ * store on purpose -- to say why each one is where it is -- and a check on the
+ * commands must read the commands, not the reasons.
  */
 const FLAGS_CODE = FLAGS.split('\n')
   .filter((line) => !line.trim().startsWith('#'))
@@ -395,61 +396,164 @@ describe('the phone suite workflow', () => {
     expect(step).toContain('run: echo one');
   });
 
-  it('takes its engines from the image, and installs nothing on any run', () => {
-    // The legs run in the suite's own Playwright image (the block above), which
-    // already carries every engine and the system libraries they link against.
-    // So there is nothing to download and nothing to apt: on 2026-12-11 apt
-    // spent twelve of one WebKit leg's fifteen minutes installing what the
-    // image has. Nor is there a store to keep between runs -- a cache keyed on
-    // the group, the runner image and one lockfile was three ways to restore
-    // the wrong engine and fail with "Executable doesn't exist".
-    expect(FLAGS_CODE).not.toContain('install-deps');
-    expect(FLAGS_CODE).not.toMatch(/npx playwright install/);
-    expect(FLAGS_CODE).not.toContain('actions/cache');
-    expect(FLAGS_CODE).not.toContain('.cache/ms-playwright');
-    expect(FLAGS_CODE).not.toContain('restore-keys');
-    // The image is the pin, so its version and the version the guard reads back
-    // from the suite's own install are one number: a tag bumped without the
-    // lockfile (or the guard) stops in seconds instead of one shard failing
-    // late, looking like a flake.
-    const image = /image: mcr\.microsoft\.com\/playwright:v(\d+\.\d+\.\d+)-noble\b/.exec(FLAGS_CODE);
-    expect(image, 'the leg runs in the Playwright image, by version').not.toBeNull();
-    expect(FLAGS_CODE).toContain(`pinned=${image[1]}`);
-    // And the engines are really in it, per leg, before any test launches one:
-    // the guard looks each of this leg's engines up under the store the image
-    // sets, and says which one is missing if the tag ever moves to an image
-    // without it.
-    const engines = stepText('The image carries the engines this leg runs');
-    expect(engines).toContain('store="${PLAYWRIGHT_BROWSERS_PATH:-/ms-playwright}"');
-    expect(engines).toContain('for engine in ${{ matrix.browsers }}');
-    expect(engines).toMatch(/::error::/);
-    expect(engines).toMatch(/exit 1/);
+  it('runs every leg on the runner itself, with no container to work around', () => {
+    // The legs ran inside Playwright's own image for a while, to skip apt
+    // altogether. They cannot: in that image every Firefox launch is refused --
+    // root, with HOME=/github/home owned by pwuser -- which took all three
+    // phones legs red, and its fonts lay the cast bar out shorter than the
+    // runner's, so e2e-mobile/mob-polish-cast.spec.js found nothing below the
+    // fold and failed on Chromium, on a check that is green on the runner (run
+    // 48867730212, 2026-12-11). So: no `container:`, and none of what a
+    // container drags in -- a HOME the job has to take back, or a
+    // safe.directory entry for a checkout the job's own user made.
+    const job = jobLines(WORKFLOW, 'mobile-e2e-tests').join('\n');
+    expect(job).not.toMatch(/^ {4}container:/m);
+    expect(FLAGS_CODE).not.toContain('mcr.microsoft.com/playwright');
+    expect(FLAGS_CODE).not.toContain('HOME: /root');
+    expect(FLAGS_CODE).not.toContain('safe.directory');
+    expect(job).toMatch(/^ {4}runs-on: ubuntu-latest$/m);
+    // And the reason is written down where the next round will read it before
+    // putting the legs back in an image that has neither Firefox nor the fonts
+    // this laptop is compared on.
+    expect(WORKFLOW).toContain('Firefox');
+    expect(WORKFLOW).toContain('mob-polish-cast.spec.js');
+  });
+
+  it('downloads the engines once, and keeps them between runs', () => {
+    // Nine legs re-downloading the same browsers is the cost the shards were
+    // cut to avoid. One store per group of legs, per runner image and per
+    // lockfile keeps a warm leg to a marker read, and the key is on the group
+    // because each leg installs only the browsers its own projects launch: one
+    // key for the run let a WebKit leg save its store first and every
+    // Chromium-only leg restore it and fail with "Executable doesn't exist".
+    const cache = stepText('Keep the engines between runs');
+    expect(cache).toContain('uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6');
+    expect(cache).toContain('path: ~/.cache/ms-playwright');
+    expect(cache).toMatch(/key: playwright-\$\{\{ runner\.os \}\}-\$\{\{ steps\.image\.outputs\.os \}\}-\$\{\{ matrix\.group \}\}/);
+    expect(cache).toContain("hashFiles('e2e-mobile/package-lock.json')");
+    // Every engine is asked for by the leg's own list, never by name: a phone
+    // shard that installed Safari's engine would spend its minutes for nothing.
+    const cold = stepText('Install the engines this leg runs');
+    expect(cold).toMatch(/if: steps\.engines\.outputs\.cache-hit != 'true'/);
+    expect(cold).toContain('npx playwright install ${{ matrix.browsers }}');
+    // A store saved by a leg whose download was cut short has no completion
+    // marker, so on a hit the engines are asked for again -- a marker read on a
+    // whole store, a fetched engine on a partial one.
+    const warm = stepText('Heal a store an earlier leg saved half way');
+    expect(warm).toMatch(/if: steps\.engines\.outputs\.cache-hit == 'true'/);
+    expect(warm).toContain('npx playwright install ${{ matrix.browsers }}');
+    // And neither of them pulls the system libraries in: `--with-deps` folded
+    // apt into the install, so a warm store skipped the libraries entirely and
+    // a cold one re-downloaded what a cache already held.
+    expect(FLAGS_CODE).not.toContain('--with-deps');
+    // Before any project launches an engine, the store is asked for each of
+    // this leg's engines: a store that did not heal without one otherwise
+    // fails as "Executable doesn't exist" out of a shard, late, looking like a
+    // flake.
+    const guard = stepText('The engines this leg runs are in the store');
+    expect(guard).toContain('store="${PLAYWRIGHT_BROWSERS_PATH:-$HOME/.cache/ms-playwright}"');
+    expect(guard).toContain('for engine in ${{ matrix.browsers }}');
+    expect(guard).toMatch(/::error::/);
+    expect(guard).toMatch(/exit 1/);
+    const at = (name) => FLAGS.indexOf(`- name: ${name}`);
+    expect(at('The engines this leg runs are in the store')).toBeGreaterThan(at('Install the engines this leg runs'));
+    expect(at('The suite, this group\'s projects, this leg\'s shard')).toBeGreaterThan(
+      at('The engines this leg runs are in the store'),
+    );
+  });
+
+  it('installs the system libraries from a package cache apt reads back itself', () => {
+    // WebKit and Firefox link against libraries a bare runner does not carry,
+    // so `install-deps` has to run; apt is what cost one WebKit leg twelve of
+    // its fifteen minutes (2026-12-11). Its .deb files are kept instead: apt
+    // downloads into an archive directory of its own and a later leg of the
+    // same engine reads them from there, `Dir::Cache::Archives` being the same
+    // option in both directions.
+    const prepare = stepText('Give apt an archive directory of its own');
+    expect(prepare).toContain('Dir::Cache::Archives');
+    // root writes the packages, so the directory is made and handed over
+    // before apt runs; and the option is written to a file, because Playwright
+    // runs apt-get under sudo, which drops the step's environment -- an
+    // APT_CONFIG variable would never arrive, a file in apt.conf.d always does.
+    expect(prepare).toContain('sudo mkdir -p "$dir/partial"');
+    expect(prepare).toContain('apt.conf.d/99playwright-debs');
+    expect(prepare).toContain('sudo tee');
+    const tidy = stepText('Close apt\'s archive directory');
+    expect(tidy).toContain('sudo rm -rf "$dir/partial"');
+    expect(tidy).toContain('sudo chown -R');
+
+    const restore = stepText('Keep the packages the engines need between runs');
+    expect(restore).toContain('uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6');
+    expect(restore).toContain('path: ~/.cache/playwright-deps');
+    // The key is the three things that change a package: the Playwright
+    // version (its dependency list moves between versions), the runner image
+    // (a .deb built for noble is not the package a jammy runner needs), and the
+    // engine (WebKit, Firefox and Chromium want different libraries). All three
+    // are read from the run -- the version out of the suite's own install -- so
+    // a bump is a new key and a cold leg, never a reused package.
+    expect(restore).toMatch(
+      /key: playwright-deps-\$\{\{ steps\.pw\.outputs\.version \}\}-\$\{\{ steps\.image\.outputs\.os \}\}-\$\{\{ steps\.pw\.outputs\.engines \}\}$/,
+    );
+    const pw = stepText('The Playwright the suite pinned, and the engines this leg runs');
+    expect(pw).toContain('version=$(./node_modules/.bin/playwright --version');
+    expect(pw).toContain('engines=$(echo "${{ matrix.browsers }}" | tr \' \' \'-\')');
+    expect(pw).toContain('version=$version');
+    expect(pw).toContain('engines=$engines');
+
+    const installed = stepText('Install the system libraries these engines need');
+    expect(installed).toContain('npx playwright install-deps ${{ matrix.browsers }}');
+    const save = stepText('Keep the packages for the next leg');
+    expect(save).toContain('uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6');
+    expect(save).toContain('key: ${{ steps.debs.outputs.cache-primary-key }}');
+    expect(save).toMatch(/if: steps\.debs\.outputs\.cache-hit != 'true'/);
+
+    // Restored before the install that reads it, saved straight after it -- not
+    // by a post-step at the end of the leg, which would save nothing on the
+    // legs that failed and those are the runs whose packages the next run
+    // wants -- and skipped entirely on a hit, so nothing is uploaded twice.
+    const at = (name) => FLAGS.indexOf(`- name: ${name}`);
+    const prepareAt = at('Give apt an archive directory of its own');
+    const restoreAt = at('Keep the packages the engines need between runs');
+    const installAt = at('Install the system libraries these engines need');
+    const tidyAt = at('Close apt\'s archive directory');
+    const saveAt = at('Keep the packages for the next leg');
+    for (const [name, index] of [
+      ['Give apt an archive directory of its own', prepareAt],
+      ['Keep the packages the engines need between runs', restoreAt],
+      ['Install the system libraries these engines need', installAt],
+      ['Close apt\'s archive directory', tidyAt],
+      ['Keep the packages for the next leg', saveAt],
+    ]) {
+      expect(index, `no ${name} step`).toBeGreaterThan(-1);
+    }
+    expect(prepareAt).toBeLessThan(restoreAt);
+    expect(restoreAt).toBeLessThan(installAt);
+    expect(installAt).toBeLessThan(tidyAt);
+    expect(tidyAt).toBeLessThan(saveAt);
+    // And the library install comes before any project launches an engine.
+    expect(installAt).toBeLessThan(at('The suite, this group\'s projects, this leg\'s shard'));
   });
 
   it('runs every run step of a leg in bash, because the scripts are bash', () => {
-    // A job with a `container:` runs its `run:` steps with `sh`: the runner's
-    // bash default does not come along. The suite step is bash, not sh that
-    // happens to run -- the projects list is an array -- so under `sh` every
-    // leg stopped with `Syntax error: "(" unexpected` forty seconds in, having
-    // proved nothing (2026-12-11). One `defaults:` on the job covers the steps
-    // this file has and the ones added later.
+    // The suite step is bash, not sh that happens to run -- the projects list is
+    // an array (`projects=()` and `"${projects[@]}"`). Said once for the whole
+    // job, rather than left to whatever shell the runner defaults to, so a step
+    // added later inherits it instead of walking into the same trap: under `sh`
+    // a leg stops with `Syntax error: "(" unexpected` forty seconds in, having
+    // proved nothing (2026-12-11).
     expect(FLAGS).toMatch(/^ {4}defaults:\n {6}run:\n {8}shell: bash$/m);
     expect(FLAGS_CODE).toContain('projects=()');
     expect(FLAGS_CODE).toContain('"${projects[@]}"');
   });
 
-  it('makes the checkout readable to git inside the container', () => {
-    // The steps run as the container's user, the checkout is made by another,
-    // and git answers `detected dubious ownership in repository at ...`: the
-    // laptop legs' `git fetch` of main died with exit 128 on 2026-12-11, after
-    // the shards and before any check. The entry the runner writes itself goes
-    // to a temporary HOME on the way into the container, so the job writes one
-    // it keeps -- before the first git command, which is main's fetch.
-    const lines = jobLines(WORKFLOW, 'mobile-e2e-tests').map((line) => line.trim());
-    expect(lines).toContain('run: git config --global --add safe.directory "$GITHUB_WORKSPACE"');
-    const written = FLAGS_CODE.indexOf('safe.directory');
-    expect(written).toBeGreaterThan(-1);
-    expect(written).toBeLessThan(FLAGS_CODE.indexOf('git fetch'));
+  it('needs no git safe.directory: the job reads a checkout it made itself', () => {
+    // A container's steps ran as a user that did not own the checkout, so git
+    // refused it -- `detected dubious ownership` -- and the laptop legs' fetch
+    // of main died with exit 128 on 2026-12-11. On the runner the job's own
+    // user makes the checkout, so the entry is not needed; keeping one would be
+    // the leftover of a container this workflow no longer uses.
+    expect(FLAGS_CODE).not.toContain('safe.directory');
+    expect(FLAGS_CODE).toContain('git fetch --no-tags --depth=1 origin main');
   });
 
   it('keeps a failed leg\'s traces under a name with its group and shard', () => {
