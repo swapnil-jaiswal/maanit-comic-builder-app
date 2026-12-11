@@ -293,9 +293,63 @@ export function buildMoveTiles(opts) {
 }
 
 /**
+ * The box the page is really drawn in on screen, and the scale it is drawn at.
+ *
+ * The stage is bigger than the page (it also holds the margins the page is
+ * centred in), so sizing the preview from the stage drew it enlarged and moved
+ * it. Fabric's upper canvas IS the page: its rect is the page's own box, and the
+ * width of that box over the page width is the scale the editor draws with
+ * (view.fit()). A canvas with no measurable box (a hidden tab) falls back to the
+ * stage, as before, and is never worse than no preview at all.
+ *
+ * @param {object} editor
+ * @param {HTMLElement} host the element the canvas lives in (#stage)
+ * @returns {{ left: number, top: number, width: number, height: number, scale: number } | null}
+ */
+export function pageBoxOnScreen(editor, host) {
+  const comic = editor ? editor.comic : null;
+  const page = comic ? comic.page : null;
+  if (!page || !host || typeof host.getBoundingClientRect !== 'function') return null;
+  const pageW = Number(page.width) > 0 ? Number(page.width) : 0;
+  const pageH = Number(page.height) > 0 ? Number(page.height) : 0;
+  if (!pageW || !pageH) return null;
+
+  const view = editor.view || null;
+  const canvasEl = (view && view.canvas
+    && (view.canvas.upperCanvasEl || view.canvas.lowerCanvasEl)) || null;
+  let rect = canvasEl && typeof canvasEl.getBoundingClientRect === 'function'
+    ? canvasEl.getBoundingClientRect()
+    : null;
+  if (!rect || !(rect.width > 0) || !(rect.height > 0)) {
+    const found = typeof host.querySelector === 'function'
+      ? (host.querySelector('canvas.upper-canvas') || host.querySelector('canvas'))
+      : null;
+    const foundRect = found && typeof found.getBoundingClientRect === 'function'
+      ? found.getBoundingClientRect()
+      : null;
+    if (foundRect && foundRect.width > 0 && foundRect.height > 0) rect = foundRect;
+    else rect = host.getBoundingClientRect();
+  }
+
+  const width = rect.width > 0 ? rect.width : pageW;
+  return {
+    left: Number(rect.left) || 0,
+    top: Number(rect.top) || 0,
+    width,
+    height: rect.height > 0 ? rect.height : pageH,
+    scale: rect.width > 0 ? width / pageW : rect.height / pageH,
+  };
+}
+
+/**
  * Try it: play the current page's moves once in an overlay above the editing
  * canvas (mountMotion with once: true), then remove the overlay. The canvas, the
  * comic, undo and autosave are untouched.
+ *
+ * The overlay covers exactly the displayed page, and nothing but it: a page
+ * zoomed in so that part of it is scrolled out of the stage is clipped to the
+ * stage's own box, so the preview never paints over the tools beside the page.
+ *
  * @param {object} editor
  * @param {HTMLElement} host
  * @returns {Promise<void>}
@@ -308,33 +362,55 @@ export async function tryIt(editor, host) {
 
   const doc = host.ownerDocument || globalThis.document;
   const win = doc.defaultView || globalThis;
-  const rect = host.getBoundingClientRect();
-  const width = rect.width > 0 ? rect.width : comic.page.width;
+  const box = pageBoxOnScreen(editor, host);
+  if (!box) return;
+  const stage = host.getBoundingClientRect();
+
+  // The part of the page the child can actually see: the page box, cut to the
+  // stage (a zoomed page is bigger than the stage and scrolls inside it).
+  const left = Math.max(box.left, Number(stage.left) || 0);
+  const top = Math.max(box.top, Number(stage.top) || 0);
+  const right = Math.min(box.left + box.width, (Number(stage.left) || 0) + (stage.width || 0));
+  const bottom = Math.min(box.top + box.height, (Number(stage.top) || 0) + (stage.height || 0));
+  const width = right - left;
+  const height = bottom - top;
+  // Nothing of the page on screen: nothing to play over.
+  if (!(width > 0) || !(height > 0)) return;
 
   // The overlay holds the page picture drawn without its movers, so nothing is
   // ever drawn twice. Inline placement only: no new CSS rule.
   const overlay = doc.createElement('div');
   overlay.setAttribute('aria-hidden', 'true');
   overlay.style.position = 'fixed';
-  overlay.style.left = `${rect.left}px`;
-  overlay.style.top = `${rect.top}px`;
+  overlay.style.left = `${left}px`;
+  overlay.style.top = `${top}px`;
   overlay.style.width = `${width}px`;
-  overlay.style.height = `${rect.height > 0 ? rect.height : comic.page.height}px`;
+  overlay.style.height = `${height}px`;
   overlay.style.overflow = 'hidden';
   overlay.style.pointerEvents = 'none';
   overlay.style.zIndex = '8';
   doc.body.append(overlay);
+
+  // The page itself, at the page's own size, put back where it is on screen.
+  const frame = doc.createElement('div');
+  frame.setAttribute('aria-hidden', 'true');
+  frame.style.position = 'absolute';
+  frame.style.left = `${box.left - left}px`;
+  frame.style.top = `${box.top - top}px`;
+  frame.style.width = `${box.width}px`;
+  frame.style.height = `${box.height}px`;
+  overlay.append(frame);
 
   let layer = null;
   try {
     // Loaded here so the object bar stays light in the editor.
     const { renderPageImage } = await import('../../canvas/view.js');
     layer = await mountMotion({
-      host: overlay,
+      host: frame,
       comic,
       page,
       assets: editor.assets || null,
-      scale: width / comic.page.width,
+      scale: box.scale,
       reducedMotion: prefersReducedMotion(win),
       once: true,
       renderPageImage,
