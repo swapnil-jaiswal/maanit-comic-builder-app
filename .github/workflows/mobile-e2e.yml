@@ -7,18 +7,21 @@ name: Mobile E2E
 # A job of its own, next to CI, because it runs the current Playwright rather
 # than the Chromium 112 that CI pins for the old laptop.
 #
-# The suite is one long run of 612 checks on six browser projects, and on a cold
-# runner installing the browsers alone can take as long as the checks. Groups of
+# The suite is one long run of 612 checks on six browser projects. Groups of
 # projects run as separate jobs side by side, and each group is cut into shards
-# as well -- WebKit into three, the two phone engines into two, the laptop into
-# two -- so seven legs share the work instead of one queue of 612 checks. No leg
-# can eat the time another leg needs, and a leg that hits a slow apt mirror
-# costs a third of one group, not the whole run.
+# as well -- WebKit into four, the two phone engines into three, the laptop into
+# two -- so nine legs share the work instead of one queue of 612 checks. No leg
+# can eat the time another leg needs.
 #
-# The downloaded browsers are kept between runs: one store per group of legs and
-# per runner image, keyed on the suite's own lockfile, so a warm leg skips the
-# download: it checks the engines it should already hold (a store saved half way
-# heals itself there) and refreshes only the system libraries they need.
+# Every leg runs inside the official Playwright image for the very version in
+# e2e-mobile/package-lock.json. The engines and all the system libraries they
+# need are already in it, so a leg spends its time on checks instead of on
+# `playwright install-deps` (apt): on 2026-12-11 one WebKit leg spent 12 of its
+# 15 minutes in apt and its own checks were cancelled. Nothing is downloaded
+# and nothing is kept between runs, so there is no store to warm, no key to
+# drift and no store to heal. The image tag is the pin; the two guards below
+# fail in seconds, with a message that names the mismatch, if the image ever
+# stops matching what the suite installs.
 
 on:
   pull_request:
@@ -40,6 +43,17 @@ jobs:
   mobile-e2e-tests:
     name: mobile-e2e (${{ matrix.group }} ${{ matrix.shard }}/${{ matrix.shards }})
     runs-on: ubuntu-latest
+    # The suite's own Playwright, whole: the engines and their system libraries
+    # are in this image, so no leg runs `install-deps` (apt) or downloads a
+    # browser. The tag is the version pinned in e2e-mobile/package-lock.json and
+    # must move with it; `-noble` because ubuntu-latest is Ubuntu 24.04 and the
+    # libraries inside the image are built for it. The runner's own image and
+    # its `apt` are not used at all by these legs, which is the point.
+    # Left as the image's default user: Playwright launches Chromium with
+    # --no-sandbox on its own, and root can write the checkout and RUNNER_TEMP
+    # that the laptop legs' second build goes into.
+    container:
+      image: mcr.microsoft.com/playwright:v1.65.2-noble
     # A stuck shard stops here rather than holding a runner for the hour
     # GitHub's default allows. The cap is the leg's own: a laptop leg also
     # builds main, so it needs longer than a leg that only builds the branch.
@@ -51,39 +65,55 @@ jobs:
       matrix:
         include:
           # Safari's engine on the phone in both orientations and the tablet,
-          # in three shards: each leg is a third of those 262 checks.
+          # in four shards: each leg is a quarter of those 262 checks. WebKit is
+          # the slowest engine per check, so it gets the most legs.
           - group: webkit
             shard: 1
-            shards: 3
+            shards: 4
             projects: webkit-iphone-390x844,webkit-iphone-844x390,webkit-ipad-1024x768
             browsers: webkit
             main-build: false
             timeout: 15
           - group: webkit
             shard: 2
-            shards: 3
+            shards: 4
             projects: webkit-iphone-390x844,webkit-iphone-844x390,webkit-ipad-1024x768
             browsers: webkit
             main-build: false
             timeout: 15
           - group: webkit
             shard: 3
-            shards: 3
+            shards: 4
             projects: webkit-iphone-390x844,webkit-iphone-844x390,webkit-ipad-1024x768
             browsers: webkit
             main-build: false
             timeout: 15
-          # One Android phone in each of the other two engines, in two shards.
+          - group: webkit
+            shard: 4
+            shards: 4
+            projects: webkit-iphone-390x844,webkit-iphone-844x390,webkit-ipad-1024x768
+            browsers: webkit
+            main-build: false
+            timeout: 15
+          # One Android phone in each of the other two engines, in three
+          # shards: two engines per leg is the heaviest work after WebKit.
           - group: phones
             shard: 1
-            shards: 2
+            shards: 3
             projects: chromium-pixel-412x915,firefox-412x915
             browsers: chromium firefox
             main-build: false
             timeout: 15
           - group: phones
             shard: 2
-            shards: 2
+            shards: 3
+            projects: chromium-pixel-412x915,firefox-412x915
+            browsers: chromium firefox
+            main-build: false
+            timeout: 15
+          - group: phones
+            shard: 3
+            shards: 3
             projects: chromium-pixel-412x915,firefox-412x915
             browsers: chromium firefox
             main-build: false
@@ -163,49 +193,44 @@ jobs:
       # The suite's own Playwright, so its browser versions are its own.
       - run: npm ci
         working-directory: e2e-mobile
-      # The engine the runner image provides (ImageOS, e.g. ubuntu24). A step's
-      # `with:` cannot read it -- ImageOS is the runner's own variable and is
-      # not in the `env` context, so an expression asking that context for it is
-      # always empty and the key silently dropped the image. So it is read into
-      # a step output instead.
-      - name: Runner image
-        id: image
-        run: echo "os=$ImageOS" >> "$GITHUB_OUTPUT"
-      # The engines a cold leg downloads once and every later leg of its own
-      # group reuses. Keyed on the leg's group, because each leg installs only
-      # the browsers its projects launch: one key for the whole run let a WebKit
-      # leg save its store first, every Chromium-only leg restore it, skip the
-      # install, and fail with "Executable doesn't exist". Keyed on the runner
-      # image too (from the step above), so a new image does not inherit
-      # browsers built for the old one's libraries. And on the suite's lockfile,
-      # so a Playwright upgrade is a new key and a full install.
-      - name: Keep the engines between runs
-        id: engines
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        with:
-          path: ~/.cache/ms-playwright
-          key: playwright-${{ runner.os }}-${{ steps.image.outputs.os }}-${{ matrix.group }}-${{ hashFiles('e2e-mobile/package-lock.json') }}
-      # WebKit and Firefox need libraries a bare runner does not have. Each leg
-      # installs only the engines its own projects use, and only when the cache
-      # missed: on a hit, the system libraries still need installing.
-      - name: Install the engines this leg runs
-        if: steps.engines.outputs.cache-hit != 'true'
-        run: npx playwright install --with-deps ${{ matrix.browsers }}
+      # The image has to be the suite's Playwright, exactly: the engines baked
+      # into it are the ones that version asks for, and its tag is the only
+      # thing that says so. The version is read back from the suite's own
+      # install, so a tag bumped without the lockfile (or the reverse) stops
+      # here, in seconds, with both versions in the message -- rather than as
+      # "Executable doesn't exist" out of one shard, late, looking like a flake.
+      - name: The image is the Playwright the suite pinned
+        run: |
+          pinned=1.65.2
+          # The path, not `npx`: npx would happily fall back to a globally
+          # installed Playwright and compare the wrong thing.
+          got=$(./node_modules/.bin/playwright --version | awk '{print $NF}')
+          echo "image tag: v$pinned (mcr.microsoft.com/playwright:v$pinned-noble)"
+          echo "e2e-mobile: $got"
+          if [ "$got" != "$pinned" ]; then
+            echo "::error::the container image is Playwright $pinned but e2e-mobile/package-lock.json installs $got: move the image tag and this pin together"
+            exit 1
+          fi
         working-directory: e2e-mobile
-      # A store saved by a leg whose download was cut short restores under the
-      # right key with no completion marker, and Playwright only notices the
-      # missing engine when a project launches it. So the engines are asked for
-      # again first -- no apt, no sudo: on a whole store this reads the marker
-      # and returns in seconds, on a partial one it fetches that engine again.
-      # Then only the system libraries are refreshed.
-      - name: Heal a store an earlier leg saved half way
-        if: steps.engines.outputs.cache-hit == 'true'
-        run: npx playwright install ${{ matrix.browsers }}
-        working-directory: e2e-mobile
-      - name: Refresh the system libraries the engines need
-        if: steps.engines.outputs.cache-hit == 'true'
-        run: npx playwright install-deps ${{ matrix.browsers }}
-        working-directory: e2e-mobile
+      # The engines come with the image, under $PLAYWRIGHT_BROWSERS_PATH, built
+      # against its own system libraries: no download and no apt on any run,
+      # which is exactly what the twelve minutes of apt on 2026-12-11 was
+      # buying. Said out loud here, per engine, rather than discovered by a test.
+      - name: The image carries the engines this leg runs
+        run: |
+          store="${PLAYWRIGHT_BROWSERS_PATH:-/ms-playwright}"
+          echo "engines in $store:"
+          missing=0
+          for engine in ${{ matrix.browsers }}; do
+            dir=$(ls -d "$store/$engine"-* 2>/dev/null | head -n1)
+            if [ -n "$dir" ]; then
+              echo "  $engine: $dir"
+            else
+              echo "::error::$engine is not in $store: this image does not carry the engine this leg runs"
+              missing=1
+            fi
+          done
+          [ "$missing" = "0" ] || exit 1
       - name: The suite, this group's projects, this leg's shard
         env:
           # The build of main that the laptop is compared against. Outside the
@@ -218,13 +243,13 @@ jobs:
           for project in $(echo "$PW_PROJECTS" | tr ',' ' '); do
             projects+=("--project=$project")
           done
-          # Two workers per leg: seven legs already share the fan-out, and two
+          # Two workers per leg: nine legs already share the fan-out, and two
           # Chromium/WebKit windows per runner stay inside the runner's memory.
           npx playwright test --reporter=line --workers=2 \
             --shard "${{ matrix.shard }}/${{ matrix.shards }}" "${projects[@]}"
         working-directory: e2e-mobile
       # What a failed shard saw, named for the group and the shard so the right
-      # leg's traces can be found in a run with seven of them.
+      # leg's traces can be found in a run with nine of them.
       - name: Keep the traces of a failed leg
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -236,7 +261,7 @@ jobs:
 
   # The check name branch protection requires, kept as it was: one job named
   # "mobile-e2e" that passes only when every shard of every group passed. The
-  # legs themselves are "mobile-e2e (webkit 1/3)" and so on, and are not
+  # legs themselves are "mobile-e2e (webkit 1/4)" and so on, and are not
   # required. A cancelled or skipped leg is not a pass.
   mobile-e2e:
     name: mobile-e2e
