@@ -69,3 +69,50 @@ describe('sideBySide', () => {
     expect(plan[1].frame).toBe(frame);
   });
 });
+
+// Reviewed failures (Opus, Sol): a box must never be committed outside the
+// panel. Gaps close up first, then the row (character and things together)
+// shrinks; a panel too narrow for that takes the alone placement instead.
+describe('sideBySide never leaves the panel', () => {
+  const allInside = (f, boxes) => boxes.every((box) => within(box, f));
+
+  it('fits a row in a narrow 300x900 panel, every box inside it', () => {
+    const narrow = { id: 'p', x: 0, y: 0, w: 300, h: 900 };
+    for (const thing of [{ width: 200, height: 200 }, { width: 600, height: 200 }, { width: 80, height: 400 }]) {
+      const out = sideBySide(narrow, { width: 300, height: 600 }, [thing]);
+      expect(allInside(narrow, [out.character, ...out.things])).toBe(true);
+      expect(out.things[0].x).toBeGreaterThanOrEqual(out.character.x + out.character.w);
+      expect(out.things[0].h / out.character.h).toBeGreaterThanOrEqual(0.4);
+      expect(out.things[0].h / out.character.h).toBeLessThanOrEqual(0.6);
+    }
+  });
+
+  it('keeps a 1000x800 character and his object inside a 560x500 panel, at 0.4-0.6 of him', () => {
+    const small = { id: 'p', x: 0, y: 0, w: 560, h: 500 };
+    const out = sideBySide(small, { width: 1000, height: 800 }, [{ width: 200, height: 200 }]);
+    expect(allInside(small, [out.character, ...out.things])).toBe(true);
+    expect(out.things[0].h / out.character.h).toBeGreaterThanOrEqual(0.45);
+    expect(out.things[0].h / out.character.h).toBeLessThanOrEqual(0.55);
+    expect(Math.abs((out.things[0].y + out.things[0].h) - (out.character.y + out.character.h))).toBeLessThanOrEqual(1);
+  });
+
+  it('puts 8 objects in (30,30,100,600) back inside the panel, never outside it (Sol)', () => {
+    const sliver = { id: 'p', x: 30, y: 30, w: 100, h: 600 };
+    const eight = Array.from({ length: 8 }, () => ({ width: 200, height: 200 }));
+    const out = sideBySide(sliver, { width: 300, height: 600 }, eight);
+    expect(out.things).toHaveLength(8);
+    expect(allInside(sliver, [out.character, ...out.things])).toBe(true);
+    // Too narrow for a row: the alone placement, which placeInFrame owns.
+    const alone = placeInFrame('object', 200, 200, sliver);
+    expect(out.things[0]).toEqual(alone);
+  });
+
+  it('closes the gaps before it shrinks the character', () => {
+    const wide = { id: 'p', x: 0, y: 0, w: 1000, h: 600 };
+    const out = sideBySide(wide, hero, [ball]);
+    // Wide enough at its full size: nothing shrinks.
+    expect(out.character.h).toBe(placeInFrame('character', hero.width, hero.height, wide).h);
+    expect(out.things[0].h / out.character.h).toBeGreaterThanOrEqual(0.45);
+    expect(allInside(wide, [out.character, ...out.things])).toBe(true);
+  });
+});

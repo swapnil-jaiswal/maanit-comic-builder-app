@@ -26,7 +26,7 @@
  * picture never comes here at all — images/index.js keeps today's smart paste
  * for that.
  */
-import { addObject } from '../../core/edits.js';
+import { addObject, updateObject } from '../../core/edits.js';
 import { addAssetCommand } from '../../core/assetEdits.js';
 import { createObject } from '../../format/comic.js';
 import { KINDS, backIndex, pageFrame, placeInFrame, targetFrame } from '../../core/placeInPanel.js';
@@ -810,52 +810,12 @@ async function prepareOne(editor, line, frame, page, ledger) {
 /**
  * The boxes of a panel's objects once the character has his place there.
  *
- * sideBySide (./batch.js) says how big each thing is, how far it stands from the
- * character and that it stands on his ground line. The character himself is put
- * on the page by addPictureCharacter (mychars/save.js), which stands him in the
- * middle of the panel, so the row is laid beside his real right edge — and it
- * shrinks rather than leave the panel, as sideBySide's own rule does.
- * @param {object} frame  the panel both are in
- * @param {{ x: number, y: number, w: number, h: number, panelId: string | null }} alone
- *   the character's box as placeInFrame gives it (the one he is put in)
- * @param {{ character: object, things: object[] }} layout  sideBySide's answer
- * @returns {{ x: number, y: number, w: number, h: number }[]}
- */
-function besideTheCharacter(frame, alone, layout) {
-  const sizes = layout.things.map((box) => ({ w: box.w, h: box.h }));
-  if (!sizes.length) return [];
-  const first = layout.things[0];
-  const gap = Math.max(1, first.x - (layout.character.x + layout.character.w));
-  const start = alone.x + alone.w + gap;
-  const bottom = alone.y + alone.h;
-  const right = frame.x + frame.w;
-  const lay = (scale) => {
-    let x = start;
-    return sizes.map((size, index) => {
-      const w = Math.max(1, Math.floor(size.w * scale));
-      const h = Math.max(1, Math.floor(size.h * scale));
-      const box = { x, y: bottom - h, w, h };
-      x += w + (index < sizes.length - 1 ? gap : 0);
-      return box;
-    });
-  };
-  const endOf = (boxes) => boxes[boxes.length - 1].x + boxes[boxes.length - 1].w;
-  let scale = 1;
-  let boxes = lay(scale);
-  for (let guard = 0; guard < 12 && endOf(boxes) > right; guard += 1) {
-    const widths = boxes.reduce((sum, box) => sum + box.w, 0);
-    const spare = right - start - gap * (sizes.length - 1);
-    scale = widths > 0 && spare > 0 ? Math.min(scale * 0.99, (scale * spare) / widths) : scale * 0.9;
-    boxes = lay(scale);
-  }
-  return boxes;
-}
-
-/**
- * Stand each panel's objects beside the character that lands in that panel.
- *
- * A panel that gets several characters keeps the first one as the one the row
- * stands beside; the others keep the place they would have alone.
+ * sideBySide (./batch.js) says where the character stands (left of the panel's
+ * centre) and how big each thing is, how far it stands from him and that it
+ * stands on his ground line, and it never returns a box outside the panel. The
+ * character's box is handed back with each object's, and both are put on the
+ * page in the same undo step (updateObject on the character, the box on the
+ * object), so one undo still takes the whole press back.
  * @param {{ line?: object, character?: object, object?: object,
  *           entry: { width: number, height: number } }[]} prepared
  */
@@ -873,7 +833,9 @@ function standBesideTheCharacter(prepared) {
     const panel = panels.get(key);
     if (one.character) {
       if (!panel.hero) panel.hero = one;
-    } else if (one.object) {
+    } else if (one.object && one.line && one.line.kind === 'object') {
+      // Only an OBJECT row joins the row beside him. A background keeps the box
+      // that fills its panel, exactly as it does on main: it is not a thing.
       panel.things.push(one);
     }
   }
@@ -881,21 +843,20 @@ function standBesideTheCharacter(prepared) {
     const { frame } = panel;
     if (!panel.hero || !panel.things.length) continue;
     const hero = panel.hero.entry;
-    const alone = placeInFrame('character', hero.width, hero.height, frame);
     const layout = sideBySide(
       frame,
       { width: hero.width, height: hero.height },
       panel.things.map((one) => ({ width: one.entry.width, height: one.entry.height })),
     );
-    const boxes = besideTheCharacter(frame, alone, layout);
+    panel.hero.heroBox = layout.character;
     panel.things.forEach((one, index) => {
-      const box = boxes[index];
+      const box = layout.things[index];
       if (!box) return;
       one.object.x = box.x;
       one.object.y = box.y;
       one.object.w = box.w;
       one.object.h = box.h;
-      one.object.panelId = alone.panelId;
+      one.object.panelId = box.panelId;
     });
   }
 }
@@ -1033,7 +994,7 @@ async function useBatch(editor, rows, ctx) {
         // The planned panel is the one the frame's centre is in, so the rules
         // of placement (A0) put the character on that panel's floor.
         const frame = one.frame || whole;
-        addPictureCharacter(editor, {
+        const placed = addPictureCharacter(editor, {
           name: one.character.name,
           poseName: one.character.poseName,
           entry: one.entry,
@@ -1044,6 +1005,20 @@ async function useBatch(editor, rows, ctx) {
           },
           label: BATCH_STEP,
         });
+        // sideBySide's own box for him (left of the panel's centre, beside his
+        // objects, or the alone placement when the panel is too narrow) — put
+        // on the page here, inside the same undo step, never after it.
+        const box = one.heroBox;
+        if (box && (box.x !== placed.x || box.y !== placed.y
+          || box.w !== placed.w || box.h !== placed.h)) {
+          editor.stack.execute(updateObject(comic, page.id, placed.id, {
+            x: box.x,
+            y: box.y,
+            w: box.w,
+            h: box.h,
+            panelId: box.panelId,
+          }, BATCH_STEP));
+        }
         continue;
       }
       editor.stack.execute(addObject(comic, page.id, one.object, one.index));

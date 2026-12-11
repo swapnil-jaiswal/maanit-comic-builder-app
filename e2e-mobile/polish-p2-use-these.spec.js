@@ -64,6 +64,8 @@ async function savedComic(page) {
 // ------------------------------------------------------------------ Polish P2
 // Item 2: a character and an object from one "Use these" never sit on each other.
 // Fails on main: both are centred in the same panel, the object over the legs.
+// The background row of the same press must keep filling its panel (it is not a
+// "thing" beside the hero), which is where PR 57 broke it.
 test('polish P2: Use these stands the object beside the character, on his ground line', async ({ page }) => {
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
@@ -87,7 +89,15 @@ test('polish P2: Use these stands the object beside the character, on his ground
     g = ball.getContext('2d');
     g.fillStyle = '#ffffff'; g.fillRect(0, 0, 300, 300);
     g.fillStyle = '#d02020'; g.beginPath(); g.arc(150, 150, 120, 0, Math.PI * 2); g.fill();
-    for (const [name, c] of [['hero.png', hero], ['ball.png', ball]]) {
+    // A busy wide picture: the background row of the same press.
+    const place = document.createElement('canvas');
+    place.width = 600; place.height = 400;
+    g = place.getContext('2d');
+    for (let i = 0; i < 12; i += 1) {
+      g.fillStyle = i % 2 ? '#8fd0e8' : '#c8e6a0';
+      g.fillRect((i % 4) * 150, Math.floor(i / 4) * 133, 150, 134);
+    }
+    for (const [name, c] of [['hero.png', hero], ['ball.png', ball], ['place.png', place]]) {
       const blob = await new Promise((resolve) => c.toBlob(resolve, 'image/png'));
       data.items.add(new File([blob], name, { type: 'image/png' }));
     }
@@ -95,17 +105,25 @@ test('polish P2: Use these stands the object beside the character, on his ground
     target.dispatchEvent(new DragEvent('dragover', { dataTransfer: data, bubbles: true, cancelable: true, clientX: x, clientY: y }));
     target.dispatchEvent(new DragEvent('drop', { dataTransfer: data, bubbles: true, cancelable: true, clientX: x, clientY: y }));
   }, at);
-  await expect(page.getByRole('button', { name: '✖️ Leave this one out' })).toHaveCount(2);
+  await expect(page.getByRole('button', { name: '✖️ Leave this one out' })).toHaveCount(3);
   // The kinds are set by hand, so the check does not lean on the guess.
   await page.locator('[data-kind="character"]').nth(0).click();
   await page.locator('[data-kind="object"]').nth(1).click();
+  await page.locator('[data-kind="background"]').nth(2).click();
   await page.getByRole('button', { name: '✅ Use these' }).click();
   await expect(page.getByRole('button', { name: '✅ Use these' })).toBeHidden();
 
   const added = await savedComic(page);
   const objects = added.pages[0].objects;
   const hero = objects.find((o) => o.type === 'character');
-  const thing = objects.find((o) => o.type === 'image');
+  // The background row keeps filling its panel: its box IS the panel.
+  const panel = PANELS[0];
+  const backdrop = objects.find((o) => o.type === 'image'
+    && o.x === panel.x && o.y === panel.y && o.w === panel.w && o.h === panel.h);
+  expect(backdrop, 'a background that fills the panel it was planned for').toBeTruthy();
+  expect(backdrop.panelId).toBe('panel_1');
+  // The ball is the other picture, beside the hero and inside the same panel.
+  const thing = objects.find((o) => o.type === 'image' && o !== backdrop);
   expect(hero && thing).toBeTruthy();
   expect(thing.panelId).toBe(hero.panelId);
   const overlap = hero.x < thing.x + thing.w && thing.x < hero.x + hero.w && hero.y < thing.y + thing.h && thing.y < hero.y + hero.h;
@@ -113,5 +131,12 @@ test('polish P2: Use these stands the object beside the character, on his ground
   expect(Math.abs((thing.y + thing.h) - (hero.y + hero.h))).toBeLessThanOrEqual(2);
   expect(thing.h / hero.h).toBeGreaterThan(0.4);
   expect(thing.h / hero.h).toBeLessThan(0.6);
+  // Nothing the press committed is outside the panel it went into.
+  for (const box of [hero, thing]) {
+    expect(box.x).toBeGreaterThanOrEqual(panel.x);
+    expect(box.y).toBeGreaterThanOrEqual(panel.y);
+    expect(box.x + box.w).toBeLessThanOrEqual(panel.x + panel.w);
+    expect(box.y + box.h).toBeLessThanOrEqual(panel.y + panel.h);
+  }
   expect(errors).toEqual([]);
 });

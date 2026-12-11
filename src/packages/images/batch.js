@@ -323,16 +323,45 @@ const THING_SHARE = 0.5;
 const CHARACTER_LEFT = 0.25;
 /** The gap between pictures, as a share of the panel's width. */
 const SIDE_GAP = 0.015;
+/** The least gap two pictures in a row keep, in whole pixels. */
+const MIN_GAP = 1;
+/** The smallest share of the character's own size a row may shrink to. */
+const ROW_FLOOR = 0.15;
+
+/**
+ * One box, pulled inside the frame: a box that would leave the panel by a
+ * pixel of rounding is moved back in, and one bigger than the panel is cut.
+ * @param {{ x: number, y: number, w: number, h: number }} box
+ * @param {{ x: number, y: number, w: number, h: number }} f  the frame
+ * @param {string | null} panelId
+ * @returns {{ x: number, y: number, w: number, h: number, panelId: string | null }}
+ */
+function insideFrame(box, f, panelId) {
+  const fx = Number(f.x) || 0;
+  const fy = Number(f.y) || 0;
+  const fw = Number(f.w);
+  const fh = Number(f.h);
+  const w = Math.max(1, Math.min(Math.round(box.w), Math.floor(fw)));
+  const h = Math.max(1, Math.min(Math.round(box.h), Math.floor(fh)));
+  const x = Math.max(Math.round(fx), Math.min(Math.round(box.x), Math.floor(fx + fw - w)));
+  const y = Math.max(Math.round(fy), Math.min(Math.round(box.y), Math.floor(fy + fh - h)));
+  return { x, y, w, h, panelId };
+}
 
 /**
  * The boxes for a character and the things beside him, in one panel.
  *
  * A character and an object brought in by one press of "✅ Use these" used to
  * be centred in the same panel, so the object stood on the character's legs.
- * Here the character keeps the size he has alone and steps left of the panel's
- * centre; each thing is about half his height (THING_SHARE), keeps its shape,
- * stands on the same ground line, and the row shrinks rather than leave the
- * panel when the panel is narrow.
+ * Here the character steps left of the panel's centre and each thing is about
+ * half his height (THING_SHARE), keeps its shape and stands on the same ground
+ * line.
+ *
+ * Nothing this returns ever leaves the panel. When the row is too wide the
+ * gaps close up first, then the whole row (the character with the things, so
+ * their share of his height holds) shrinks together; a panel too narrow for
+ * even that gets the "alone" placement instead — the character centred and
+ * every thing at the size it would have on its own, all inside the panel.
  * @param {{ id?: string | null, x: number, y: number, w: number, h: number }} frame
  * @param {{ width: number, height: number }} character  picture size in px
  * @param {{ width: number, height: number }[]} things  each picture's size in px
@@ -344,56 +373,84 @@ export function sideBySide(frame, character, things) {
   const hero = character && typeof character === 'object' ? character : {};
   // placeInFrame holds the rules (and the words) for the panel and the sizes.
   const alone = placeInFrame('character', hero.width, hero.height, frame);
-  const panelId = alone.panelId;
-  const bottom = alone.y + alone.h;
   const f = frame && typeof frame === 'object' ? frame : {};
   const fx = Number(f.x) || 0;
   const fw = Number(f.w);
-  const side = Number.isFinite(fw) && fw > 0 ? fw : alone.w;
+  const panelId = alone.panelId;
+  const ground = alone.y + alone.h;
 
-  // The character keeps his size and stands left of the middle of the panel.
-  const heroBox = {
-    x: Math.round(fx + (side - alone.w) * CHARACTER_LEFT),
-    y: alone.y,
-    w: alone.w,
-    h: alone.h,
-    panelId,
-  };
-  const gap = Math.max(2, Math.round(side * SIDE_GAP));
-  const height = Math.max(1, Math.round(alone.h * THING_SHARE));
-
-  // Each thing's shape comes from the placement rules; only the height changes.
-  const sizes = [];
+  // Each thing at the size it has beside him alone: half his height, its own
+  // shape. placeInFrame is asked first, so a broken size throws its words.
+  const baseH = Math.max(1, Math.round(alone.h * THING_SHARE));
+  const shapes = [];
   for (const thing of Array.isArray(things) ? things : []) {
     if (!thing || typeof thing !== 'object') continue;
-    const box = placeInFrame('object', thing.width, thing.height, frame);
-    const ratio = box.w / box.h;
-    sizes.push({ w: Math.max(1, Math.round(height * ratio)), h: height });
+    const shape = placeInFrame('object', thing.width, thing.height, frame);
+    shapes.push({ ratio: shape.w / shape.h, alone: shape });
+  }
+  const heroAlone = { x: alone.x, y: alone.y, w: alone.w, h: alone.h, panelId };
+  if (!shapes.length) return { character: heroAlone, things: [] };
+
+  // The widest a row may be at scale s: the character's own share of the room
+  // beside him ((1 - CHARACTER_LEFT) of the panel, less his width) plus every
+  // thing's width, which grow with s; the gaps do not. So the biggest scale
+  // that fits a gap g has a closed form, and the gaps try widest first.
+  const sumWidth = shapes.reduce((sum, shape) => sum + shape.ratio * baseH, 0);
+  const slope = (1 - CHARACTER_LEFT) * alone.w + sumWidth;
+  const baseGap = Math.max(2, Math.round(fw * SIDE_GAP));
+  const gaps = [];
+  for (const gap of [baseGap, Math.round(baseGap / 2), MIN_GAP]) {
+    if (gap >= MIN_GAP && !gaps.includes(gap)) gaps.push(gap);
+  }
+  let gap = MIN_GAP;
+  let scale = 0;
+  for (const candidate of gaps) {
+    const room = fw * (1 - CHARACTER_LEFT) - shapes.length * candidate;
+    const fits = slope > 0 ? room / slope : 0;
+    if (fits >= 1) {
+      gap = candidate;
+      scale = 1;
+      break;
+    }
+    // Gaps close up before the row shrinks, so the biggest scale wins.
+    if (fits > scale) {
+      gap = candidate;
+      scale = fits;
+    }
+  }
+  scale = Math.min(1, scale);
+
+  // Too narrow for a row worth having (a sliver of a character): everything
+  // takes its alone placement inside the panel instead.
+  if (!(scale >= ROW_FLOOR)) {
+    return {
+      character: heroAlone,
+      things: shapes.map((shape) => insideFrame(shape.alone, f, panelId)),
+    };
   }
 
-  // Whole pixels, rounded down beside him: rounding never pushes the row out.
-  const lay = (scale) => {
-    let x = heroBox.x + heroBox.w + gap;
-    const boxes = [];
-    for (let i = 0; i < sizes.length; i += 1) {
-      const w = Math.max(1, Math.floor(sizes[i].w * scale));
-      const h = Math.max(1, Math.floor(sizes[i].h * scale));
-      boxes.push({ x, y: bottom - h, w, h, panelId });
-      x += w + gap;
-    }
-    return boxes;
-  };
-  const used = (boxes) => boxes.reduce((sum, box) => sum + box.w, 0) + gap * Math.max(0, boxes.length - 1);
-  const room = fx + side - (heroBox.x + heroBox.w) - gap;
+  // The character keeps his ground line and steps left of the panel's centre.
+  const heroW = Math.max(1, Math.floor(alone.w * scale));
+  const heroH = Math.max(1, Math.floor(alone.h * scale));
+  const x0 = Math.round(fx + Math.max(0, fw - heroW) * CHARACTER_LEFT);
+  const heroBox = insideFrame({ x: x0, y: ground - heroH, w: heroW, h: heroH }, f, panelId);
 
-  let scale = 1;
-  let boxes = lay(scale);
-  for (let guard = 0; guard < 12 && sizes.length && used(boxes) > room; guard += 1) {
-    const spare = room - gap * Math.max(0, sizes.length - 1);
-    const widths = boxes.reduce((sum, box) => sum + box.w, 0);
-    // The row shrinks together: every thing keeps its share and its ground line.
-    scale = widths > 0 && spare > 0 ? Math.min(scale * 0.99, (scale * spare) / widths) : scale * 0.9;
-    boxes = lay(scale);
+  const right = fx + fw;
+  let x = heroBox.x + heroBox.w + gap;
+  const boxes = shapes.map((shape) => {
+    const w = Math.max(1, Math.floor(shape.ratio * baseH * scale));
+    const h = Math.max(1, Math.round(w / shape.ratio));
+    const box = insideFrame({ x, y: ground - h, w, h }, f, panelId);
+    x = box.x + box.w + gap;
+    return box;
+  });
+  // Rounding never pushes a box out, but the last one is checked against the
+  // panel's right edge all the same: the row may only ever end inside it.
+  for (let i = 0; i < boxes.length; i += 1) {
+    if (boxes[i].x + boxes[i].w <= right) continue;
+    const spare = Math.max(1, Math.floor(right - boxes[i].x));
+    boxes[i] = insideFrame({ x: right - spare, y: boxes[i].y, w: spare, h: boxes[i].h }, f, panelId);
   }
   return { character: heroBox, things: boxes };
 }
+
