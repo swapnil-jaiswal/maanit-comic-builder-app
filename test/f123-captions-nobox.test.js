@@ -179,6 +179,12 @@ describe('the caption renderer', () => {
       constructor(text, options) { Object.assign(this, options); this.text = text; this.kind = 'textbox'; }
       set(next) { Object.assign(this, next); }
     },
+    Text: class Text {
+      constructor(text, options) { Object.assign(this, options); this.text = text; this.kind = 'text'; this.width = (options && options.fontSize ? options.fontSize : 40) * 0.6 * String(text).length; this.height = options && options.fontSize ? options.fontSize : 40; }
+      set(next) { Object.assign(this, next); }
+      getScaledWidth() { return this.width; }
+      getScaledHeight() { return this.height; }
+    },
     Group: class Group { constructor(parts, options) { this.parts = parts; Object.assign(this, options); this.kind = 'group'; } },
     LayoutManager: class LayoutManager { constructor(layout) { this.layout = layout; } },
     FixedLayout: class FixedLayout {},
@@ -221,8 +227,12 @@ describe('the caption renderer', () => {
 
   it('draws a fancy title with the fancy parts, not with paper and plain letters', async () => {
     const parts = await partsFor(caption({ fancy: { look: 'hero', colours: 'red', curve: 1, pop: true } }));
-    expect(parts).toHaveLength(1);
-    expect(parts[0].kind).toBe('textbox');
-    expect(parts[0].fontFamily).toBe('comic-fancy-title');
+    // The real fancy art (fancy/render.js): letters in the title font, and no
+    // caption paper or plain caption words.
+    const { FANCY_FONT_FAMILY } = await import('../src/packages/captions/fancy/render.js');
+    expect(parts.length).toBeGreaterThan(1);
+    expect(parts.some((p) => p.kind === 'text' && p.fontFamily === FANCY_FONT_FAMILY)).toBe(true);
+    expect(parts.some((p) => p.kind === 'textbox')).toBe(false);
+    expect(parts.some((p) => p.kind === 'rect' && p.fill === '#fff6c8')).toBe(false);
   });
 });

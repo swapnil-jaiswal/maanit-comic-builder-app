@@ -276,7 +276,7 @@ for (const size of SIZES) {
       expect(turned.sticker.flipY).toBe(true);
       expect(turned.sticker.turnY).toBe(30);
       expect(turned.sticker.tipX).toBe(-15);
-      expect(turned.comic.version).toBe(6);
+      expect(turned.comic.version).toBe(7);
 
       // Flat again takes both fields off (and the pad back to 0°), and one
       // Undo puts them back.

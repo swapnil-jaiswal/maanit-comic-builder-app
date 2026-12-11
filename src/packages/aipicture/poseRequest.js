@@ -1,4 +1,3 @@
-/* eslint-disable no-unused-vars */
 /**
  * CONTRACT (owner B2). The Turn pad's "Add a pose" line asks the dialog to open
  * in character mode with a pose set, with no import between objects/ and
@@ -16,4 +15,8 @@ export const ADD_POSE_LINE = 'Want his side or back? ➕ Add a pose';
  * @param {EventTarget} [target] default document
  * @returns {void}
  */
-export function askForPose(pose, target) { throw new Error('not built yet'); }
+export function askForPose(pose, target) {
+  const on = target || (typeof document === 'undefined' ? null : document);
+  if (!on || typeof on.dispatchEvent !== 'function') return;
+  on.dispatchEvent(new CustomEvent(POSE_EVENT, { detail: { pose: String(pose || '') } }));
+}
