@@ -1043,11 +1043,6 @@ function setupStylePopover(editor) {
   }
   anyColour(wordsRow, 'Words: any colour',
     (object, hex) => applyLook(editor, object, { color: hex }, 'word colour'));
-  // The spoken name avoids the word "letter": a spec (and a screen reader)
-  // looking for the PDF's "Letter" paper must not land on this button.
-  button(wordsRow, '🎯 Pick for me', 'Colours that read on the picture',
-    (object) => applyPick(editor, object),
-    () => false);
 
   const boxRow = group('Box');
   for (const colour of BOX_COLOURS) {
@@ -1110,18 +1105,6 @@ function setupStylePopover(editor) {
       (object) => applyLook(editor, object, { box: shape.value }, 'box shape'),
       (object) => (object.box || 'square') === shape.value);
   }
-  // "No box" is written straight onto the caption, because a caption without
-  // paper also takes the thin letter outline and the ink that reads on the
-  // picture - one tap, one Undo step (src/packages/captions/noBox.js).
-  button(shapeRow, '🚫 No box', 'Box shape none', (object) => applyNoBox(editor, object),
-    (object) => isNoBox(object));
-
-  const snapRow = group('Snap');
-  for (const place of SNAP_PLACES) {
-    button(snapRow, place.label, `Snap to the ${place.text.toLowerCase()}`,
-      (object) => applySnap(editor, object, place.id),
-      () => false);
-  }
 
   const presetRow = group('⭐ Ready-made', true);
   presetRow.classList.add('captions-style-presets');
@@ -1130,12 +1113,40 @@ function setupStylePopover(editor) {
       (object) => applyCaptionPreset(editor, object, preset),
       () => false).classList.add('captions-style-preset');
   }
+
+  // Everything the F4 and F5 round added comes AFTER every group the panel
+  // already had, in this order: No box, Pick for me, the two story words, the
+  // snap buttons, the fancy title. The dock scrolls, so a new control sits
+  // below the ones a child already knows, and each existing button keeps the
+  // place main gives it - which is what makes the laptop's caption-dock picture
+  // pixel-identical to main (e2e-mobile/laptop-same.spec.js).
+  const noBoxRow = group('No box');
+  // "No box" is written straight onto the caption, because a caption without
+  // paper also takes the thin letter outline and the ink that reads on the
+  // picture - one tap, one Undo step (src/packages/captions/noBox.js).
+  button(noBoxRow, '🚫 No box', 'Box shape none', (object) => applyNoBox(editor, object),
+    (object) => isNoBox(object));
+  // The spoken name avoids the word "letter": a spec (and a screen reader)
+  // looking for the PDF's "Letter" paper must not land on this button.
+  button(noBoxRow, '🎯 Pick for me', 'Colours that read on the picture',
+    (object) => applyPick(editor, object),
+    () => false);
+
+  const looksRow = group('💥 Story words', true);
+  looksRow.classList.add('captions-style-presets');
   for (const look of NO_BOX_LOOKS) {
-    const b = button(presetRow, `${look.emoji} ${look.label}`, `Ready-made ${look.label}`,
+    const b = button(looksRow, `${look.emoji} ${look.label}`, `Ready-made ${look.label}`,
       (object) => applyNoBoxLook(editor, object, look),
       () => false);
     b.title = look.hint;
     b.classList.add('captions-style-preset');
+  }
+
+  const snapRow = group('📌 Snap');
+  for (const place of SNAP_PLACES) {
+    button(snapRow, place.label, `Snap to the ${place.text.toLowerCase()}`,
+      (object) => applySnap(editor, object, place.id),
+      () => false);
   }
 
   // 🌟 Fancy title: the panel of src/packages/captions/fancy/panel.js (piece
