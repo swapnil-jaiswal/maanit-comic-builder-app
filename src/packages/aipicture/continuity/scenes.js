@@ -16,7 +16,7 @@ import { STYLE_WORDS, LIGHTS } from '../request.js';
  */
 
 /** The one plain line shown under an unticked box for a photo (decision 5). */
-export const PHOTO_REASON = 'The last scene is a photo, so it is not sent unless you tick the box.';
+export const PHOTO_REASON = 'The last scene is a photo, so it is not copied unless you tick the box.';
 
 /**
  * The last background pasted anywhere in this comic: the asset with the

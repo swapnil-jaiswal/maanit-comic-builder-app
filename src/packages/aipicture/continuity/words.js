@@ -8,7 +8,7 @@
  * values while its own module is still being set up, only inside a function.
  */
 
-import { LIGHTS, STYLE_WORDS } from '../request.js';
+import { LIGHTS, SAFETY_LINE, STYLE_WORDS } from '../request.js';
 
 /** @typedef {'moment' | 'newTime' | 'newPlace'} ContinueChoice */
 /** @typedef {{ style?: string, light?: string }} ArtLook */
@@ -70,17 +70,73 @@ function oneLine(value) {
 }
 
 /**
- * The earlier words, at most MAX_PREVIOUS long, cut at a space near the end
- * when there is one, so the quotation never stops mid-word.
- * @param {unknown} previousWords
+ * Where a scene or panel request stops being boilerplate and starts saying
+ * what to draw. The last one in the text is the request's own, because an
+ * older scene quoted inside it sits earlier.
+ */
+const OPENER = /Please draw (?:a background for a kids' comic|one panel of a kids' comic with made-up characters \(not real people\)): /g;
+
+/** Where the child's own words end and the request's fixed tail begins. */
+const TAIL_MARKERS = Object.freeze([
+  '. Style:',
+  ' Style:',
+  ' Shape:',
+  'Do not draw any words',
+  'No letters or numbers anywhere',
+  'Friendly and right for children.',
+  'Make it look 3D',
+  'Show the whole thing',
+  'Plain white background',
+]);
+
+/**
+ * What a stored request actually asked for: the words after the last
+ * "Please draw …", without the fixed tail (style, light, size, no words).
+ * A continuation quotes this, so quoting a request once per scene never
+ * drags the requests before it along, and always reaches the newest place.
+ * Text that is not a request comes back unchanged.
+ * @param {string} line one tidy line
  * @returns {string}
  */
-function quotedWords(previousWords) {
-  const line = oneLine(previousWords);
-  if (line.length <= MAX_PREVIOUS) return line;
-  const cut = line.slice(0, MAX_PREVIOUS);
+function askedOnly(line) {
+  if (!line) return '';
+  let rest = line;
+  if (rest.indexOf(SAFETY_LINE) === 0) rest = rest.slice(SAFETY_LINE.length).trim();
+  OPENER.lastIndex = 0;
+  let cut = -1;
+  let found = OPENER.exec(rest);
+  while (found) {
+    cut = found.index + found[0].length;
+    found = OPENER.exec(rest);
+  }
+  if (cut === -1) return rest;
+  const said = rest.slice(cut);
+  let end = said.length;
+  for (const marker of TAIL_MARKERS) {
+    const at = said.indexOf(marker);
+    if (at !== -1 && at < end) end = at;
+  }
+  const kept = said.slice(0, end).replace(TRAILING_STOPS, '');
+  // A request with nothing after the opener is no better than the whole line.
+  return kept || rest;
+}
+
+/**
+ * One scene's plain description, at most `cap` long (never more than
+ * MAX_PREVIOUS), cut at a space near the end when there is one, so the
+ * quotation never stops mid-word.
+ * @param {unknown} previousWords the earlier scene's words
+ * @param {number} [max] the room the sentence has for the quote
+ * @returns {string}
+ */
+function quotedWords(previousWords, max) {
+  const cap = Number.isFinite(max) && max >= 0 ? Math.min(max, MAX_PREVIOUS) : MAX_PREVIOUS;
+  if (cap < 1) return '';
+  const line = oneLine(askedOnly(oneLine(previousWords)));
+  if (line.length <= cap) return line;
+  const cut = line.slice(0, cap);
   const space = cut.lastIndexOf(' ');
-  const kept = space > MAX_PREVIOUS / 2 ? cut.slice(0, space) : cut;
+  const kept = space > cap / 2 ? cut.slice(0, space) : cut;
   return kept.replace(TRAILING_STOPS, '');
 }
 
@@ -107,12 +163,14 @@ function tableWord(table, key) {
  * place in the same art style, colours and light.
  * @param {{ choice?: ContinueChoice, previousWords?: string | null, hasPicture?: boolean }} input
  *   an unknown choice is treated as DEFAULT_CHOICE
+ * @param {{ maxWords?: number }} [options] maxWords shrinks the quote to the
+ *   room the whole request has left, so the child's own words are never lost
  * @returns {string} one line, trimmed, never contains a newline
  */
-export function continuationLines(input) {
+export function continuationLines(input, options) {
   const safe = input && typeof input === 'object' ? input : {};
   const hasPicture = safe.hasPicture === true;
-  const words = quotedWords(safe.previousWords);
+  const words = quotedWords(safe.previousWords, options && typeof options === 'object' ? options.maxWords : undefined);
   // Nothing came through, so there is nothing to continue from.
   if (!hasPicture && !words) return '';
 
