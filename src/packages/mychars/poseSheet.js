@@ -227,6 +227,19 @@ export function posePrompt(name, options = {}) {
   // first four and the tiles are named by hand.
   const fresh = sheetPoses(options && options.taken);
   const poses = fresh.length ? fresh : POSES.slice(0, SHEET_COLS * SHEET_ROWS);
+  const cells = SHEET_COLS * SHEET_ROWS;
+  // Fewer than four new poses (a character with 5+ already): the sheet is
+  // still cut in four, so the words fill only that many cells, in reading
+  // order, and say the rest stay empty. The tiles then match the poses asked.
+  if (poses.length < cells) {
+    const left = cells - poses.length;
+    return `A 2x2 picture grid of ${who}, the same character in the first ${poses.length} `
+      + `${poses.length === 1 ? 'cell' : 'cells'} (left to right, then down), same look and colours: `
+      + `${poses.join(', ')}. `
+      + 'One pose per cell, full body, facing the viewer. '
+      + `Leave the other ${left} ${left === 1 ? 'cell' : 'cells'} plain white and empty. `
+      + 'Plain white background, no shadow, no text.';
+  }
   return `A 2x2 picture grid of ${who}, the same character in all four cells, same look and colours: `
     + `${poses.join(', ')}. `
     + 'One pose per cell, full body, facing the viewer. Plain white background, no shadow, no text.';

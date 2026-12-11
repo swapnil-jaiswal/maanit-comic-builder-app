@@ -72,7 +72,7 @@ function blockPng() {
 }
 
 /** A .comic file with one page and Robo, who has the single pose "Hello". */
-function comicFile() {
+function comicFile(poseNames = ['standing']) {
   const png = blockPng();
   const hash = createHash('sha256').update(png).digest('hex');
   const now = '2026-12-10T10:00:00.000Z';
@@ -85,7 +85,7 @@ function comicFile() {
     updatedAt: now,
     page: { ...PAGE },
     credits: [],
-    characters: [{ id: 'char_robo', name: 'Robo', style: 'picture', parts: {}, colors: {}, poses: [{ name: 'standing', hash }] }],
+    characters: [{ id: 'char_robo', name: 'Robo', style: 'picture', parts: {}, colors: {}, poses: poseNames.map((name) => ({ name, hash })) }],
     assets: { [hash]: { hash, mime: 'image/png', width: 300, height: 600 } },
     pages: [{
       id: 'page_speed_1', kind: 'story', layout: '1', titleBar: null, narration: '', dialogue: [], panels: [], objects: [],
@@ -111,10 +111,10 @@ async function savedComic(page) {
 // window with no scrolling.
 // Fails on main: the words ask for standing, the red line shows, tile 4 is cut.
 
-async function openSheet(page) {
+async function openSheet(page, poseNames) {
   await page.goto('./');
   await expect(page.locator('#stage canvas.lower-canvas')).toBeVisible({ timeout: 20000 });
-  await page.locator('input[accept*=".comic"]').setInputFiles({ name: 'speed.comic', mimeType: 'application/zip', buffer: comicFile() });
+  await page.locator('input[accept*=".comic"]').setInputFiles({ name: 'speed.comic', mimeType: 'application/zip', buffer: comicFile(poseNames) });
   await page.waitForTimeout(500);
   await page.locator('#tools button[data-tool="mychars"]').click();
   const dialog = page.locator('dialog.mychars-dialog');
@@ -165,16 +165,35 @@ test('polish P4: all four tiles and the save button fit the laptop window', asyn
   const view = page.viewportSize();
   const cards = dialog.locator('.mychars-card');
   await expect(cards).toHaveCount(4);
+  const boxes = [];
   for (let i = 0; i < 4; i += 1) {
     const box = await cards.nth(i).boundingBox();
+    boxes.push({ tile: i + 1, top: Math.round(box.y), bottom: Math.round(box.y + box.height) });
     expect(box.y + box.height, `tile ${i + 1} ends inside the window`).toBeLessThanOrEqual(view.height);
+    expect(box.y + box.height).toBeLessThanOrEqual(768);
     const name = await cards.nth(i).locator('.mychars-name').boundingBox();
     expect(name.y + name.height).toBeLessThanOrEqual(view.height);
   }
+  // The four tiles' real boxes, for the record (bottom <= 768 on 1366x768).
+  console.log('tile boxes', JSON.stringify(boxes));
   const s = await save.boundingBox();
   expect(s.y + s.height).toBeLessThanOrEqual(view.height);
   // Nothing in the dialog needs a scroll.
   const scrolls = await dialog.evaluate((el) => [el, ...el.querySelectorAll('*')]
     .some((n) => n.scrollHeight > n.clientHeight + 1 && /(auto|scroll)/.test(getComputedStyle(n).overflowY)));
   expect(scrolls).toBe(false);
+});
+
+test('polish P4: a character with six poses is asked for exactly its two new ones', async ({ page }) => {
+  const six = ['standing', 'waving', 'running', 'jumping', 'sitting', 'pointing'];
+  const dialog = await openSheet(page, six);
+  const words = await dialog.locator('textarea').inputValue();
+  expect(words).toMatch(/first 2 cells/);
+  expect(words).toMatch(/Leave the other 2 cells plain white and empty/);
+  for (const name of six) expect(words).not.toContain(name);
+  await pasteSheet(page);
+  await expect(dialog.getByRole('button', { name: '✅ Save 2 poses' })).toBeVisible({ timeout: 20000 });
+  const cards = dialog.locator('.mychars-card');
+  await expect(cards).toHaveCount(2);
+  await expect(dialog.getByText(/pose 3|pose 4/)).toHaveCount(0);
 });

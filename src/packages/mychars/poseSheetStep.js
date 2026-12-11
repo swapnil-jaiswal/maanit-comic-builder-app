@@ -502,7 +502,11 @@ export function openPoseSheet(editor, character) {
         const cell = splitCell(image.data, image.width, squares[i]);
         // A blank quarter of the sheet (or a picture that is not a sheet) is
         // not a pose: it is left out rather than added as an empty picture.
-        if (cell && !cell.empty) {
+        // The tiles are named in the order the poses were asked for, so a cell
+        // beyond the poses asked (the words left it empty) gets no tile at all,
+        // rather than a spare "pose 4" (a character with 5+ poses).
+        const beyond = wanted.length > 0 && read.length >= wanted.length;
+        if (cell && !cell.empty && !beyond) {
           const blob = await toPng(new ImageData(cell.data, cell.width, cell.height));
           if (closed) { discardHashes(wrote); return; }
           // The picture goes into the store the moment its cell is read, so
@@ -514,7 +518,7 @@ export function openPoseSheet(editor, character) {
           // Only the pictures this step wrote are ever taken back; bytes that
           // were already on the laptop may belong to another comic.
           if (fresh) wrote.push(entry.hash);
-          read.push({ name: wanted[i] || `pose ${i + 1}`, blob, entry, on: true });
+          read.push({ name: wanted[read.length] || `pose ${read.length + 1}`, blob, entry, on: true });
         }
         await breathe();
       }

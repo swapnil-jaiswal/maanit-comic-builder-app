@@ -54,3 +54,29 @@ describe('leftOutLine for the default tiles', () => {
     expect(leftOutLine(cells, { taken, room: 10 })).toBe('');
   });
 });
+
+describe('posePrompt for a character with 5 or more poses (fewer than four new ones)', () => {
+  it('asks for exactly the new poses and says the other cells stay empty', () => {
+    const taken = POSES.slice(0, 6);
+    const fresh = sheetPoses(taken);
+    expect(fresh).toEqual(POSES.slice(6));
+    const words = posePrompt('Robo', { taken });
+    for (const n of fresh) expect(words).toContain(n);
+    for (const n of taken) expect(words).not.toContain(n);
+    expect(words).toContain(`in the first ${fresh.length} cells`);
+    expect(words).toContain('Leave the other 2 cells plain white and empty');
+    expect(words).not.toContain('all four cells');
+  });
+
+  it('says "cell" for one new pose', () => {
+    const words = posePrompt('Robo', { taken: POSES.slice(0, POSES.length - 1) });
+    expect(words).toContain('in the first 1 cell ');
+    expect(words).toContain('Leave the other 3 cells plain white and empty');
+  });
+
+  it('keeps the four-cell words when four or more poses are new', () => {
+    const words = posePrompt('Robo', { taken: POSES.slice(0, 4) });
+    expect(words).toContain('the same character in all four cells');
+    expect(words).not.toContain('Leave the other');
+  });
+});
