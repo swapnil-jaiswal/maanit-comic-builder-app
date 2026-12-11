@@ -15,7 +15,6 @@ import { ComicStore } from '../../src/save/projects.js';
 import { createComic, createObject, createPage } from '../../src/format/comic.js';
 import { pictureCharacter } from '../../src/packages/mychars/poses.js';
 import { effectivePanels } from '../../src/packages/panels/effective.js';
-import { readingOrder } from '../../src/packages/publish/panelOrder.js';
 import {
   adventureBoard, freeKitCrops, kitArt, kitHeroOf, kitHeroes, kitPlaces, readableCastHero,
 } from '../../src/packages/storyboard/kit.js';
@@ -69,19 +68,18 @@ describe('kitArt', () => {
     });
   });
 
-  it('the hero stands once on each page, in the first panel in reading order', () => {
+  it('the hero stands once in every panel of each page', () => {
     const comic = kitComic();
     const art = kitArt(comic, comic.pages, options);
     comic.pages.forEach((page, i) => {
       const heroes = art[i].filter((o) => o.type === 'character' && o.characterId === 'char_hero');
-      expect(heroes).toHaveLength(1);
+      expect(heroes).toHaveLength(PANEL_COUNTS[i]);
       const frames = effectivePanels(comic, page);
-      const first = frames[readingOrder(frames)[0]];
-      const h = heroes[0];
-      expect(h.x).toBeGreaterThanOrEqual(first.x);
-      expect(h.y).toBeGreaterThanOrEqual(first.y);
-      expect(h.x + h.w).toBeLessThanOrEqual(first.x + first.w);
-      expect(h.y + h.h).toBeLessThanOrEqual(first.y + first.h);
+      for (const frame of frames) {
+        const inIt = heroes.filter((h) => h.x >= frame.x && h.y >= frame.y
+          && h.x + h.w <= frame.x + frame.w && h.y + h.h <= frame.y + frame.h);
+        expect(inIt).toHaveLength(1);
+      }
     });
   });
 

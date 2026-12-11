@@ -18,7 +18,9 @@ import { effectivePanels } from '../panels/effective.js';
 import { readingOrder } from '../publish/panelOrder.js';
 import { PICTURE_STYLE, cleanLabel } from '../mychars/poses.js';
 import { shelfItems } from '../mychars/shelf.js';
-import { backIndex, coverCrop, placeInFrame } from '../../core/placeInPanel.js';
+import {
+  FLOOR_GAP, SIDE_SHARE, backIndex, coverCrop, placeInFrame,
+} from '../../core/placeInPanel.js';
 import { assetInUse } from '../../core/assetEdits.js';
 import { discardHashes } from '../../core/castGuard.js';
 import { picturesStillUsed } from '../../save/comicFile.js';
@@ -268,14 +270,53 @@ export function kitPlaces(comic) {
 }
 
 /**
+ * How much taller the hero of a 3-panel page's third panel stands than the
+ * first one: the child sees the same hero, near the camera, on the last beat.
+ */
+export const HERO_BIGGER = 1.15;
+
+/**
+ * A hero grown to `wantHeight`, shape kept, still on the panel's floor and
+ * inside it: the frame's height (minus the floor gap) and its widest share cap
+ * the growth, so a hero can never stand outside their panel.
+ * @param {{ x: number, y: number, w: number, h: number }} box  the hero as placed
+ * @param {{ x: number, y: number, w: number, h: number }} frame
+ * @param {number} wantHeight
+ * @returns {{ x: number, y: number, w: number, h: number }}
+ */
+function growBox(box, frame, wantHeight) {
+  const aspect = box.h > 0 ? box.w / box.h : 0;
+  const floor = frame.h * (1 - FLOOR_GAP);
+  const widest = frame.w * SIDE_SHARE;
+  let h = Math.min(Number(wantHeight) || 0, floor);
+  let w = h * aspect;
+  if (w > widest) {
+    w = widest;
+    h = aspect > 0 ? w / aspect : h;
+  }
+  return {
+    x: Math.round(frame.x + (frame.w - w) / 2),
+    y: Math.round(frame.y + frame.h - h - frame.h * FLOOR_GAP),
+    w: Math.round(w),
+    h: Math.round(h),
+  };
+}
+
+/**
  * The hero standing in one panel, the same way a picture character lands
  * there: their first pose, at the character's share of the panel height.
+ * `flipX` is the spec's own flag, so the caller can hand it straight to the
+ * saved object; `height` grows the hero for the last panel of a 3-panel page.
  * @param {{ characterId: string, poseName: string, picture: { width: number, height: number } }} hero
  * @param {{ id: string | null, x: number, y: number, w: number, h: number }} frame
+ * @param {{ flipX?: boolean, height?: number }} [look]
  * @returns {object}
  */
-function heroSpec(hero, frame) {
-  const box = placeInFrame('character', hero.picture.width, hero.picture.height, frame);
+function heroSpec(hero, frame, look = {}) {
+  const placed = placeInFrame('character', hero.picture.width, hero.picture.height, frame);
+  const look2 = look && typeof look === 'object' ? look : {};
+  const want = Number(look2.height);
+  const box = Number.isFinite(want) && want > placed.h ? growBox(placed, frame, want) : placed;
   return {
     type: 'character',
     characterId: hero.characterId,
@@ -284,17 +325,23 @@ function heroSpec(hero, frame) {
     y: box.y,
     w: box.w,
     h: box.h,
-    panelId: box.panelId,
+    panelId: placed.panelId,
+    flipX: look2.flipX === true,
   };
 }
 
 /**
  * The pictures for the 4 pages: for each page, one background for every panel
- * and the hero standing in its first panel in reading order.
+ * and one hero standing in every panel, in reading order.
+ *
+ * The hero is the same character in every panel, so a made page reads as a
+ * story: the second panel of a page with two or more panels has the hero
+ * mirrored (turned to face the other way), and the third panel of a 3-panel
+ * page has them HERO_BIGGER times the first one's height, as if nearer.
  *
  * One plain array per page, in the order to add them: the backgrounds first
- * (each at backIndex, so the panel's own fill stays behind it and the hero
- * stays in front), then the hero. No captions and no bubbles — the words are
+ * (each at backIndex, so the panel's own fill stays behind it and the heroes
+ * stay in front), then the heroes. No captions and no bubbles — the words are
  * the child's to type.
  *
  * A missing hero or setting is not an error: that page simply gets the other.
@@ -316,8 +363,19 @@ export function kitArt(comic, pages, options = {}) {
     if (setting) {
       for (const frame of frames) objects.push(backgroundSpec(page, setting, frame));
     }
-    if (hero && frames.length) {
-      objects.push(heroSpec(hero, frames[readingOrder(frames)[0]]));
+    const order = readingOrder(frames).map((i) => frames[i]);
+    if (hero && order.length) {
+      // The third panel of a 3-panel page gets a hero 1.15x the first one, and
+      // the growth is measured on what the first hero really got, so the two
+      // panels' own shapes can never make it smaller than the rule asks.
+      const first = placeInFrame('character', hero.picture.width, hero.picture.height, order[0]);
+      const taller = order.length >= 3 ? first.h * HERO_BIGGER : 0;
+      order.forEach((frame, at) => {
+        objects.push(heroSpec(hero, frame, {
+          flipX: at === 1,
+          height: at === 2 ? taller : 0,
+        }));
+      });
     }
     return objects;
   });
