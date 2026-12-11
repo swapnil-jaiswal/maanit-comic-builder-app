@@ -7,6 +7,8 @@
  * the app has no key, no account and no network call.
  */
 
+import { CHATGPT_HOME } from '../../format/chatgpt.js';
+
 /** A pose a picture character can be asked for. */
 export const POSES = ['standing', 'waving', 'running', 'jumping', 'sitting', 'pointing', 'surprised', 'laughing'];
 
@@ -29,7 +31,7 @@ const FLAT_STYLE = 'Bright flat colours, clear dark outline.';
 export const MADE_UP_NAMES = 'All names are made-up comic characters, not real or famous people.';
 
 /** Where the child pastes the words. */
-export const CHATGPT_URL = 'https://chatgpt.com/';
+export const CHATGPT_URL = CHATGPT_HOME;
 
 /** What to tell the child when the browser would not copy, even the old way. */
 export const COPY_MESSAGE = 'Press Ctrl+C to copy the words, then open ChatGPT.';

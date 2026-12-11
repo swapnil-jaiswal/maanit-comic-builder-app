@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { createComic, createObject, validateComic } from '../src/format/comic.js';
 import { validateScene, validateArtLook, CONTINUE_CHOICES } from '../src/format/continuity.js';
 
@@ -54,12 +54,32 @@ describe('validateComic with the new fields (version stays 6)', () => {
     c.artLook = { style: 'cartoon', light: 'day' };
     expect(validateComic(c).errors).toEqual([]);
   });
-  it('reports a bad scene and a bad look', () => {
-    const c = withPicture({ at: 5 });
-    c.artLook = { style: 'oil' };
-    const r = validateComic(c);
-    expect(r.ok).toBe(false);
-    expect(r.errors.join()).toMatch(/assets\.000000000000\.scene\.at/);
-    expect(r.errors.join()).toMatch(/artLook\.style/);
+  it('a bad scene is dropped, not a reason to refuse the comic', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const c = withPicture({ at: 5 });
+      c.artLook = { style: 'oil' };
+      const r = validateComic(c);
+      // The look is still a real error; the scene alone would not be.
+      expect(r.ok).toBe(false);
+      expect(r.errors.join()).toMatch(/artLook\.style/);
+      expect(r.errors.join()).not.toMatch(/scene/);
+      expect('scene' in c.assets[H]).toBe(false);
+      expect(warn).toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+  it('a bad scene alone leaves the comic valid and keeps its picture', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const c = withPicture({ at: 'nope', words: 7 });
+      expect(validateComic(c)).toEqual({ ok: true, errors: [] });
+      expect('scene' in c.assets[H]).toBe(false);
+      expect(c.assets[H].hash).toBe(H);
+      expect(c.pages[0].objects).toHaveLength(1);
+    } finally {
+      warn.mockRestore();
+    }
   });
 });

@@ -24,6 +24,7 @@ comic
 ├── credits: [nickname, ...]
 ├── characters: [{ id, name, style: blocky|cartoon|picture|modern|blockworld, parts: { slot: "<pack>/<item>" }, colors: { name: #rrggbb }, poses?: [{ name, hash, scale? }], castId? }]
 ├── artLook?: { style?, light? }     // optional, scene continuity
+├── chatgpt?: { url, savedAt }       // optional, the comic's own ChatGPT chat (private)
 ├── assets: { <sha256>: { hash, mime: image/png|image/jpeg, width, height, shelf?, label?, shelvedAt?, scene? } }
 └── pages: [{
       id, kind: cover|credits|story|recap,
@@ -88,7 +89,7 @@ None of the three is required, alone or together, so a comic saved before My stu
 
 | field | rule |
 | --- | --- |
-| `at` | required inside `scene`: an ISO date-time string for when the picture came in (the latest `at` is the "last scene") |
+| `at` | required inside `scene`: an ISO date-time string for when the picture came in (the latest `at` is the "last scene"); seconds are optional, read by the same rule as `chatgpt.savedAt` |
 | `words` | optional string of at most 1500 characters: the request words that made it |
 | `mode` | optional, `"scene"` or `"panel"` |
 | `choice` | optional, `"moment"`, `"newTime"` or `"newPlace"` |
@@ -97,6 +98,22 @@ None of the three is required, alone or together, so a comic saved before My stu
 | `photo` | optional boolean: `true` for a JPEG paste, which is never sent on automatically |
 
 `comic.artLook` is on the comic itself, once per comic: `{ style?, light? }`, where `style` is `"cartoon"`, `"modern"`, `"blocky"` or `"blockworld"` and `light` is `"day"`, `"sunset"`, `"night"` or `"cave"`. An empty object is valid.
+
+`comic.chatgpt` is optional (format stays version 6, no migration) and is checked only when present: `{ url, savedAt }`. It is the link to the comic's own ChatGPT chat, so every ChatGPT button opens that chat; a comic without it opens `https://chatgpt.com/` as before. `savedAt` is an ISO 8601 date and time, read by the one `ISO_DATE_TIME` rule in `src/format/chatgpt.js` that `scene.at` uses too (seconds optional). Unknown extra keys are ignored. Code: `src/format/chatgpt.js` (`parseChatLink`, `validateChatgpt`). `url` is always the canonical form `parseChatLink` returns: `https://chatgpt.com` plus one of three paths, with no query, no hash and no trailing slash:
+
+| Path | Kind |
+| --- | --- |
+| `/c/<id>` | a chat |
+| `/g/g-p-<pid>/project` | a ChatGPT Project |
+| `/g/g-p-<pid>/c/<id>` | a chat inside a Project |
+
+`<id>` and `<pid>` are 1 to 100 of `A-Z a-z 0-9 _ -`, and `g-p-` is lowercase (a custom GPT `g-...` and a `/share/` link are refused). A pasted link is trimmed and read as a link without ever being fetched: it must be at most 300 characters, `https` only, host `chatgpt.com` or `chat.openai.com` (rewritten to `chatgpt.com`; not `www.`), with no user name, password or port. Anything else is refused with one sentence (`WRONG_LINK`).
+
+**A bad optional field is dropped, not fatal.** `validateComic` treats `comic.chatgpt` and `assets[hash].scene` unlike every other field: when one is present but does not pass its own check, it is removed from the object being loaded (after a `console.warn`) and the comic still opens. One private link, or one remembered scene, is never worth refusing a whole comic — a newer app that widens either rule must still read this one's files. A comic with the field dropped behaves exactly as one that never had it: every ChatGPT button goes to `https://chatgpt.com/`, and no scene is carried on. The writers that create these fields (`setChatCommand`, `sceneRecord`) still refuse to write a bad one.
+
+**Private.** The link is a parent's account address. It is never drawn: PNG, PDF and print render pages only, and `comic.chatgpt` is on the comic, not on a page. A future publisher (publish-by-link is on hold) MUST drop `comic.chatgpt` from what it publishes. Drive save and the local `.comic` file keep it (they are the parent's own copies).
+
+**Nothing about the ask is in the file.** The ✨ dialog offers to keep the chat the next time it opens in a comic whose request was copied before. That "copied before" fact is not saved in the comic: it is this tab's memory plus the comic's own list of past requests (localStorage, `src/packages/aipicture/history.js`), so a reload or a closed tab still asks. Nothing about the card, the "Not now" answer or the paste box is ever written to `comic.json`.
 
 Limits: 60 pages, 200 objects, 12 panels and 40 dialogue lines a page, 50 characters, 500 strokes and 20,000 points a drawing, 2000 characters a text field and 300 pictures a comic, plus the flipbook limits above. A `.comic` file may be at most 60 MB, and it may unpack to at most 160 MB (8 MB for `comic.json` and 12 MB a picture); the zip's own end record is read first, so a zip64 archive or one with more than 400 entries is refused before anything is unpacked, and the bytes that really come out are counted against these limits; other files in the zip are ignored.
 

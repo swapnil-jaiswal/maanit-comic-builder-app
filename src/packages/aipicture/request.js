@@ -738,18 +738,25 @@ function lookStyle(artLook) {
  *   story and the fixed tail are in, so nothing of the new description is cut
  * @returns {string} one piece, ready to follow the safety line
  */
-function carryWords(continuity, artLook, room) {
+export function carryWords(continuity, artLook, room) {
   const asked = continuity && typeof continuity === 'object' ? continuity : null;
   // A new time keeps the place, the things and the style, and asks for a new
   // light, so the saved one would only argue with it.
   const look = lookLine(artLook, { skipLight: Boolean(asked) && asked.choice === 'newTime' });
-  if (!asked) return look;
   const budget = Number.isFinite(room) ? room : MAX_REQUEST;
+  if (!asked) {
+    // The look is a nicety: it never takes room the child's own words need.
+    return look && look.length + 1 <= budget ? look : '';
+  }
   const withLook = carrySentence(asked, budget - (look ? look.length + 1 : 0));
   if (withLook) return look ? `${withLook} ${look}` : withLook;
   // The quote had to give way to the look; the scene matters more than the
   // look, so try again with the whole room and let the look go.
-  return carrySentence(asked, budget);
+  const whole = carrySentence(asked, budget);
+  if (whole) return whole;
+  // Not even the choice sentence fits whole: keep as much of it as there is
+  // room for rather than lose the continuation altogether.
+  return carrySentence(asked, budget, { hard: true });
 }
 
 /**
@@ -758,19 +765,24 @@ function carryWords(continuity, artLook, room) {
  * go, because it is the instruction the child asked for.
  * @param {object} asked { choice, previousWords, hasPicture }
  * @param {number} room
- * @returns {string} '' when not even the choice sentence fits
+ * @param {{ hard?: boolean }} [options] hard: when it cannot settle, cut to the room
+ * @returns {string} '' when not even the choice sentence fits (unless hard)
  */
-function carrySentence(asked, room) {
+export function carrySentence(asked, room, { hard = false } = {}) {
   if (!(room > 0)) return '';
   for (let step = 0; step <= MAX_REQUEST; step += 1) {
     const maxWords = Math.max(0, Math.min(MAX_PREVIOUS, room - step));
     const text = continuationLines(asked, { maxWords });
-    if (text.length <= room || maxWords === 0) return text.length <= room ? text : '';
+    if (text.length <= room) return text;
+    if (maxWords === 0) break;
     // Shrink by exactly what overflowed: each pass takes a real bite, so this
     // settles in a handful of passes.
     step += Math.max(0, text.length - room - 1);
   }
-  return '';
+  // The sentence never settled although there is room left: with `hard`, keep
+  // the front of it, cut to the room, rather than say nothing.
+  if (!hard) return '';
+  return continuationLines(asked, { maxWords: Math.min(MAX_PREVIOUS, room) }).slice(0, room).trim();
 }
 
 /**
@@ -780,9 +792,10 @@ function carrySentence(asked, room) {
  * @param {string[]} parts the fixed parts, already built
  * @returns {number}
  */
-function carryRoom(parts) {
+export function carryRoom(parts) {
   const used = parts.reduce((sum, part) => sum + (typeof part === 'string' ? part.length : 0), 0);
-  return MAX_REQUEST - used - 20;
+  // The space that joins the carry to the safety line, then the spare.
+  return Math.max(0, MAX_REQUEST - used - 1 - 20);
 }
 
 /**

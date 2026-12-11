@@ -28,6 +28,7 @@ import {
 } from './shapes.js';
 import { validateLook, validateJoins, validateFill } from './look.js';
 import { validateScene, validateArtLook } from './continuity.js';
+import { validateChatgpt } from './chatgpt.js';
 
 export { SHAPES, PAGE_SIZES, shapeOf, isKnownPageSize, pageSizeChoices };
 
@@ -251,7 +252,9 @@ export function createObject(type, props = {}) {
 /**
  * Check a comic object against format v2.
  * Returns every problem found, not just the first, so a broken file can be
- * reported clearly.
+ * reported clearly. The two optional private fields (`chatgpt`, and each
+ * asset's `scene`) are the exception: a bad one is dropped from the object
+ * (with a console.warn) instead of refusing the comic.
  * @param {unknown} doc
  * @returns {{ ok: boolean, errors: string[] }}
  */
@@ -326,6 +329,17 @@ export function validateComic(doc) {
 
   // The comic's saved look for ChatGPT scenes (optional, version 6).
   if (doc.artLook !== undefined) validateArtLook(doc.artLook, err);
+  // The comic's own chat and each picture's remembered scene are OPTIONAL and
+  // not worth a whole comic: a bad one is dropped here (warned, then removed
+  // from the loaded object) instead of refusing the file. A newer build that
+  // widens either gate, or a hand-edited file, must still open the comic; a
+  // comic without the field behaves exactly as it did before the field existed
+  // (every ChatGPT button goes home, no scene is carried on). validateChatgpt
+  // and validateScene stay strict for the writers that must not create one.
+  if (doc.chatgpt !== undefined && !fieldIsGood(doc.chatgpt, validateChatgpt)) {
+    delete doc.chatgpt;
+    console.warn('This comic\'s saved ChatGPT chat was not readable, so it was left out.');
+  }
   if (!isObj(doc.assets)) err('assets', 'must be an object keyed by hash');
   else if (Object.keys(doc.assets).length > LIMITS.maxAssets) err('assets', `more than ${LIMITS.maxAssets}`);
   else {
@@ -349,7 +363,11 @@ export function validateComic(doc) {
       }
       if (a.shelvedAt !== undefined) checkTime(a.shelvedAt, `${p}.shelvedAt`, err);
       // Scene continuity (optional, version 6): where this picture came from.
-      if (a.scene !== undefined) validateScene(a.scene, `${p}.scene`, err);
+      // A bad record is dropped here, not a reason to refuse the comic.
+      if (a.scene !== undefined && !fieldIsGood(a.scene, (scene, report) => validateScene(scene, p, report))) {
+        delete a.scene;
+        console.warn(`The remembered scene of ${p} was not readable, so it was left out.`);
+      }
     }
   }
 
@@ -626,6 +644,19 @@ function flattenTurns(object) {
 
 function isObj(v) {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
+}
+/**
+ * True when an optional field passes its own checker. The checker's reports are
+ * collected here and thrown away: the field is dropped instead (see
+ * validateComic), so its problems must not become the comic's problems.
+ * @param {unknown} value
+ * @param {(value: unknown, report: (path: string, msg: string) => void) => void} check
+ * @returns {boolean}
+ */
+function fieldIsGood(value, check) {
+  let good = true;
+  check(value, () => { good = false; });
+  return good;
 }
 function isNum(v) {
   return typeof v === 'number' && Number.isFinite(v);

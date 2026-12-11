@@ -13,6 +13,7 @@
  *   steps                                <ol class=aipic-continue-steps>
  *     mode 'two': li button "📋 1. Copy the last scene"; li "2. Then copy the words with the button below"; li STAY_TIP
  *     mode 'one': li button "📋 Copy the picture and the words"; li STAY_TIP
+ *     (the last li shows model.tip when that is a non-empty string, e.g. a saved chat)
  *   hero button (panel only)             <button> "📋 Copy <heroName>'s picture"
  *   status line                          <p class=aipic-continue-msg> (only when model.message)
  * Unticked: thumbnail, radios and steps carry the hidden attribute; the reason
@@ -32,6 +33,7 @@ const THUMB_PX = 96;
  * @property {'one'|'two'} mode
  * @property {string | null} heroName  a name for the hero button, or null (no button)
  * @property {string | null} message  a short status line, or null
+ * @property {string | null} [tip]    what the steps say instead of STAY_TIP, or absent/null/'' (STAY_TIP)
  */
 /**
  * @typedef {object} BoxHandlers
@@ -142,15 +144,17 @@ export function renderContinueBox(model, handlers) {
   if (model.reason) box.append(el('p', 'aipic-continue-why', model.reason));
 
   // 5. The steps: the picture first, then the words with the button below.
+  // The tip is STAY_TIP unless the dialog gives a non-empty one (a saved chat).
+  const tip = typeof model.tip === 'string' && model.tip.trim() !== '' ? model.tip : STAY_TIP;
   const steps = /** @type {HTMLOListElement} */ (el('ol', 'aipic-continue-steps aipic-steps'));
   if (model.mode === 'one') {
     const li = el('li');
     li.append(button('📋 Copy the picture and the words', (event) => handlers.onCopyBoth(event)));
-    steps.append(li, el('li', '', STAY_TIP));
+    steps.append(li, el('li', '', tip));
   } else {
     const li = el('li');
     li.append(button('📋 1. Copy the last scene', (event) => handlers.onCopyPicture(event)));
-    steps.append(li, el('li', '', '2. Then copy the words with the button below'), el('li', '', STAY_TIP));
+    steps.append(li, el('li', '', '2. Then copy the words with the button below'), el('li', '', tip));
   }
   box.append(steps);
 
