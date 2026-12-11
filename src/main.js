@@ -72,8 +72,15 @@ statusAction.addEventListener('click', () => {
   if (typeof run === 'function') run();
 });
 
-/** How long a normal message stays before it goes away by itself. */
-const STATUS_MS = 6000;
+/**
+ * How long a normal message stays before it goes away by itself.
+ *
+ * Four seconds: Fable's final check found the yellow note outlasting the thing
+ * it reported (a picture in the panel), and a child had to press ✖ on a line
+ * that was good news. Long enough to read twice, short enough to be gone
+ * before the next step.
+ */
+const STATUS_MS = 4000;
 /** @type {number | ReturnType<typeof setTimeout>} */
 let statusTimer = 0;
 /** True while a message that waits for ✖ is on screen, and cannot be replaced. */
@@ -185,7 +192,7 @@ function say(message, { sticky = false, soft = false, action = null } = {}) {
     writeStatus(text, true);
     return true;
   }
-  // A routine line: six seconds, and then whatever soft line it covered is
+  // A routine line: a few seconds, and then whatever soft line it covered is
   // back on the screen (or the line goes away). A line with a button waits:
   // the offer is worth more than the room it takes, and it goes when it is
   // answered, closed with ✖, or replaced.

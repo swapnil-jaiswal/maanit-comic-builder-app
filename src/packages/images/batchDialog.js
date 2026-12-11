@@ -26,7 +26,7 @@
  * picture never comes here at all — images/index.js keeps today's smart paste
  * for that.
  */
-import { addObject } from '../../core/edits.js';
+import { addObject, updateObject } from '../../core/edits.js';
 import { addAssetCommand } from '../../core/assetEdits.js';
 import { createObject } from '../../format/comic.js';
 import { KINDS, backIndex, pageFrame, placeInFrame, targetFrame } from '../../core/placeInPanel.js';
@@ -45,6 +45,7 @@ import {
   noEmptyPanelMessage,
   pressLedger,
   refusalLines,
+  sideBySide,
   storePicture,
 } from './batch.js';
 import { cropToCover } from './cropCover.js';
@@ -807,6 +808,60 @@ async function prepareOne(editor, line, frame, page, ledger) {
 }
 
 /**
+ * The boxes of a panel's objects once the character has his place there.
+ *
+ * sideBySide (./batch.js) says where the character stands (left of the panel's
+ * centre) and how big each thing is, how far it stands from him and that it
+ * stands on his ground line, and it never returns a box outside the panel. The
+ * character's box is handed back with each object's, and both are put on the
+ * page in the same undo step (updateObject on the character, the box on the
+ * object), so one undo still takes the whole press back.
+ * @param {{ line?: object, character?: object, object?: object,
+ *           entry: { width: number, height: number } }[]} prepared
+ */
+function standBesideTheCharacter(prepared) {
+  /** @type {Map<string, { frame: object, hero: object | null, things: object[] }>} */
+  const panels = new Map();
+  const keyOf = (frame) => `${frame.id || ''}|${frame.x}|${frame.y}|${frame.w}|${frame.h}`;
+  for (const one of prepared) {
+    const frame = one.line ? one.line.frame : null;
+    if (!frame || typeof frame !== 'object') continue;
+    // The plan's frames and targetFrame's are two answers to the same question,
+    // so a panel is the same panel when it is in the same place.
+    const key = keyOf(frame);
+    if (!panels.has(key)) panels.set(key, { frame, hero: null, things: [] });
+    const panel = panels.get(key);
+    if (one.character) {
+      if (!panel.hero) panel.hero = one;
+    } else if (one.object && one.line && one.line.kind === 'object') {
+      // Only an OBJECT row joins the row beside him. A background keeps the box
+      // that fills its panel, exactly as it does on main: it is not a thing.
+      panel.things.push(one);
+    }
+  }
+  for (const panel of panels.values()) {
+    const { frame } = panel;
+    if (!panel.hero || !panel.things.length) continue;
+    const hero = panel.hero.entry;
+    const layout = sideBySide(
+      frame,
+      { width: hero.width, height: hero.height },
+      panel.things.map((one) => ({ width: one.entry.width, height: one.entry.height })),
+    );
+    panel.hero.heroBox = layout.character;
+    panel.things.forEach((one, index) => {
+      const box = layout.things[index];
+      if (!box) return;
+      one.object.x = box.x;
+      one.object.y = box.y;
+      one.object.w = box.w;
+      one.object.h = box.h;
+      one.object.panelId = box.panelId;
+    });
+  }
+}
+
+/**
  * Put every row on the page in ONE undo step 'add pictures'.
  *
  * The slow part (reading, the wand, storing the bytes) happens first, outside
@@ -899,7 +954,8 @@ async function useBatch(editor, rows, ctx) {
     const name = nameOf(line.item.file);
     const mark = ledger.mark();
     try {
-      prepared.push(await prepareOne(editor, line, line.frame || whole, page, ledger));
+      const made = await prepareOne(editor, line, line.frame || whole, page, ledger);
+      prepared.push({ ...made, line });
     } catch (e) {
       // This row's own pictures, if any, go back out of the store — through the
       // guards, and only the bytes this row itself wrote.
@@ -915,6 +971,10 @@ async function useBatch(editor, rows, ctx) {
     await free(ledger.list());
     return { addedRows: [], leftOutRows, leftOut, cancelled: false };
   }
+  // A panel that gets a character AND objects from this press stands them side
+  // by side: the objects move beside him, on his ground line, at about half his
+  // height. A panel with only one of them is placed exactly as before.
+  standBesideTheCharacter(prepared);
 
   editor.stack.sealLast();
   editor.stack.transaction(BATCH_STEP, () => {
@@ -934,7 +994,7 @@ async function useBatch(editor, rows, ctx) {
         // The planned panel is the one the frame's centre is in, so the rules
         // of placement (A0) put the character on that panel's floor.
         const frame = one.frame || whole;
-        addPictureCharacter(editor, {
+        const placed = addPictureCharacter(editor, {
           name: one.character.name,
           poseName: one.character.poseName,
           entry: one.entry,
@@ -945,6 +1005,20 @@ async function useBatch(editor, rows, ctx) {
           },
           label: BATCH_STEP,
         });
+        // sideBySide's own box for him (left of the panel's centre, beside his
+        // objects, or the alone placement when the panel is too narrow) — put
+        // on the page here, inside the same undo step, never after it.
+        const box = one.heroBox;
+        if (box && (box.x !== placed.x || box.y !== placed.y
+          || box.w !== placed.w || box.h !== placed.h)) {
+          editor.stack.execute(updateObject(comic, page.id, placed.id, {
+            x: box.x,
+            y: box.y,
+            w: box.w,
+            h: box.h,
+            panelId: box.panelId,
+          }, BATCH_STEP));
+        }
         continue;
       }
       editor.stack.execute(addObject(comic, page.id, one.object, one.index));

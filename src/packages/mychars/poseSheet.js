@@ -190,15 +190,56 @@ function cleanName(value) {
 }
 
 /**
+ * The four poses a sheet asks for: the first four of prompt.js POSES that the
+ * character does not have yet, in POSES order.
+ *
+ * A character who already has "standing" is asked for waving, running,
+ * jumping and sitting instead, so the words and the four tiles never disagree
+ * with a line saying the pose is already there (item 11).
+ * @param {string[]} [taken] pose names the character already has, any case
+ * @returns {string[]} four pose names, while four are left in POSES
+ */
+export function sheetPoses(taken = []) {
+  const has = new Set((Array.isArray(taken) ? taken : [])
+    .map((name) => cleanName(name).toLowerCase())
+    .filter(Boolean));
+  const wanted = [];
+  for (const pose of POSES) {
+    if (has.has(pose.toLowerCase())) continue;
+    wanted.push(pose);
+    if (wanted.length >= SHEET_COLS * SHEET_ROWS) break;
+  }
+  return wanted;
+}
+
+/**
  * The words to paste into ChatGPT to get a sheet of four poses of the same
  * character: a 2x2 grid, one pose per cell, plain white background, no text,
  * so every cell cuts and imports cleanly.
  * @param {string} [name] the character's name
+ * @param {{ taken?: string[] }} [options] the poses the character already has
  * @returns {string}
  */
-export function posePrompt(name) {
+export function posePrompt(name, options = {}) {
   const who = cleanName(name) || 'your character';
-  const poses = POSES.slice(0, SHEET_COLS * SHEET_ROWS);
+  // A character that already has all eight named poses has nothing left to
+  // ask for; the words still have to make a picture, so they fall back to the
+  // first four and the tiles are named by hand.
+  const fresh = sheetPoses(options && options.taken);
+  const poses = fresh.length ? fresh : POSES.slice(0, SHEET_COLS * SHEET_ROWS);
+  const cells = SHEET_COLS * SHEET_ROWS;
+  // Fewer than four new poses (a character with 5+ already): the sheet is
+  // still cut in four, so the words fill only that many cells, in reading
+  // order, and say the rest stay empty. The tiles then match the poses asked.
+  if (poses.length < cells) {
+    const left = cells - poses.length;
+    return `A 2x2 picture grid of ${who}, the same character in the first ${poses.length} `
+      + `${poses.length === 1 ? 'cell' : 'cells'} (left to right, then down), same look and colours: `
+      + `${poses.join(', ')}. `
+      + 'One pose per cell, full body, facing the viewer. '
+      + `Leave the other ${left} ${left === 1 ? 'cell' : 'cells'} plain white and empty. `
+      + 'Plain white background, no shadow, no text.';
+  }
   return `A 2x2 picture grid of ${who}, the same character in all four cells, same look and colours: `
     + `${poses.join(', ')}. `
     + 'One pose per cell, full body, facing the viewer. Plain white background, no shadow, no text.';

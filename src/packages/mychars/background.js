@@ -14,6 +14,13 @@ export const DEFAULT_TOLERANCE = 40;
 export const TRIM_ALPHA = 16;
 /** The alpha a background pixel keeps when it touches the character. */
 export const SOFT_ALPHA = 128;
+/**
+ * How close to the page's colour a kept pixel must be to count as the pale
+ * rim the fill could not reach (0..441, the RGB distance). The wand's own
+ * tolerance is 40, so this is the band just outside it: the soft edge of the
+ * page, about a quarter of the way from white to a mid grey.
+ */
+export const FRINGE_DISTANCE = 110;
 /** How many steps each colour channel is cut into when the border is read. */
 export const QUANT_LEVELS = 16;
 /** A border colour group holding this share of the border is "dominant". */
@@ -158,20 +165,30 @@ function edgeCount(mask) {
  * A filled pixel that touches a kept pixel gets alpha 128 instead of 0,
  * which softens the jagged edge a plain flood fill leaves behind.
  *
+ * One more pixel comes off after that: a kept pixel that touches a filled
+ * one is the pale rim of the page the fill could not reach (the soft
+ * anti-aliased edge of the picture sits just outside the tolerance). Its
+ * colour is left alone and only its alpha drops to 0, so no outline is
+ * painted and nothing is invented. Exactly one pixel deep: a second pass
+ * would start eating a thin black outline that the fill already reached.
+ * `trimEdge: false` gives the picture back exactly as the fill left it.
+ *
  * @param {Uint8ClampedArray | Uint8Array} data RGBA bytes, 4 per pixel
  * @param {number} width
  * @param {number} height
- * @param {{ tolerance?: number }} [options]
+ * @param {{ tolerance?: number, trimEdge?: boolean }} [options] `trimEdge`
+ *   (on unless it is false) also takes the 1-px pale rim off a cut-out
  * @returns {{ width: number, height: number, filled: number, total: number,
- *   transparent: number, groups: number, dominant: number }} how many opaque
- *   pixels the fill took (`filled`), out of `total`; `transparent` counts the
- *   pixels that were already see-through; `groups`/`dominant` describe the
- *   border colours it had to choose from
+ *   transparent: number, groups: number, dominant: number, trimmed: number }}
+ *   how many opaque pixels the fill took (`filled`), out of `total`;
+ *   `transparent` counts the pixels that were already see-through;
+ *   `trimmed` counts the pale rim pixels that went see-through after it;
+ *   `groups`/`dominant` describe the border colours it had to choose from
  */
-export function removeBackground(data, width, height, { tolerance = DEFAULT_TOLERANCE } = {}) {
+export function removeBackground(data, width, height, { tolerance = DEFAULT_TOLERANCE, trimEdge = true } = {}) {
   const w = Math.floor(Number(width));
   const h = Math.floor(Number(height));
-  const empty = { width: 0, height: 0, filled: 0, total: 0, transparent: 0, groups: 0, dominant: 0 };
+  const empty = { width: 0, height: 0, filled: 0, total: 0, transparent: 0, groups: 0, dominant: 0, trimmed: 0 };
   if (!data || !(w > 0) || !(h > 0)) return empty;
   const total = w * h;
   if (data.length < total * 4) throw new Error('The picture data is smaller than its size.');
@@ -281,7 +298,57 @@ export function removeBackground(data, width, height, { tolerance = DEFAULT_TOLE
     return false;
   }
 
-  return { width: w, height: h, filled: removed, total, transparent, groups, dominant: dominant.length };
+  // The pale rim: a kept pixel that sits between the background and the
+  // picture is the page's soft edge the fill could not reach. Its colour stays
+  // and only its alpha goes, one pixel deep, so nothing is painted and the
+  // picture's own outline - the dark pixel behind the rim - is left where it
+  // is. A pale pixel that the background surrounds on every side is part of
+  // the picture (a highlight, a white eye), not the page, and is left alone.
+  let trimmed = 0;
+  if (trimEdge && removed > 0) {
+    const limit2 = FRINGE_DISTANCE ** 2;
+    /** Is this pixel close to a colour the page is made of? */
+    const paleAt = (at) => dominant.some((colour) => {
+      const dr = data[at] - colour.r;
+      const dg = data[at + 1] - colour.g;
+      const db = data[at + 2] - colour.b;
+      return dr * dr + dg * dg + db * db <= limit2;
+    });
+    const pale = new Uint8Array(total);
+    for (let i = 0; i < total; i++) {
+      if (filled[i]) continue;
+      const at = i * 4;
+      if (data[at + 3] <= TRIM_ALPHA) continue;
+      if (paleAt(at)) pale[i] = 1;
+    }
+    /** What this pixel touches: the page (filled), the picture, or both. */
+    const beside = (x, y) => {
+      let page = false;
+      let picture = false;
+      for (let dy = -1; dy <= 1; dy++) {
+        const ny = y + dy;
+        if (ny < 0 || ny >= h) continue;
+        for (let dx = -1; dx <= 1; dx++) {
+          const nx = x + dx;
+          if (nx < 0 || nx >= w || (dx === 0 && dy === 0)) continue;
+          const n = ny * w + nx;
+          if (filled[n]) page = true;
+          else if (data[n * 4 + 3] > TRIM_ALPHA && !pale[n]) picture = true;
+        }
+      }
+      return page && picture;
+    };
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const i = y * w + x;
+        if (!pale[i] || !beside(x, y)) continue;
+        data[i * 4 + 3] = 0;
+        trimmed++;
+      }
+    }
+  }
+
+  return { width: w, height: h, filled: removed, total, transparent, groups, dominant: dominant.length, trimmed };
 }
 
 /**

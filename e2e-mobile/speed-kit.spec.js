@@ -182,7 +182,9 @@ test('4-page adventure: pick a hero and a place, get 4 pages in one undo step', 
       expect(background.panelId).toBeTruthy();
       expect(made.assets[background.assetHash]).toBeTruthy();
     }
-    expect(p.objects.filter((o) => o.type === 'character' && o.characterId === 'char_robo')).toHaveLength(1);
+    // One hero per panel since the polish round (Fable item 1: the hero stands
+    // in every panel, mirrored in the second).
+    expect(p.objects.filter((o) => o.type === 'character' && o.characterId === 'char_robo')).toHaveLength(PANEL_COUNTS[i]);
     expect(p.objects.some((o) => (o.type === 'caption' || o.type === 'bubble') && o.text)).toBe(false);
   });
 
@@ -227,7 +229,8 @@ test('a background already in the comic can be the place', async ({ page }) => {
   expect(made.assets[pageHash]).toBeTruthy();
   made.pages.slice(1).forEach((p, i) => {
     expect(p.objects.filter((o) => o.type === 'image')).toHaveLength(PANEL_COUNTS[i]);
-    expect(p.objects.filter((o) => o.type === 'character' && o.characterId === 'char_robo')).toHaveLength(1);
+    // One hero per panel: the same rule as the first test (Fable item 1).
+    expect(p.objects.filter((o) => o.type === 'character' && o.characterId === 'char_robo')).toHaveLength(PANEL_COUNTS[i]);
   });
 });
 

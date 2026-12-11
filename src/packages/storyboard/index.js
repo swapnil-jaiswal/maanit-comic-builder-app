@@ -510,21 +510,38 @@ function createUI(editor) {
   makeKit.textContent = '✅ Make my 4 pages';
   makeKit.disabled = true;
   makeKit.addEventListener('click', () => { makeKitPages(); });
+  // Under the grey button: why it is grey, in the dialog's own quiet words
+  // (Fable: a child must never be left pressing a button that never turns on).
+  const kitNote = element('p', 'storyboard-empty', 'Pick a hero and a place first.');
+  kitNote.hidden = true;
   kitRow.append(makeKit);
-  kitPanel.append(heroRow, heroNote, placeRow, placeNote, kitRow);
+  kitPanel.append(heroRow, heroNote, placeRow, placeNote, kitRow, kitNote);
 
   const kitButton = document.createElement('button');
   kitButton.type = 'button';
   kitButton.className = 'storyboard-add';
   kitButton.textContent = '📖 4-page adventure';
   kitButton.setAttribute('aria-expanded', 'false');
-  kitButton.addEventListener('click', () => {
-    const on = kitPanel.style.display === 'none';
+  /**
+   * Show the adventure instead of the beats. The storyboard's own "📄 Make
+   * pages" and its "N beats → N pages" line step aside while it is open: a child
+   * making the 4 pages sees one make button, not two (Fable item 7). Closing it
+   * brings both back, exactly as they were.
+   * @param {boolean} on
+   */
+  function showKit(on) {
     kitPanel.style.display = on ? '' : 'none';
     countRow.style.display = on ? 'none' : '';
     list.style.display = on ? 'none' : '';
     addButton.style.display = on ? 'none' : '';
+    makeButton.style.display = on ? 'none' : '';
+    summary.style.display = on ? 'none' : '';
     kitButton.setAttribute('aria-expanded', String(on));
+  }
+
+  kitButton.addEventListener('click', () => {
+    const on = kitPanel.style.display === 'none';
+    showKit(on);
     if (on) {
       renderKit();
       readCast();
@@ -596,6 +613,9 @@ function createUI(editor) {
     placeNote.hidden = places.length > 0;
     placeNote.textContent = places.length ? '' : 'Paste or drop a background picture first.';
     makeKit.disabled = kitBusy || !kitHero || !kitPlace;
+    // The quiet line only ever explains a grey button: while a press is running
+    // the button is off for another reason, and the line would be wrong.
+    kitNote.hidden = !(makeKit.disabled && !kitBusy);
     if (focus) {
       const picked = [...focus.row.querySelectorAll('.storyboard-toggle')]
         .find((button) => button.dataset.key === focus.key);
@@ -675,9 +695,9 @@ function createUI(editor) {
   }
 
   /**
-   * Is one page's art the thing the child asked for: the hero standing once,
-   * and one background per panel? A page that is missing either is a page the
-   * kit did not paint, and "Pages made!" must never be said about it.
+   * Is one page's art the thing the child asked for: one hero standing in every
+   * panel, and one background per panel? A page that is missing either is a page
+   * the kit did not paint, and "Pages made!" must never be said about it.
    * @param {object[]} objects
    * @param {string} heroId
    * @param {string} settingHash
@@ -688,7 +708,7 @@ function createUI(editor) {
     const list = Array.isArray(objects) ? objects : [];
     const heroes = list.filter((one) => one.type === 'character' && one.characterId === heroId);
     const backgrounds = list.filter((one) => one.type === 'image' && one.assetHash === settingHash);
-    return heroes.length === 1 && backgrounds.length === panels;
+    return heroes.length === panels && backgrounds.length === panels;
   }
 
   /** The 4 pages, after the current one, painted with the two picks — one undo. */
@@ -832,8 +852,9 @@ function createUI(editor) {
       ledger.clear();
       if (created.length > 0) editor.setCurrentPage(created[0]);
       close();
-      const made = created.length;
-      document.dispatchEvent(new CustomEvent('app-message', { detail: `Pages made! ✔ ${made} new ${made === 1 ? 'page' : 'pages'}. Press ↩️ Undo to take them away.` }));
+      // The 4 pages are the child's to look at now: one short line that says so,
+      // and it fades by itself (Fable item 12, the kit's own words).
+      document.dispatchEvent(new CustomEvent('app-message', { detail: '✅ Your 4 pages are ready.' }));
     } finally {
       kitBusy = false;
       // The rows are drawn again from what the two picks really are, so a chip
@@ -1037,12 +1058,9 @@ function createUI(editor) {
     kitHero = '';
     kitPlace = '';
     message.textContent = storageWarned ? STORAGE_WARNING : '';
-    // The beats are what the dialog is for: a kit left open last time closes.
-    kitPanel.style.display = 'none';
-    countRow.style.display = '';
-    list.style.display = '';
-    addButton.style.display = '';
-    kitButton.setAttribute('aria-expanded', 'false');
+    // The beats are what the dialog is for: a kit left open last time closes,
+    // and the storyboard's own button and count line come back with it.
+    showKit(false);
     render();
     if (!dialog.open) {
       if (typeof dialog.showModal === 'function') dialog.showModal();

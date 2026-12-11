@@ -1129,7 +1129,9 @@ async function pasteFromClipboard(editor, file, point = null, wanted = null) {
         label: 'paste picture',
       });
       pasteBar(editor, { object, kind: 'character', guessed, file, point, name, frame: placed.frame });
-      tell(wand ? `✅ ${name} is in the panel.` : `✅ ${name} is in the panel, as it was.`);
+      // Good news is a routine line, not a problem: it goes by itself after a
+      // few seconds (Fable's final check: it waited for ✖ over the page strip).
+      tell(wand ? `✅ ${name} is in the panel.` : `✅ ${name} is in the panel, as it was.`, false);
       return object;
     }
 
