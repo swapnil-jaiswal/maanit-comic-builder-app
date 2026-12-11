@@ -14,6 +14,7 @@ import { checkPictureFile } from './files.js';
 import { placeInFrame } from '../../core/placeInPanel.js';
 import { readingOrder } from '../publish/panelOrder.js';
 import { coversFrame } from '../storyboard/kit.js';
+import { backgroundSceneCommands } from './sceneRecord.js';
 
 /** The most pictures one tray may hold. */
 export const MAX_BATCH = 12;
@@ -315,6 +316,31 @@ export function batchPlan(items, frames, where = {}) {
     plan.push({ item, kind, frame, leftOut });
   }
   return plan;
+}
+
+/**
+ * What one background of a press remembers (C5). A tray of many pictures never
+ * claims the words the child copied for a single background, so the scene keeps
+ * only when it came in — and whether it is a photo — and every background of
+ * the press is filled the same way.
+ * @param {object} comic
+ * @param {{ hash: string, mime?: string }} entry  the asset the press stored
+ * @param {number} [now=Date.now()]
+ * @returns {object[]} the commands for the press's own undo step, or none
+ */
+export function batchSceneCommands(comic, entry, now = Date.now()) {
+  if (!entry || typeof entry.hash !== 'string' || !entry.hash) return [];
+  try {
+    return backgroundSceneCommands(comic, entry.hash, {
+      mime: typeof entry.mime === 'string' && entry.mime ? entry.mime : 'image/png',
+      now,
+      batch: true,
+    });
+  } catch (e) {
+    // A background that came in stays: only its scene is missing.
+    console.warn('The scene of a background was not remembered:', e);
+    return [];
+  }
 }
 
 /** Share of the character's height a thing beside him gets. */

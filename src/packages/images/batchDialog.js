@@ -40,6 +40,7 @@ import {
   MAX_BATCH,
   batchFiles,
   batchPlan,
+  batchSceneCommands,
   emptyPanelFrames,
   freePressPictures,
   noEmptyPanelMessage,
@@ -976,10 +977,18 @@ async function useBatch(editor, rows, ctx) {
   // height. A panel with only one of them is placed exactly as before.
   standBesideTheCharacter(prepared);
 
+  // What each background of the press remembers (C5): only when it came in. It
+  // is worked out before the step, so a scene can never leave a picture behind.
+  for (const one of prepared) {
+    if (one.line && one.line.kind === 'background') one.scene = batchSceneCommands(comic, one.entry);
+  }
+
   editor.stack.sealLast();
   editor.stack.transaction(BATCH_STEP, () => {
     for (const one of prepared) {
       editor.stack.execute(addAssetCommand(comic, one.entry));
+      // The asset is in the comic now, so its scene may be written onto it.
+      for (const command of one.scene || []) editor.stack.execute(command);
       if (one.shelf) {
         try {
           // The entry is in the comic already (the command above): shelving it
