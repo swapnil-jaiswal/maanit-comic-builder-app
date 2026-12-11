@@ -8,7 +8,7 @@
  *   [x] Continue from the last scene     <input type=checkbox name=aipic-continue> in a <label>
  *   thumbnail, 96 px wide                <img class=aipic-continue-thumb alt="The last scene">
  *   three radios                         <input type=radio name=aipic-continue-choice value=moment|newTime|newPlace>
- *                                        labelled with CHOICE_LABELS
+ *                                        labelled with CHOICE_LABELS, in a <div class=aipic-continue-choice>
  *   reason line (photo)                  <p class=aipic-continue-why>
  *   steps                                <ol class=aipic-continue-steps>
  *     mode 'two': li button "📋 1. Copy the last scene"; li "2. Then copy the words with the button below"; li STAY_TIP
@@ -114,8 +114,10 @@ export function renderContinueBox(model, handlers) {
     box.append(thumb);
   }
 
-  // 3. The three choices, in the contract's order.
-  const choices = /** @type {HTMLElement} */ (el('div', 'aipic-toggles'));
+  // 3. The three choices, in the contract's order. Their own wrapper, so the
+  // dialog's flex row (`.aipic-toggles`) cannot put them on one line, and so
+  // the box can hide them with one attribute (review FY2 1).
+  const choices = /** @type {HTMLElement} */ (el('div', 'aipic-continue-choice'));
   for (const [value, label] of Object.entries(CHOICE_LABELS)) {
     const wrap = /** @type {HTMLLabelElement} */ (el('label', 'aipic-toggle'));
     const radio = /** @type {HTMLInputElement} */ (el('input'));
