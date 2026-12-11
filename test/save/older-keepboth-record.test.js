@@ -133,9 +133,11 @@ async function editTheCopy(one, record) {
 describe('a paused pair whose record has no stamp for the copy', () => {
   it('counts the copy as edited, so what the child changed is sent up', async () => {
     const { one, drive, item, record } = await pausedPair();
-    // The record as a run before the stamp was kept wrote it.
+    // The record as a run before the stamp was kept wrote it: no stamp for the
+    // copy, and its own start is the only time left to compare the row with.
     const state = JSON.parse(one.cells.get(CAST_SYNC_KEY));
     delete state.last[record.copyId].updatedAt;
+    state.pending[item.castId].startedAt = '2026-12-09T10:05:00.000Z';
     one.cells.set(CAST_SYNC_KEY, JSON.stringify(state));
     await editTheCopy(one, record);
 
