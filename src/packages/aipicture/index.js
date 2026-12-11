@@ -1849,9 +1849,9 @@ function openDialog(editor, opening) {
 
   /**
    * Load a past request into step 2, for the current panel, style and story.
-   * A character request also brings its picker answers back; an old entry
-   * without them opens with main's pick (standing, cartoon), the way main
-   * opened it (S1).
+   * A character request also brings its picker answers back, a pose or
+   * style left on "Choose…" included; only an entry with no pose or style at
+   * all opens with main's pick (standing, cartoon), the way main opened it.
    * @param {{ mode: string, what: string, text: string, character?: object }} entry
    */
   function openFromHistory(entry) {
@@ -1864,8 +1864,10 @@ function openDialog(editor, opening) {
       state.who = pick('who') || entry.what || '';
       state.clothes = pick('clothes');
       state.colours = pick('colours');
-      state.pose = POSES.includes(pick('pose')) ? pick('pose') : DEFAULT_FORM.pose;
-      state.style = STYLES.includes(pick('style')) ? pick('style') : DEFAULT_FORM.style;
+      // A saved '' is "Choose…" picked on purpose: keep it. Only a missing key
+      // (an entry from before the pickers were saved) falls back to main's pick.
+      state.pose = 'pose' in saved ? (POSES.includes(pick('pose')) ? pick('pose') : '') : DEFAULT_FORM.pose;
+      state.style = 'style' in saved ? (STYLES.includes(pick('style')) ? pick('style') : '') : DEFAULT_FORM.style;
     } else {
       state.what = entry.what || '';
     }
