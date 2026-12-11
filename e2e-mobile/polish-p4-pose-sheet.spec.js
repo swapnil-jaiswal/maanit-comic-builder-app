@@ -184,8 +184,10 @@ test('polish P4: all four tiles and the save button fit the laptop window', asyn
   expect(scrolls).toBe(false);
 });
 
-test('polish P4: a character with six poses is asked for exactly its two new ones', async ({ page }) => {
-  const six = ['standing', 'waving', 'running', 'jumping', 'sitting', 'pointing'];
+test('polish P4: a character with eight poses is asked for exactly its two new ones', async ({ page }) => {
+  // Eight of the ten sheet poses (F1 added "seen from the side" and "from behind"),
+  // so exactly two are still new.
+  const six = ['standing', 'waving', 'running', 'jumping', 'sitting', 'pointing', 'surprised', 'laughing'];
   const dialog = await openSheet(page, six);
   const words = await dialog.locator('textarea').inputValue();
   expect(words).toMatch(/first 2 cells/);

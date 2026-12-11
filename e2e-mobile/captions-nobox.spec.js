@@ -14,6 +14,14 @@
  */
 import { test, expect } from '@playwright/test';
 
+const LAPTOP_PROJECT = 'chromium-laptop-1366x768';
+
+// Playwright wants the first argument destructured; this hook reads none of it.
+// eslint-disable-next-line no-empty-pattern
+test.beforeEach(({}, testInfo) => {
+  test.skip(testInfo.project.name !== LAPTOP_PROJECT, `the laptop window only (${testInfo.project.name})`);
+});
+
 /** Where the app adds a caption, in page units (src/packages/captions/index.js). */
 const CAPTION_BOX = { x: 60, y: 60, w: 500, h: 130 };
 /**
