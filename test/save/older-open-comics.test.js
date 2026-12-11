@@ -79,13 +79,20 @@ describe('an unanswering window (O3)', () => {
     two.w.stop();
   });
 
-  it('answers early when every known window has said "not here"', async () => {
+  it('answers false only once the wait is over, though every known window has said "not here"', async () => {
+    // A "not here" no longer settles the question at once: a window this one has
+    // not discovered yet, or an older copy of the app (which is never a peer
+    // here), can still say "it is here" inside the wait, and any yes wins (PR 60
+    // review, Sol's blocker). So the answer is false, and it is false at the end
+    // of the wait rather than the start of it.
     const one = windowWith('comic-a', 1000);
     const two = windowWith('comic-b', 1000);
     await tick();
     const started = Date.now();
     expect(await two.w.ask('comic-c')).toBe(false);
-    expect(Date.now() - started).toBeLessThan(500);
+    const waited = Date.now() - started;
+    expect(waited).toBeGreaterThanOrEqual(900);
+    expect(waited).toBeLessThan(1500);
     one.w.stop();
     two.w.stop();
   });

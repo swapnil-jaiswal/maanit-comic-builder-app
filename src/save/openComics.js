@@ -12,9 +12,12 @@
  *   on start (others answer with their 'open'); every window answers a
  *   'who-has' with 'it-is-here' or 'not-here'; a peer whose last 'open' named
  *   that id and that stays silent for timeoutMs -> true (maybe open); a peer
- *   that last named another id, or none, is ignored; ask() resolves early once
- *   every known peer answered; announce(null)/stop forgets a peer; a peer
- *   silent for >= PEER_FORGET_MS (10 min) AND >= 2 unanswered asks is
+ *   that last named another id, or none, is ignored; a 'not-here' is only a
+ *   negative for THAT window and never ends the wait early, because a window
+ *   not discovered yet, or an older copy of the app (no `from`), may still say
+ *   'it-is-here' - so ask() answers false only at the deadline, and any
+ *   'it-is-here' inside the wait wins; announce(null)/stop forgets a peer; a
+ *   peer silent for >= PEER_FORGET_MS (10 min) AND >= 2 unanswered asks is
  *   forgotten, so a crashed window cannot block the bin for ever; messages
  *   without `from` (an older copy of the app) still count for 'it-is-here'.
  *   Exports: OPEN_CHANNEL, ASK_MS (300), PEER_FORGET_MS, createOpenComics.
@@ -137,8 +140,12 @@ export function createOpenComics(getId, { Channel = globalThis.BroadcastChannel,
       heard(from);
       const waiting = asking.get(String(data.token));
       if (!waiting) return;
+      // One window saying it does not have the comic is not the answer: a
+      // window this one has not discovered yet, or an older copy of the app
+      // (which has no `from`, so it is never a peer here), may say it does.
+      // So the negative is provisional - it only stops this window counting as
+      // silent - and the deadline is what settles ask(false) (PR 60 review).
       waiting.pending.delete(from);
-      if (waiting.pending.size === 0) waiting.finish(false);
     }
   }
 
@@ -167,6 +174,12 @@ export function createOpenComics(getId, { Channel = globalThis.BroadcastChannel,
     /**
      * Is that comic open in another window? Asked, and waited for only briefly;
      * a window that stays silent after saying it had this comic counts as a yes.
+     *
+     * A window that says "not here" is not the answer on its own: the answer is
+     * false only when the wait is over and nothing said "it is here" - a window
+     * not discovered yet, or an older copy of the app, can still say it inside
+     * that wait, and a yes settles the question the moment it comes (PR 60
+     * review: a negative used to settle it at once, and the bin went ahead).
      * @param {string} id
      * @returns {Promise<boolean>}
      */
@@ -174,6 +187,7 @@ export function createOpenComics(getId, { Channel = globalThis.BroadcastChannel,
       if (!channel || !id) return Promise.resolve(false);
       return new Promise((resolve) => {
         const token = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+        /** The windows still to hear from: those that said "not here" leave it. */
         const pending = new Set(peers.keys());
         let timer = 0;
         let done = false;
@@ -188,6 +202,7 @@ export function createOpenComics(getId, { Channel = globalThis.BroadcastChannel,
         timer = setTimeout(() => {
           // The windows still silent: the one that last said it had this comic
           // keeps it 'maybe open'; the rest simply did not answer this time.
+          // Reaching here is the only way to answer false.
           let answer = false;
           const now = Date.now();
           for (const from of pending) {
