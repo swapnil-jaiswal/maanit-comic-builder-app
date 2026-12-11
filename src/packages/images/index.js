@@ -30,6 +30,7 @@ import { cardModel, renderPasteCard } from './pasteCard.js';
 import { openRecentTray } from '../mychars/recentTray.js';
 import { openBatchDialog, allFiles, isBatchOpen, addToOpenBatch } from './batchDialog.js';
 import { refusalLines } from './batch.js';
+import { runSceneCommands, backgroundSceneCommands } from './sceneRecord.js';
 import { isTouchView } from '../../core/shareFile.js';
 
 /** How much the "Clean paper" button whitens the paper. */
@@ -1014,16 +1015,20 @@ function wandCrop(pixels) {
 
 /**
  * Put one image object on the page: its bytes, then the object, in the paste's
- * single undo step. `index` puts a background at the back of the page.
+ * single undo step. `index` puts a background at the back of the page, and
+ * `extra` holds the commands that ride in the same step — a background's own
+ * scene (C5), so one Ctrl+Z takes the picture and its scene away together.
  * @param {import('../../core/editor.js').Editor} editor
  * @param {object} comic
  * @param {object} page
  * @param {{ hash: string, mime: string, width: number, height: number }} entry
  * @param {{ x: number, y: number, w: number, h: number, panelId: string | null }} box
  * @param {number | undefined} index
+ * @param {object[]} [extra] scene commands to run after the asset, best-effort
+ *   (one that throws is warned about and leaves the picture in place)
  * @returns {object} the new object
  */
-function addImageObject(editor, comic, page, entry, box, index) {
+function addImageObject(editor, comic, page, entry, box, index, extra = []) {
   const object = createObject('image', {
     assetHash: entry.hash,
     x: box.x,
@@ -1034,10 +1039,34 @@ function addImageObject(editor, comic, page, entry, box, index) {
   });
   editor.stack.transaction('paste picture', () => {
     editor.stack.execute(addAssetCommand(comic, entry));
+    // The asset has to be in the comic first: the scene is written onto it.
+    // Each scene command runs best-effort in its own nested step (fix round):
+    // a guardGrowth refusal at the comic's size ceiling then undoes only the
+    // scene, never the picture that is already in this step. The picture is
+    // what the child asked for; the scene is a memory of it.
+    runSceneCommands(editor.stack, extra);
     editor.stack.execute(addObject(comic, page.id, object, index));
   });
   editor.select([object.id]);
   return object;
+}
+
+/**
+ * A background's scene commands, worked out BEFORE the paste's transaction and
+ * never able to stop it: a picture that came in is never lost because the
+ * words did not. The words are not needed to show the picture.
+ * @param {object} comic
+ * @param {string} hash
+ * @param {{ mime: string }} info
+ * @returns {object[]} the commands, or none when the scene could not be built
+ */
+function sceneCommandsFor(comic, hash, info) {
+  try {
+    return backgroundSceneCommands(comic, hash, info);
+  } catch (e) {
+    console.warn('The scene was not remembered:', e);
+    return [];
+  }
 }
 
 /**
@@ -1144,9 +1173,13 @@ async function pasteFromClipboard(editor, file, point = null, wanted = null) {
       if (!stillWanted()) return null;
       const entry = await editor.assets.put(covered.blob, { width: covered.width, height: covered.height });
       if (!stillWanted()) return null;
+      // What this background remembers (C5): the words the child has just
+      // copied, if any, worked out before the step so a scene can never lose
+      // the picture. One Ctrl+Z takes both away.
+      const scene = sceneCommandsFor(comic, entry.hash, { mime: entry.mime });
       // The back of the page is worked out now, not when the crop started:
       // another picture may have gone in while this one was being prepared.
-      const object = addImageObject(editor, comic, page, entry, placed.box, backIndex(page));
+      const object = addImageObject(editor, comic, page, entry, placed.box, backIndex(page), scene);
       pasteBar(editor, { object, kind: 'background', guessed, file, point, frame: placed.frame });
       return object;
     }
@@ -1378,6 +1411,10 @@ async function changeKind(editor, record, kind) {
   // layout frame) would wipe it.
   const point = record.point || middleOf(record.frame);
   if (!undoPaste(editor, record)) return; // the picture was changed: not ours to take out
+  // A chip that turns the picture into a background therefore takes it out and
+  // pastes it again as one: it goes through the same background branch as a
+  // first paste, so the scene is remembered there too (fix round, Opus's nit) —
+  // there is no second, scene-less way for a background to come in.
   await pasteFromClipboard(editor, file, point, kind);
 }
 

@@ -24,6 +24,7 @@
  */
 
 import { MADE_UP_NAMES, buildPrompt } from '../mychars/prompt.js';
+import { MAX_PREVIOUS, continuationLines, lookLine } from './continuity/words.js';
 
 /** The longest "what to draw" a child may type. */
 export const MAX_WHAT = 200;
@@ -718,6 +719,73 @@ function lookWords(mode, light, camera) {
 }
 
 /**
+ * The style key a saved comic look names, or '' when it names no style we know.
+ * @param {object | null | undefined} artLook
+ * @returns {string}
+ */
+function lookStyle(artLook) {
+  if (!artLook || typeof artLook !== 'object') return '';
+  return tableWord(STYLE_WORDS, artLook.style) ? artLook.style : '';
+}
+
+/**
+ * The sentence that carries the last scene on, then the comic's look, for a
+ * scene or a whole panel. '' when there is nothing to carry, so a request
+ * without continuity is byte-identical to one from before this existed.
+ * @param {object | null | undefined} continuity { choice, previousWords, hasPicture }
+ * @param {object | null | undefined} artLook { style, light }
+ * @param {number} [room] the characters left once the child's own words, the
+ *   story and the fixed tail are in, so nothing of the new description is cut
+ * @returns {string} one piece, ready to follow the safety line
+ */
+function carryWords(continuity, artLook, room) {
+  const asked = continuity && typeof continuity === 'object' ? continuity : null;
+  // A new time keeps the place, the things and the style, and asks for a new
+  // light, so the saved one would only argue with it.
+  const look = lookLine(artLook, { skipLight: Boolean(asked) && asked.choice === 'newTime' });
+  if (!asked) return look;
+  const budget = Number.isFinite(room) ? room : MAX_REQUEST;
+  const withLook = carrySentence(asked, budget - (look ? look.length + 1 : 0));
+  if (withLook) return look ? `${withLook} ${look}` : withLook;
+  // The quote had to give way to the look; the scene matters more than the
+  // look, so try again with the whole room and let the look go.
+  return carrySentence(asked, budget);
+}
+
+/**
+ * The continuity sentence, quoting only as much of the earlier scene as fits
+ * in `room` characters. The choice sentence is kept even when the quote has to
+ * go, because it is the instruction the child asked for.
+ * @param {object} asked { choice, previousWords, hasPicture }
+ * @param {number} room
+ * @returns {string} '' when not even the choice sentence fits
+ */
+function carrySentence(asked, room) {
+  if (!(room > 0)) return '';
+  for (let step = 0; step <= MAX_REQUEST; step += 1) {
+    const maxWords = Math.max(0, Math.min(MAX_PREVIOUS, room - step));
+    const text = continuationLines(asked, { maxWords });
+    if (text.length <= room || maxWords === 0) return text.length <= room ? text : '';
+    // Shrink by exactly what overflowed: each pass takes a real bite, so this
+    // settles in a handful of passes.
+    step += Math.max(0, text.length - room - 1);
+  }
+  return '';
+}
+
+/**
+ * The characters left for the continuity sentence once every fixed part of the
+ * request is in, with a little spare so `fitted` never has to drop a whole
+ * piece to stay inside MAX_REQUEST.
+ * @param {string[]} parts the fixed parts, already built
+ * @returns {number}
+ */
+function carryRoom(parts) {
+  const used = parts.reduce((sum, part) => sum + (typeof part === 'string' ? part.length : 0), 0);
+  return MAX_REQUEST - used - 20;
+}
+
+/**
  * The words to paste into ChatGPT for one request.
  * @param {object} [options]
  * @param {string} [options.mode] one of MODES; anything else is 'scene'
@@ -730,14 +798,20 @@ function lookWords(mode, light, camera) {
  * @param {object} [options.character] the My characters picker values
  * @param {string} [options.light] a key of LIGHTS; scenes and panels only
  * @param {string} [options.camera] a key of CAMERAS; scenes and panels only
+ * @param {{ choice?: string, previousWords?: string | null, hasPicture?: boolean } | null} [options.continuity]
+ *   the last scene to carry on from; scenes and panels only
+ * @param {{ style?: string, light?: string } | null} [options.artLook]
+ *   the look saved once for this comic; scenes and panels only
  * @returns {string}
  */
-export function buildRequest({ mode, what, shape, style, story, characters, kind, character, light, camera } = {}) {
+export function buildRequest({ mode, what, shape, style, story, characters, kind, character, light, camera, continuity, artLook } = {}) {
   const chosen = MODES.indexOf(mode) === -1 ? 'scene' : mode;
   const words = cleanField(what, MAX_WHAT);
   const shapeText = shape && typeof shape.text === 'string' ? shape.text : '';
   const shapePart = `Shape: ${shapeText}${shapeText ? ', ' : ''}${CLOSEST}`;
-  const styleKey = STYLE_WORDS[style] ? style : DEFAULT_STYLE;
+  // The comic's own look stands in for a style the caller did not pick, so even
+  // "New place" keeps it.
+  const styleKey = tableWord(STYLE_WORDS, style) ? style : (lookStyle(artLook) || DEFAULT_STYLE);
 
   // The My characters words, unchanged, but wrapped like every other request:
   // the safety line first (a child's picture words never take it away) and the
@@ -772,22 +846,33 @@ export function buildRequest({ mode, what, shape, style, story, characters, kind
   const storyText = story ? storyLine(story) : '';
   const storyUnit = storyText ? `. The story here: ${storyText}` : '';
   const styleWords = STYLE_WORDS[styleKey];
+  // The last scene and the comic's look go straight after the safety line, so
+  // ChatGPT reads them before it reads what to draw next. They are measured
+  // against what the child's own words, the story and the fixed tail already
+  // need, so a cut never takes away the newest place: the quote shrinks first.
 
   if (chosen === 'panel') {
     const list = characterList(characters);
-    const head = `${SAFETY_LINE} Please draw one panel of a kids' comic with made-up characters (not real people): `;
+    const body = words || 'the characters having an adventure';
     const tail = `. Style: ${styleWords}. ${lookWords('panel', light, camera)} ${shapePart}, filling the whole picture edge to edge. `
       + 'Leave some empty sky or wall at the top for speech bubbles. '
       + `${NO_WORDS_LINE} I will add them. ${FRIENDLY_LINE}`;
     const segments = [];
     if (list) segments.push(`. Characters: ${list}`);
     if (storyUnit) segments.push(storyUnit);
-    return fitted(head, words || 'the characters having an adventure', segments, tail);
+    const opener = " Please draw one panel of a kids' comic with made-up characters (not real people): ";
+    const carry = carryWords(continuity, artLook, carryRoom([SAFETY_LINE, opener, body, ...segments, tail]));
+    const head = `${SAFETY_LINE}${carry ? ` ${carry}` : ''}${opener}`;
+    return fitted(head, body, segments, tail);
   }
 
-  const head = `${SAFETY_LINE} Please draw a background for a kids' comic: `;
+  const body = words || 'a fun place for an adventure';
   const tail = `. Style: ${styleWords}. ${lookWords('scene', light, camera)} ${shapePart}, filling the whole picture edge to edge. `
     + `No people, no characters, no frame. ${NO_WORDS_LINE} `
     + FRIENDLY_LINE;
-  return fitted(head, words || 'a fun place for an adventure', storyUnit ? [storyUnit] : [], tail);
+  const segments = storyUnit ? [storyUnit] : [];
+  const opener = " Please draw a background for a kids' comic: ";
+  const carry = carryWords(continuity, artLook, carryRoom([SAFETY_LINE, opener, body, ...segments, tail]));
+  const head = `${SAFETY_LINE}${carry ? ` ${carry}` : ''}${opener}`;
+  return fitted(head, body, segments, tail);
 }

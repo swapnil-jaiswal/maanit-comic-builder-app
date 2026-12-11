@@ -11,6 +11,7 @@ import { updateObject as updateObjectCmd } from '../core/edits.js';
 import { ensureFonts } from '../core/fonts.js';
 import { buildDecorations, buildObject, updateObject, geometryPatch, renderContext } from './page.js';
 import { StageGestures, backingPixelRatio, isTouchScreen } from './gestures.js';
+import { continuedPanelIds, markPlace } from '../packages/aipicture/continuity/mark.js';
 
 /** Zoom steps, as multiples of "fit the page on screen". */
 export const ZOOM_LEVELS = Object.freeze([1, 1.5, 2, 2.5]);
@@ -221,12 +222,44 @@ export class CanvasView {
         this.byId.set(fo.comicId, fo);
         this.canvas.add(fo);
       }
+      this.canvas.add(...this.buildContinueMarks(comic, page)); // on top, screen only
     } finally {
       this.syncingSelection = false;
     }
     this.pullSelection(this.editor.selection);
     this.canvas.requestRenderAll();
     this.stage.dispatchEvent(new CustomEvent('page-rendered', { detail: { pageId: page.id } }));
+  }
+
+  /**
+   * The 🔗 marks for panels whose background was made as a continuation. Live
+   * stage only: not selectable, not clickable, left out of any export, and not
+   * in byId. The page-strip thumbnails and export/pages.js never call this.
+   */
+  buildContinueMarks(comic, page) {
+    const out = [];
+    try {
+      const ids = continuedPanelIds(comic, page);
+      if (!ids.size) return out;
+      for (const panel of page.panels || []) {
+        if (!ids.has(panel.id)) continue;
+        const place = markPlace(panel);
+        out.push(new fabric.FabricText(place.text, {
+          left: place.x,
+          top: place.y,
+          fontSize: place.size,
+          selectable: false,
+          evented: false,
+          hasControls: false,
+          hasBorders: false,
+          excludeFromExport: true,
+          isContinueMark: true,
+        }));
+      }
+    } catch (e) {
+      console.warn('Could not draw the 🔗 marks:', e);
+    }
+    return out;
   }
 
   /** @param {import('../core/commands.js').Change} change */
@@ -385,12 +418,20 @@ export class CanvasView {
     // JPEG is exactly `width` pixels on every screen.
     const retina = typeof canvas.getRetinaScaling === 'function' ? canvas.getRetinaScaling() || 1 : 1;
     const cssWidth = Math.max(1, canvas.getWidth());
-    return canvas.toDataURL({
-      format: 'jpeg',
-      quality: 0.6,
-      multiplier: width / (cssWidth * retina),
-      enableRetinaScaling: true,
-    });
+    // The 🔗 marks are for the live stage only (excludeFromExport does not
+    // keep them out of toDataURL), so hide them for the one snapshot.
+    const marks = canvas.getObjects().filter((o) => o.isContinueMark && o.visible !== false);
+    for (const mark of marks) mark.visible = false;
+    try {
+      return canvas.toDataURL({
+        format: 'jpeg',
+        quality: 0.6,
+        multiplier: width / (cssWidth * retina),
+        enableRetinaScaling: true,
+      });
+    } finally {
+      for (const mark of marks) mark.visible = true;
+    }
   }
 
   /** True while the child is dragging, resizing or turning something. */

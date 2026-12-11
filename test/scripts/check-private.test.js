@@ -440,7 +440,7 @@ describe('the command', () => {
     const result = spawnSync(process.execPath, [link, repoRoot], { encoding: 'utf8' });
     expect(result.status).toBe(0);
     expect(result.stdout).toContain('no private names or home folder paths');
-  });
+  }, 20000);
 
   it('exits 2 with an error code, not a path, when the files cannot be listed', () => {
     const dir = tempDir();

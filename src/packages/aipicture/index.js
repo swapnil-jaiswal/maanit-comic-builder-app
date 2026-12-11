@@ -18,6 +18,14 @@ import {
   MAX_WHAT, OBJECT_KINDS, STEPS_FOR, buildRequest, describeShape, objectKindIn, storyFor, styleOf,
 } from './request.js';
 import { OBJECT_IDEAS, SCENE_IDEAS } from './ideas.js';
+import { DEFAULT_CHOICE, nextCamera } from './continuity/words.js';
+import { artLookFrom, continueBox, lastScene } from './continuity/scenes.js';
+import { notePending } from './continuity/pending.js';
+import { setArtLookCommand } from './continuity/commands.js';
+import { clipboardMode, copyPicture, copyPictureAndWords } from './continuity/clipboard.js';
+import { referencePicture } from './continuity/reference.js';
+import { renderContinueBox } from './continuity/box.js';
+import { pendingFor, requestOptions } from './continuity/flow.js';
 import { addToHistory, clearHistory, readHistory, removeFromHistory } from './history.js';
 import { panelForPaste, rememberPanel, rememberedPanel } from '../images/paste.js';
 import { MAX_PROMPT_FIELD, POSES, STYLES } from '../mychars/prompt.js';
@@ -79,10 +87,14 @@ const CAMERA_BUTTONS = [
 /** The one <style> element, so setup() can take it away again. */
 let styleEl = null;
 
-function injectStyle() {
-  if (styleEl) return;
-  styleEl = document.createElement('style');
-  styleEl.textContent = `
+/**
+ * The dialog's whole stylesheet, as text. `setup` puts it in the page once and
+ * takes it out again when the last copy of the dialog closes. Exported so a
+ * test can inject the same rules the app uses and ask the browser what it
+ * computes: an author `display` outranks the browser's own `[hidden]` rule,
+ * which is what the explicit `[hidden]` rules below are for.
+ */
+export const DIALOG_CSS = `
 /* The dialog is three parts stacked: a head, a scrolling body and a footer
    that never leaves the screen, so the child's buttons are always in reach on
    a 1366 x 768 laptop (review 4). Only the body scrolls. */
@@ -167,7 +179,24 @@ function injectStyle() {
 .aipic-row-emoji { font-size: 20px; }
 .aipic-row-words { flex: 1 1 12rem; font-size: 18px; word-break: break-word; }
 .aipic-row-when { font-size: 15px; color: #555; }
+/* The "Continue from the last scene" block: layout only. It borrows the
+   dialog's own text and its one small grey, and adds no colour, border or
+   shadow of its own. */
+.aipic-continue { display: flex; flex-direction: column; gap: .35rem; }
+.aipic-continue-thumb { width: 96px; height: auto; display: block; }
+/* A rule of this file's own would outrank the browser's [hidden], so an
+   unticked box needs these two to actually go away (review FY2 1). */
+.aipic-continue-thumb[hidden] { display: none; }
+.aipic-continue-choice { display: flex; flex-direction: column; gap: .2rem; }
+.aipic-continue-choice[hidden] { display: none; }
+.aipic-continue-steps { margin: 0; padding-left: 1.4rem; font-size: 18px; }
+.aipic-continue-why, .aipic-continue-msg { margin: 0; font-size: 15px; color: #555; }
 `;
+
+function injectStyle() {
+  if (styleEl) return;
+  styleEl = document.createElement('style');
+  styleEl.textContent = DIALOG_CSS;
   document.head.append(styleEl);
 }
 
@@ -472,6 +501,18 @@ function openDialog(editor) {
     light: null,
     /** a key of CAMERAS, or null for just the realism sentence */
     camera: null,
+    /** true once the child picks a camera, so the suggestion stops moving it */
+    cameraTouched: false,
+    /**
+     * The scene this request follows, and the child's answers about it
+     * ({ last, ticked, choice, reason, pictureCopied, message }) or null.
+     * @type {null | { last: object | null, ticked: boolean,
+     *   choice: 'moment'|'newTime'|'newPlace', reason: string | null,
+     *   pictureCopied: boolean, message: string | null }}
+     */
+    cont: null,
+    /** 'one' | 'two', the clipboard flow the browser can do */
+    clipMode: 'two',
     copied: false,
     /** the sticker step's long words, shown behind "Show the words" */
     wordsOpen: false,
@@ -541,6 +582,323 @@ function openDialog(editor) {
     return panels.find((panel) => panel.id === panelId) || null;
   }
 
+  // ---- continuing from the last scene (plan C7) ----
+
+  /** Said after the picture step worked, per flow. */
+  const PICTURE_COPIED_TWO = 'The picture is copied ✔ Now copy the words below.';
+  const PICTURE_COPIED_ONE = 'The picture and the words are copied ✔';
+
+  /** The thumbnail's picture: one object URL per opening, let go on close. */
+  const thumb = { hash: null, url: null };
+  offs.push(() => {
+    if (thumb.url) URL.revokeObjectURL(thumb.url);
+    thumb.url = null;
+    thumb.hash = null;
+  });
+
+  /** The last scene, or null: a comic being written has no scene yet. */
+  function safeLastScene() {
+    try {
+      return lastScene(editor.comic);
+    } catch (error) {
+      console.warn('Could not read the last scene of this comic:', error);
+      return null;
+    }
+  }
+
+  /**
+   * The child's answers about the last scene, as ./continuity/flow.js wants them.
+   * @returns {{ ticked: boolean, choice: 'moment'|'newTime'|'newPlace', pictureCopied: boolean }}
+   */
+  function continueState() {
+    const cont = state.cont;
+    return {
+      ticked: Boolean(cont && cont.ticked),
+      choice: cont ? cont.choice : DEFAULT_CHOICE,
+      pictureCopied: Boolean(cont && cont.pictureCopied),
+    };
+  }
+
+  /**
+   * The last scene's picture, shrunk, as a promise made inside the click: the
+   * browser keeps the child's gesture while the shrinking finishes.
+   * @param {string} hash
+   * @returns {Promise<Blob>} image/png
+   */
+  function picturePromise(hash) {
+    const store = editor.assets;
+    if (!store || typeof store.get !== 'function') return Promise.reject(new Error('That picture could not be read.'));
+    return store.get(hash).then((blob) => {
+      if (!blob) throw new Error('That picture could not be read.');
+      return referencePicture(blob);
+    });
+  }
+
+  /**
+   * The first picture character of My cast, with its first pose: the hero
+   * whose picture a whole panel offers to copy (idea 2).
+   * @returns {{ name: string, hash: string } | null}
+   */
+  function heroPicture() {
+    const characters = Array.isArray(editor.comic.characters) ? editor.comic.characters : [];
+    for (const character of characters) {
+      if (!character || character.style !== 'picture') continue;
+      const pose = Array.isArray(character.poses) ? character.poses[0] : null;
+      if (!pose || typeof pose.hash !== 'string' || !pose.hash) continue;
+      return { name: character.name || 'my hero', hash: pose.hash };
+    }
+    return null;
+  }
+
+  /**
+   * Read the last scene for the request being written, and start the box the
+   * way ./continuity/scenes.js says: ticked, unless the last scene is a photo.
+   */
+  function startContinue() {
+    state.cont = null;
+    state.clipMode = 'two';
+    const last = safeLastScene();
+    let start;
+    try {
+      start = continueBox(last);
+    } catch (error) {
+      // The words are what the child came for: a scene they cannot read is no
+      // reason to lose the dialog.
+      console.warn('Could not work out what this request continues from:', error);
+      return;
+    }
+    state.cont = {
+      last: start.show ? last : null,
+      ticked: start.ticked === true,
+      choice: DEFAULT_CHOICE,
+      reason: start.reason || null,
+      pictureCopied: false,
+      message: null,
+    };
+    if (!state.cont.last) return;
+    try {
+      state.clipMode = clipboardMode();
+    } catch (error) {
+      console.warn('Could not ask what this browser can copy:', error);
+    }
+    // A different shot from the last one, until the child picks their own.
+    const camera = state.cont.last.scene && state.cont.last.scene.camera;
+    if (!state.cameraTouched && typeof camera === 'string' && camera) {
+      try {
+        state.camera = nextCamera(camera);
+      } catch (error) {
+        console.warn('Could not suggest the next camera:', error);
+      }
+    }
+    void loadThumb(state.cont.last.hash);
+  }
+
+  /**
+   * Show the last scene's picture in the box. The URL is made once and the
+   * picture is put into the box already on the screen, so a child who has
+   * started typing does not lose what they typed.
+   * @param {string} hash
+   */
+  async function loadThumb(hash) {
+    if (thumb.hash === hash && thumb.url) return;
+    const store = editor.assets;
+    if (!store || typeof store.get !== 'function') return;
+    try {
+      const blob = await store.get(hash);
+      if (!blob || !current || current.dialog !== dialog) return;
+      if (thumb.url) URL.revokeObjectURL(thumb.url);
+      thumb.hash = hash;
+      thumb.url = URL.createObjectURL(blob);
+      const img = body.querySelector('img.aipic-continue-thumb');
+      if (img && state.cont && state.cont.last && state.cont.last.hash === hash) {
+        img.src = thumb.url;
+        return;
+      }
+      // The box is on the screen without the picture yet: draw the step again,
+      // unless the child is already typing in it.
+      const active = document.activeElement;
+      const typing = active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA');
+      if (!typing && state.cont && state.cont.last && state.cont.last.hash === hash) render();
+    } catch (error) {
+      console.warn('Could not show the last scene:', error);
+    }
+  }
+
+  /**
+   * The "Continue from the last scene" block, or nothing when there is
+   * nothing to continue from (decision 6).
+   * @returns {HTMLElement | null}
+   */
+  function continueBlock() {
+    const cont = state.cont;
+    if (!cont || !cont.last) return null;
+    const hero = state.mode === 'panel' ? heroPicture() : null;
+    /** Say how the copy went, on the box's own line. */
+    const copied = (result) => {
+      if (!current || current.dialog !== dialog) return;
+      state.cont.pictureCopied = result.ok === true;
+      state.cont.message = result.ok === true
+        ? (state.clipMode === 'one' ? PICTURE_COPIED_ONE : PICTURE_COPIED_TWO)
+        : result.reason;
+      render();
+    };
+    return renderContinueBox({
+      ticked: cont.ticked,
+      choice: cont.choice,
+      reason: cont.reason,
+      thumbUrl: thumb.url,
+      mode: state.clipMode,
+      heroName: hero ? hero.name : null,
+      message: cont.message,
+    }, {
+      onTick(ticked) {
+        state.cont.ticked = ticked === true;
+        if (!state.cont.ticked) state.cont.message = null;
+        render();
+      },
+      onChoice(choice) {
+        state.cont.choice = choice;
+        render();
+      },
+      onCopyPicture() {
+        copyPicture(picturePromise(state.cont.last.hash), navigator.clipboard).then(copied);
+      },
+      onCopyBoth() {
+        // The words that go with the picture are the ones on the screen now:
+        // the box is redrawn afterwards, and that must not change what was
+        // copied or what the next background is told (review FY2 5).
+        const text = wordsBox.value;
+        copyPictureAndWords(picturePromise(state.cont.last.hash), text, navigator.clipboard).then((result) => {
+          copied(result);
+          if (result.ok !== true) return;
+          notePendingNow(text);
+          saveArtLook();
+        });
+      },
+      onCopyHero() {
+        copyHeroPicture();
+      },
+    });
+  }
+
+  /**
+   * Copy the hero's picture for a whole panel. It is the comic's character,
+   * never the last scene, so `pictureCopied` is left alone and the words keep
+   * saying that no picture came through: the clipboard holds the hero, not the
+   * background just made (review FY2 2).
+   */
+  function copyHeroPicture() {
+    const picture = heroPicture();
+    if (!picture) return;
+    copyPicture(picturePromise(picture.hash), navigator.clipboard).then((result) => {
+      if (!current || current.dialog !== dialog) return;
+      contMessage(result.ok === true ? `${picture.name}'s picture is copied ✔` : result.reason);
+      render();
+    });
+  }
+
+  /**
+   * One line on the continue block, making the block's state if this dialog
+   * opening never had one (the words can still be asked for).
+   * @param {string | null} text
+   */
+  function contMessage(text) {
+    if (!state.cont) {
+      state.cont = {
+        last: null, ticked: false, choice: DEFAULT_CHOICE, reason: null, pictureCopied: false, message: null,
+      };
+    }
+    state.cont.message = text;
+  }
+
+  /**
+   * The hero's picture on its own, for a whole panel with nothing to continue
+   * from: the first request needs the character just as much (review FY2 3).
+   * @returns {HTMLElement | null}
+   */
+  function heroBlock() {
+    if (state.mode !== 'panel') return null;
+    const picture = heroPicture();
+    if (!picture) return null;
+    const wrap = el('div', 'aipic-continue');
+    const copy = button(`📋 Copy ${picture.name}'s picture`, () => copyHeroPicture());
+    wrap.append(copy);
+    const message = state.cont ? state.cont.message : null;
+    if (message) wrap.append(el('p', 'aipic-continue-msg', message));
+    return wrap;
+  }
+
+  /**
+   * Remember the words just copied, so the next background in this comic
+   * knows it was made as a continuation (./continuity/pending.js).
+   * @param {string} text
+   */
+  function notePendingNow(text) {
+    try {
+      notePending(pendingFor({
+        comicId: editor.comic.id,
+        words: text,
+        mode: state.mode,
+        camera: state.camera,
+        now: Date.now(),
+      }, continueState(), state.cont ? state.cont.last : null));
+    } catch (error) {
+      console.warn('Could not remember the request for the next background:', error);
+    }
+  }
+
+  /**
+   * Save the comic's look the first time a scene or panel is asked for, so
+   * even "New place" keeps it (idea 1). One undoable step, like any other.
+   */
+  function saveArtLook() {
+    const comic = editor.comic;
+    if (comic.artLook !== undefined && comic.artLook !== null) return;
+    let look = null;
+    try {
+      look = artLookFrom({ style: styleOf(comic, editor.currentPage), light: state.light || undefined });
+    } catch (error) {
+      console.warn('Could not work out the comic look:', error);
+    }
+    if (!look) return;
+    try {
+      const command = setArtLookCommand(comic, look);
+      if (editor.stack && typeof editor.stack.execute === 'function') editor.stack.execute(command);
+      else command.do();
+    } catch (error) {
+      console.warn('Could not remember the comic look:', error);
+    }
+  }
+
+  /** The three choices a saved request may carry. */
+  const SAVED_CHOICES = ['moment', 'newTime', 'newPlace'];
+
+  /**
+   * A saved scene or panel request copied again is what the next background in
+   * this comic follows on from, so it takes the pending slot — with the entry's
+   * own words and mode, not the dialog's current ones, which the child may be
+   * looking at a different step of (review FY2 4). A saved request is not a
+   * continuation unless the entry itself says it was.
+   * @param {{ text: string, mode: string, continued?: unknown, choice?: unknown }} entry
+   */
+  function notePendingSaved(entry) {
+    const continued = entry.continued === true;
+    try {
+      notePending({
+        comicId: editor.comic.id,
+        words: entry.text,
+        mode: entry.mode === 'panel' ? 'panel' : 'scene',
+        choice: continued && SAVED_CHOICES.includes(entry.choice) ? entry.choice : null,
+        continued,
+        camera: null,
+        at: Date.now(),
+      });
+    } catch (error) {
+      console.warn('Could not remember the saved request for the next background:', error);
+    }
+  }
+
+
   /** The words for the current choices, rebuilt from the editor each time. */
   function currentText() {
     const comic = editor.comic;
@@ -572,7 +930,12 @@ function openDialog(editor) {
     const look = state.mode === 'scene' || state.mode === 'panel'
       ? { light: state.light, camera: state.camera }
       : {};
-    return buildRequest({ mode: state.mode, what: state.what, shape, style, story, characters, ...look });
+    // The last scene and the comic's look travel with a scene or a panel
+    // request: what makes the new picture follow on from the old one.
+    const extra = state.mode === 'scene' || state.mode === 'panel'
+      ? requestOptions(state.mode, continueState(), state.cont ? state.cont.last : null, comic.artLook)
+      : { continuity: null, artLook: null };
+    return buildRequest({ mode: state.mode, what: state.what, shape, style, story, characters, ...look, ...extra });
   }
 
   function refreshWords() {
@@ -694,6 +1057,11 @@ function openDialog(editor) {
       state.useStory = true;
       const story = storyFor(editor.comic, page, panelOf(state.panelId));
       state.ticked = new Set((story && Array.isArray(story.characters) ? story.characters : []).map((c) => c.id));
+      // What this request follows on from, read again every time: a background
+      // pasted while the dialog was last open counts now.
+      startContinue();
+    } else {
+      state.cont = null;
     }
     render();
   }
@@ -717,6 +1085,8 @@ function openDialog(editor) {
       b.setAttribute('aria-pressed', String(state[field] === key));
       b.addEventListener('click', () => {
         state[field] = state[field] === key ? null : key;
+        // The child has chosen a shot: the suggestion stops moving it (idea 3).
+        if (field === 'camera') state.cameraTouched = true;
         for (const [id, other] of buttons) other.setAttribute('aria-pressed', String(id === state[field]));
         refreshWords();
       });
@@ -1079,6 +1449,10 @@ function openDialog(editor) {
       if (mode === 'scene' || mode === 'panel') {
         const panel = panelOf(state.panelId);
         rememberPanel(editor.currentPageId, panel ? panel.id : null);
+        // The words just copied are what the next background here follows on
+        // from, and the comic keeps its look from the first one onwards.
+        notePendingNow(text);
+        saveArtLook();
       }
       state.copied = true;
       state.message = '';
@@ -1144,6 +1518,16 @@ function openDialog(editor) {
     // else: the wall of grown-up text is one press away, behind "Show the
     // words" (./request.js keeps the words themselves).
     if (state.mode === 'sticker') frag.append(stickerSteps());
+
+    // The box that carries the last scene on into this one, above the words
+    // it adds to (decision 2). Nothing to continue from: no box at all — but a
+    // whole panel still offers the hero's picture on its own (review FY2 3).
+    const cont = continueBlock();
+    if (cont) frag.append(cont);
+    else {
+      const hero = heroBlock();
+      if (hero) frag.append(hero);
+    }
 
     frag.append(el('p', 'aipic-question', 'The words to give ChatGPT:'), wordsBox);
     // The sticker step's words are one press away from being copied whole, so
@@ -1243,7 +1627,7 @@ function openDialog(editor) {
    * Copy a saved request again, with its own status line so a failure to
    * copy shows here too (review fix 5).
    * @param {MouseEvent} event
-   * @param {{ text: string }} entry
+   * @param {{ mode: string, text: string, continued?: boolean, choice?: string }} entry
    * @param {HTMLElement} status
    */
   function copySaved(event, entry, status) {
@@ -1251,6 +1635,13 @@ function openDialog(editor) {
     copyFirst(event, text, savedBox, () => {
       status.textContent = '';
       status.append(el('p', 'aipic-tip', 'Copied ✔ Paste the words in ChatGPT.'));
+      // A saved background or panel request copied again is what the next
+      // background follows on from, even though the dialog is on the history
+      // step and its own choices are not the ones copied (review FY2 4).
+      if (entry.mode === 'scene' || entry.mode === 'panel') {
+        notePendingSaved(entry);
+        saveArtLook();
+      }
     }, () => {
       status.textContent = '';
       status.append(el('p', 'aipic-message', COPY_AGAIN));

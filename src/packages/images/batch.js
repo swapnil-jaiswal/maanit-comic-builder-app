@@ -11,9 +11,11 @@ import { assetInUse } from '../../core/assetEdits.js';
 import { discardHashes } from '../../core/castGuard.js';
 import { picturesStillUsed } from '../../save/comicFile.js';
 import { checkPictureFile } from './files.js';
+import { cropToCover } from './cropCover.js';
 import { placeInFrame } from '../../core/placeInPanel.js';
 import { readingOrder } from '../publish/panelOrder.js';
 import { coversFrame } from '../storyboard/kit.js';
+import { backgroundSceneCommands } from './sceneRecord.js';
 
 /** The most pictures one tray may hold. */
 export const MAX_BATCH = 12;
@@ -209,6 +211,34 @@ export function pressLedger() {
 }
 
 /**
+ * The type a background is kept in: a JPEG (a photo) stays a JPEG, so its
+ * scene can say `photo: true` and the continue box starts unticked
+ * (decision 5); anything else becomes the PNG the rest of the app uses — the
+ * bytes checked for a paste are only ever one of the two (./files.js).
+ * @param {string} mime  the file's own type, before any re-encode
+ * @returns {'image/jpeg' | 'image/png'}
+ */
+export function backgroundType(mime) {
+  return mime === 'image/jpeg' ? 'image/jpeg' : 'image/png';
+}
+
+/**
+ * One row's background cut to its panel, in the type its bytes came in.
+ *
+ * cropToCover re-encodes unless it is told the type, and its default is PNG: a
+ * cropped JPEG used to land as a PNG, so the tray's scene had no `photo` flag
+ * and the next ✨ request offered a photo as a reference (fix round, Sol).
+ * @param {{ blob: Blob, width: number, height: number }} read  the row's bytes, already decoded
+ * @param {{ w: number, h: number }} frame  the panel it fills
+ * @param {string} mime  the file's own type
+ * @returns {Promise<{ blob: Blob, width: number, height: number }>}
+ */
+export async function coverBlob(read, frame, mime) {
+  if (!read || !read.blob) throw new Error('That picture could not be prepared.');
+  return cropToCover(read.blob, Number(read.width) || 0, Number(read.height) || 0, frame, backgroundType(mime));
+}
+
+/**
  * Store one picture's bytes for a press, and note them only when the store did
  * not have them before the write.
  * @param {{ has?: Function, put: Function }} assets
@@ -315,6 +345,31 @@ export function batchPlan(items, frames, where = {}) {
     plan.push({ item, kind, frame, leftOut });
   }
   return plan;
+}
+
+/**
+ * What one background of a press remembers (C5). A tray of many pictures never
+ * claims the words the child copied for a single background, so the scene keeps
+ * only when it came in — and whether it is a photo — and every background of
+ * the press is filled the same way.
+ * @param {object} comic
+ * @param {{ hash: string, mime?: string }} entry  the asset the press stored
+ * @param {number} [now=Date.now()]
+ * @returns {object[]} the commands for the press's own undo step, or none
+ */
+export function batchSceneCommands(comic, entry, now = Date.now()) {
+  if (!entry || typeof entry.hash !== 'string' || !entry.hash) return [];
+  try {
+    return backgroundSceneCommands(comic, entry.hash, {
+      mime: typeof entry.mime === 'string' && entry.mime ? entry.mime : 'image/png',
+      now,
+      batch: true,
+    });
+  } catch (e) {
+    // A background that came in stays: only its scene is missing.
+    console.warn('The scene of a background was not remembered:', e);
+    return [];
+  }
 }
 
 /** Share of the character's height a thing beside him gets. */
