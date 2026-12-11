@@ -27,6 +27,7 @@ import {
   SHAPES, PAGE_SIZES, shapeOf, isKnownPageSize, pageSizeChoices,
 } from './shapes.js';
 import { validateLook, validateJoins, validateFill } from './look.js';
+import { validateScene, validateArtLook } from './continuity.js';
 
 export { SHAPES, PAGE_SIZES, shapeOf, isKnownPageSize, pageSizeChoices };
 
@@ -323,6 +324,8 @@ export function validateComic(doc) {
     });
   }
 
+  // The comic's saved look for ChatGPT scenes (optional, version 6).
+  if (doc.artLook !== undefined) validateArtLook(doc.artLook, err);
   if (!isObj(doc.assets)) err('assets', 'must be an object keyed by hash');
   else if (Object.keys(doc.assets).length > LIMITS.maxAssets) err('assets', `more than ${LIMITS.maxAssets}`);
   else {
@@ -345,6 +348,8 @@ export function validateComic(doc) {
         err(`${p}.label`, `must be a name of at most ${MAX_SHELF_LABEL} letters`);
       }
       if (a.shelvedAt !== undefined) checkTime(a.shelvedAt, `${p}.shelvedAt`, err);
+      // Scene continuity (optional, version 6): where this picture came from.
+      if (a.scene !== undefined) validateScene(a.scene, `${p}.scene`, err);
     }
   }
 

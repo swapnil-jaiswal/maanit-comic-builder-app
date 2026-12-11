@@ -23,7 +23,8 @@ comic
 ├── page: { width, height }          // one of the three sizes above
 ├── credits: [nickname, ...]
 ├── characters: [{ id, name, style: blocky|cartoon|picture|modern|blockworld, parts: { slot: "<pack>/<item>" }, colors: { name: #rrggbb }, poses?: [{ name, hash, scale? }], castId? }]
-├── assets: { <sha256>: { hash, mime: image/png|image/jpeg, width, height, shelf?, label?, shelvedAt? } }
+├── artLook?: { style?, light? }     // optional, scene continuity
+├── assets: { <sha256>: { hash, mime: image/png|image/jpeg, width, height, shelf?, label?, shelvedAt?, scene? } }
 └── pages: [{
       id, kind: cover|credits|story|recap,
       layout: splash|1|2|3|4|w2|w3|w3b|s2,
@@ -80,6 +81,22 @@ A character **copied out of 🎭 My cast** also carries `castId`, the id of the 
 | `shelvedAt` | an ISO date-time string, newest first in the shelf |
 
 None of the three is required, alone or together, so a comic saved before My stuff existed still validates and opens with empty shelves. `validateComic` checks each one only when it is there; an app that does not know them keeps them as they are, and adding them was not a format version of its own (the version went 2 → 3 for page shapes, not for My stuff). A shelved picture counts as **in use** (`assetInUse` in `src/core/assetEdits.js`), so undo, a removed pose and any cleanup never take its bytes away while it is on a shelf; taking the tag off is what frees it. `shelfOf`, `shelfItems` and `shelfCommand` live in `src/packages/mychars/shelf.js`.
+
+**Scene continuity (optional, version 6).** Two optional fields remember how a ChatGPT scene was made, so the next scene can follow on from it. Neither is required, a comic without them validates and saves exactly as before, and adding them was not a format version of its own (the version stays 6). `validateComic` checks each one only when it is there, through `src/format/continuity.js`; unknown keys inside either are ignored, so a later app can add more.
+
+`assets[hash].scene` is on the picture's entry, because it belongs to the picture:
+
+| field | rule |
+| --- | --- |
+| `at` | required inside `scene`: an ISO date-time string for when the picture came in (the latest `at` is the "last scene") |
+| `words` | optional string of at most 1500 characters: the request words that made it |
+| `mode` | optional, `"scene"` or `"panel"` |
+| `choice` | optional, `"moment"`, `"newTime"` or `"newPlace"` |
+| `continued` | optional boolean: `true` when it was made as a continuation (the 🔗 mark) |
+| `camera` | optional, `"eye"`, `"above"`, `"close"` or `"far"` |
+| `photo` | optional boolean: `true` for a JPEG paste, which is never sent on automatically |
+
+`comic.artLook` is on the comic itself, once per comic: `{ style?, light? }`, where `style` is `"cartoon"`, `"modern"`, `"blocky"` or `"blockworld"` and `light` is `"day"`, `"sunset"`, `"night"` or `"cave"`. An empty object is valid.
 
 Limits: 60 pages, 200 objects, 12 panels and 40 dialogue lines a page, 50 characters, 500 strokes and 20,000 points a drawing, 2000 characters a text field and 300 pictures a comic, plus the flipbook limits above. A `.comic` file may be at most 60 MB, and it may unpack to at most 160 MB (8 MB for `comic.json` and 12 MB a picture); the zip's own end record is read first, so a zip64 archive or one with more than 400 entries is refused before anything is unpacked, and the bytes that really come out are counted against these limits; other files in the zip are ignored.
 
