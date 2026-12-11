@@ -25,6 +25,7 @@ import {
 import { openBuilder, characterArtUrl, forgetCharacterArt } from './builder.js';
 import { loadPicture } from '../images/index.js';
 import { PICTURE_STYLE, poseFor, libraryPlacement } from '../mychars/poses.js';
+import { characterTurnKey, turnCharacterPart } from './turn.js';
 import { currentDock } from '../../ui/dock.js';
 const EXPRESSION_LABELS = { happy: '😀 Happy', sad: '😢 Sad', angry: '😠 Angry', surprised: '😮 Surprised' };
 
@@ -478,6 +479,17 @@ function pictureHash(character, expression) {
 }
 
 /**
+ * Turn every layer of a figure that has just been drawn, in the group's own
+ * coordinates (before it goes into the group), so the turn is drawn once and
+ * every place that shows this group gets it.
+ * @param {object[]} parts the art, fitted to the box
+ * @param {object} object the character object
+ */
+function turnFigure(parts, object) {
+  for (const part of parts) turnCharacterPart(part, object);
+}
+
+/**
  * Keep an existing character group in line with the model.
  *
  * A picture character keeps the pixels it already decoded: a move changes
@@ -485,6 +497,10 @@ function pictureHash(character, expression) {
  * is decoded again. A new pose or a new size needs new pixels, so the core
  * rebuilds the group (and the images package's cache serves the same bytes
  * without a second decode).
+ *
+ * A turn (or a flip) is not new ink either: the art is the same, so the group
+ * is kept and its layers are turned again in place. Every style that keeps its
+ * group therefore compares characterTurnKey as well as its own signature.
  */
 function updateCharacter(view, object, ctx) {
   const character = (ctx.comic.characters || []).find((c) => c.id === object.characterId);
@@ -492,24 +508,49 @@ function updateCharacter(view, object, ctx) {
   if (character.style === MODERN_STYLE) {
     // The 13 layers depend on the expression, the parts and the colours only:
     // a move or a resize keeps the group (the core scales it).
-    return view.modernSignature === modernSignature(character, object.expression) ? undefined : 'rebuild';
-  }
-  if (character.style === BLOCKWORLD_STYLE) {
+    if (view.modernSignature !== modernSignature(character, object.expression)) return 'rebuild';
+  } else if (character.style === BLOCKWORLD_STYLE) {
     // The same rule for the 14 block-world layers (whose box is anchored on the
     // figure's feet): moving or resizing a placed figure is geometry, not new
     // ink, so re-reading and re-parsing every part would only slow a drag.
-    return view.blockworldSignature === blockworldSignature(character, object.expression) ? undefined : 'rebuild';
+    if (view.blockworldSignature !== blockworldSignature(character, object.expression)) return 'rebuild';
+  } else if (character.style === PICTURE_STYLE) {
+    const samePose = view.pictureHash === pictureHash(character, object.expression);
+    const sameBox = !!view.pictureBox && view.pictureBox.w === object.w && view.pictureBox.h === object.h;
+    if (!samePose || !sameBox) return 'rebuild';
+  } else {
+    return 'rebuild';
   }
-  if (character.style !== PICTURE_STYLE) return 'rebuild';
-  const samePose = view.pictureHash === pictureHash(character, object.expression);
-  const sameBox = !!view.pictureBox && view.pictureBox.w === object.w && view.pictureBox.h === object.h;
-  return samePose && sameBox ? undefined : 'rebuild';
+  // Same ink: a press of Turn, Tip or Flat only has to turn what is drawn.
+  const turnKey = characterTurnKey(object);
+  if ((view.characterTurnKey || '') !== turnKey) {
+    turnFigure(characterParts(view), object);
+    view.characterTurnKey = turnKey;
+    // The group keeps a cache of its own drawing, so it must be made again.
+    view.dirty = true;
+  }
+  return undefined;
+}
+
+/**
+ * The layers a character group was drawn with.
+ * @param {object} view the group
+ * @returns {object[]}
+ */
+function characterParts(view) {
+  if (Array.isArray(view.characterParts)) return view.characterParts;
+  if (typeof view.getObjects === 'function') return view.getObjects();
+  return Array.isArray(view.children) ? view.children : [];
 }
 
 renderers.register({
   type: 'character',
   async create(object, ctx) {
-    const view = ctx.fixedGroup(await buildCharacter(object, ctx), object.w, object.h, { objectCaching: true });
+    // A turn is drawn inside the group (like a sticker's), so the group is
+    // still exactly w x h and the box never moves.
+    const parts = await buildCharacter(object, ctx);
+    turnFigure(parts, object);
+    const view = ctx.fixedGroup(parts, object.w, object.h, { objectCaching: true });
     const character = (ctx.comic.characters || []).find((c) => c.id === object.characterId);
     if (character && character.style === MODERN_STYLE) {
       // What this group was drawn from, so update() can tell a move from a
@@ -527,6 +568,10 @@ renderers.register({
       view.pictureHash = pictureHash(character, object.expression);
       view.pictureBox = { w: object.w, h: object.h };
     }
+    // The art inside this group, and the turn it was drawn with, so a press
+    // turns the same layers instead of rebuilding them.
+    view.characterParts = parts;
+    view.characterTurnKey = characterTurnKey(object);
     return view;
   },
   update: updateCharacter,
