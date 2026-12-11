@@ -30,9 +30,9 @@ function stickerErrors(props = {}) {
 }
 
 describe('format 6', () => {
-  it('is version 6, and a new comic says so', () => {
-    expect(FORMAT_VERSION).toBe(6);
-    expect(createComic('x').version).toBe(6);
+  it('is version 7, and a new comic says so', () => {
+    expect(FORMAT_VERSION).toBe(7);
+    expect(createComic('x').version).toBe(7);
   });
 
   it('moves a sticker a quarter-turn at a time, no further than 60 degrees', () => {
@@ -50,14 +50,14 @@ describe('format 6', () => {
 });
 
 describe('migrating an older comic', () => {
-  it('raises a version 5 comic to 6 in place, changing nothing else', () => {
+  it('raises a version 5 comic to 7 in place, changing nothing else', () => {
     const sticker = createObject('sticker', { assetRef: 'blocky-basic/star', tint: '#e53935' });
     const comic = comicWith([sticker]);
     comic.version = 5;
     const before = JSON.parse(JSON.stringify(comic));
     const after = migrateComic(comic);
     expect(after).toBe(comic); // the same document, not a copy
-    expect(after.version).toBe(6);
+    expect(after.version).toBe(7);
     expect({ ...after, version: 5 }).toEqual(before);
     expect(validateComic(after).ok).toBe(true);
   });

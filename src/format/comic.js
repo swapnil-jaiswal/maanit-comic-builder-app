@@ -15,9 +15,14 @@
  * to a sticker, `turnY` and `tipX`: degrees around the up-down line and
  * forwards/back, so a sticker can lean and tip as well as be mirrored. Every
  * version 6 field is optional and absent at its default (flat), so no existing
- * object is reinterpreted and an old comic keeps its bytes. A version 1, 2, 3,
- * 4 or 5 comic is upgraded in place by migrateComic; the rules of the new
- * fields are in look.js and flipbook.js.
+ * object is reinterpreted and an old comic keeps its bytes. Version 7 adds the
+ * character's own turns (the same `turnY`/`tipX`, at 45 degrees), the read-only
+ * motion names (`move`, `moveSpeed`, `slideFrom`, `camera` and a page's
+ * `reveal`), the caption's "No box" (`box: 'none'`) and a caption's `fancy`
+ * title. Every one of them is optional and absent at its default too, so a
+ * version 6 comic upgraded to 7 keeps every byte of its pages. A version 1 to 6
+ * comic is upgraded in place by migrateComic; the rules of the new fields are in
+ * look.js, motion.js, flipbook.js and (for a fancy title) here.
  */
 
 import {
@@ -26,17 +31,19 @@ import {
 import {
   SHAPES, PAGE_SIZES, shapeOf, isKnownPageSize, pageSizeChoices,
 } from './shapes.js';
-import { validateLook, validateJoins, validateFill } from './look.js';
+import { BOX_SHAPES, validateLook, validateJoins, validateFill } from './look.js';
 import { validateScene, validateArtLook } from './continuity.js';
 import { validateChatgpt } from './chatgpt.js';
+import { turnLimitFor, validateMotion, validatePageReveal } from './motion.js';
 
 export { SHAPES, PAGE_SIZES, shapeOf, isKnownPageSize, pageSizeChoices };
 
 export const FORMAT_NAME = 'comic-studio';
-export const FORMAT_VERSION = 6;
+export const FORMAT_VERSION = 7;
 /**
- * The two extra turns a sticker can have (format 6), in degrees: `turnY` is
- * around the up-down line and `tipX` is forwards/back. Absent means flat.
+ * The two extra turns an object can have (format 6 for a sticker, format 7 for
+ * a character too), in degrees: `turnY` is around the up-down line and `tipX`
+ * is forwards/back. Absent means flat.
  */
 export const STICKER_TURNS = Object.freeze(['turnY', 'tipX']);
 /** The most a sticker may turn or tip either way, in degrees. */
@@ -81,6 +88,28 @@ export const OBJECT_TYPES = Object.freeze([
 ]);
 
 export const TEXT_ALIGNS = Object.freeze(['left', 'center', 'right']);
+
+/**
+ * A caption may sit on NO paper at all (format 7): "No box" draws no paper and
+ * no box line, so the words lie straight on the picture. Only a caption has it;
+ * a story box (the narrator bubble) keeps the three paper shapes in look.js.
+ */
+export const NO_BOX = 'none';
+/** Every `box` value a caption may carry: the three papers, then "No box". */
+export const CAPTION_BOXES = Object.freeze([...BOX_SHAPES, NO_BOX]);
+
+/**
+ * A caption's fancy comic-cover title (format 7). Every part is a name from a
+ * fixed set — the drawing is decided by those names alone, so a print or a PNG
+ * draws exactly what the screen drew, and an unknown name is refused rather than
+ * guessed at. A caption without `fancy` is an ordinary caption.
+ */
+export const FANCY_LOOK_IDS = Object.freeze(['hero', 'ribbon', 'spooky', 'cool']);
+export const FANCY_COLOUR_IDS = Object.freeze(['red', 'blue', 'green', 'purple', 'gold']);
+export const FANCY_CURVES = Object.freeze([0, 1, 2]);
+/** The parts of `fancy`, and their defaults when a part is absent. */
+export const FANCY_KEYS = Object.freeze(['look', 'colours', 'curve', 'pop']);
+export const FANCY_DEFAULTS = Object.freeze({ colours: 'red', curve: 0, pop: false });
 
 /**
  * The picture an object shows, when it shows one of the comic's own assets: an
@@ -459,6 +488,10 @@ function validatePage(pg, p, ids, characterIds, doc, err, full) {
   }
   // Version 4: joined bubbles are a rule of the page, not of one object.
   if (!full()) validateJoins(pg, p, err);
+  // Version 7: how the page is uncovered in Read ('panels', or absent for the
+  // whole page at once). A viewer setting is never saved, so this is the only
+  // page field the round adds.
+  validatePageReveal(pg, p, err);
 }
 
 /**
@@ -479,18 +512,30 @@ export function checkObjectFields(o, q, err, ctx) {
   if (typeof o.flipY !== 'boolean') err(`${q}.flipY`, 'must be true or false');
   if (typeof o.locked !== 'boolean') err(`${q}.locked`, 'must be true or false');
   if (o.panelId !== null && !ctx.panelIds.has(o.panelId)) err(`${q}.panelId`, 'must be null or a panel on this page');
-  // Version 6: two more turns, and stickers only. Both are absent when the
-  // sticker is flat, so a sticker that never turned saves exactly as it did.
+  // Version 6 gave a sticker two more turns; version 7 gives a character the
+  // same pair, at a smaller limit (motion.js says how far each kind may go).
+  // Both are absent when the object is flat, so an object that never turned
+  // saves exactly as it did.
+  const turnLimit = turnLimitFor(o.type);
   for (const key of STICKER_TURNS) {
     if (o[key] === undefined) continue;
-    if (o.type !== 'sticker') {
+    if (turnLimit === 0) {
+      // Characters turn too, but a message that names only the sticker is what
+      // the existing format 6 test pins, and this branch is reached only by the
+      // types that can turn neither way.
       err(`${q}.${key}`, 'only a sticker turns this way');
     } else if (!isNum(o[key])) {
       err(`${q}.${key}`, 'must be a number');
-    } else if (o[key] < -STICKER_TURN_LIMIT || o[key] > STICKER_TURN_LIMIT) {
-      err(`${q}.${key}`, `must be between -${STICKER_TURN_LIMIT} and ${STICKER_TURN_LIMIT} degrees`);
+    } else if (o[key] < -turnLimit || o[key] > turnLimit) {
+      err(`${q}.${key}`, `must be between -${turnLimit} and ${turnLimit} degrees`);
     }
   }
+  // Version 7: the read-only motion names. Never a moving position, never an
+  // unknown name (see motion.js), and only on the kinds that can move.
+  validateMotion(o, q, err);
+  // Version 7: a caption's `fancy` title. Checked here for every type, so a
+  // stray one on a bubble or sticker is refused the way a stray box 'none' is.
+  validateFancy(o, q, err);
 }
 
 /**
@@ -515,6 +560,14 @@ export function checkObjectBody(o, q, err, ctx) {
       validateLook(o, q, err);
       break;
     case 'caption':
+      checkText(o, q, err);
+      // Version 7: "No box" — the caption's words lie straight on the picture.
+      // look.js knows the three paper shapes and refuses anything else, and it
+      // is not this round's file to change, so the fourth value is checked here
+      // and handed to look.js without it.
+      if (o.box === NO_BOX) validateLook({ ...o, box: undefined }, q, err);
+      else validateLook(o, q, err);
+      break;
     case 'sfx':
       checkText(o, q, err);
       validateLook(o, q, err);
@@ -598,8 +651,9 @@ export function checkObjectBody(o, q, err, ctx) {
  * because no added version reinterprets an existing field: v2 added the
  * flipbook type (new objects only), v3 added page shapes (the page size was
  * already saved, and a Tall page keeps its size), v4 added optional looks and
- * sounds, v5 optional flipbook actors, and v6 optional sticker turns, all
- * absent at their defaults.
+ * sounds, v5 optional flipbook actors, v6 optional sticker turns, and v7
+ * optional character turns, motion names, a page's reveal, the caption's "No
+ * box" and a caption's fancy title, all absent at their defaults.
  * @param {object} doc
  * @returns {object} the same document
  */
@@ -614,6 +668,7 @@ export function migrateComic(doc) {
   if (doc.version < 4) doc.version = 4;
   if (doc.version < 5) doc.version = 5;
   if (doc.version < 6) doc.version = 6;
+  if (doc.version < 7) doc.version = 7;
   // A turn of 0 is flat, and the app never saves a flat turn (turnPatch takes
   // the field off again at 0). A hand-made or older file that keeps the 0
   // would otherwise save different bytes for the same picture, so the 0 goes
@@ -627,7 +682,8 @@ export function migrateComic(doc) {
 
 /**
  * Take the flat (0) turns off one object, and off every flipbook actor's own
- * object: an actor is a real object, so it follows the same rule.
+ * object: an actor is a real object, so it follows the same rule. It reads the
+ * field names, not the type, so a character's turns flatten here too.
  * @param {object} object
  * @returns {object} the same object
  */
@@ -640,6 +696,38 @@ function flattenTurns(object) {
     for (const actor of object.actors) flattenTurns(actor && actor.obj);
   }
   return object;
+}
+
+/**
+ * Check a caption's optional `fancy` comic-cover title (format 7). Absent means
+ * an ordinary caption, exactly as before; present, each part must be a name the
+ * draw code knows, because the drawing is decided by those names and nothing
+ * else. `look` is required (there is nothing to draw without one); `colours`,
+ * `curve` and `pop` are optional and fall back to FANCY_DEFAULTS.
+ * @param {object} o a caption or another object
+ * @param {string} q its path
+ * @param {(path: string, msg: string) => void} err collects one problem
+ */
+export function validateFancy(o, q, err) {
+  if (!isObj(o) || o.fancy === undefined) return;
+  if (o.type !== 'caption') return err(`${q}.fancy`, 'only a caption has a fancy title');
+  const f = o.fancy;
+  if (!isObj(f)) return err(`${q}.fancy`, 'must be an object');
+  for (const key of Object.keys(f)) {
+    if (!FANCY_KEYS.includes(key)) err(`${q}.fancy.${key}`, `unknown part; use ${FANCY_KEYS.join(', ')}`);
+  }
+  if (!FANCY_LOOK_IDS.includes(f.look)) {
+    err(`${q}.fancy.look`, f.look === undefined ? 'needs a look' : `must be ${FANCY_LOOK_IDS.join(', ')}`);
+  }
+  if (f.colours !== undefined && !FANCY_COLOUR_IDS.includes(f.colours)) {
+    err(`${q}.fancy.colours`, `must be ${FANCY_COLOUR_IDS.join(', ')}`);
+  }
+  if (f.curve !== undefined && !FANCY_CURVES.includes(f.curve)) {
+    err(`${q}.fancy.curve`, `must be ${FANCY_CURVES.join(', ')}`);
+  }
+  if (f.pop !== undefined && typeof f.pop !== 'boolean') {
+    err(`${q}.fancy.pop`, 'must be true or false');
+  }
 }
 
 function isObj(v) {

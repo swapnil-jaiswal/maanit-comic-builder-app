@@ -146,7 +146,7 @@ test('a made sticker is kept in 🌟 My stickers and comes back from the library
   expect(turned.assetHash).toBe(before.stickers[before.stickers.length - 1].assetHash);
   // The picture itself is in the comic, so the sticker opens anywhere.
   expect(saved.comic.assets[turned.assetHash]).toBeTruthy();
-  expect(saved.comic.version).toBe(6);
+  expect(saved.comic.version).toBe(7);
 
   expect(errors).toEqual([]);
 });

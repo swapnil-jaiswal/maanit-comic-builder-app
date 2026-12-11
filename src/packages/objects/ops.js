@@ -6,9 +6,10 @@
  * The package's index.js turns the results into commands from
  * src/core/edits.js; nothing in this file changes a comic by itself.
  */
-import { PAGE_SIZE, newId, objectPictureHashes, STICKER_TURNS, STICKER_TURN_LIMIT, STICKER_TURN_STEP } from '../../format/comic.js';
+import { PAGE_SIZE, newId, objectPictureHashes, STICKER_TURNS, STICKER_TURN_STEP } from '../../format/comic.js';
 import { actorCharacterIds } from '../../format/flipbook.js';
 import { LOOK_LIMITS } from '../../format/look.js';
+import { canTurn, turnLimitFor } from './turns.js';
 
 /** How far a copy lands from its original, in page units. */
 export const DUPLICATE_OFFSET = 30;
@@ -225,33 +226,39 @@ export function flipPatch(object) {
 
 /**
  * The patch that turns an object upside-down, or null if it cannot be turned
- * that way. Only a sticker tips: the owner approved ↕️ for stickers, and for
- * anything else an upside-down mirror is a mistake (a figure, a picture or a
- * page of a cartoon would read as broken), so the object bar hides the button
- * for them.
+ * that way. A sticker tips, and so does a character: F1 approved ↕️ for both
+ * (a character lying on its head reads as knocked over or asleep). Anything
+ * else keeps the button hidden, because an upside-down mirror of a picture or
+ * a page of a cartoon reads as broken.
  * @param {object} object
  * @returns {object | null}
  */
 export function flipVPatch(object) {
-  if (!object || object.type !== 'sticker') return null;
+  if (!object || !canTurn(object)) return null;
   return { flipY: !object.flipY };
 }
 
 /**
- * The patch for one press of Turn or Tip: a sticker's `turnY` (around the
- * up-down line) or `tipX` (forwards/back) moves by one step, and the field is
- * taken off again when it lands back at flat, so a sticker that never turned
- * saves exactly as it did.
+ * The patch for one press of Turn or Tip: a sticker's or character's `turnY`
+ * (around the up-down line) or `tipX` (forwards/back) moves by one step, and
+ * the field is taken off again when it lands back at flat, so an object that
+ * never turned saves exactly as it did.
+ *
+ * The limit is the object's own: 60 degrees for a sticker, 45 for a character
+ * (F1: three presses each way, a paper-cutout tilt). A locked object never
+ * changes.
  * @param {object} object
  * @param {'turnY' | 'tipX'} key
  * @param {1 | -1} direction
  * @returns {object | null} null when this object cannot turn that way, or is already as far as it goes
  */
 export function turnPatch(object, key, direction) {
-  if (!object || object.type !== 'sticker' || !STICKER_TURNS.includes(key)) return null;
+  if (!canTurn(object) || !STICKER_TURNS.includes(key)) return null;
+  const limit = turnLimitFor(object.type);
+  if (!(limit > 0)) return null;
   const now = Number(object[key]) || 0;
   const step = direction < 0 ? -STICKER_TURN_STEP : STICKER_TURN_STEP;
-  const next = Math.max(-STICKER_TURN_LIMIT, Math.min(STICKER_TURN_LIMIT, Math.round((now + step) / STICKER_TURN_STEP) * STICKER_TURN_STEP));
+  const next = Math.max(-limit, Math.min(limit, Math.round((now + step) / STICKER_TURN_STEP) * STICKER_TURN_STEP));
   if (next === now) return null; // already at the limit: nothing to do
   return { [key]: next === 0 ? undefined : next };
 }

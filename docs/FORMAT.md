@@ -8,8 +8,8 @@ Code: `src/format/comic.js` (`createComic`, `createPage`, `createObject`, `valid
 
 - The comic is plain JSON. It does not depend on Fabric.js, so the canvas library can change without changing saved files.
 - Every position and size is in **page units**. A page is one of three sizes: **Tall** 1240 x 1754 (A4 at 150 dpi, the default and the only size v1 and v2 have), **Wide** 1760 x 990 (16:9, made for the old laptop's screen and for printing landscape) or **Square** 1240 x 1240. The canvas view scales these units to the screen; nothing else in the format depends on the size.
-- `format` is `"comic-studio"` and `version` is the whole number `6`. A file from a newer version is refused with a friendly message. Format 4 adds only optional looks and sounds, format 5 only optional flipbook actors, and format 6 only two optional sticker turns (last three sections); a comic that uses none of them saves the same bytes it did in version 3.
-- A version 1, 2, 3, 4 or 5 file still opens: `migrateComic` upgrades it **in place** (it raises `version` 1 → 2 → 3 → 4 → 5 → 6 and returns the same document), which is what `Editor.loadComic` and `readComicFile` rely on. No existing object is reinterpreted and no field is rewritten, so an old Tall comic behaves exactly as before.
+- `format` is `"comic-studio"` and `version` is the whole number `7`. A file from a newer version is refused with a friendly message. Format 4 adds only optional looks and sounds, format 5 only optional flipbook actors, format 6 only two optional sticker turns, and format 7 only optional character turns, Read-only move names, a page's `reveal`, a caption's "No box" and a caption's `fancy` title (last four sections); a comic that uses none of them saves the same bytes it did in version 3.
+- A version 1 to 6 file still opens: `migrateComic` upgrades it **in place** (it raises `version` 1 → 2 → 3 → 4 → 5 → 6 → 7 and returns the same document), which is what `Editor.loadComic` and `readComicFile` rely on. No existing object is reinterpreted and no field is rewritten, so an old Tall comic behaves exactly as before.
 - **Older app, newer file.** A comic saved by this version — Tall too — does not open in an older copy of the app until that copy updates, and updating needs a network connection. The older build refuses with the existing "This comic was made with a newer version of the app" message and changes nothing, including a copy it syncs. This is the accepted cost of one format version for all three shapes.
 - `createdAt` and `updatedAt` are ISO date-time strings.
 - Art from a pack is referenced as `"<pack-id>/<item-id>"` (for example `"blocky-basic/head-01"`), because item ids are only unique inside one pack. Fonts are pack items too.
@@ -43,10 +43,10 @@ Every object has `id`, `type`, `x`, `y`, `w`, `h`, `rotation` (degrees), `flipX`
 | type | fields |
 | --- | --- |
 | `bubble` | `style` (speech, thought, shout, whisper, scream, robot or narrator), `tail: { x, y }`, plus the text fields and the look fields of section 6 |
-| `caption` | the text fields and the look fields of section 6 |
+| `caption` | the text fields, the look fields of section 6, and from format 7 `box: "none"` and `fancy` (see *Format 7*) |
 | `sfx` | the text fields and the sound-word fields of section 6 |
 | `image` | `assetHash` |
-| `character` | `characterId`, `expression` (for a picture character: the name of one of its poses) |
+| `character` | `characterId`, `expression` (for a picture character: the name of one of its poses), and from format 7 `turnY` and `tipX` (see *Format 7*) |
 | `sticker` | one of `assetRef` (`"<pack>/<item>"`, a pack item) or `assetHash` (a picture in the comic's assets, the child's own sticker), `tint` (`null` or a colour, ignored by a picture sticker), and from format 6 `turnY` and `tipX` (see *Format 6*) |
 | `drawing` | `strokes: [{ color, width, points: [x1, y1, x2, y2, ...], fill? }]` |
 | `flipbook` | `fps` (2, 3, 4, 6, 8, 10 or 12; a new flipbook starts at 12), `loop` (default `true`), `frames: [{ id, hold, strokes: [{ color, width, points }] }]`, and optionally `pingpong` and `actors` (section 7) |
@@ -228,7 +228,7 @@ Format 4 is **additive**: every field below is optional, and a field at its defa
 | bubble, caption, sfx | `outlineColor` | `#rrggbb`, the colour drawn around each letter |
 | bubble, caption, sfx | `outlineWidth` | 0 to 12, the width of that outline |
 | bubble, caption | `borderWidth` | 0 to 16, the line of the box (its colour is the existing `stroke`) |
-| caption, narrator bubble | `box` | `square` (default, omitted), `rounded` or `torn`; a torn edge is seeded by the object id, so it is stable across saves and prints |
+| caption, narrator bubble | `box` | `square` (default, omitted), `rounded` or `torn`; a torn edge is seeded by the object id, so it is stable across saves and prints. A caption may also say `none` ("No box", format 7) |
 | sfx | `art` | `plain` (default), `burst`, `zap`, `crash`, `splat` or `cloud`, the shape behind the word |
 | sfx | `fill2` | `#rrggbb`, the second colour of the letters: the fill runs from `fill` at the top to `fill2` at the bottom |
 | sfx | `sound` | one of `boom`, `zap`, `crash`, `pow`, `whoosh`, `splat`, `ding`, `boing`, `zoom`, `pop`. "No sound" is the field being absent, not `null` |
@@ -369,3 +369,72 @@ way an image object names one) **in place of** `assetRef`:
   picture is in the saved file's `images/` folder and the PDF, DOCX, reader and GIF show it.
 - An actor made from a page sticker keeps its `assetHash` with its size, colour, mirrors and turns.
 
+## Format 7: character turns, the Read-only moves, and a caption with no box
+
+Code: `src/format/motion.js` (`MOVES`, `LOOPING_MOVES`, `MOVE_SPEEDS`, `SLIDE_FROM`, `CAMERAS`,
+`REVEALS`, `MOTION_KEYS`, `MOVE_TYPES`, `SLIDE_TYPES`, `CAMERA_TYPES`, `CHARACTER_TURN_STEP`,
+`CHARACTER_TURN_LIMIT`, `turnLimitFor`, `validateMotion`, `validatePageReveal`) and
+`src/format/comic.js` (`FORMAT_VERSION` is 7, the turn check in `checkObjectFields`,
+`NO_BOX`, `CAPTION_BOXES`, `FANCY_LOOK_IDS`, `FANCY_COLOUR_IDS`, `FANCY_CURVES`,
+`FANCY_DEFAULTS`, `validateFancy`), which calls those two validators for every page object and
+every flipbook actor.
+
+Format 7 adds only OPTIONAL fields, every one of them absent at its default: a character's two
+turns, the names of the Read-only moves, a page's `reveal`, a caption's "No box" and a caption's
+`fancy` title. A version 6 comic is raised to 7 in place and keeps every byte of its pages, and a
+comic that touches none of the new fields saves exactly the bytes it did in version 6.
+
+| Field | Where | Rule |
+| --- | --- | --- |
+| `turnY`, `tipX` | `character` (and `sticker` since format 6) | degrees, -45 to 45 for a character and -60 to 60 for a sticker. `CHARACTER_TURN_STEP` is 15, so three presses each way. Any other type is refused, and `0` is never written (flat is the field being absent). |
+| `move` | `character`, `sticker`, `image`, `sfx`, `bubble`, `caption`, `drawing` | one of `bob`, `wiggle`, `breathe`, `sway`, `spin`, `float`, `shake`. Absent means still. A `flipbook` has its own playback and is refused. |
+| `moveSpeed` | with `move` | `slow` (the default, omitted) or `fast`. A speed without a move is refused. |
+| `slideFrom` | `character`, `sticker`, `image` | `left`, `right`, `top` or `bottom`: the side the thing slides in from. |
+| `camera` | `image` | `zoom`: a slow gentle zoom on that picture, played once and then held. |
+| `reveal` | page | `panels`, or absent for the whole page at once. A viewer setting ("Whole page") is never saved, so this is the only page field the round adds. |
+| `box` | `caption` | in addition to `square`, `rounded` and `torn`: `none` ("No box"). No paper and no box line are drawn, so the words sit straight on the picture. A story box (the narrator bubble) keeps the three papers. |
+| `fancy` | `caption` | `{ look, colours, curve, pop }`: a comic-cover title, below. |
+
+- **Only names are stored, never a moving position.** The editor, the undo history, autosave,
+  thumbnails, PNG, PDF and print never see a moving position: a page with a move still draws one
+  still picture everywhere, and the moves are played in 📖 Read my comic only. That is why a PNG,
+  a PDF and a print of a page with moves are the same picture as before the moves existed.
+- **A turn is drawn inside the object's own box**, about its base, so the box never changes: the
+  selection, snapping, panel order, thumbnails, the flipbook and every export keep the same
+  rectangle. A character may turn 45 degrees against a sticker's 60 (see *Format 6* for what a
+  sticker's turn does).
+- **Unknown names are refused**, because the drawing is decided by those names alone: a print must
+  draw exactly what the screen drew. An unknown `move`, `moveSpeed`, `slideFrom`, `camera` or
+  `reveal` is reported at its own path, and so is a field on a type that cannot carry it.
+
+### A caption with no box
+
+`box: "none"` is the fourth value of a caption's `box`, and it means "No box": no paper fill and no
+box line, only the letters, so the words lie straight on the picture. `CAPTION_BOXES` lists
+`square`, `rounded`, `torn` and `none`. It is checked in `src/format/comic.js` (the caption's own
+case in `checkObjectBody`), because `BOX_SHAPES` in `src/format/look.js` still names the three
+papers a story box can have; a narrator bubble carrying `none` is refused. A caption without `box`
+draws exactly what it drew before.
+
+A child who picks "No box" also gets the existing letter outline (`outlineColor`, `outlineWidth`)
+switched on and light or dark letters chosen from the picture beneath them; both are ordinary
+format 4 fields, so the file needs nothing new for them, and the child may change either.
+
+### A fancy title
+
+`fancy` turns a caption into a comic-cover title. It is a small object of names, never a picture:
+
+| Part | Rule |
+| --- | --- |
+| `look` | required: `hero`, `ribbon`, `spooky` or `cool`. |
+| `colours` | optional: `red` (the default), `blue`, `green`, `purple` or `gold`. One name colours the face, both outlines, the solid 3D edge and the ribbon. |
+| `curve` | optional: `0` (flat, the default), `1` (gentle arch) or `2` (big arch). |
+| `pop` | optional: `true` or `false` (the default): burst rays behind the words. |
+
+- `FANCY_LOOK_IDS`, `FANCY_COLOUR_IDS`, `FANCY_CURVES` and `FANCY_DEFAULTS` in
+  `src/format/comic.js` are the one list; `src/packages/captions/fancy/looks.js` draws from the
+  same names, so the two cannot drift.
+- A caption with `fancy` is drawn as a title by the captions package; a caption without it is an
+  ordinary caption. The rest of the caption object (its box, its `text`, its font) still applies.
+- A `fancy` on anything but a caption is refused by the file checker, the way a stray `box: "none"` on a
+  bubble is, and so is a `fancy` part other than `look`, `colours`, `curve` and `pop`.

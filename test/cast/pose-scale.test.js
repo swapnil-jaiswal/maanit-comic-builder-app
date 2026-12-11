@@ -70,9 +70,9 @@ describe('a pose without a scale', () => {
       h: 600,
     });
     // Nothing about a new optional field is a format version of its own: pose
-    // `scale` left the version where it was. The version is 6 for the sticker
-    // turns (format 6), which this pose test has nothing to do with.
-    expect(FORMAT_VERSION).toBe(6);
+    // `scale` left the version where it was. The version is 7 for the character
+    // turns and the moves (format 7), which this pose test has nothing to do with.
+    expect(FORMAT_VERSION).toBe(7);
   });
 
   it('draws the picture at the size the plain fit gives it', () => {

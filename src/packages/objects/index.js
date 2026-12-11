@@ -2,8 +2,9 @@
  * Object tools (package "objects", plan item B4; plan B3 "Objects" row).
  *
  * A floating bar of big buttons appears while one or more objects are
- * selected: copy, flip (left to right, and upside-down), turn a sticker,
- * make a sticker bigger or smaller, bring forward, send back, lock, snap to a
+ * selected: copy, flip (left to right, and upside-down), turn a sticker or a
+ * character (with a hint, Lie down and Add a pose for a character), make a
+ * sticker bigger or smaller, 🎬 Move, bring forward, send back, lock, snap to a
  * panel and delete. Copy and paste also answer Ctrl+C, Ctrl+V and Ctrl+D.
  *
  * Every change goes through editor.stack.execute() with commands from
@@ -17,6 +18,14 @@ import { addObject, removeObject, reorderObject, updateObject, putCharacter } fr
 import { addAssetCommand } from '../../core/assetEdits.js';
 import { registry } from '../../core/registry.js';
 import { duplicateObjects, pasteObjects, snapToPanel, flipPatch, flipVPatch, turnPatch, sizePatch, clipboardNeeds, pasteable, pastedUses, pastedCharacterIds } from './ops.js';
+// F1: the same Turn pad serves stickers and characters; a character turns in
+// 15° steps to ±45, lies down with one button and can ask for a side pose.
+import { canTurn, flatPatch, lieDownPatch, CHARACTER_TURN_HINT, LIE_DOWN_LABEL } from './turns.js';
+// F3: 🎬 Move opens the picture tiles; ▶ Try it plays the page's moves once.
+import { buildMoveTiles, tryIt as tryMoveTiles } from './moveBar.js';
+// The "Add a pose" line asks the character request to open with a pose set, so
+// this package never imports the aipicture dialog itself.
+import { ADD_POSE_LINE, SIDE_POSE, askForPose } from '../aipicture/poseRequest.js';
 import { APP_MARKER_PREFIX, clipboardPicture, hasAppMarker, noteObjectsFallbackPasted } from '../images/paste.js';
 // A panel colour is a locked drawing that belongs to its panel, not to the
 // child's selection: Select all leaves it alone so the bar's buttons never
@@ -33,6 +42,25 @@ const OFFSET = 30;
 const PASTE_WAIT = 100;
 /** How long after that fallback a late 'paste' event still counts as its own. */
 const FALLBACK_SETTLE = 500;
+
+/**
+ * How a character's turn arrows are read out. A sticker's arrows say "Turn it
+ * to the right"; a character's say the same thing in the child's words ("Turn
+ * right", "Tip forward"), because the pad now serves both.
+ */
+const CHARACTER_TURN_TITLES = Object.freeze({
+  'turnY:-1': 'Turn left',
+  'turnY:1': 'Turn right',
+  'tipX:-1': 'Tip back',
+  'tipX:1': 'Tip forward',
+});
+
+/**
+ * The kinds of thing the bar offers 🎬 Move for: F3's own list (a character
+ * breathes, a sticker or a picture floats, a sound word shakes). A caption or a
+ * bubble is a word in its panel, and its dock stays exactly as it was.
+ */
+const MOVABLE_TYPES = Object.freeze(['character', 'sticker', 'image', 'sfx']);
 
 /**
  * Objects kept by Ctrl+C, as plain copies. A module variable, so a copy
@@ -304,27 +332,76 @@ export function setup(editor) {
     place();
   }
 
-  /** Lay every selected sticker flat again, as one undo step. */
+  /**
+   * The chosen things 🔄 Turn, the pad and Flat again work on: stickers and
+   * characters. Words (bubbles, captions, sound words) are never turned: they
+   * would read sideways, and a picture is placed at its own angle.
+   * @returns {object[]}
+   */
+  function turnables() {
+    return selected().filter((object) => object.type === 'sticker' || object.type === 'character');
+  }
+
+  /**
+   * The chosen stickers. ➕ Bigger and ➖ Smaller are for stickers only, as
+   * before: a character is placed at its own size and a word at its font size.
+   * @returns {object[]}
+   */
+  function chosenStickers() {
+    return selected().filter((object) => object.type === 'sticker');
+  }
+
+  /**
+   * Lay every chosen sticker or character flat again, as one undo step. The
+   * patch comes from turns.js, so a locked thing and one that is already flat
+   * are both left alone and no empty undo step is opened.
+   */
   function flatAgain() {
     const page = editor.currentPage;
+    const patches = [];
+    for (const object of turnables()) {
+      const patch = flatPatch(object);
+      if (patch) patches.push([object, patch]);
+    }
+    if (patches.length === 0) return;
     act('flat again', () => {
       editor.stack.transaction('flat again', () => {
-        for (const object of selected().filter((o) => !o.locked)) { // locked things stay put
-          if (object.type !== 'sticker') continue;
-          if (object.turnY === undefined && object.tipX === undefined) continue;
-          editor.stack.execute(updateObject(editor.comic, page.id, object.id, { turnY: undefined, tipX: undefined }, 'flat again'));
+        for (const [object, patch] of patches) {
+          editor.stack.execute(updateObject(editor.comic, page.id, object.id, patch, 'flat again'));
         }
       });
     });
     refresh();
   }
 
-  /** Turn each selected sticker by one step, or tip it, as one undo step. */
+  /**
+   * Lay each chosen character on its side (a quarter turn in the page plane),
+   * as one undo step. The box is never changed, so it stays where it was put.
+   */
+  function lieDown() {
+    const page = editor.currentPage;
+    const patches = [];
+    for (const object of selected()) {
+      const patch = lieDownPatch(object);
+      if (patch) patches.push([object, patch]);
+    }
+    if (patches.length === 0) return;
+    act('lie down', () => {
+      editor.stack.transaction('lie down', () => {
+        for (const [object, patch] of patches) {
+          editor.stack.execute(updateObject(editor.comic, page.id, object.id, patch, 'lie down'));
+        }
+      });
+    });
+    refresh();
+  }
+
+  /** Turn each chosen sticker or character by one step, or tip it, as one undo step. */
   function turnSelection(key, direction) {
     const page = editor.currentPage;
     act('turn', () => {
       editor.stack.transaction('turn', () => {
-        for (const object of selected().filter((o) => !o.locked)) { // locked things stay put
+        for (const object of turnables().filter((o) => !o.locked)) { // locked things stay put
           const patch = turnPatch(object, key, direction);
           if (patch) editor.stack.execute(updateObject(editor.comic, page.id, object.id, patch, 'turn'));
         }
@@ -550,6 +627,8 @@ export function setup(editor) {
       button.textContent = glyph;
       button.title = title;
       button.setAttribute('aria-label', title);
+      // A character's own words are swapped in by refreshTurnButtons().
+      button.dataset.stickerTitle = title;
       button.dataset.turn = key;
       button.dataset.direction = String(direction);
       button.addEventListener('click', () => turnSelection(key, direction));
@@ -577,14 +656,75 @@ export function setup(editor) {
   flatButton.type = 'button';
   flatButton.className = 'objects-button objects-turn-button';
   flatButton.textContent = 'Flat again';
-  flatButton.title = 'Lay the sticker flat again';
+  flatButton.title = 'Lay it flat again';
   flatButton.addEventListener('click', flatAgain);
   // Flat again has a line of its own, so it reads as the way out of the pad.
   const flatRow = document.createElement('div');
   flatRow.className = 'objects-turn-row';
   flatRow.append(flatButton);
   turnPop.append(flatRow);
+
+  /**
+   * The lines only a character gets: the hint that says what turning does, the
+   * Lie down button and the way to ask for a side or back pose. It is added to
+   * the pad only while a character is chosen, so a sticker's pad keeps its five
+   * buttons and its three rows (the phone's specs count them).
+   */
+  const turnMore = document.createElement('div');
+  turnMore.className = 'objects-turn';
+  const turnHint = document.createElement('span');
+  turnHint.textContent = CHARACTER_TURN_HINT;
+  turnMore.append(turnHint);
+  const lieButton = document.createElement('button');
+  lieButton.type = 'button';
+  lieButton.className = 'objects-button objects-turn-button';
+  lieButton.textContent = LIE_DOWN_LABEL;
+  lieButton.title = 'Lie the character on its side';
+  lieButton.addEventListener('click', lieDown);
+  turnMore.append(lieButton);
+  const poseButton = document.createElement('button');
+  poseButton.type = 'button';
+  poseButton.className = 'objects-button objects-turn-button';
+  poseButton.textContent = ADD_POSE_LINE;
+  poseButton.title = 'Ask for the same character seen from the side or behind';
+  poseButton.addEventListener('click', () => {
+    setTurnOpen(false);
+    askForPose(SIDE_POSE);
+  });
+  turnMore.append(poseButton);
+
   bar.append(turnPop);
+
+  // 🎬 Move (F3): the picture tiles for what is chosen. One press is one undo
+  // step over the whole selection; ▶ Try it plays the page's moves once in an
+  // overlay and puts the editor back exactly as it was.
+  const moveTiles = buildMoveTiles({
+    doc: document,
+    selected,
+    apply: (patchFor, label) => {
+      const page = editor.currentPage;
+      const patches = [];
+      for (const object of selected()) {
+        const patch = patchFor(object);
+        if (patch) patches.push([object, patch]);
+      }
+      if (patches.length === 0) return;
+      act(label, () => {
+        editor.stack.transaction(label, () => {
+          for (const [object, patch] of patches) {
+            editor.stack.execute(updateObject(editor.comic, page.id, object.id, patch, label));
+          }
+        });
+      });
+      refresh();
+    },
+    tryIt: () => {
+      const host = document.getElementById('stage');
+      if (!host) return;
+      tryMoveTiles(editor, host).catch((e) => console.error('Try it did not work:', e));
+    },
+  });
+  bar.append(moveTiles.element);
 
   document.body.append(bar);
 
@@ -634,22 +774,30 @@ export function setup(editor) {
   }
 
   /**
-   * Close the ends of the Turn buttons (a sticker at ±60 cannot go further)
-   * and Flat when every chosen sticker is already flat, and show the angle
-   * each row is at (one angle when the chosen stickers agree, "–" when not).
+   * Close the ends of the Turn buttons (a sticker at ±60, a character at ±45,
+   * cannot go further) and Flat when every chosen thing is already flat, and
+   * show the angle each row is at (one angle when they agree, "–" when not).
+   * A character also brings the hint, Lie down and Add a pose lines.
    */
   function refreshTurnButtons() {
-    const chosen = selected().filter((o) => o.type === 'sticker');
+    const chosen = turnables();
+    const characters = chosen.some((object) => object.type === 'character');
     for (const button of turnButtons) {
       const key = button.dataset.turn;
       const direction = Number(button.dataset.direction);
-      button.disabled = !chosen.some((o) => !o.locked && turnPatch(o, key, direction));
+      button.disabled = !chosen.some((o) => canTurn(o) && turnPatch(o, key, direction));
+      const title = characters ? CHARACTER_TURN_TITLES[`${key}:${direction}`] : button.dataset.stickerTitle;
+      button.title = title;
+      button.setAttribute('aria-label', title);
     }
     for (const [key, angle] of turnAngles) {
       const values = [...new Set(chosen.map((o) => Math.round(Number(o[key]) || 0)))];
       angle.textContent = values.length === 1 ? `${values[0]}°` : '–';
     }
-    if (flatButton) flatButton.disabled = !chosen.some((o) => !o.locked && (o.turnY !== undefined || o.tipX !== undefined));
+    if (flatButton) flatButton.disabled = !chosen.some((o) => flatPatch(o));
+    if (characters && !turnMore.isConnected) turnPop.append(turnMore);
+    if (!characters) turnMore.remove();
+    turnPop.setAttribute('aria-label', characters ? 'Turn and tip the character' : 'Turn and tip the sticker');
   }
 
   /**
@@ -659,7 +807,7 @@ export function setup(editor) {
   function refreshSizeButtons() {
     const size = editor.comic.page;
     const panels = effectivePanels(editor.comic, editor.currentPage);
-    const chosen = selected().filter((o) => o.type === 'sticker');
+    const chosen = chosenStickers();
     biggerButton.disabled = !chosen.some((o) => !o.locked && sizePatch(o, 1, panels, size));
     smallerButton.disabled = !chosen.some((o) => !o.locked && sizePatch(o, -1, panels, size));
   }
@@ -682,15 +830,20 @@ export function setup(editor) {
     // Words are never mirrored, so captions and sound effects cannot flip.
     flipButton.hidden = !chosen.some((object) => flipPatch(object));
     flipUpButton.hidden = !chosen.some((object) => flipVPatch(object));
-    // Turn and Tip are for stickers: a bubble's words would read sideways.
-    // Bigger and Smaller are for stickers too, and sit beside Turn.
-    const anySticker = chosen.some((object) => object.type === 'sticker');
-    turnButton.hidden = !anySticker;
+    // Turn and Tip are for stickers and characters: a bubble's words would read
+    // sideways. Bigger and Smaller are for stickers only, and sit beside Turn.
+    const anySticker = chosenStickers().length > 0;
+    const anyTurnable = chosen.some((object) => object.type === 'sticker' || object.type === 'character');
+    turnButton.hidden = !anyTurnable;
     biggerButton.hidden = !anySticker;
     smallerButton.hidden = !anySticker;
     if (turnButton.hidden && !turnPop.hidden) setTurnOpen(false);
     refreshTurnButtons();
     refreshSizeButtons();
+    // 🎬 Move only for a thing that can be seen moving, so a caption's dock and
+    // every other bar look exactly as it did before F3.
+    moveTiles.refresh();
+    if (!chosen.some((object) => MOVABLE_TYPES.includes(object.type))) moveTiles.element.hidden = true;
     bar.hidden = false;
     place();
   }

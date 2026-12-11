@@ -37,8 +37,8 @@ const drawing = (strokes) => createObject('drawing', { x: 10, y: 10, w: 200, h: 
 
 describe('format 4: version and migration', () => {
   it('keeps every format 4 rule at version 5', () => {
-    expect(FORMAT_VERSION).toBe(6);
-    expect(createComic('x').version).toBe(6);
+    expect(FORMAT_VERSION).toBe(7);
+    expect(createComic('x').version).toBe(7);
   });
 
   it('raises a version 1, 2 and 3 comic to the newest version in place and changes nothing else', () => {

@@ -37,7 +37,7 @@ function comicWith(...objects) {
 
 describe('flipbook constants (tuned after the laptop test, one place only)', () => {
   it('has the plan values', () => {
-    expect(FORMAT_VERSION).toBe(6);
+    expect(FORMAT_VERSION).toBe(7);
     expect(OBJECT_TYPES).toContain('flipbook');
     expect(STAGE).toEqual({ width: 1000, height: 750 });
     expect(FPS_STEPS).toEqual([2, 3, 4, 6, 8, 10, 12]);
@@ -89,7 +89,7 @@ describe('createObject("flipbook")', () => {
 
   it('a new comic is version 5 and validates with a flipbook on it', () => {
     const comic = comicWith(flipbook());
-    expect(comic.version).toBe(6);
+    expect(comic.version).toBe(7);
     expect(validateComic(comic)).toEqual({ ok: true, errors: [] });
   });
 });
@@ -259,14 +259,14 @@ describe('migrateComic', () => {
     const doc = createComic('Old');
     doc.version = 1;
     const out = migrateComic(doc);
-    expect(doc.version).toBe(6);
+    expect(doc.version).toBe(7);
     expect(out).toBe(doc);
     expect(validateComic(doc).ok).toBe(true);
   });
 
   it('refuses a newer version with the friendly message', () => {
     const doc = createComic('New');
-    doc.version = 7;
+    doc.version = 8;
     expect(() => migrateComic(doc)).toThrow(/newer version/);
   });
 
@@ -275,7 +275,7 @@ describe('migrateComic', () => {
     const old = createComic('B');
     old.version = 1;
     editor.loadComic(old);
-    expect(editor.comic.version).toBe(6);
+    expect(editor.comic.version).toBe(7);
   });
 });
 

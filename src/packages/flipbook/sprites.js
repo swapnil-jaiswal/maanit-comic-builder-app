@@ -25,18 +25,33 @@ import { posterSize } from './draw.js';
 export const SPRITE_MAX_SIDE = 256;
 
 /**
- * The extra name a sticker's drawn art carries: its two turns (format v6) and,
- * for the child's own picture sticker (`{ type: 'sticker', assetHash }`), the
- * hash of the picture it shows. A sticker turned on the page draws different
+ * The extra name an actor's drawn art carries: a sticker's two turns (format
+ * v6) and a character's turn, tip and mirrors (format v7), and, for the
+ * child's own picture sticker (`{ type: 'sticker', assetHash }`), the hash of
+ * the picture it shows. Art turned or mirrored on the page draws different
  * pixels for the same pose, so a picture drawn before the turn must not be
- * handed out after it; and two picture stickers whose boxes and turns match
- * must never share one drawn picture. A pack sticker's flat art adds nothing,
- * and so does a sticker that never turned, so their names are what they were.
+ * handed out after it; and two pictures whose boxes and turns match must never
+ * share one drawn picture. A pack sticker's flat art adds nothing, and so does
+ * a sticker or a character that never turned or mirrored, so their names are
+ * what they were. A character's own prefix (`@c`) keeps its keys apart from a
+ * sticker's, so a book holding both never confuses the two.
  * @param {object} obj the actor's comic object
  * @returns {string}
  */
 export function artTurnKey(obj) {
-  if (!obj || obj.type !== 'sticker') return '';
+  if (!obj) return '';
+  if (obj.type === 'character') {
+    // A character's turn is its own (format v7): the same two fields a sticker
+    // has, drawn by the character package, plus its two mirrors.
+    const turn = Math.round(Number(obj.turnY) || 0);
+    const tip = Math.round(Number(obj.tipX) || 0);
+    const turned = turn || tip ? `@c${turn}x${tip}` : '';
+    const mirrored = obj.flipX === true || obj.flipY === true
+      ? `@f${obj.flipX === true ? 1 : 0}${obj.flipY === true ? 1 : 0}`
+      : '';
+    return `${turned}${mirrored}`;
+  }
+  if (obj.type !== 'sticker') return '';
   const turn = Math.round(Number(obj.turnY) || 0);
   const tip = Math.round(Number(obj.tipX) || 0);
   const turned = turn || tip ? `@t${turn}x${tip}` : '';
@@ -144,17 +159,20 @@ export function createSprites({ editor, maxSide = SPRITE_MAX_SIDE, fabric = fabr
     const size = sizeFor(obj);
     // A copy: the comic's own object must never be touched (its x, y and flips
     // are ignored by the format; here they would move the picture off-screen).
-    // A sticker's own mirrors are the exception: an actor keeps them, and the
-    // painter's key.flipX is the animation's, so the sticker's flip has to be
-    // drawn into the picture or a mirrored sticker comes out unmirrored.
-    const sticker = obj.type === 'sticker';
+    // A sticker's or a character's own mirrors are the exception: an actor
+    // keeps them, and the painter's key.flipX is the animation's, so the
+    // object's flip has to be drawn into the picture or a mirrored sticker or
+    // character comes out unmirrored. A character's turn (turnY, tipX, format
+    // v7) travels with the copy too, and the character renderer applies it from
+    // the flat art, so the sprite is exactly what the page shows.
+    const keepsOwnMirrors = obj.type === 'sticker' || obj.type === 'character';
     const copy = {
       ...JSON.parse(JSON.stringify(obj)),
       x: 0,
       y: 0,
       rotation: 0,
-      flipX: sticker && obj.flipX === true,
-      flipY: sticker && obj.flipY === true,
+      flipX: keepsOwnMirrors && obj.flipX === true,
+      flipY: keepsOwnMirrors && obj.flipY === true,
       w: size.width,
       h: size.height,
     };

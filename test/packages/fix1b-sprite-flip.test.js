@@ -120,8 +120,8 @@ describe('artTurnKey names the sticker\'s own mirrors', () => {
     expect(artTurnKey({ type: 'sticker', turnY: 30, flipX: true })).toBe('@t30x0@f10');
   });
 
-  it('still keeps the flips out of anything but a sticker', () => {
-    expect(artTurnKey({ type: 'character', flipX: true })).toBe('');
+  it('names a character\'s own mirror too, as a character does not lose it (format v7)', () => {
+    expect(artTurnKey({ type: 'character', flipX: true })).toBe('@f10');
   });
 });
 
@@ -144,7 +144,7 @@ describe('a mirrored sticker actor is drawn mirrored', () => {
     sprites.dispose();
   });
 
-  it('keeps the mirror out of a character actor: that is the animation\'s flip', async () => {
+  it('draws a character actor\'s own mirror into the picture (format v7)', async () => {
     const comic = createComic('Sprites');
     comic.characters.push({ id: 'char_mia', name: 'Mia', style: 'blocky', parts: {}, colors: {} });
     const book = createObject('flipbook', { w: 400, h: 300, frames: [{ id: 'f1', hold: 1, strokes: [] }] });
@@ -157,7 +157,7 @@ describe('a mirrored sticker actor is drawn mirrored', () => {
     comic.pages[0].objects.push(book);
     const sprites = createSprites({ editor: { comic, assets: {} }, fabric: fakeFabric() });
     await sprites.warm(toPlaybook(book));
-    expect(calls.built[0].flipX).toBe(false);
+    expect(calls.built[0].flipX).toBe(true);
     sprites.dispose();
   });
 

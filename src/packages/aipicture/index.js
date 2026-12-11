@@ -27,6 +27,9 @@ import { referencePicture } from './continuity/reference.js';
 import { renderContinueBox } from './continuity/box.js';
 import { pendingFor, requestOptions } from './continuity/flow.js';
 import { addToHistory, clearHistory, readHistory, removeFromHistory } from './history.js';
+import { DEFAULT_FORM, startForm } from './charDefaults.js';
+import { buildStartRow } from './charStart.js';
+import { POSE_EVENT } from './poseRequest.js';
 import { chatUrlFor, forgetChat, hasChat, keepChat } from './chat/link.js';
 import { renderChatCard, SAVED_CHAT_TIP } from './chat/card.js';
 import { panelForPaste, rememberPanel, rememberedPanel } from '../images/paste.js';
@@ -286,17 +289,26 @@ function textInput(value, maxLength, placeholder, onInput) {
 }
 
 /**
+ * A picker that offers the empty "Choose…" state first (F2): a child can take
+ * back a pose or a style, and the words then leave it out. The empty choice is
+ * in the list for both pickers but it is not the opening value: with no ⭐ start
+ * and no last request the form opens on main's pick (charDefaults.DEFAULT_FORM).
  * @param {string[]} options
+ * @param {string} value the chosen value, '' for nothing
  * @param {(value: string) => void} onChange
  * @returns {HTMLSelectElement}
  */
-function selectInput(options, onChange) {
+function chooseInput(options, value, onChange) {
   const select = /** @type {HTMLSelectElement} */ (el('select', 'aipic-select'));
+  const none = /** @type {HTMLOptionElement} */ (el('option', '', 'Choose…'));
+  none.value = '';
+  select.append(none);
   for (const option of options) {
     const o = /** @type {HTMLOptionElement} */ (el('option', '', option));
     o.value = option;
     select.append(o);
   }
+  select.value = value;
   select.addEventListener('change', () => onChange(select.value));
   return select;
 }
@@ -490,8 +502,10 @@ function closeDialog() {
  * Open the dialog. The comic and the page are read from the editor every time
  * (they are replaced when a file is opened), never kept here.
  * @param {import('../../core/editor.js').Editor} editor
+ * @param {{ mode?: string, pose?: string }} [opening] open straight on a request
+ *   (the Turn pad's "➕ Add a pose" asks for a character with that pose)
  */
-function openDialog(editor) {
+function openDialog(editor, opening) {
   closeDialog();
   injectStyle();
 
@@ -510,6 +524,11 @@ function openDialog(editor) {
     who: '',
     clothes: '',
     colours: '',
+    /**
+     * '' is the empty "Choose…" state: nothing is asked for. A character form
+     * opens with main's pick (POSES[0] / STYLES[0]) unless a ⭐ start or the
+     * last request fills all five (F2, S1).
+     */
     pose: POSES[0],
     style: STYLES[0],
     kind: 'other',
@@ -560,6 +579,13 @@ function openDialog(editor) {
 
   /** The 1.5 s wait before the closed dialog gets out of the way (0: none). */
   let autoCloseTimer = 0;
+
+  /**
+   * The "Who is it?" box of the form on the screen, so a fill (⭐ start, a
+   * recent chip, Start blank) can select its words (F2: typing replaces them).
+   * @type {HTMLInputElement | null}
+   */
+  let whoInput = null;
 
   const dialog = /** @type {HTMLDialogElement} */ (el('dialog', 'aipic-dialog'));
   dialog.setAttribute('aria-label', 'Make with ChatGPT');
@@ -1201,6 +1227,9 @@ function openDialog(editor) {
       startContinue();
     } else {
       state.cont = null;
+      // A character form opens with the child's own start (F2): the last
+      // character request of this comic, else the ⭐ start, else main's opening.
+      if (mode === 'character') openWithStart();
     }
     render();
   }
@@ -1314,12 +1343,90 @@ function openDialog(editor) {
     return out;
   }
 
+  /** The comic's id: what the saved character details are kept under, never a field of the comic. */
+  function comicId() {
+    return editor.comic && typeof editor.comic.id === 'string' ? editor.comic.id : '';
+  }
+
+  /** Put a whole character form into the open request (who, clothes, colours, pose, style). */
+  function fillForm(form) {
+    const values = form && typeof form === 'object' ? form : DEFAULT_FORM;
+    for (const key of ['who', 'clothes', 'colours', 'pose', 'style']) {
+      state[key] = typeof values[key] === 'string' ? values[key] : '';
+    }
+  }
+
+  /**
+   * What a NEW character request opens with (F2, S1): the newest character
+   * request of this comic, else the ⭐ start, else main's opening — nothing
+   * typed, the first pose and the first style picked (standing, cartoon). A
+   * browser that will not let the app read them opens the form the same way,
+   * never with a half-filled form.
+   */
+  function openWithStart() {
+    let form = null;
+    try {
+      form = startForm(storage, comicId());
+    } catch (error) {
+      console.warn('Could not read the saved character details:', error);
+    }
+    fillForm(form);
+  }
+
+  /**
+   * Select the "Who is it?" words, so typing replaces them (F2: after any fill).
+   * The form is drawn again first, so this is the box on the screen.
+   */
+  function selectWho() {
+    if (!whoInput) return;
+    whoInput.focus();
+    if (typeof whoInput.select === 'function') whoInput.select();
+  }
+
+  /**
+   * The row above the character form (F2): ⭐ Keep as my start, Use ⭐ start, the
+   * newest characters, Start blank and Forget, drawn by ./charStart.js. A dialog
+   * that cannot offer the row still opens the fields, so a child can always
+   * make a character.
+   * @returns {HTMLElement | null}
+   */
+  function startRowEl() {
+    try {
+      const row = buildStartRow({
+        doc: document,
+        storage,
+        comicId: comicId(),
+        getForm: () => ({
+          who: state.who,
+          clothes: state.clothes,
+          colours: state.colours,
+          pose: state.pose,
+          style: state.style,
+        }),
+        setForm: (form) => {
+          fillForm(form);
+          render();
+        },
+        onFilled: () => selectWho(),
+      });
+      return row && row.element ? row.element : null;
+    } catch (error) {
+      console.warn('Could not offer the saved character details:', error);
+      return null;
+    }
+  }
+
   function characterFields() {
-    const out = [el('p', 'aipic-question', '🧑 A character')];
-    out.push(field('Who is it?', textInput(state.who, MAX_PROMPT_FIELD, 'a made-up hero, animal or robot', (value) => {
+    const out = [];
+    const start = startRowEl();
+    if (start) out.push(start);
+    out.push(el('p', 'aipic-question', '🧑 A character'));
+    const who = textInput(state.who, MAX_PROMPT_FIELD, 'a made-up hero, animal or robot', (value) => {
       state.who = value;
       refreshWords();
-    })));
+    });
+    whoInput = who;
+    out.push(field('Who is it?', who));
     out.push(el('p', 'aipic-tip', "Don't type real names, your school or where you live."));
     out.push(field('Clothes', textInput(state.clothes, MAX_PROMPT_FIELD, 'a blue hoodie', (value) => {
       state.clothes = value;
@@ -1329,17 +1436,15 @@ function openDialog(editor) {
       state.colours = value;
       refreshWords();
     })));
-    const pose = selectInput(POSES, (value) => {
+    const pose = chooseInput(POSES, state.pose, (value) => {
       state.pose = value;
       refreshWords();
     });
-    pose.value = state.pose;
     out.push(field('Pose', pose));
-    const style = selectInput(STYLES, (value) => {
+    const style = chooseInput(STYLES, state.style, (value) => {
       state.style = value;
       refreshWords();
     });
-    style.value = state.style;
     out.push(field('Style', style));
     out.push(el('p', 'aipic-tip', 'More poses later: open 🧺 My stuff, pick the character and press ➕ Add a pose.'));
     return out;
@@ -1744,8 +1849,9 @@ function openDialog(editor) {
 
   /**
    * Load a past request into step 2, for the current panel, style and story.
-   * A character request also brings its picker answers back; an old entry
-   * without them opens with the defaults (review fix 9).
+   * A character request also brings its picker answers back, a pose or
+   * style left on "Choose…" included; only an entry with no pose or style at
+   * all opens with main's pick (standing, cartoon), the way main opened it.
    * @param {{ mode: string, what: string, text: string, character?: object }} entry
    */
   function openFromHistory(entry) {
@@ -1758,8 +1864,10 @@ function openDialog(editor) {
       state.who = pick('who') || entry.what || '';
       state.clothes = pick('clothes');
       state.colours = pick('colours');
-      state.pose = POSES.includes(pick('pose')) ? pick('pose') : POSES[0];
-      state.style = STYLES.includes(pick('style')) ? pick('style') : STYLES[0];
+      // A saved '' is "Choose…" picked on purpose: keep it. Only a missing key
+      // (an entry from before the pickers were saved) falls back to main's pick.
+      state.pose = 'pose' in saved ? (POSES.includes(pick('pose')) ? pick('pose') : '') : DEFAULT_FORM.pose;
+      state.style = 'style' in saved ? (STYLES.includes(pick('style')) ? pick('style') : '') : DEFAULT_FORM.style;
     } else {
       state.what = entry.what || '';
     }
@@ -1897,6 +2005,8 @@ function openDialog(editor) {
     // A new screen is a new decision: a pending auto-close must not take it away.
     clearTimeout(autoCloseTimer);
     autoCloseTimer = 0;
+    // The old body's boxes go with the old body: a fill must select the new one.
+    whoInput = null;
     body.textContent = '';
     foot.textContent = '';
     const frag = document.createDocumentFragment();
@@ -1952,6 +2062,16 @@ function openDialog(editor) {
     editor.on('page', onChanged),
     () => clearTimeout(autoCloseTimer),
   );
+  // The Turn pad's "➕ Add a pose" (objects/turns.js asks through
+  // ./poseRequest.js): the character form opens at once, with that pose, so the
+  // child never has to find "A character" and pick the pose again.
+  if (opening && opening.mode === 'character') {
+    state.mode = 'character';
+    state.step = 'request';
+    state.cont = null;
+    openWithStart();
+    if (typeof opening.pose === 'string' && opening.pose) state.pose = opening.pose;
+  }
   // A comic whose request was copied earlier, reopened with no chat of its
   // own yet: ask now, while the dialog opens, at the top of it.
   askAboutChat();
@@ -1969,14 +2089,26 @@ function activate(editor) {
 }
 
 /**
- * Once the editor exists: nothing to set up until the button is pressed. The
- * returned function takes the dialog, the style and the listeners away.
+ * Once the editor exists: the one listener the dialog needs before it is open
+ * is the Turn pad's "➕ Add a pose". The returned function takes the dialog, the
+ * style and the listener away.
  * @param {import('../../core/editor.js').Editor} editor
  * @returns {() => void}
  */
 export function setup(editor) {
-  void editor;
+  /**
+   * The Turn pad asked for a pose (./poseRequest.js): open the dialog in "A
+   * character" mode with that pose already picked.
+   * @param {Event} event
+   */
+  const onPose = (event) => {
+    const detail = event && typeof event === 'object' ? event.detail : null;
+    const pose = detail && typeof detail.pose === 'string' ? detail.pose : '';
+    openDialog(editor, { mode: 'character', pose });
+  };
+  document.addEventListener(POSE_EVENT, onPose);
   return () => {
+    document.removeEventListener(POSE_EVENT, onPose);
     closeDialog();
     removeStyle();
   };

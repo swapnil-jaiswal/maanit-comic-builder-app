@@ -104,9 +104,9 @@ function comicWith(book) {
 }
 
 describe('artTurnKey', () => {
-  it('adds nothing for a flat sticker, so its names do not change', () => {
+  it('still names a character\'s own turn (format v7)', () => {
     expect(artTurnKey(createObject('sticker', { assetRef: 'a/b' }))).toBe('');
-    expect(artTurnKey(createObject('character', { turnY: 30 }))).toBe('');
+    expect(artTurnKey(createObject('character', { turnY: 30 }))).toBe('@c30x0');
   });
 
   it('names the two turns', () => {
