@@ -750,21 +750,25 @@ function createUi(editor) {
    * One or more picked files. Two or more pictures open the tray (one undo
    * step for the lot); one picture goes through the single door exactly as it
    * always has, so the picture tool never changes for a single picture.
+   *
+   * A picture is only routed once its bytes and pixels have been read, and the
+   * reasons for the files left out are said AFTER the single door has finished:
+   * they are the last word, never wiped by the paste's own "it is in".
    * @param {FileList | null} list
    * @param {HTMLInputElement} from the input it came from
    */
-  function pickedFiles(list, from) {
+  async function pickedFiles(list, from) {
     const files = allFiles(list);
     if (files.length > 1) {
       from.value = '';
       closePopover();
-      const batch = openBatch(editor, files);
+      const batch = await openBatch(editor, files);
       if (batch.opened) return;
       if (batch.ok.length === 1) {
         // One picture survived: it goes in through the single door, and the
         // files left out are still named with their reasons.
-        tellRefused(batch.refused);
         pickedFile(batch.ok[0], from);
+        tellRefused(batch.refused);
         return;
       }
       tellRefused(batch.refused);
@@ -773,7 +777,12 @@ function createUi(editor) {
     pickedFile(files[0] || (list && list[0]), from);
   }
 
-  input.addEventListener('change', () => pickedFiles(input.files, input));
+  input.addEventListener('change', () => {
+    pickedFiles(input.files, input).catch((e) => {
+      console.warn('The picked pictures did not open:', e);
+      tell('That picture could not be added.');
+    });
+  });
 
   // The phone's own camera app, through an input with `capture`.
   photoButton.addEventListener('click', () => {
@@ -1088,38 +1097,40 @@ async function pasteFromClipboard(editor, file, point = null, wanted = null) {
     const guessed = guessKind(stats, read.width, read.height);
     // A chip on the bar already knows what the child wants; the guess is what
     // the picture looks like, and only decides what a plain Ctrl+V does.
-    let kind = wanted || guessed;
-    // The wand on this picture, run at most once: a guessed character whose
-    // wand finds no plain border comes in as an object, and running the same
-    // wand again for it cost the child a second wait for the same answer
-    // (fix B2-6).
+    const kind = wanted || guessed;
+    // The wand on this picture, run once: a character the wand cannot cut out
+    // is kept whole (see below), and an object runs the same wand a second time
+    // only when the character path has not just asked it (fix B2-6).
     let wand = null;
-    let wanded = false;
 
     if (kind === 'character') {
       wand = wandCrop(read.pixels);
-      wanded = true;
-      if (!wand) kind = 'object'; // no plain border: it is not a character, silently
-      else {
-        const blob = await boxBlob(wand.pixels, wand.box);
-        if (!stillWanted()) return null;
-        const entry = await editor.assets.put(blob, { width: wand.box.w, height: wand.box.h });
-        if (!stillWanted()) return null;
-        const name = suggestName(comic.characters);
-        // The frame is worked out here as well as inside addPictureCharacter,
-        // so the bar knows which panel the character is standing in.
-        const placed = placement(comic, page, 'character', wand.box.w, wand.box.h, where);
-        const object = addPictureCharacter(editor, {
-          name,
-          poseName: 'standing',
-          entry,
-          where,
-          label: 'paste picture',
-        });
-        pasteBar(editor, { object, kind: 'character', guessed, file, point, name, frame: placed.frame });
-        tell(`✅ ${name} is in the panel.`);
-        return object;
-      }
+      // A character the wand cannot cut out (a photo, a solid block) STAYS a
+      // character, uncut, with the name it is given — the tray's own rule
+      // (C1-9): a picture the child says is a character never turns into an
+      // object behind their back.
+      const width = wand ? wand.box.w : read.width;
+      const height = wand ? wand.box.h : read.height;
+      const blob = wand
+        ? await boxBlob(wand.pixels, wand.box)
+        : await pixelsBlob(read.pixels, bytes.mime);
+      if (!stillWanted()) return null;
+      const entry = await editor.assets.put(blob, { width, height });
+      if (!stillWanted()) return null;
+      const name = suggestName(comic.characters);
+      // The frame is worked out here as well as inside addPictureCharacter,
+      // so the bar knows which panel the character is standing in.
+      const placed = placement(comic, page, 'character', width, height, where);
+      const object = addPictureCharacter(editor, {
+        name,
+        poseName: 'standing',
+        entry,
+        where,
+        label: 'paste picture',
+      });
+      pasteBar(editor, { object, kind: 'character', guessed, file, point, name, frame: placed.frame });
+      tell(wand ? `✅ ${name} is in the panel.` : `✅ ${name} is in the panel, as it was.`);
+      return object;
     }
 
     if (kind === 'background') {
@@ -1139,12 +1150,8 @@ async function pasteFromClipboard(editor, file, point = null, wanted = null) {
     }
 
     // An object: the wand helps when it can, and the raw picture is kept when
-    // it cannot (a photo, or a solid block with nothing to cut out). A picture
-    // the character path already wand-ed reuses that answer instead of
-    // running the whole wand a second time (fix B2-6).
-    if (!wanded) {
-      wand = wandCrop(read.pixels);
-    }
+    // it cannot (a photo, or a solid block with nothing to cut out).
+    wand = wandCrop(read.pixels);
     const width = wand ? wand.box.w : read.width;
     const height = wand ? wand.box.h : read.height;
     const blob = wand ? await boxBlob(wand.pixels, wand.box) : await pixelsBlob(read.pixels, bytes.mime);
@@ -1434,7 +1441,7 @@ export function setup(editor) {
    * app's own copy), so this is the only handler that adds one.
    * @param {ClipboardEvent} event
    */
-  function onPaste(event) {
+  async function onPaste(event) {
     if (isTyping(event.target)) return;
     // The batch tray owns the paste key while it is open: a picture pasted now
     // joins the batch, so a paste card never opens on top of the tray.
@@ -1456,16 +1463,16 @@ export function setup(editor) {
     // Two or more files are a batch: one tray, one undo step (shortcut #7).
     // One picture keeps the smart paste exactly as it was.
     if (files.length > 1) {
-      const batch = openBatch(editor, files);
+      const batch = await openBatch(editor, files);
       if (batch.opened) return;
-      tellRefused(batch.refused);
-      if (batch.ok.length !== 1) return; // nothing usable: the reasons are the answer
-      pasteFromClipboard(editor, batch.ok[0]).catch((e) => {
-        console.warn('The pasted picture did not go in:', e);
-        tell(typeof e === 'object' && e && typeof e.message === 'string' && e.message
-          ? e.message
-          : 'That picture could not be pasted.');
-      });
+      if (batch.ok.length !== 1) {
+        tellRefused(batch.refused); // nothing usable: the reasons are the answer
+        return;
+      }
+      // The one picture that survived goes in first, and its reasons are said
+      // AFTER it: the paste's own line never wipes what was left out.
+      const went = await pasteFromClipboard(editor, batch.ok[0]);
+      if (went) tellRefused(batch.refused);
       return;
     }
     pasteFromClipboard(editor, files[0]).catch((e) => {
@@ -1476,7 +1483,12 @@ export function setup(editor) {
     });
   }
 
-  document.addEventListener('paste', onPaste);
+  document.addEventListener('paste', (event) => {
+    onPaste(event).catch((e) => {
+      console.warn('The pasted picture did not go in:', e);
+      tell('That picture could not be pasted.');
+    });
+  });
 
   /**
    * Did this event happen on the stage (the page the child can see)? A drop
@@ -1519,7 +1531,7 @@ export function setup(editor) {
    * else changes nothing — and never makes the browser navigate away.
    * @param {DragEvent} event
    */
-  function onDrop(event) {
+  async function onDrop(event) {
     if (!dragsFiles(event)) return;
     if (!event.defaultPrevented) event.preventDefault(); // never open the file in the tab
     // A drop while the batch tray is open joins the batch, wherever it lands:
@@ -1539,14 +1551,15 @@ export function setup(editor) {
     // A drop of several files is a batch: one tray, then one undo step.
     // One picture lands where it was let go, exactly as before.
     if (files.length > 1) {
-      const batch = openBatch(editor, files, point);
+      const batch = await openBatch(editor, files, point);
       if (batch.opened) return;
-      tellRefused(batch.refused);
-      if (batch.ok.length !== 1) return; // nothing usable: the reasons are the answer
-      pasteFromClipboard(editor, batch.ok[0], point).catch((e) => {
-        console.warn('The dropped picture did not go in:', e);
-        tell('That picture could not be pasted.');
-      });
+      if (batch.ok.length !== 1) {
+        tellRefused(batch.refused); // nothing usable: the reasons are the answer
+        return;
+      }
+      // The picture that survived lands first; the reasons are the last word.
+      const landed = await pasteFromClipboard(editor, batch.ok[0], point);
+      if (landed) tellRefused(batch.refused);
       return;
     }
     pasteFromClipboard(editor, files[0], point).catch((e) => {
@@ -1556,7 +1569,12 @@ export function setup(editor) {
   }
 
   document.addEventListener('dragover', onDragOver);
-  document.addEventListener('drop', onDrop);
+  document.addEventListener('drop', (event) => {
+    onDrop(event).catch((e) => {
+      console.warn('The dropped picture did not go in:', e);
+      tell('That picture could not be pasted.');
+    });
+  });
 
   /**
    * Enter accepts the bar (the picture is fine as it is) and Esc closes it; a

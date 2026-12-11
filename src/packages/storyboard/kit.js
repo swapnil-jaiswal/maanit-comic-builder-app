@@ -196,7 +196,7 @@ export function readableCastHero(item) {
  * @param {{ x: number, y: number, w: number, h: number }[]} frames
  * @returns {boolean}
  */
-function coversFrame(object, frames) {
+export function coversFrame(object, frames) {
   const x = Number(object && object.x);
   const y = Number(object && object.y);
   const w = Number(object && object.w);
