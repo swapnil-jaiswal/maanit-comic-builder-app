@@ -70,6 +70,14 @@ const ADD_PAGE_ASK = '📄 Add a page?';
 const USE_AGAIN = '🕘 Use again';
 /** Split a 2x2 sheet into four poses of this character (mychars/poseSheetStep.js). */
 const FOUR_POSES = '🧩 4 poses at once';
+/**
+ * The door to the same step, in the ⚡ Faster group beside Next panel and Use
+ * again. It is a separate button from the one in My stuff, and it is never in
+ * the pose bar: that bar is exactly one button per pose (e2e/mychars.spec.js).
+ */
+const FOUR_POSES_DOOR = '🧩 4 poses';
+/** The ⚡ Faster group's name: it is where a child goes to make the next one. */
+const FASTER = '⚡ Faster';
 
 /**
  * The tabs of "🧺 My stuff", in the order they are shown.
@@ -1926,27 +1934,27 @@ export function setup(editor) {
   let problem = '';
 
   /**
-   * Where the next-panel buttons live this time: the dock's own section, or
-   * the pose bar's row when there is no dock to join.
-   * @param {HTMLDivElement} bar the pose bar
-   * @returns {HTMLElement} the element the buttons are appended to
+   * The dock's own section for the ⚡ Faster buttons, made the first time a
+   * picture character is selected; null when there is no dock to join.
+   * @returns {HTMLDivElement | null} the row the buttons are appended to
    */
-  const seatFor = (bar) => {
+  const dockSeat = () => {
     const dock = currentDock();
     if (!dock) {
       if (docked) { docked.remove(); docked = null; }
       if (tools) { tools.remove(); tools = null; }
-      return bar;
+      return null;
     }
     if (!docked) {
       if (tools) tools.remove();
       tools = document.createElement('div');
       tools.setAttribute('role', 'toolbar');
       tools.setAttribute('aria-label', 'Next panel');
-      docked = dock.add({ id: 'next-panel', title: NEXT_PANEL, order: 20, element: tools });
+      docked = dock.add({ id: 'next-panel', title: FASTER, order: 20, element: tools });
     }
     return tools;
   };
+
   // True while the bar asks "📄 Add a page?" — the question replaces its buttons.
   let asking = false;
 
@@ -1982,6 +1990,48 @@ export function setup(editor) {
     refresh();
   };
 
+  /**
+   * The ⚡ Faster group: ➡️ Next panel, 🕘 Use again, and the door to 🧩 4
+   * poses. Each button shows its key, so a child sees the shortcut before
+   * pressing it. The door is only ever in this group — never in the pose bar,
+   * whose one button per pose e2e/mychars.spec.js counts — so it is added only
+   * when the group has the dock's own section to sit in.
+   * @param {HTMLElement} row the dock's section, or the pose bar's own row
+   * @param {object} object the picture character's object
+   * @param {object} character the character
+   */
+  const renderFaster = (row, object, character) => {
+    const inDock = row !== bar;
+    if (inDock) {
+      row.hidden = false;
+      row.textContent = '';
+      row.setAttribute('aria-label', `${character.name} next panel`);
+    }
+    if (problem) {
+      // The reason "✔️ Yes" could not add a page, on the bar the child pressed:
+      // it stays until the next thing they press.
+      const note = document.createElement('span');
+      note.className = 'mychars-note';
+      note.textContent = problem;
+      row.append(note);
+    }
+    if (asking) {
+      const line = document.createElement('span');
+      line.className = 'mychars-note';
+      line.textContent = ADD_PAGE_ASK;
+      const yes = button('✔️ Yes', () => addPageWithCopy(object));
+      const no = button('✖️ No', () => {
+        asking = false;
+        refresh();
+      });
+      row.append(line, yes, no);
+      return;
+    }
+    row.append(button(`${NEXT_PANEL}  ]`, () => nextPanel(object)));
+    row.append(button(`${USE_AGAIN}  U`, () => openRecentTray(editor)));
+    if (inDock) row.append(button(FOUR_POSES_DOOR, () => openPoseSheet(editor, character)));
+  };
+
   const refresh = () => {
     const picked = selectedPicture();
     // The saved line is about one character on one page of one comic: once the
@@ -1997,11 +2047,15 @@ export function setup(editor) {
       return;
     }
     const { object, character } = picked;
-    // The paste card has the bars' place while it is up (the same spot on the
-    // page), and asks for them again when it closes.
+    const seat = dockSeat();
+    // The paste card has the pose bar's place while it is up, and asks for the
+    // bar again when it closes. The ⚡ Faster group sits in the dock, not in
+    // that place, so with a dock it stays up beside the card; with no dock the
+    // group goes with the bar, as it always did.
     if (pasteCardUp || document.querySelector('[data-paste-card]')) {
       removeBar();
-      if (tools) tools.hidden = true;
+      if (seat) renderFaster(seat, object, character);
+      else if (tools) tools.hidden = true;
       return;
     }
     if (!bar) {
@@ -2043,36 +2097,10 @@ export function setup(editor) {
       bar.append(b);
     }
 
-    // The next-panel bar stands where the pose bar stands: it leaves with the
-    // paste card too, so the two bars and the card never share the spot.
-    const row = seatFor(bar);
-    if (row !== bar) {
-      row.hidden = false;
-      row.textContent = '';
-      row.setAttribute('aria-label', `${character.name} next panel`);
-    }
-    if (problem) {
-      // The reason "✔️ Yes" could not add a page, on the bar the child pressed:
-      // it stays until the next thing they press.
-      const note = document.createElement('span');
-      note.className = 'mychars-note';
-      note.textContent = problem;
-      row.append(note);
-    }
-    if (asking) {
-      const line = document.createElement('span');
-      line.className = 'mychars-note';
-      line.textContent = ADD_PAGE_ASK;
-      const yes = button('✔️ Yes', () => addPageWithCopy(object));
-      const no = button('✖️ No', () => {
-        asking = false;
-        refresh();
-      });
-      row.append(line, yes, no);
-      return;
-    }
-    row.append(button(NEXT_PANEL, () => nextPanel(object)));
-    row.append(button(USE_AGAIN, () => openRecentTray(editor)));
+    // The Faster group stands where the pose bar stands, or in the dock's own
+    // section when there is one: with a dock it is not in the pose bar's spot,
+    // so the paste card taking that spot never takes the group away.
+    renderFaster(seat || bar, object, character);
   };
 
   /** Fields that keep every key, as src/main.js means it. */

@@ -215,7 +215,7 @@ test('the Next panel button works, and a digit key picks that pose', async ({ pa
   const tools = page.getByRole('toolbar', { name: 'Robo next panel' });
   const bar = page.getByRole('toolbar', { name: 'Robo poses' });
 
-  await tools.getByRole('button', { name: '➡️ Next panel' }).click();
+  await tools.getByRole('button', { name: /^➡️ Next panel/ }).click();
   await expect(page.locator('#undo')).toHaveAttribute('title', 'Undo next panel');
   expect(heroes(await savedComic(page)).map((o) => o.panelId)).toEqual(['panel_1', 'panel_2']);
 
