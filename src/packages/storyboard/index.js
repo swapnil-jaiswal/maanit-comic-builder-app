@@ -14,6 +14,7 @@ import { LIMITS, createObject, createPage, newId } from '../../format/comic.js';
 import { shapeOf } from '../../format/shapes.js';
 import { CastStore } from '../../core/castStore.js';
 import { addAssetCommand } from '../../core/assetEdits.js';
+import { discardIfUnused } from '../../core/castGuard.js';
 import { addObject, addPage, putCharacter } from '../../core/edits.js';
 import { applyLayout } from '../panels/apply.js';
 import { effectivePanels } from '../panels/effective.js';
@@ -21,9 +22,8 @@ import { layoutFor } from '../panels/layouts.js';
 import { cropToCover } from '../images/cropCover.js';
 import { ensureMycharsStyles } from '../mychars/index.js';
 import { MAX_NAME, PICTURE_STYLE, cleanLabel } from '../mychars/poses.js';
-import { shelfItems } from '../mychars/shelf.js';
 import { makeStoryboardPages } from './build.js';
-import { adventureBoard, kitArt } from './kit.js';
+import { adventureBoard, kitArt, kitHeroOf, kitHeroes, kitPlaces, readableCastHero } from './kit.js';
 import {
   DEFAULT_PANELS_PER_PAGE,
   MAX_BEATS,
@@ -315,6 +315,32 @@ async function kitCropEntries(editor, comic, pages, setting) {
 }
 
 /**
+ * Take the kit's cropped pictures out of the store again, for a run that stops
+ * before it puts them on a page: no comic and no cast refers to them, so the
+ * bytes would only take room (review C2-3). A picture another comic already
+ * shows is left alone by the check inside discardIfUnused.
+ * @param {import('../../core/editor.js').Editor} editor
+ * @param {Map<string, { hash: string } | null>} crops
+ * @param {object} comic the comic the crops were made for
+ * @returns {Promise<void>}
+ */
+async function freeCrops(editor, crops, comic) {
+  if (!crops || !editor.assets) return;
+  const hashes = new Set();
+  for (const entry of crops.values()) {
+    if (entry && typeof entry.hash === 'string' && entry.hash) hashes.add(entry.hash);
+  }
+  for (const hash of hashes) {
+    try {
+      await discardIfUnused(editor.assets, hash, comic, editor.comic);
+    } catch (error) {
+      // A picture that cannot be deleted is a few bytes, never a broken comic.
+      console.warn('A background cut for the kit could not be removed:', error);
+    }
+  }
+}
+
+/**
  * @param {import('../../core/editor.js').Editor} editor
  * @returns {{ open: () => void, close: () => void, destroy: () => void }}
  */
@@ -374,6 +400,8 @@ function createUI(editor) {
   /** The hero and the place the kit will use: a character id here, or cast:<id>. */
   let kitHero = '';
   let kitPlace = '';
+  /** True from the press until the pages are made: one press is one undo step. */
+  let kitBusy = false;
   /** My cast's picture characters, read once per dialog. */
   let kitCast = [];
   let kitCastAsked = false;
@@ -382,6 +410,12 @@ function createUI(editor) {
   kitPanel.style.display = 'none';
   const heroRow = element('div', 'storyboard-count');
   const placeRow = element('div', 'storyboard-count');
+  // A row with nothing in it says why, in the dialog's own quiet line, so the
+  // child is never left pressing a button that never turns on.
+  const heroNote = element('p', 'storyboard-empty', '');
+  const placeNote = element('p', 'storyboard-empty', '');
+  heroNote.hidden = true;
+  placeNote.hidden = true;
   const kitRow = element('div', 'storyboard-count');
   const makeKit = document.createElement('button');
   makeKit.type = 'button';
@@ -392,7 +426,7 @@ function createUI(editor) {
   makeKit.disabled = true;
   makeKit.addEventListener('click', () => { makeKitPages(); });
   kitRow.append(makeKit);
-  kitPanel.append(heroRow, placeRow, kitRow);
+  kitPanel.append(heroRow, heroNote, placeRow, placeNote, kitRow);
 
   const kitButton = document.createElement('button');
   kitButton.type = 'button';
@@ -412,50 +446,72 @@ function createUI(editor) {
     }
   });
 
-  /** A pick: the same look as the panel-count buttons, pressed when chosen. */
-  function kitChip(label, pressed, onPick) {
+  /**
+   * A pick: the same look as the panel-count buttons, pressed when chosen.
+   * `key` is the pick itself, so a rebuilt row can find the chip again and keep
+   * the focus on it (review C2-6).
+   */
+  function kitChip(label, pressed, onPick, key = '') {
     const button = document.createElement('button');
     button.type = 'button';
     button.className = 'storyboard-toggle';
     button.textContent = label;
     button.setAttribute('aria-pressed', String(Boolean(pressed)));
+    if (key) button.dataset.key = key;
     button.addEventListener('click', onPick);
     return button;
   }
 
-  /** This comic's picture characters, then My cast's, by name. */
+  /** This comic's picture characters with a picture, then My cast's, by name. */
   function heroChoices() {
     const comic = editor.comic;
     const characters = Array.isArray(comic.characters) ? comic.characters : [];
-    const choices = characters
-      .filter((one) => one && one.style === PICTURE_STYLE && Array.isArray(one.poses) && one.poses.length > 0)
-      .map((one) => ({ key: one.id, label: one.name, castId: '' }));
+    const choices = kitHeroes(comic).map((one) => ({ key: one.id, label: one.name, castId: '' }));
     for (const item of kitCast) {
       if (!item || typeof item.castId !== 'string' || !item.castId) continue;
       if (characters.some((one) => one && one.castId === item.castId)) continue;
-      choices.push({ key: `cast:${item.castId}`, label: item.name, castId: item.castId });
+      // A cast character whose picture cannot be read would paint nothing.
+      if (!readableCastHero(item)) continue;
+      choices.push({ key: `cast:${item.castId}`, label: cleanLabel(item.name) || 'Hero', castId: item.castId });
     }
     return choices;
   }
 
-  function renderKit() {
+  /**
+   * Draw the two pick rows. `focus` is the chip just pressed: the row is built
+   * again, so the new button takes the old one's focus, and the child who
+   * presses a chip keeps their place on the keyboard.
+   * @param {{ row: HTMLElement, key: string } | null} [focus]
+   */
+  function renderKit(focus = null) {
+    const heroes = heroChoices();
     heroRow.textContent = '';
     heroRow.append(element('span', 'storyboard-count-label', '🦸 Pick your hero'));
-    for (const hero of heroChoices()) {
+    for (const hero of heroes) {
       heroRow.append(kitChip(hero.label, kitHero === hero.key, () => {
         kitHero = hero.key;
-        renderKit();
-      }));
+        renderKit({ row: heroRow, key: hero.key });
+      }, hero.key));
     }
+    heroNote.hidden = heroes.length > 0;
+    heroNote.textContent = heroes.length ? '' : 'Make a character with 🧺 My stuff first.';
+    const places = kitPlaces(editor.comic);
     placeRow.textContent = '';
     placeRow.append(element('span', 'storyboard-count-label', '🏞️ Pick a place'));
-    for (const entry of shelfItems(editor.comic, 'background')) {
+    for (const entry of places) {
       placeRow.append(kitChip(entry.label || '🏞️', kitPlace === entry.hash, () => {
         kitPlace = entry.hash;
-        renderKit();
-      }));
+        renderKit({ row: placeRow, key: entry.hash });
+      }, entry.hash));
     }
-    makeKit.disabled = !kitHero || !kitPlace;
+    placeNote.hidden = places.length > 0;
+    placeNote.textContent = places.length ? '' : 'Paste or drop a background picture first.';
+    makeKit.disabled = kitBusy || !kitHero || !kitPlace;
+    if (focus) {
+      const picked = [...focus.row.querySelectorAll('.storyboard-toggle')]
+        .find((button) => button.dataset.key === focus.key);
+      if (picked && typeof picked.focus === 'function') picked.focus();
+    }
   }
 
   /** My cast is a bonus: a slow or blocked database never blocks the kit. */
@@ -471,13 +527,78 @@ function createUI(editor) {
       .catch((error) => console.warn('Could not read My cast for the kit:', error));
   }
 
+  /** Is the picked hero still one the panel offers, with a picture to draw? */
+  function heroStillThere() {
+    if (!kitHero) return false;
+    if (kitHero.startsWith('cast:')) {
+      const castId = kitHero.slice(5);
+      return kitCast.some((one) => one && one.castId === castId && readableCastHero(one));
+    }
+    return Boolean(kitHeroOf(editor.comic, kitHero));
+  }
+
+  /** Is the picked place still a picture this comic holds? */
+  function placeStillThere() {
+    return kitPlaces(editor.comic).some((one) => one.hash === kitPlace);
+  }
+
+  /**
+   * A pick that went away under the child's fingers: it is cleared, the row is
+   * drawn again without it, and nothing is made.
+   * @param {'hero' | 'place'} which
+   */
+  function clearPick(which) {
+    if (which === 'hero') kitHero = '';
+    else kitPlace = '';
+    renderKit();
+    message.textContent = which === 'hero'
+      ? 'That hero is gone. Pick your hero again.'
+      : 'That place is gone. Pick a place again.';
+  }
+
+  /**
+   * Is one page's art the thing the child asked for: the hero standing once,
+   * and one background per panel? A page that is missing either is a page the
+   * kit did not paint, and "Pages made!" must never be said about it.
+   * @param {object[]} objects
+   * @param {string} heroId
+   * @param {string} settingHash
+   * @param {number} panels
+   * @returns {boolean}
+   */
+  function artComplete(objects, heroId, settingHash, panels) {
+    const list = Array.isArray(objects) ? objects : [];
+    const heroes = list.filter((one) => one.type === 'character' && one.characterId === heroId);
+    const backgrounds = list.filter((one) => one.type === 'image' && one.assetHash === settingHash);
+    return heroes.length === 1 && backgrounds.length === panels;
+  }
+
   /** The 4 pages, after the current one, painted with the two picks — one undo. */
   async function makeKitPages() {
+    // The button is off while this runs; this guard keeps a stray press (a
+    // double click, a fast key) from starting a second run (review C2-1).
+    if (kitBusy) return;
     const comic = editor.comic;
     if (!kitHero || !kitPlace) return;
     message.textContent = '';
+    // Both picks are checked again before anything is read or stored: a picture
+    // can be taken away while the panel is open (review C2-2).
+    if (!heroStillThere()) {
+      clearPick('hero');
+      return;
+    }
+    if (!placeStillThere()) {
+      clearPick('place');
+      return;
+    }
     const castId = kitHero.startsWith('cast:') ? kitHero.slice(5) : '';
-    const setting = comic.assets && comic.assets[kitPlace] ? comic.assets[kitPlace] : null;
+    const entry = comic.assets && comic.assets[kitPlace] ? comic.assets[kitPlace] : null;
+    // The hash is the key it was found under, whatever the entry itself says.
+    const setting = entry && typeof entry === 'object' ? { ...entry, hash: kitPlace } : null;
+    if (!setting || !(Number(setting.width) > 0) || !(Number(setting.height) > 0)) {
+      clearPick('place');
+      return;
+    }
     const shape = shapeOf(comic.page);
     const board = adventureBoard({ settingHash: kitPlace });
     const planned = board.layouts.map((layout, i) => createPage(board.kinds[i] || 'story', layoutFor(layout, shape)));
@@ -486,52 +607,88 @@ function createUI(editor) {
       message.textContent = `That would make ${total} pages, and a comic can have up to ${LIMITS.maxPages}.`;
       return;
     }
-    const crops = await kitCropEntries(editor, comic, planned, setting);
-    const current = comic.pages.findIndex((page) => page.id === editor.currentPageId);
-    let index = current < 0 ? comic.pages.length : current + 1;
-    const created = [];
-    let heroId = castId ? '' : kitHero;
+    kitBusy = true;
+    makeKit.disabled = true;
+    /**
+     * The comic and the dialog this press began in. Reading and cutting the
+     * place takes a moment, and a page turn, another comic or a closed dialog
+     * must leave the comic exactly as it was (review C2-3).
+     */
+    const stillWanted = () => editor.comic === comic && dialog.open;
+    let crops = new Map();
     try {
-      editor.stack.transaction('4-page adventure', () => {
-        if (castId) {
-          const known = (comic.characters || []).find((one) => one && one.castId === castId);
-          const item = kitCast.find((one) => one && one.castId === castId);
-          if (known) heroId = known.id;
-          else if (item) heroId = copyCastCharacter(editor, item);
-        }
-        for (const page of planned) {
-          editor.stack.execute(addPage(comic, page, index));
-          index += 1;
-          created.push(page.id);
-          // applyLayout joins this transaction: the panels get their real ids.
-          applyLayout(editor, page.id, page.layout, null);
-        }
-        const pages = created.map((id) => comic.pages.find((page) => page.id === id));
-        const art = kitArt(comic, pages, { heroId, settingHash: kitPlace });
-        pages.forEach((page, i) => {
-          for (const spec of art[i]) {
-            const { type, crop, index: at, ...props } = spec;
-            // The picture was cut to this panel's shape: use that copy, and
-            // keep the shelf picture out of the comic's own pictures.
-            const cut = crop ? crops.get(`${Math.round(props.w)}x${Math.round(props.h)}`) : null;
-            if (cut && !(comic.assets && comic.assets[cut.hash])) {
-              editor.stack.execute(addAssetCommand(comic, {
-                hash: cut.hash, mime: cut.mime, width: cut.width, height: cut.height,
-              }));
-            }
-            const object = createObject(type, cut ? { ...props, assetHash: cut.hash } : props);
-            editor.stack.execute(addObject(comic, page.id, object, at));
+      crops = await kitCropEntries(editor, comic, planned, setting);
+      if (!stillWanted()) {
+        await freeCrops(editor, crops, comic);
+        return;
+      }
+      // The picks are asked a second time, now that the slow part is done.
+      if (!heroStillThere()) {
+        await freeCrops(editor, crops, comic);
+        clearPick('hero');
+        return;
+      }
+      if (!placeStillThere()) {
+        await freeCrops(editor, crops, comic);
+        clearPick('place');
+        return;
+      }
+      const current = comic.pages.findIndex((page) => page.id === editor.currentPageId);
+      let index = current < 0 ? comic.pages.length : current + 1;
+      const created = [];
+      let heroId = castId ? '' : kitHero;
+      try {
+        editor.stack.transaction('4-page adventure', () => {
+          if (castId) {
+            const known = (comic.characters || []).find((one) => one && one.castId === castId);
+            const item = kitCast.find((one) => one && one.castId === castId);
+            if (known) heroId = known.id;
+            else if (item) heroId = copyCastCharacter(editor, item);
           }
+          if (!heroId) throw new Error('That hero is gone. Pick your hero again.');
+          for (const page of planned) {
+            editor.stack.execute(addPage(comic, page, index));
+            index += 1;
+            created.push(page.id);
+            // applyLayout joins this transaction: the panels get their real ids.
+            applyLayout(editor, page.id, page.layout, null);
+          }
+          const pages = created.map((id) => comic.pages.find((page) => page.id === id));
+          const art = kitArt(comic, pages, { heroId, settingHash: kitPlace });
+          pages.forEach((page, i) => {
+            const panels = effectivePanels(comic, page).length;
+            if (!artComplete(art[i], heroId, setting.hash, panels)) {
+              throw new Error('The pages could not be painted. Nothing was made.');
+            }
+            for (const spec of art[i]) {
+              const { type, crop, index: at, ...props } = spec;
+              // The picture was cut to this panel's shape: use that copy, and
+              // keep the shelf picture out of the comic's own pictures.
+              const cut = crop ? crops.get(`${Math.round(props.w)}x${Math.round(props.h)}`) : null;
+              if (cut && !(comic.assets && comic.assets[cut.hash])) {
+                editor.stack.execute(addAssetCommand(comic, {
+                  hash: cut.hash, mime: cut.mime, width: cut.width, height: cut.height,
+                }));
+              }
+              const object = createObject(type, cut ? { ...props, assetHash: cut.hash } : props);
+              editor.stack.execute(addObject(comic, page.id, object, at));
+            }
+          });
         });
-      });
-    } catch (error) {
-      message.textContent = error && error.message ? error.message : 'The pages could not be made.';
-      return;
+      } catch (error) {
+        message.textContent = error && error.message ? error.message : 'The pages could not be made.';
+        return;
+      }
+      if (created.length > 0) editor.setCurrentPage(created[0]);
+      close();
+      const made = created.length;
+      document.dispatchEvent(new CustomEvent('app-message', { detail: `Pages made! ✔ ${made} new ${made === 1 ? 'page' : 'pages'}. Press ↩️ Undo to take them away.` }));
+    } finally {
+      kitBusy = false;
+      // The dialog closes itself when the pages are made; when it is still
+      // open the button goes back to what the two picks allow.
+      if (dialog.open) makeKit.disabled = !kitHero || !kitPlace;
     }
-    if (created.length > 0) editor.setCurrentPage(created[0]);
-    close();
-    const made = created.length;
-    document.dispatchEvent(new CustomEvent('app-message', { detail: `Pages made! ✔ ${made} new ${made === 1 ? 'page' : 'pages'}. Press ↩️ Undo to take them away.` }));
   }
 
   const message = element('p', 'storyboard-msg', '');
@@ -721,6 +878,10 @@ function createUI(editor) {
     const draft = keep ? board : load();
     boardComicId = editor.comic.id;
     board = draft || { panelsPerPage: DEFAULT_PANELS_PER_PAGE, beats: [newBeat(), newBeat(), newBeat()] };
+    // The two kit picks belong to the comic they were made in, so they start
+    // empty every time the dialog opens (review C2-3).
+    kitHero = '';
+    kitPlace = '';
     message.textContent = storageWarned ? STORAGE_WARNING : '';
     // The beats are what the dialog is for: a kit left open last time closes.
     kitPanel.style.display = 'none';
@@ -745,9 +906,14 @@ function createUI(editor) {
   document.body.append(dialog);
 
   // Another comic was opened: this board belongs to the old one, so close
-  // the dialog (its draft is already saved under the old comic's name).
+  // the dialog (its draft is already saved under the old comic's name). The
+  // kit's picks belong to the old comic too (review C2-3).
   const stopWatching = editor.on('comic', () => {
-    if (boardComicId !== null && boardComicId !== editor.comic.id) close();
+    if (boardComicId !== null && boardComicId !== editor.comic.id) {
+      kitHero = '';
+      kitPlace = '';
+      close();
+    }
   });
 
   return {

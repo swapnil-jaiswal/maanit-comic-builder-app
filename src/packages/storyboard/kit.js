@@ -16,6 +16,8 @@
 import { newBeat } from './plan.js';
 import { effectivePanels } from '../panels/effective.js';
 import { readingOrder } from '../publish/panelOrder.js';
+import { PICTURE_STYLE, cleanLabel } from '../mychars/poses.js';
+import { shelfItems } from '../mychars/shelf.js';
 import { backIndex, coverCrop, placeInFrame } from '../../core/placeInPanel.js';
 
 /**
@@ -88,24 +90,6 @@ function pictureOf(comic, hash) {
 }
 
 /**
- * The hero's first pose and its picture, so the kit can size the character
- * like any other picture character.
- * @param {object} comic
- * @param {string} heroId
- * @returns {{ characterId: string, poseName: string, picture: { hash: string, width: number, height: number } } | null}
- */
-function heroOf(comic, heroId) {
-  const characters = comic && Array.isArray(comic.characters) ? comic.characters : [];
-  const character = characters.find((c) => c && typeof c.id === 'string' && c.id === heroId);
-  if (!character || !Array.isArray(character.poses) || character.poses.length === 0) return null;
-  const pose = character.poses[0];
-  const poseName = pose && typeof pose.name === 'string' ? pose.name : '';
-  const picture = pictureOf(comic, pose && pose.hash);
-  if (!picture) return null;
-  return { characterId: character.id, poseName, picture };
-}
-
-/**
  * One background object for one panel: exactly the panel's box, the pixels
  * centred and cropped to the panel's shape, inserted just above the panel
  * colours so everything else in the panel stays on top.
@@ -132,6 +116,152 @@ function backgroundSpec(page, setting, frame) {
     crop: coverCrop(setting.width, setting.height, frame),
     index: backIndex(page),
   };
+}
+
+/**
+ * The first pose of a character whose picture this comic can draw. A picture
+ * that was taken away cannot be drawn, so that pose is passed over instead of
+ * being used (a character whose poses are all gone has no hero at all).
+ * @param {object} comic
+ * @param {object} character
+ * @returns {{ pose: object, picture: { hash: string, width: number, height: number } } | null}
+ */
+function firstPicturePose(comic, character) {
+  const poses = character && Array.isArray(character.poses) ? character.poses : [];
+  for (const pose of poses) {
+    const picture = pictureOf(comic, pose && pose.hash);
+    if (picture) return { pose, picture };
+  }
+  return null;
+}
+
+/**
+ * The hero the kit will draw: the character and the pose picture the pages get.
+ * Null when the character is not in this comic, or has no picture in it.
+ * @param {object} comic
+ * @param {string} heroId
+ * @returns {{ characterId: string, poseName: string, picture: { hash: string, width: number, height: number } } | null}
+ */
+export function kitHeroOf(comic, heroId) {
+  const characters = comic && Array.isArray(comic.characters) ? comic.characters : [];
+  const character = characters.find((c) => c && typeof c.id === 'string' && c.id === heroId);
+  if (!character) return null;
+  const found = firstPicturePose(comic, character);
+  if (!found) return null;
+  const poseName = found.pose && typeof found.pose.name === 'string' ? found.pose.name : '';
+  return { characterId: character.id, poseName, picture: found.picture };
+}
+
+/**
+ * The heroes this comic offers the kit: its picture characters that still have
+ * a picture the pages can draw. A character whose pictures were all taken away
+ * is left out, so a pick can never be a hero that paints nothing (review C2-2).
+ * @param {object} comic
+ * @returns {{ id: string, name: string }[]}
+ */
+export function kitHeroes(comic) {
+  const characters = comic && Array.isArray(comic.characters) ? comic.characters : [];
+  const found = [];
+  for (const character of characters) {
+    if (!character || character.style !== PICTURE_STYLE) continue;
+    if (!kitHeroOf(comic, character.id)) continue;
+    found.push({ id: character.id, name: cleanLabel(character.name) || 'Hero' });
+  }
+  return found;
+}
+
+/**
+ * Is this My cast character one the kit can copy in? Its pictures live in the
+ * cast item itself, so its own poses are the ones to check.
+ * @param {object | null | undefined} item  a My cast character
+ * @returns {boolean}
+ */
+export function readableCastHero(item) {
+  if (!item || typeof item !== 'object') return false;
+  const pictures = item.assets && typeof item.assets === 'object' ? item.assets : {};
+  const poses = Array.isArray(item.poses) ? item.poses : [];
+  return poses.some((pose) => {
+    const hash = pose && pose.hash;
+    if (typeof hash !== 'string' || !hash) return false;
+    const entry = pictures[hash];
+    if (!entry || typeof entry !== 'object') return false;
+    return Number(entry.width) > 0 && Number(entry.height) > 0;
+  });
+}
+
+/**
+ * Is this picture object painted over a whole panel? That is what a background
+ * is in a comic: exactly the panel's box, the pixels cropped to its shape.
+ * @param {object} object
+ * @param {{ x: number, y: number, w: number, h: number }[]} frames
+ * @returns {boolean}
+ */
+function coversFrame(object, frames) {
+  const x = Number(object && object.x);
+  const y = Number(object && object.y);
+  const w = Number(object && object.w);
+  const h = Number(object && object.h);
+  if (![x, y, w, h].every(Number.isFinite)) return false;
+  return frames.some((frame) => Math.abs(frame.x - x) <= 1 && Math.abs(frame.y - y) <= 1
+    && Math.abs(frame.w - w) <= 1 && Math.abs(frame.h - h) <= 1);
+}
+
+/** The name a picture was given, or '' when it has none. */
+function nameOf(entry) {
+  return entry && typeof entry === 'object' ? cleanLabel(entry.label) : '';
+}
+
+/**
+ * The places the kit offers: every background on the background shelf, and
+ * every background already in this comic (a picture painted over a whole
+ * panel), once each by its hash. The shelf's own pictures are used as they are
+ * — no copy is made here; the kit cuts them to each panel's shape when the
+ * pages are made.
+ * @param {object} comic
+ * @returns {{ hash: string, width: number, height: number, label: string }[]}
+ */
+export function kitPlaces(comic) {
+  if (!comic || typeof comic !== 'object') return [];
+  /** @type {{ hash: string, width: number, height: number, label: string }[]} */
+  const places = [];
+  const seen = new Set();
+  for (const entry of shelfItems(comic, 'background')) {
+    const picture = pictureOf(comic, entry && entry.hash);
+    if (!picture || seen.has(picture.hash)) continue;
+    seen.add(picture.hash);
+    places.push({ ...picture, label: nameOf(entry) });
+  }
+  /** The backgrounds already drawn in this comic, in page order, once each. */
+  const drawn = [];
+  const pages = Array.isArray(comic.pages) ? comic.pages : [];
+  for (const page of pages) {
+    const frames = effectivePanels(comic, page);
+    const objects = page && Array.isArray(page.objects) ? page.objects : [];
+    for (const object of objects) {
+      if (!object || object.type !== 'image') continue;
+      if (!coversFrame(object, frames)) continue;
+      const picture = pictureOf(comic, object.assetHash);
+      if (!picture || seen.has(picture.hash)) continue;
+      if (drawn.some((one) => one.hash === picture.hash)) continue;
+      const entry = comic.assets && comic.assets[picture.hash];
+      drawn.push({ ...picture, label: nameOf(entry) });
+    }
+  }
+  // A picture with no name of its own is named by where it came from, and
+  // numbered only when there is more than one of them to tell apart.
+  let unnamed = 0;
+  for (const one of drawn) {
+    if (!one.label) unnamed += 1;
+  }
+  let number = 0;
+  for (const one of drawn) {
+    if (!one.label) {
+      number += 1;
+      one.label = unnamed > 1 ? `In this comic ${number}` : 'In this comic';
+    }
+    places.push(one);
+  }
+  return places;
 }
 
 /**
@@ -175,7 +305,7 @@ export function kitArt(comic, pages, options = {}) {
   const opts = options && typeof options === 'object' ? options : {};
   const list = Array.isArray(pages) ? pages : [];
   const setting = pictureOf(comic, opts.settingHash);
-  const hero = heroOf(comic, opts.heroId);
+  const hero = kitHeroOf(comic, opts.heroId);
   return list.map((page) => {
     const frames = effectivePanels(comic, page);
     /** @type {object[]} */

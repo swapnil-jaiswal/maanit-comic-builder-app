@@ -16,6 +16,8 @@ import { test, expect } from '@playwright/test';
 
 const LAPTOP_PROJECT = 'chromium-laptop-1366x768';
 const PAGE = { width: 1240, height: 1754 };
+/** The one panel of the test comic, when it has a background already drawn in it. */
+const PANEL = { x: 60, y: 60, w: 1120, h: 1634 };
 const PANEL_COUNTS = [1, 3, 3, 2];
 
 test.beforeEach(async ({ page }, testInfo) => {
@@ -68,7 +70,16 @@ function flatPng(w, h, [r, g, b]) {
   ]);
 }
 
-function comicFile() {
+/**
+ * The test comic: one page, and the pictures this test needs.
+ * @param {{ shelfBackground?: boolean, drawnBackground?: boolean, hero?: boolean }} [options]
+ *   shelfBackground: a background on the shelf (what My stuff keeps);
+ *   drawnBackground: a background already painted over the page's one panel,
+ *   with nothing on the shelf (what a paste made before the shelf rule);
+ *   hero: false leaves the comic with no character at all.
+ * @returns {{ file: Buffer, hillHash: string, pageHash: string }}
+ */
+function comicFile({ shelfBackground = true, drawnBackground = false, hero = true } = {}) {
   const files = {};
   const assets = {};
   const add = (png, w, h, extra = {}) => {
@@ -77,10 +88,27 @@ function comicFile() {
     files[`images/${hash}.png`] = [new Uint8Array(png), { level: 0 }];
     return hash;
   };
-  const heroHash = add(flatPng(300, 600, [200, 30, 30]), 300, 600);
-  const hillHash = add(flatPng(320, 240, [30, 30, 200]), 320, 240, {
-    shelf: 'background', label: 'Hill', shelvedAt: '2026-12-10T09:00:00.000Z',
-  });
+  const heroHash = hero ? add(flatPng(300, 600, [200, 30, 30]), 300, 600) : '';
+  const hillHash = shelfBackground
+    ? add(flatPng(320, 240, [30, 30, 200]), 320, 240, {
+      shelf: 'background', label: 'Hill', shelvedAt: '2026-12-10T09:00:00.000Z',
+    })
+    : '';
+  const pageHash = drawnBackground ? add(flatPng(320, 240, [30, 160, 30]), 320, 240) : '';
+  const panel = { id: 'panel_speed_1', ...PANEL };
+  const objects = pageHash
+    ? [{
+      id: 'obj_drawn_bg',
+      type: 'image',
+      assetHash: pageHash,
+      ...PANEL,
+      rotation: 0,
+      flipX: false,
+      flipY: false,
+      locked: false,
+      panelId: panel.id,
+    }]
+    : [];
   const now = '2026-12-10T10:00:00.000Z';
   const comic = {
     format: 'comic-studio',
@@ -91,16 +119,18 @@ function comicFile() {
     updatedAt: now,
     page: { ...PAGE },
     credits: [],
-    characters: [{
+    characters: hero ? [{
       id: 'char_robo', name: 'Robo', style: 'picture', parts: {}, colors: {}, poses: [{ name: 'standing', hash: heroHash }],
-    }],
+    }] : [],
     assets,
     pages: [{
-      id: 'page_speed_1', kind: 'story', layout: '1', titleBar: null, narration: '', dialogue: [], panels: [], objects: [],
+      id: 'page_speed_1', kind: 'story', layout: '1', titleBar: null, narration: '', dialogue: [],
+      panels: drawnBackground ? [panel] : [],
+      objects,
     }],
   };
   files['comic.json'] = strToU8(JSON.stringify(comic));
-  return { file: Buffer.from(zipSync(files, { level: 0 })), hillHash };
+  return { file: Buffer.from(zipSync(files, { level: 0 })), hillHash, pageHash };
 }
 
 async function savedComic(page) {
@@ -109,20 +139,25 @@ async function savedComic(page) {
   return JSON.parse(strFromU8(zip['comic.json']));
 }
 
-test('4-page adventure: pick a hero and a place, get 4 pages in one undo step', async ({ page }) => {
-  const errors = [];
-  page.on('pageerror', (e) => errors.push(e.message));
-  const { file, hillHash } = comicFile();
+/** Open the app on a test comic and show the kit's two pick rows. */
+async function openKit(page, file) {
   await page.goto('./');
   await expect(page.locator('#stage canvas.lower-canvas')).toBeVisible({ timeout: 20000 });
   await page.locator('input[accept*=".comic"]').setInputFiles({ name: 'speed.comic', mimeType: 'application/zip', buffer: file });
   await expect(page.locator('.page-thumb')).toHaveCount(1, { timeout: 20000 });
   await page.waitForTimeout(500);
-
   await page.locator('#tools button[data-tool="storyboard"]').click();
   const dialog = page.getByRole('dialog');
   await expect(dialog).toBeVisible();
   await dialog.getByRole('button', { name: '📖 4-page adventure' }).click();
+  return dialog;
+}
+
+test('4-page adventure: pick a hero and a place, get 4 pages in one undo step', async ({ page }) => {
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  const { file, hillHash } = comicFile();
+  const dialog = await openKit(page, file);
 
   // The two picks, by the words the plan gives them; the choices are named by what they are.
   await expect(dialog.getByText('🦸 Pick your hero')).toBeVisible();
@@ -154,4 +189,52 @@ test('4-page adventure: pick a hero and a place, get 4 pages in one undo step', 
   await page.keyboard.press('Control+z');
   await expect(page.locator('.page-thumb')).toHaveCount(1);
   expect(errors).toEqual([]);
+});
+
+test('a double press makes 4 pages, not 8, and one Undo takes them away', async ({ page }) => {
+  const { file } = comicFile();
+  const dialog = await openKit(page, file);
+  await dialog.getByRole('button', { name: /Robo/ }).first().click();
+  await dialog.getByRole('button', { name: /Hill/ }).first().click();
+
+  // Two presses in the same moment: the button is already off for the second,
+  // so there is one '4-page adventure' step and not two.
+  await page.evaluate(() => {
+    const button = [...document.querySelectorAll('button')]
+      .find((one) => one.textContent === '✅ Make my 4 pages');
+    if (!button) throw new Error('the Make button is not on the page');
+    button.click();
+    button.click();
+  });
+
+  await expect(page.locator('.page-thumb')).toHaveCount(5);
+  await page.keyboard.press('Control+z');
+  await expect(page.locator('.page-thumb')).toHaveCount(1);
+});
+
+test('a background already in the comic can be the place', async ({ page }) => {
+  const { file, pageHash } = comicFile({ shelfBackground: false, drawnBackground: true });
+  const dialog = await openKit(page, file);
+
+  // It was never kept in 🧺 My stuff: it is only on the page, and it is still a place.
+  await expect(dialog.getByText('🏞️ Pick a place')).toBeVisible();
+  await dialog.getByRole('button', { name: 'In this comic' }).click();
+  await dialog.getByRole('button', { name: /Robo/ }).first().click();
+  await dialog.getByRole('button', { name: '✅ Make my 4 pages' }).click();
+
+  await expect(page.locator('.page-thumb')).toHaveCount(5);
+  const made = await savedComic(page);
+  expect(made.assets[pageHash]).toBeTruthy();
+  made.pages.slice(1).forEach((p, i) => {
+    expect(p.objects.filter((o) => o.type === 'image')).toHaveLength(PANEL_COUNTS[i]);
+    expect(p.objects.filter((o) => o.type === 'character' && o.characterId === 'char_robo')).toHaveLength(1);
+  });
+});
+
+test('an empty row says what to do first', async ({ page }) => {
+  const { file } = comicFile({ hero: false, shelfBackground: false });
+  const dialog = await openKit(page, file);
+  await expect(dialog.getByText('Make a character with 🧺 My stuff first.')).toBeVisible();
+  await expect(dialog.getByText('Paste or drop a background picture first.')).toBeVisible();
+  await expect(dialog.getByRole('button', { name: '✅ Make my 4 pages' })).toBeDisabled();
 });
