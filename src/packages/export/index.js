@@ -17,6 +17,9 @@ import { printCss, printImageWidth } from './printLayout.js';
 import { openViewer } from '../flipbook/viewer.js';
 import { objectCentre } from '../flipbook/place.js';
 import { offerFile, isPhoneView } from '../../core/shareFile.js';
+import { mountMotion, pageHasMotion } from './motion/layer.js';
+import { createReveal } from './motion/reveal.js';
+import { prefersReducedMotion, watchHidden } from './motion/presets.js';
 
 const STYLE_ID = 'export-style';
 
@@ -328,11 +331,26 @@ function openReader(editor) {
   const bar = el('div', 'export-reader-bar');
   const backBtn = makeButton('◀ Back', 'export-big');
   const nextBtn = makeButton('Next ▶', 'export-big');
+  // Only a page with something moving shows these two (the plan: Pause / Replay
+  // in Read only). Hidden, they take no room, so a still page's bar is the same
+  // as it always was.
+  const pauseBtn = makeButton('Pause', 'export-pill');
+  const replayBtn = makeButton('Replay', 'export-pill');
+  pauseBtn.hidden = true;
+  replayBtn.hidden = true;
+  // Panel by panel is the reader's own setting: it is never written into the
+  // comic, so a page is shown whole again the next time it is read.
+  const wholeBtn = makeButton('Whole page', 'export-pill');
+  wholeBtn.setAttribute('aria-pressed', 'true');
   const printBtn = makeButton('🖨️ Print', 'export-pill');
   const episodeBtn = makeButton('✨ Make another episode', 'export-pill');
   // A phone has no printer to send a comic to, so the button is left out
   // there rather than shown and unable to do anything.
-  bar.append(backBtn, nextBtn, ...(isPhoneView() ? [] : [printBtn]), episodeBtn);
+  bar.append(
+    backBtn, nextBtn, pauseBtn, replayBtn, wholeBtn,
+    ...(isPhoneView() ? [] : [printBtn]), episodeBtn,
+  );
+
 
   overlay.append(top, stage, bar);
 
@@ -358,6 +376,189 @@ function openReader(editor) {
   let queue = Promise.resolve();
 
   // --- ▶ Play cartoon: a button over each flipbook on the page ------------
+
+  // --- Animations: one layer over the picture, and one for the panel covers --
+  //
+  // Both are sized and placed to sit exactly on the page picture, kept inline
+  // so this file's stylesheet changes nothing outside openReader, and added
+  // BEFORE the flipbook buttons so those stay on top and clickable.
+
+  /** The moving things, drawn over the still page. */
+  const motionHost = el('div');
+  motionHost.style.cssText = 'position:absolute;left:0;top:0;width:0;height:0;pointer-events:none;';
+  /** The panel-by-panel covers, over both the picture and the moving things. */
+  const revealHost = el('div');
+  revealHost.style.cssText = 'position:absolute;left:0;top:0;width:0;height:0;pointer-events:none;';
+  stage.append(motionHost, revealHost);
+
+  /** @type {null | { pause(): void, play(): void, replay(): void, destroy(): void }} */
+  let motion = null;
+  /** @type {null | { next(): boolean, showAll(): void, shown(): number, total(): number, destroy(): void }} */
+  let reveal = null;
+  /** Stop a half-made layer landing after its page has gone. */
+  let motionToken = 0;
+  /** The tab-hidden listener, while a moving page is on screen. */
+  let hiddenWatch = null;
+  /** True once the child presses Pause; the tab coming back must not restart it. */
+  let userPaused = false;
+  /** The reader's own choice, never written into the comic. */
+  let whole = true;
+
+  /** Put both layers exactly on the page picture, in the stage's own coordinates. */
+  function placeLayers() {
+    const stageBox = stage.getBoundingClientRect();
+    const imgBox = img.getBoundingClientRect();
+    for (const host of [motionHost, revealHost]) {
+      host.style.left = `${Math.round(imgBox.left - stageBox.left)}px`;
+      host.style.top = `${Math.round(imgBox.top - stageBox.top)}px`;
+      host.style.width = `${Math.round(imgBox.width)}px`;
+      host.style.height = `${Math.round(imgBox.height)}px`;
+    }
+  }
+
+  /** Take the moving layer away: nothing left running, no nodes left behind. */
+  function stopMotion() {
+    motionToken += 1;
+    if (hiddenWatch) {
+      hiddenWatch();
+      hiddenWatch = null;
+    }
+    if (motion) {
+      const gone = motion;
+      motion = null;
+      try {
+        gone.destroy();
+      } catch (e) {
+        console.error(e);
+      }
+    }
+    motionHost.textContent = '';
+    pauseBtn.hidden = true;
+    replayBtn.hidden = true;
+    userPaused = false;
+  }
+
+  /** Take the panel covers away. */
+  function stopReveal() {
+    if (reveal) {
+      const gone = reveal;
+      reveal = null;
+      try {
+        gone.destroy();
+      } catch (e) {
+        console.error(e);
+      }
+    }
+    revealHost.textContent = '';
+  }
+
+  /** Does Next still have a panel to uncover on this page? */
+  function panelsLeft() {
+    if (whole || !reveal) return false;
+    return reveal.shown() < reveal.total();
+  }
+
+  /** The Next button waits for the last panel on the last page. */
+  function updateNext() {
+    const last = editor.comic.pages.length - 1;
+    nextBtn.disabled = index === last && !panelsLeft();
+  }
+
+  /** Cover this page's panels again, from the top (or show it whole). */
+  function buildReveal(page) {
+    stopReveal();
+    if (!page) {
+      updateNext();
+      return;
+    }
+    try {
+      reveal = createReveal({
+        host: revealHost,
+        comic: editor.comic,
+        page,
+        whole,
+        reducedMotion: prefersReducedMotion(window),
+      });
+    } catch (e) {
+      console.error(e);
+      reveal = null;
+    }
+    updateNext();
+  }
+
+  /** A page with nothing moving never gets a layer; a broken layer never breaks Read. */
+  function hasMotion(page) {
+    try {
+      return pageHasMotion(page);
+    } catch (e) {
+      console.error(e);
+      return false;
+    }
+  }
+
+  /** The layer itself, or null when it could not be made. */
+  async function makeLayer(page) {
+    try {
+      return await mountMotion({
+        host: motionHost,
+        comic: editor.comic,
+        page,
+        assets: editor.assets,
+        scale: motionHost.clientWidth / editor.comic.page.width,
+        reducedMotion: false,
+        once: false,
+        renderPageImage: renderForLayer,
+      });
+    } catch (e) {
+      console.error(e);
+      return null;
+    }
+  }
+
+  /**
+   * Draw the finished still page, then put the moving things over it. A page
+   * with nothing moving, and reduced motion, keep the still page they have.
+   * @param {object} page
+   * @param {number} at
+   */
+  async function startMotion(page, at) {
+    const mine = ++motionToken;
+    placeLayers();
+    if (prefersReducedMotion(window)) return;
+    if (!hasMotion(page)) return;
+    const layer = await makeLayer(page);
+    // The page was turned, resized or closed while the layer was being made.
+    if (!layer || closed || mine !== motionToken || at !== index) {
+      if (layer) layer.destroy();
+      return;
+    }
+    motion = layer;
+    pauseBtn.hidden = false;
+    replayBtn.hidden = false;
+    // Nothing runs while the tab is hidden; coming back does not overrule Pause.
+    hiddenWatch = watchHidden(document, (hidden) => {
+      if (!motion) return;
+      if (hidden) motion.pause();
+      else if (!userPaused) motion.play();
+    });
+    placeLayers();
+  }
+
+  /**
+   * The page as one picture, for the motion layer's own draws. The layer may
+   * ask for a width; when it does not, the reader's picture width is used.
+   * @param {object} comic
+   * @param {object} page
+   * @param {object} [opts]
+   * @returns {Promise<string>}
+   */
+  function renderForLayer(comic, page, opts = {}) {
+    return renderPageImage(comic, page, {
+      width: opts.width || pictureWidth(),
+      assets: editor.assets,
+      quality: opts.quality || 0.8,
+    });
+  }
 
   /** A layer over the page picture that holds one ▶ button per flipbook. */
   const playLayer = el('div', 'flipbook-read-layer');
@@ -444,6 +645,35 @@ function openReader(editor) {
     }
   }
 
+  /** Resolves once the page picture has the size it will be shown at. */
+  function pictureShown() {
+    if (img.complete) return Promise.resolve();
+    return new Promise((resolve) => {
+      const done = () => {
+        img.removeEventListener('load', done);
+        img.removeEventListener('error', done);
+        resolve();
+      };
+      img.addEventListener('load', done);
+      img.addEventListener('error', done);
+    });
+  }
+
+  /**
+   * Next uncovers one more panel, and only turns the page once this page has
+   * nothing left to show. The whole page goes on to the next page at once.
+   */
+  function goNext() {
+    if (!whole && reveal) {
+      // `next()` uncovers one panel and says whether there was one to uncover.
+      if (reveal.next()) {
+        updateNext();
+        return;
+      }
+    }
+    showPage(index + 1);
+  }
+
   /** @param {number} wanted */
   async function showPage(wanted, { quiet = false } = {}) {
     const comic = editor.comic;
@@ -451,11 +681,20 @@ function openReader(editor) {
     const at = Math.max(0, Math.min(last, wanted));
     index = at;
     const mine = ++token;
+    // A new page: nothing from the old one keeps running.
+    stopMotion();
+    stopReveal();
     counter.textContent = `${at + 1} / ${comic.pages.length}`;
     backBtn.disabled = at === 0;
     nextBtn.disabled = at === last;
     buildPlayButtons(comic.pages[at]);
-    if (!quiet) note.textContent = '';
+    if (!quiet) {
+      note.textContent = '';
+      // The switch starts as this page asks: panel by panel only when the page
+      // was saved that way. It is the reader's setting, not the comic's.
+      whole = comic.pages[at]?.reveal !== 'panels';
+      wholeBtn.setAttribute('aria-pressed', String(whole));
+    }
     img.classList.toggle('export-loading', !cache.has(at));
     try {
       const url = await pictureFor(at);
@@ -465,6 +704,12 @@ function openReader(editor) {
       img.classList.remove('export-loading');
       forgetOthers(at);
       pictureFor(at + 1).catch(() => {}); // have the next page ready
+      // The finished still page first, then the moving things over it.
+      await pictureShown();
+      if (closed || mine !== token) return;
+      placeLayers();
+      buildReveal(comic.pages[at]);
+      startMotion(comic.pages[at], at).catch((e) => console.error(e));
     } catch (e) {
       console.error(e);
       if (mine === token) {
@@ -585,6 +830,11 @@ function openReader(editor) {
     token += 1;
     clearTimeout(resizeTimer);
     window.removeEventListener('resize', onResize);
+    // Nothing keeps running, and nothing is left behind on the screen.
+    stopMotion();
+    stopReveal();
+    motionHost.remove();
+    revealHost.remove();
     overlay.remove();
     cache.clear();
     clearPlayButtons();
@@ -597,11 +847,30 @@ function openReader(editor) {
 
   closeBtn.addEventListener('click', close);
   backBtn.addEventListener('click', () => showPage(index - 1));
-  nextBtn.addEventListener('click', () => showPage(index + 1));
+  nextBtn.addEventListener('click', goNext);
+  pauseBtn.addEventListener('click', () => {
+    if (!motion) return;
+    userPaused = true;
+    motion.pause();
+  });
+  replayBtn.addEventListener('click', () => {
+    if (!motion) return;
+    userPaused = false;
+    motion.replay();
+  });
+  wholeBtn.addEventListener('click', () => {
+    whole = !whole;
+    wholeBtn.setAttribute('aria-pressed', String(whole));
+    buildReveal(editor.comic.pages[index]);
+  });
   printBtn.addEventListener('click', printAll);
   episodeBtn.addEventListener('click', makeEpisode);
-  // The page picture changes size when it loads, so the ▶ buttons follow it.
-  img.addEventListener('load', placePlayButtons);
+  // The page picture changes size when it loads, so the ▶ buttons and the two
+  // layers follow it.
+  img.addEventListener('load', () => {
+    placePlayButtons();
+    placeLayers();
+  });
 
   overlay.addEventListener('keydown', (e) => {
     // Keep every shortcut away from the editor while the reader is open.
@@ -614,13 +883,15 @@ function openReader(editor) {
       showPage(index - 1);
     } else if (e.key === 'ArrowRight') {
       e.preventDefault();
-      showPage(index + 1);
+      if (nextBtn.disabled) return;
+      goNext();
     }
   });
 
   function onResize() {
     clearTimeout(resizeTimer);
     placePlayButtons();
+    placeLayers();
     resizeTimer = setTimeout(() => {
       cache.clear();
       showPage(index, { quiet: true });
