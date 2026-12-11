@@ -19,8 +19,8 @@ import { discardIfUnused } from '../../core/castGuard.js';
 import { MAX_POSES } from '../../format/comic.js';
 import { clipboardPicture } from '../images/paste.js';
 import { fitInside } from '../images/resize.js';
-import { COPY_MESSAGE, POSES } from './prompt.js';
-import { gridCells, looksLikeSheet, posePrompt, splitCell } from './poseSheet.js';
+import { COPY_MESSAGE } from './prompt.js';
+import { gridCells, looksLikeSheet, posePrompt, sheetPoses, splitCell } from './poseSheet.js';
 import { addCharacterPose } from './save.js';
 
 /** The step's title: also the words on the button that opens it (plan B2-ui). */
@@ -279,14 +279,19 @@ export function openPoseSheet(editor, character) {
   const words = document.createElement('textarea');
   words.className = 'mychars-preview-box';
   words.readOnly = true;
-  words.rows = 5;
+  // Two rows, not five: the whole step (words, four tiles, the save button)
+  // has to fit a 1366x768 laptop with nothing left to scroll (item 6).
+  words.rows = 2;
   words.setAttribute('aria-label', 'The words to paste in ChatGPT');
-  words.value = posePrompt(character.name);
+  words.value = posePrompt(character.name, { taken: takenPoses() });
   const wordsRow = document.createElement('div');
   wordsRow.className = 'mychars-row';
   wordsRow.append(button(COPY_WORDS, () => copyWords()));
   const grid = document.createElement('div');
   grid.className = 'mychars-grid';
+  // Four tiles across on a laptop (the dialog is 46rem wide there), two on a
+  // phone: the same class, sized by the step that builds it, so no new CSS.
+  grid.style.gridTemplateColumns = 'repeat(auto-fill, minmax(9rem, 1fr))';
   grid.hidden = true;
   const row = document.createElement('div');
   row.className = 'mychars-row';
@@ -297,7 +302,13 @@ export function openPoseSheet(editor, character) {
   const notThis = button(NOT_THIS, () => clearSheet());
   notThis.hidden = true;
   row.append(saveButton, notThis);
-  body.append(note, words, wordsRow, grid, row);
+  // A pose left out (already had, or no room) is said in the dialog's own
+  // quiet note, never in the red message: red is for things that went wrong
+  // (item 11).
+  const leftOutNote = document.createElement('p');
+  leftOutNote.className = 'mychars-note';
+  leftOutNote.hidden = true;
+  body.append(note, words, wordsRow, grid, leftOutNote, row);
 
   /** The cells on screen, in the sheet's own order. */
   let cells = [];
@@ -350,6 +361,32 @@ export function openPoseSheet(editor, character) {
       taken: new Set(poses.map((pose) => cleanLabel(pose.name).toLowerCase()).filter(Boolean)),
       room: Math.max(0, MAX_POSES - poses.length),
     };
+  }
+
+  /**
+   * The poses the character already has, as plain names: what the words and
+   * the four tiles leave out (item 11).
+   * @returns {string[]}
+   */
+  function takenPoses() {
+    return [...live().taken];
+  }
+
+  /**
+   * The four poses this sheet asks for: the ones the character has not got
+   * yet, so the words and the tiles never ask for a pose that is already
+   * there (item 11).
+   * @returns {string[]}
+   */
+  function wantedPoses() {
+    return sheetPoses(takenPoses());
+  }
+
+  /** Say what will not be added, in the dialog's quiet note. */
+  function showLeftOut() {
+    const text = leftOut();
+    leftOutNote.textContent = text;
+    leftOutNote.hidden = !text;
   }
 
   /**
@@ -410,7 +447,7 @@ export function openPoseSheet(editor, character) {
         cell.on = !cell.on;
         name.setAttribute('aria-pressed', String(cell.on));
         updateSave();
-        say(leftOut());
+        showLeftOut();
       });
       name.className = 'mychars-btn mychars-name';
       name.setAttribute('aria-pressed', String(cell.on));
@@ -423,6 +460,8 @@ export function openPoseSheet(editor, character) {
   function clearSheet() {
     cells = [];
     say('');
+    leftOutNote.textContent = '';
+    leftOutNote.hidden = true;
     drawCells();
     updateSave();
     releaseStored();
@@ -451,6 +490,8 @@ export function openPoseSheet(editor, character) {
         return;
       }
       const squares = gridCells(image.width, image.height);
+      // The tile names are the same four poses the words above ask for.
+      const wanted = wantedPoses();
       const read = [];
       // ⏳ goes on screen before the first wand starts, not after it.
       await breathe();
@@ -473,7 +514,7 @@ export function openPoseSheet(editor, character) {
           // Only the pictures this step wrote are ever taken back; bytes that
           // were already on the laptop may belong to another comic.
           if (fresh) wrote.push(entry.hash);
-          read.push({ name: POSES[i] || `pose ${i + 1}`, blob, entry, on: true });
+          read.push({ name: wanted[i] || `pose ${i + 1}`, blob, entry, on: true });
         }
         await breathe();
       }
@@ -495,7 +536,9 @@ export function openPoseSheet(editor, character) {
       releaseStored(read);
       stored = [...new Set([...reused, ...wrote])];
       drawCells();
-      say(leftOut());
+      // ⏳ has done its job; anything left out is said in the quiet note.
+      say('');
+      showLeftOut();
     } catch (e) {
       console.error('Could not split the pose sheet:', e);
       discardHashes(wrote);
