@@ -15,7 +15,9 @@
  * - A failed paste never eats the child's words. The pending request is taken
  *   inside the command's do() — that is, once the asset is really in the
  *   comic — and given back with notePending() when the scene itself could not
- *   be kept.
+ *   be kept, or when the paste around it rolls back afterwards (the command's
+ *   undo() runs while the stack's group is still open; an ordinary Ctrl+Z
+ *   runs it with no group open and keeps the words as the command's own).
  */
 import { notePending, takePending } from '../aipicture/continuity/pending.js';
 import { sceneFields } from '../aipicture/continuity/scenes.js';
@@ -39,6 +41,9 @@ export function runSceneCommands(stack, commands) {
   let kept = 0;
   for (const command of list) {
     if (!command) continue;
+    // Lets the command tell a roll back of the paste around it (the group is
+    // still open) from an ordinary undo.
+    if (typeof command.joinStack === 'function') command.joinStack(stack);
     try {
       stack.transaction('remember scene', () => stack.execute(command));
       kept += 1;
@@ -74,10 +79,15 @@ function rememberSceneCommand(comic, hash, { comicId, photo, now, batch }) {
   let taken = null;
   /** The take happens once; after that the words are this command's own. */
   let asked = false;
+  /** The stack that runs this command (set by runSceneCommands), if any. */
+  let stack = null;
   return {
     label: 'remember scene',
     kind: 'setScene',
     hash,
+    joinStack(next) {
+      stack = next;
+    },
     do() {
       if (!asked) {
         asked = true;
@@ -100,6 +110,16 @@ function rememberSceneCommand(comic, hash, { comicId, photo, now, batch }) {
     },
     undo() {
       if (command) command.undo();
+      // The group is still open only while a transaction rolls back (the paste
+      // failed after its scene had gone in): the words go back to the tab, as
+      // they do when the scene itself is refused. An ordinary undo / redo runs
+      // with no group open and keeps the words as this command's own.
+      if (taken && stack && stack.openGroup) {
+        notePending(taken);
+        taken = null;
+        asked = false;
+        scene = null;
+      }
     },
   };
 }

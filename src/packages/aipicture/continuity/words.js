@@ -102,13 +102,10 @@ function askedOnly(line) {
   if (!line) return '';
   let rest = line;
   if (rest.indexOf(SAFETY_LINE) === 0) rest = rest.slice(SAFETY_LINE.length).trim();
-  OPENER.lastIndex = 0;
+  // matchAll walks a copy of OPENER, so the shared /g/ regex never carries a
+  // lastIndex from one call to the next.
   let cut = -1;
-  let found = OPENER.exec(rest);
-  while (found) {
-    cut = found.index + found[0].length;
-    found = OPENER.exec(rest);
-  }
+  for (const found of rest.matchAll(OPENER)) cut = found.index + found[0].length;
   if (cut === -1) return rest;
   const said = rest.slice(cut);
   let end = said.length;
