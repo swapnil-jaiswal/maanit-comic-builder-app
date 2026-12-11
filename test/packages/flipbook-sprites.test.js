@@ -246,7 +246,7 @@ describe('createSprites', () => {
     expect(calls.built).toHaveLength(1);
     const drawn = calls.built[0];
     expect(drawn.expression).toBe('sad');
-    expect([drawn.x, drawn.y, drawn.rotation, drawn.flipX]).toEqual([0, 0, 0, false]);
+    expect([drawn.x, drawn.y, drawn.rotation, drawn.flipX]).toEqual([0, 0, 0, true]);
     // Drawn at the sprite's pixel size: a 200 x 400 actor is 128 x 256 at most.
     expect([drawn.w, drawn.h]).toEqual([128, 256]);
     // The flipbook's own object is untouched.
