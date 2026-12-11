@@ -31,9 +31,12 @@ describe('index.js wiring', () => {
   it('uses startForm, buildStartRow and listens for the pose event', () => {
     for (const name of ['startForm', 'buildStartRow', 'POSE_EVENT']) expect(src).toContain(name);
   });
-  it('no longer opens a character with POSES[0] / STYLES[0]', () => {
-    expect(src).not.toMatch(/pose: POSES\[0\]/);
-    expect(src).not.toMatch(/style: STYLES\[0\]/);
+  it('opens a character with charDefaults.js\'s default, main\'s standing and cartoon (S1)', () => {
+    expect(src).toMatch(/import \{[^}]*DEFAULT_FORM[^}]*\} from '\.\/charDefaults\.js'/);
+    expect(src).toContain('form = startForm(storage, comicId())');
+    // The opening is not the all-empty form any more: no hardcoded '' pose/styles.
+    expect(src).not.toMatch(/pose: '',\s*\n\s*style: '',/);
+    expect(src).toMatch(/pose: POSES\[0\],\s*\n\s*style: STYLES\[0\],/);
   });
   it('has the empty Choose… state', () => {
     expect(src).toContain('Choose…');

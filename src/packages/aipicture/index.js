@@ -27,7 +27,7 @@ import { referencePicture } from './continuity/reference.js';
 import { renderContinueBox } from './continuity/box.js';
 import { pendingFor, requestOptions } from './continuity/flow.js';
 import { addToHistory, clearHistory, readHistory, removeFromHistory } from './history.js';
-import { EMPTY_FORM, startForm } from './charDefaults.js';
+import { DEFAULT_FORM, startForm } from './charDefaults.js';
 import { buildStartRow } from './charStart.js';
 import { POSE_EVENT } from './poseRequest.js';
 import { chatUrlFor, forgetChat, hasChat, keepChat } from './chat/link.js';
@@ -289,9 +289,10 @@ function textInput(value, maxLength, placeholder, onInput) {
 }
 
 /**
- * A picker whose first choice is the empty "Choose…" state (F2): a character
- * form opens with nothing picked rather than with a pose or a style the child
- * did not choose. The empty choice asks for nothing, and the words leave it out.
+ * A picker that offers the empty "Choose…" state first (F2): a child can take
+ * back a pose or a style, and the words then leave it out. The empty choice is
+ * in the list for both pickers but it is not the opening value: with no ⭐ start
+ * and no last request the form opens on main's pick (charDefaults.DEFAULT_FORM).
  * @param {string[]} options
  * @param {string} value the chosen value, '' for nothing
  * @param {(value: string) => void} onChange
@@ -523,9 +524,13 @@ function openDialog(editor, opening) {
     who: '',
     clothes: '',
     colours: '',
-    /** '' is the empty "Choose…" state: nothing is asked for (F2) */
-    pose: '',
-    style: '',
+    /**
+     * '' is the empty "Choose…" state: nothing is asked for. A character form
+     * opens with main's pick (POSES[0] / STYLES[0]) unless a ⭐ start or the
+     * last request fills all five (F2, S1).
+     */
+    pose: POSES[0],
+    style: STYLES[0],
     kind: 'other',
     /** the sticker the app just made: { blob, width, height, url } or null */
     sticker: null,
@@ -1223,7 +1228,7 @@ function openDialog(editor, opening) {
     } else {
       state.cont = null;
       // A character form opens with the child's own start (F2): the last
-      // character request of this comic, else the ⭐ start, else empty.
+      // character request of this comic, else the ⭐ start, else main's opening.
       if (mode === 'character') openWithStart();
     }
     render();
@@ -1345,17 +1350,18 @@ function openDialog(editor, opening) {
 
   /** Put a whole character form into the open request (who, clothes, colours, pose, style). */
   function fillForm(form) {
-    const values = form && typeof form === 'object' ? form : EMPTY_FORM;
+    const values = form && typeof form === 'object' ? form : DEFAULT_FORM;
     for (const key of ['who', 'clothes', 'colours', 'pose', 'style']) {
       state[key] = typeof values[key] === 'string' ? values[key] : '';
     }
   }
 
   /**
-   * What a NEW character request opens with (F2): the newest character request
-   * of this comic, else the ⭐ start, else nothing at all. A browser that will
-   * not let the app read them opens the form empty — never with a pose or a
-   * style the child did not choose.
+   * What a NEW character request opens with (F2, S1): the newest character
+   * request of this comic, else the ⭐ start, else main's opening — nothing
+   * typed, the first pose and the first style picked (standing, cartoon). A
+   * browser that will not let the app read them opens the form the same way,
+   * never with a half-filled form.
    */
   function openWithStart() {
     let form = null;
@@ -1844,8 +1850,8 @@ function openDialog(editor, opening) {
   /**
    * Load a past request into step 2, for the current panel, style and story.
    * A character request also brings its picker answers back; an old entry
-   * without them opens with the empty "Choose…" state, so nothing is asked for
-   * that the child did not choose (F2).
+   * without them opens with main's pick (standing, cartoon), the way main
+   * opened it (S1).
    * @param {{ mode: string, what: string, text: string, character?: object }} entry
    */
   function openFromHistory(entry) {
@@ -1858,8 +1864,8 @@ function openDialog(editor, opening) {
       state.who = pick('who') || entry.what || '';
       state.clothes = pick('clothes');
       state.colours = pick('colours');
-      state.pose = POSES.includes(pick('pose')) ? pick('pose') : '';
-      state.style = STYLES.includes(pick('style')) ? pick('style') : '';
+      state.pose = POSES.includes(pick('pose')) ? pick('pose') : DEFAULT_FORM.pose;
+      state.style = STYLES.includes(pick('style')) ? pick('style') : DEFAULT_FORM.style;
     } else {
       state.what = entry.what || '';
     }

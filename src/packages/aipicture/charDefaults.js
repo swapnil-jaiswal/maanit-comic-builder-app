@@ -16,6 +16,19 @@ export const STAR_KEY = 'comic-studio:ai-character-star';
 export const FIELDS = Object.freeze(['who', 'clothes', 'colours', 'pose', 'style']);
 /** pose and style '' = the empty "Choose…" state. */
 export const EMPTY_FORM = Object.freeze({ who: '', clothes: '', colours: '', pose: '', style: '' });
+/**
+ * What the form opens with when the child has neither a ⭐ start nor a last
+ * character request in this comic: exactly what main opened with — no words
+ * typed, the first pose and the first style already picked (standing, cartoon).
+ * The empty "Choose…" choice stays in both lists; it is just not the default.
+ */
+export const DEFAULT_FORM = Object.freeze({
+  who: '',
+  clothes: '',
+  colours: '',
+  pose: /** @type {string[]} */ (POSES)[0],
+  style: /** @type {string[]} */ (STYLES)[0],
+});
 export const MAX_FIELD = 60;
 
 /** The key a test write uses, so `canStore` never touches the star itself. */
@@ -129,8 +142,9 @@ function lastOfComic(storage, comicId) {
 
 /**
  * The form a NEW character request opens with:
- *  no star -> EMPTY_FORM copy; star and this comic has a character request -> the
- *  newest one's five values; star and none in this comic -> the star.
+ *  no star -> the DEFAULT_FORM copy (main's opening: standing, cartoon);
+ *  star and this comic has a character request -> the newest one's five values;
+ *  star and none in this comic -> the star.
  *  Always cleaned, always a fresh object.
  * @param {Storage | null} storage
  * @param {string} comicId
@@ -138,7 +152,7 @@ function lastOfComic(storage, comicId) {
  */
 export function startForm(storage, comicId) {
   const star = readStar(storage);
-  if (!star) return { ...EMPTY_FORM };
+  if (!star) return { ...DEFAULT_FORM };
   return lastOfComic(storage, comicId) || star;
 }
 

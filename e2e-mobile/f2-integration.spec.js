@@ -60,7 +60,9 @@ test('empty until ⭐, then the last request of this comic', async ({ page }) =>
   await page.goto('/');
   await openCharacterForm(page);
   await expect(who(page)).toHaveValue('');
-  await expect(page.getByRole('combobox', { name: /pose/i })).toHaveValue('');
+  // no ⭐ and no last request: the pickers open as main did (S1)
+  await expect(page.getByRole('combobox', { name: /pose/i })).toHaveValue('standing');
+  await expect(page.getByRole('combobox', { name: /style/i })).toHaveValue('cartoon');
   await who(page).fill('a robot');
   await page.getByRole('button', { name: '⭐ Keep as my start' }).click();
   await expect.poll(() => page.evaluate(() => localStorage.getItem('comic-studio:ai-character-star') || ''), { timeout: 5000 }).toContain('a robot');

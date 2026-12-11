@@ -1,6 +1,7 @@
 /** B1: character defaults store (charDefaults.js + history.js). Failing first. */
 import { beforeEach, describe, expect, it } from 'vitest';
-import { STAR_KEY, EMPTY_FORM, cleanForm, readStar, saveStar, startForm, recentForms, forgetAll, canStore } from '../src/packages/aipicture/charDefaults.js';
+import { STAR_KEY, EMPTY_FORM, DEFAULT_FORM, cleanForm, readStar, saveStar, startForm, recentForms, forgetAll, canStore } from '../src/packages/aipicture/charDefaults.js';
+import { POSES, STYLES } from '../src/packages/mychars/prompt.js';
 import { addToHistory, readHistory } from '../src/packages/aipicture/history.js';
 
 function mem() {
@@ -15,9 +16,21 @@ let s;
 beforeEach(() => { s = mem(); });
 
 describe('character defaults', () => {
-  it('opens empty until the star is pressed, even with history', () => {
+  it('opens as main did until the star is pressed: standing and cartoon, nothing typed (S1)', () => {
+    expect(DEFAULT_FORM.pose).toBe(POSES[0]);
+    expect(DEFAULT_FORM.pose).toBe('standing');
+    expect(DEFAULT_FORM.style).toBe(STYLES[0]);
+    expect(DEFAULT_FORM.style).toBe('cartoon');
     addChar(s, 'c1', form('a dragon'), 1000);
-    expect(startForm(s, 'c1')).toEqual({ ...EMPTY_FORM });
+    expect(startForm(s, 'c1')).toEqual({ ...DEFAULT_FORM });
+    // the free-text fields open empty; only the two pickers have a value
+    expect(startForm(s, 'c1')).toMatchObject({ who: '', clothes: '', colours: '' });
+  });
+  it('a star or the last request still fills all five (F2)', () => {
+    saveStar(s, form('a robot', { pose: 'jumping', style: 'cute' }));
+    expect(startForm(s, 'c2')).toEqual({ who: 'a robot', clothes: 'red cape', colours: 'red', pose: 'jumping', style: 'cute' });
+    addChar(s, 'c1', form('a dragon', { pose: 'sitting', style: 'pixel art' }));
+    expect(startForm(s, 'c1')).toEqual({ who: 'a dragon', clothes: 'red cape', colours: 'red', pose: 'sitting', style: 'pixel art' });
   });
   it('after the star: last request of this comic, else the star', () => {
     expect(saveStar(s, form('a robot'))).toBe(true);
@@ -54,14 +67,15 @@ describe('character defaults', () => {
     addToHistory(s, 'c1', { mode: 'scene', text: 'a beach', what: 'a beach' }, 1001);
     expect(forgetAll(s)).toBe(true);
     expect(readStar(s)).toBeNull();
-    expect(startForm(s, 'c1')).toEqual({ ...EMPTY_FORM });
+    expect(startForm(s, 'c1')).toEqual({ ...DEFAULT_FORM });
     expect(readHistory(s, 'c1').map((e) => e.mode)).toEqual(['scene']);
   });
   it('a refused storage still works and claims nothing', () => {
     expect(canStore(refusing)).toBe(false);
     expect(saveStar(refusing, form('x'))).toBe(false);
-    expect(startForm(refusing, 'c1')).toEqual({ ...EMPTY_FORM });
+    // Nothing could be read: the form opens exactly as main did (S1).
+    expect(startForm(refusing, 'c1')).toEqual({ ...DEFAULT_FORM });
     expect(canStore(s)).toBe(true);
-    expect(startForm(null, 'c1')).toEqual({ ...EMPTY_FORM });
+    expect(startForm(null, 'c1')).toEqual({ ...DEFAULT_FORM });
   });
 });
