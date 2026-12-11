@@ -7,18 +7,29 @@ name: Mobile E2E
 # A job of its own, next to CI, because it runs the current Playwright rather
 # than the Chromium 112 that CI pins for the old laptop.
 #
-# The suite is one long run of 612 checks on six browser projects, and on a cold
-# runner installing the browsers alone can take as long as the checks. Groups of
+# The suite is one long run of 612 checks on six browser projects. Groups of
 # projects run as separate jobs side by side, and each group is cut into shards
-# as well -- WebKit into three, the two phone engines into two, the laptop into
-# two -- so seven legs share the work instead of one queue of 612 checks. No leg
-# can eat the time another leg needs, and a leg that hits a slow apt mirror
-# costs a third of one group, not the whole run.
+# as well -- WebKit into four, the two phone engines into three, the laptop into
+# two -- so nine legs share the work instead of one queue of 612 checks. No leg
+# can eat the time another leg needs.
 #
-# The downloaded browsers are kept between runs: one store per group of legs and
-# per runner image, keyed on the suite's own lockfile, so a warm leg skips the
-# download: it checks the engines it should already hold (a store saved half way
-# heals itself there) and refreshes only the system libraries they need.
+# Setting a leg up is cheap without being clever: the downloaded browsers are
+# kept between runs (one store per group of legs and per runner image, keyed on
+# the suite's own lockfile, so a warm leg skips the download), and the system
+# libraries they link against are installed by apt from a cache of the .deb
+# files apt itself wrote on an earlier leg of the same engine. Both keys carry
+# the Playwright version, the runner image and the engine, so a Playwright bump
+# or a new Ubuntu image is a cold leg, never a leg reusing a package built for
+# the old one.
+#
+# The legs ran inside Playwright's own container for a while, to skip apt
+# altogether. They cannot: in that image every Firefox launch is refused --
+# root, with HOME=/github/home owned by pwuser -- so all three phones legs were
+# red, and the image's fonts lay the cast bar out shorter than the runner's, so
+# e2e-mobile/mob-polish-cast.spec.js found nothing below the fold and failed on
+# Chromium too, on legs that are green on the runner (run 48867730212,
+# 2026-12-11). The runner is the machine the suite measures, so the runner is
+# what it runs on, and the apt cache below is what makes setting it up cheap.
 
 on:
   pull_request:
@@ -40,6 +51,13 @@ jobs:
   mobile-e2e-tests:
     name: mobile-e2e (${{ matrix.group }} ${{ matrix.shard }}/${{ matrix.shards }})
     runs-on: ubuntu-latest
+    # The scripts below are bash, not sh: the projects list is an array
+    # (`projects=()` and `"${projects[@]}"`). Said once for the whole job, so a
+    # step added later inherits it instead of running under whatever the runner
+    # happens to default to.
+    defaults:
+      run:
+        shell: bash
     # A stuck shard stops here rather than holding a runner for the hour
     # GitHub's default allows. The cap is the leg's own: a laptop leg also
     # builds main, so it needs longer than a leg that only builds the branch.
@@ -51,39 +69,55 @@ jobs:
       matrix:
         include:
           # Safari's engine on the phone in both orientations and the tablet,
-          # in three shards: each leg is a third of those 262 checks.
+          # in four shards: each leg is a quarter of those 262 checks. WebKit is
+          # the slowest engine per check, so it gets the most legs.
           - group: webkit
             shard: 1
-            shards: 3
+            shards: 4
             projects: webkit-iphone-390x844,webkit-iphone-844x390,webkit-ipad-1024x768
             browsers: webkit
             main-build: false
             timeout: 15
           - group: webkit
             shard: 2
-            shards: 3
+            shards: 4
             projects: webkit-iphone-390x844,webkit-iphone-844x390,webkit-ipad-1024x768
             browsers: webkit
             main-build: false
             timeout: 15
           - group: webkit
             shard: 3
-            shards: 3
+            shards: 4
             projects: webkit-iphone-390x844,webkit-iphone-844x390,webkit-ipad-1024x768
             browsers: webkit
             main-build: false
             timeout: 15
-          # One Android phone in each of the other two engines, in two shards.
+          - group: webkit
+            shard: 4
+            shards: 4
+            projects: webkit-iphone-390x844,webkit-iphone-844x390,webkit-ipad-1024x768
+            browsers: webkit
+            main-build: false
+            timeout: 15
+          # One Android phone in each of the other two engines, in three
+          # shards: two engines per leg is the heaviest work after WebKit.
           - group: phones
             shard: 1
-            shards: 2
+            shards: 3
             projects: chromium-pixel-412x915,firefox-412x915
             browsers: chromium firefox
             main-build: false
             timeout: 15
           - group: phones
             shard: 2
-            shards: 2
+            shards: 3
+            projects: chromium-pixel-412x915,firefox-412x915
+            browsers: chromium firefox
+            main-build: false
+            timeout: 15
+          - group: phones
+            shard: 3
+            shards: 3
             projects: chromium-pixel-412x915,firefox-412x915
             browsers: chromium firefox
             main-build: false
@@ -171,6 +205,21 @@ jobs:
       - name: Runner image
         id: image
         run: echo "os=$ImageOS" >> "$GITHUB_OUTPUT"
+      # What both caches below are keyed on, read back from the suite's own
+      # install rather than pinned in this file: the Playwright version the
+      # lockfile resolves to, and the engines this leg launches. The path, not
+      # `npx`: npx would happily fall back to a globally installed Playwright
+      # and key a cache on a version that is not the one running the checks.
+      - name: The Playwright the suite pinned, and the engines this leg runs
+        id: pw
+        run: |
+          version=$(./node_modules/.bin/playwright --version | awk '{print $NF}')
+          # `chromium firefox` is a list, not a key: one word with a dash.
+          engines=$(echo "${{ matrix.browsers }}" | tr ' ' '-')
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "engines=$engines" >> "$GITHUB_OUTPUT"
+          echo "playwright $version, this leg's engines: $engines"
+        working-directory: e2e-mobile
       # The engines a cold leg downloads once and every later leg of its own
       # group reuses. Keyed on the leg's group, because each leg installs only
       # the browsers its projects launch: one key for the whole run let a WebKit
@@ -185,27 +234,97 @@ jobs:
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ steps.image.outputs.os }}-${{ matrix.group }}-${{ hashFiles('e2e-mobile/package-lock.json') }}
-      # WebKit and Firefox need libraries a bare runner does not have. Each leg
-      # installs only the engines its own projects use, and only when the cache
-      # missed: on a hit, the system libraries still need installing.
+      # No `--with-deps`: the system libraries are a step of their own below,
+      # installed from the package cache whether this store was cold or warm.
+      # With them folded in here, a warm store skipped them entirely and a cold
+      # one paid a full download for what the cache already held.
       - name: Install the engines this leg runs
         if: steps.engines.outputs.cache-hit != 'true'
-        run: npx playwright install --with-deps ${{ matrix.browsers }}
+        run: npx playwright install ${{ matrix.browsers }}
         working-directory: e2e-mobile
       # A store saved by a leg whose download was cut short restores under the
       # right key with no completion marker, and Playwright only notices the
       # missing engine when a project launches it. So the engines are asked for
       # again first -- no apt, no sudo: on a whole store this reads the marker
       # and returns in seconds, on a partial one it fetches that engine again.
-      # Then only the system libraries are refreshed.
       - name: Heal a store an earlier leg saved half way
         if: steps.engines.outputs.cache-hit == 'true'
         run: npx playwright install ${{ matrix.browsers }}
         working-directory: e2e-mobile
-      - name: Refresh the system libraries the engines need
-        if: steps.engines.outputs.cache-hit == 'true'
+      # WebKit and Firefox need libraries a bare runner does not have, and
+      # `playwright install-deps` gets them with apt. apt is what cost a WebKit
+      # leg twelve of its fifteen minutes on 2026-12-11, so apt is given an
+      # archive directory of its own: the .deb files it downloads land there,
+      # a later leg of the same engine restores them, and the installs are
+      # local. `Dir::Cache::Archives` is the same option apt uses to read a
+      # package back, so nothing has to be reconciled between filling the cache
+      # and using it. Written to a file because Playwright runs apt-get under
+      # sudo, which drops the calling step's environment: an APT_CONFIG
+      # variable would never reach it, a file in apt.conf.d always does.
+      - name: Give apt an archive directory of its own
+        run: |
+          dir="$HOME/.cache/playwright-deps"
+          sudo mkdir -p "$dir/partial"
+          sudo chown "$(id -u):$(id -g)" "$dir" "$dir/partial"
+          printf '%s\n' \
+            "Dir::Cache::Archives \"$dir\";" \
+            'Binary::apt-get::APT::Keep-Downloaded-Packages "true";' \
+            | sudo tee /etc/apt/apt.conf.d/99playwright-debs >/dev/null
+      # One store per Playwright version, runner image and engine: a .deb built
+      # for noble is not the package a jammy runner needs, and a Playwright bump
+      # can add a library to the list the version before it never fetched.
+      - name: Keep the packages the engines need between runs
+        id: debs
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.cache/playwright-deps
+          key: playwright-deps-${{ steps.pw.outputs.version }}-${{ steps.image.outputs.os }}-${{ steps.pw.outputs.engines }}
+      - name: Install the system libraries these engines need
         run: npx playwright install-deps ${{ matrix.browsers }}
         working-directory: e2e-mobile
+      # root wrote the packages, so the directory is handed back before it is
+      # cached, and apt's own `partial` (a lock file and half-downloads that the
+      # next apt would find stale) goes with it.
+      - name: Close apt's archive directory
+        if: steps.debs.outputs.cache-hit != 'true'
+        run: |
+          dir="$HOME/.cache/playwright-deps"
+          sudo rm -rf "$dir/partial"
+          sudo chown -R "$(id -u):$(id -g)" "$dir"
+      # Saved here, right after the installs, not by a post-step at the end of
+      # the leg: a leg whose checks fail is exactly the leg whose packages the
+      # next run wants, and a cache saved by a job that went red is a cache that
+      # does not exist.
+      - name: Keep the packages for the next leg
+        if: steps.debs.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.cache/playwright-deps
+          key: ${{ steps.debs.outputs.cache-primary-key }}
+      # The engines are installed by now (downloaded, or restored from the
+      # store), so each of this leg's engines is looked up under the store
+      # Playwright uses before any project launches one: a store that healed
+      # without the engine it needed would otherwise fail as "Executable
+      # doesn't exist" out of one shard, late, looking like a flake.
+      - name: The engines this leg runs are in the store
+        run: |
+          store="${PLAYWRIGHT_BROWSERS_PATH:-$HOME/.cache/ms-playwright}"
+          echo "engines in $store:"
+          missing=0
+          for engine in ${{ matrix.browsers }}; do
+            # `|| true`, because `shell: bash` runs this file with -o pipefail:
+            # a store with no such engine makes `ls` exit 2, and `set -e` would
+            # end the step on that alone -- before the line below says which
+            # engine is missing, which is the only reason this step exists.
+            dir=$(ls -d "$store/$engine"-[0-9]* 2>/dev/null | tail -n1 || true)
+            if [ -n "$dir" ]; then
+              echo "  $engine: $dir"
+            else
+              echo "::error::$engine is not in $store: this leg did not install the engine it runs"
+              missing=1
+            fi
+          done
+          [ "$missing" = "0" ] || exit 1
       - name: The suite, this group's projects, this leg's shard
         env:
           # The build of main that the laptop is compared against. Outside the
@@ -218,13 +337,13 @@ jobs:
           for project in $(echo "$PW_PROJECTS" | tr ',' ' '); do
             projects+=("--project=$project")
           done
-          # Two workers per leg: seven legs already share the fan-out, and two
+          # Two workers per leg: nine legs already share the fan-out, and two
           # Chromium/WebKit windows per runner stay inside the runner's memory.
           npx playwright test --reporter=line --workers=2 \
             --shard "${{ matrix.shard }}/${{ matrix.shards }}" "${projects[@]}"
         working-directory: e2e-mobile
       # What a failed shard saw, named for the group and the shard so the right
-      # leg's traces can be found in a run with seven of them.
+      # leg's traces can be found in a run with nine of them.
       - name: Keep the traces of a failed leg
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -236,7 +355,7 @@ jobs:
 
   # The check name branch protection requires, kept as it was: one job named
   # "mobile-e2e" that passes only when every shard of every group passed. The
-  # legs themselves are "mobile-e2e (webkit 1/3)" and so on, and are not
+  # legs themselves are "mobile-e2e (webkit 1/4)" and so on, and are not
   # required. A cancelled or skipped leg is not a pass.
   mobile-e2e:
     name: mobile-e2e
