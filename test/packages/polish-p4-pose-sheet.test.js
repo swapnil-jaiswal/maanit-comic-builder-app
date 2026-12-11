@@ -57,9 +57,9 @@ describe('leftOutLine for the default tiles', () => {
 
 describe('posePrompt for a character with 5 or more poses (fewer than four new ones)', () => {
   it('asks for exactly the new poses and says the other cells stay empty', () => {
-    const taken = POSES.slice(0, 6);
+    const taken = POSES.slice(0, POSES.length - 2);
     const fresh = sheetPoses(taken);
-    expect(fresh).toEqual(POSES.slice(6));
+    expect(fresh).toEqual(POSES.slice(POSES.length - 2));
     const words = posePrompt('Robo', { taken });
     for (const n of fresh) expect(words).toContain(n);
     for (const n of taken) expect(words).not.toContain(n);

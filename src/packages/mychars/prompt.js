@@ -10,7 +10,10 @@
 import { CHATGPT_HOME } from '../../format/chatgpt.js';
 
 /** A pose a picture character can be asked for. */
-export const POSES = ['standing', 'waving', 'running', 'jumping', 'sitting', 'pointing', 'surprised', 'laughing'];
+export const POSES = [
+  'standing', 'waving', 'running', 'jumping', 'sitting', 'pointing', 'surprised', 'laughing',
+  'seen from the side', 'from behind',
+];
 
 /** A drawing style ChatGPT understands. (No robot style: that is a character, not a style.) */
 export const STYLES = ['cartoon', 'comic book', 'cute', 'pixel art'];
@@ -18,7 +21,7 @@ export const STYLES = ['cartoon', 'comic book', 'cute', 'pixel art'];
 /** The longest a single field may be, in characters. */
 export const MAX_PROMPT_FIELD = 60;
 
-/** The style used when none is picked. */
+/** The style a caller falls back to when it wants one (a picked style we do not know; scene and panel requests). */
 export const DEFAULT_STYLE = 'cartoon';
 
 /** The pose used when none is picked. */
@@ -80,7 +83,9 @@ function listed(list, value) {
 /**
  * The prompt for a new character: who it is, what it wears, its colours, what
  * it is doing and the style to draw it in. Empty fields are left out cleanly,
- * so the sentence never reads ", wearing ." or holds a double space.
+ * so the sentence never reads ", wearing ." or holds a double space. A style
+ * given as an empty string is left out too (none is forced); a style that is
+ * missing, or given but not in STYLES, still falls back to DEFAULT_STYLE.
  * @param {{ who?: string, clothes?: string, colours?: string, pose?: string, style?: string }} [choices]
  * @returns {string}
  */
@@ -89,9 +94,12 @@ export function buildPrompt({ who, clothes, colours, pose, style } = {}) {
   const cleanClothes = field(clothes);
   const cleanColours = field(colours);
   const cleanPose = field(pose);
-  const cleanStyle = listed(STYLES, style) || DEFAULT_STYLE;
+  // A style left out of the call (undefined) keeps DEFAULT_STYLE, as every
+  // older caller expects. A style that is given but empty ("Choose…") is left out.
+  const asked = typeof style === 'string' ? field(style) : null;
+  const cleanStyle = asked === null ? DEFAULT_STYLE : asked ? listed(STYLES, style) || DEFAULT_STYLE : '';
 
-  let head = `A made-up ${cleanStyle} character for a kids' comic (not a real person)`;
+  let head = `A made-up ${cleanStyle ? `${cleanStyle} ` : ''}character for a kids' comic (not a real person)`;
   if (cleanWho) head += `: ${cleanWho}`;
   const extras = [];
   if (cleanClothes) extras.push(`wearing ${cleanClothes}`);

@@ -34,7 +34,7 @@ describe('buildPrompt', () => {
       + 'Plain white background, no shadow, no text, no other objects. Bright flat colours, clear dark outline. '
       + 'All names are made-up comic characters, not real or famous people.');
     expect(buildPrompt()).toBe(buildPrompt({}));
-    expect(buildPrompt({ who: '', clothes: '  ', colours: null, pose: undefined, style: '' })).toBe(buildPrompt({}));
+    expect(buildPrompt({ who: '', clothes: '  ', colours: null, pose: undefined, style: undefined })).toBe(buildPrompt({}));
   });
 
   it('always says the names are made up (review fix 3)', () => {
@@ -171,7 +171,7 @@ describe('buildPoseNotice', () => {
 
 describe('the lists and the words the dialog shows', () => {
   it('lists the poses and styles the brief names', () => {
-    expect(POSES).toEqual(['standing', 'waving', 'running', 'jumping', 'sitting', 'pointing', 'surprised', 'laughing']);
+    expect(POSES).toEqual(['standing', 'waving', 'running', 'jumping', 'sitting', 'pointing', 'surprised', 'laughing', 'seen from the side', 'from behind']);
     expect(STYLES).toEqual(['cartoon', 'comic book', 'cute', 'pixel art']);
     // A robot is a character, not a style.
     expect(STYLES.some((s) => s.indexOf('robot') >= 0)).toBe(false);
