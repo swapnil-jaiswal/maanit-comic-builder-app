@@ -27,6 +27,8 @@ import { referencePicture } from './continuity/reference.js';
 import { renderContinueBox } from './continuity/box.js';
 import { pendingFor, requestOptions } from './continuity/flow.js';
 import { addToHistory, clearHistory, readHistory, removeFromHistory } from './history.js';
+import { chatUrlFor, forgetChat, hasChat, keepChat } from './chat/link.js';
+import { renderChatCard, SAVED_CHAT_TIP } from './chat/card.js';
 import { panelForPaste, rememberPanel, rememberedPanel } from '../images/paste.js';
 import { MAX_PROMPT_FIELD, POSES, STYLES } from '../mychars/prompt.js';
 import { makeStickerFromPicture } from '../stickers/makeSticker.js';
@@ -34,9 +36,6 @@ import { forgetLastDrop, placePictureSticker } from '../stickers/pictureSticker.
 import { saveToCast } from '../mychars/cast.js';
 import { CastStore } from '../../core/castStore.js';
 import { MAX_NAME } from '../mychars/poses.js';
-
-/** Where the child pastes the words. A real link, drawn as a button. */
-const CHATGPT_URL = 'https://chatgpt.com/';
 
 /** The three lines every request shows, so the child knows the rules. */
 const TIPS = [
@@ -236,16 +235,23 @@ function button(label, onClick) {
 /**
  * A real ChatGPT link, drawn as a button: the new tab is the browser's own,
  * so nothing here calls preventDefault unless the words could not be copied.
+ * The address is the comic's own chat (./chat/link.js), asked for again as the
+ * press starts, so a chat kept or forgotten since the button was drawn is
+ * honoured before the browser leaves (plan risk: pop-up blockers).
  * @param {string} label
+ * @param {() => string} urlOf the address right now
  * @param {(event: MouseEvent) => void} onClick
  * @returns {HTMLAnchorElement}
  */
-function chatGptLink(label, onClick) {
+function chatGptLink(label, urlOf, onClick) {
   const a = /** @type {HTMLAnchorElement} */ (el('a', 'aipic-btn', label));
-  a.href = CHATGPT_URL;
+  a.href = urlOf();
   a.target = '_blank';
   a.rel = 'noopener noreferrer';
-  a.addEventListener('click', onClick);
+  a.addEventListener('click', (event) => {
+    a.href = urlOf();
+    onClick(event);
+  });
   return a;
 }
 
@@ -352,14 +358,16 @@ const COPY_AGAIN = 'Press Ctrl+C to copy the words, then press the button again.
  * Copy first, then say what to do next. When the old way says no the link is
  * stopped, because opening an empty ChatGPT with the words still here would
  * only puzzle the child. The newer clipboard API is only asked next; when it
- * copies after all, the tab is opened by hand.
+ * copies after all, the tab is opened by hand — at the same address the link
+ * carries (the comic's own chat, or ChatGPT's home page).
  * @param {MouseEvent} event
  * @param {string} text
  * @param {HTMLTextAreaElement} box
+ * @param {string} chatUrl the address the tab must open, decided at the press
  * @param {() => void} onCopied
  * @param {() => void} onFailed
  */
-function copyFirst(event, text, box, onCopied, onFailed) {
+function copyFirst(event, text, box, chatUrl, onCopied, onFailed) {
   if (copyNow(text, box)) {
     onCopied();
     return;
@@ -373,7 +381,7 @@ function copyFirst(event, text, box, onCopied, onFailed) {
   // The box stays selected, so Ctrl+C still copies by hand if this is refused.
   clipboard.writeText(text).then(() => {
     if (typeof window.open === 'function') {
-      const tab = window.open(CHATGPT_URL, '_blank');
+      const tab = window.open(chatUrl, '_blank');
       if (tab) tab.opener = null;
     }
     onCopied();
@@ -518,6 +526,14 @@ function openDialog(editor) {
     wordsOpen: false,
     message: '',
     confirmingClear: false,
+    /** the comic's own chat: asked at most once per opening (plan a) */
+    chatAsked: false,
+    /** true while the paste card is on the screen */
+    chatAsking: false,
+    /** the one sentence a wrong paste gets, else null */
+    chatMessage: null,
+    /** what the child has typed into the paste box */
+    chatDraft: '',
   };
 
   /** The 1.5 s wait before the closed dialog gets out of the way (0: none). */
@@ -580,6 +596,75 @@ function openDialog(editor) {
     const page = editor.currentPage;
     const panels = Array.isArray(page.panels) ? page.panels : [];
     return panels.find((panel) => panel.id === panelId) || null;
+  }
+
+  // ---- the comic's own chat (one chat per comic) ----
+
+  /**
+   * The address every ChatGPT button goes to: the comic's own chat when it has
+   * one, else ChatGPT's home page. ./chat/link.js decides, never this file.
+   * @returns {string}
+   */
+  function urlOf() {
+    return chatUrlFor(editor.comic);
+  }
+
+  /**
+   * The first copy in a comic with no chat of its own offers to keep one:
+   * at most once per opening of the dialog, never again after "Not now"
+   * (decision 3). Nothing to ask while the comic already has its chat.
+   * @returns {boolean} true when the asking card is now on the screen
+   */
+  function askAboutChat() {
+    if (hasChat(editor.comic) || state.chatAsked) return false;
+    state.chatAsked = true;
+    state.chatAsking = true;
+    state.chatMessage = null;
+    return true;
+  }
+
+  /**
+   * The card ./chat/card.js draws: the saved line once the comic has its own
+   * chat, the paste card while it is being asked, nothing otherwise. The
+   * dialog keeps the answers, the card keeps the words.
+   * @returns {HTMLElement | null}
+   */
+  function chatCard() {
+    const saved = hasChat(editor.comic);
+    return renderChatCard({
+      saved,
+      asking: !saved && state.chatAsking,
+      message: state.chatMessage,
+      draft: state.chatDraft,
+    }, {
+      onKeep(text) {
+        const result = keepChat(editor, text);
+        if (result.ok) {
+          state.chatAsking = false;
+          state.chatMessage = null;
+          state.chatDraft = '';
+        } else {
+          // One clear sentence; the box keeps what the child pasted, so a
+          // small slip is one character away from being right.
+          state.chatMessage = result.message;
+          state.chatDraft = String(text || '');
+        }
+        render();
+      },
+      onNotNow() {
+        state.chatAsking = false;
+        render();
+      },
+      onNewChat() {
+        // Forgetting is one undoable step, and the next copy asks again only
+        // after the next opening (chatAsked is left as it was).
+        forgetChat(editor);
+        render();
+      },
+      onDraft(text) {
+        state.chatDraft = String(text || '');
+      },
+    });
   }
 
   // ---- continuing from the last scene (plan C7) ----
@@ -750,6 +835,9 @@ function openDialog(editor) {
       mode: state.clipMode,
       heroName: hero ? hero.name : null,
       message: cont.message,
+      // With a chat saved the comic's own chat opens by itself, so the box's
+      // "stay in the same chat" tip changes (continuity/box.js, plan a).
+      tip: hasChat(editor.comic) ? SAVED_CHAT_TIP : null,
     }, {
       onTick(ticked) {
         state.cont.ticked = ticked === true;
@@ -1437,7 +1525,7 @@ function openDialog(editor) {
    * @param {HTMLElement} status
    */
   function copyRequest(event, box, text, mode, what, status) {
-    copyFirst(event, text, box, () => {
+    copyFirst(event, text, box, urlOf(), () => {
       addToHistory(storage, editor.comic.id, {
         mode,
         what,
@@ -1456,11 +1544,19 @@ function openDialog(editor) {
       }
       state.copied = true;
       state.message = '';
+      // The first copy in a comic with no chat of its own offers to keep one.
+      const asking = askAboutChat();
       if (mode === 'sticker') {
         // The sticker step does not step out of the way: it stays with its
         // next move highlighted, because the child comes back to this very
         // dialog with the picture. The whole step is drawn again so the 1-2-3
         // and the highlighted button move on together.
+        render();
+        return;
+      }
+      if (asking) {
+        // The card asks a question, so the dialog must not step out of the
+        // way; the copy's own steps are drawn again underneath it.
         render();
         return;
       }
@@ -1539,7 +1635,7 @@ function openDialog(editor) {
     const actions = el('div', 'aipic-actions');
     const status = el('div', 'aipic-status');
     status.setAttribute('role', 'status');
-    const copy = chatGptLink('📋 Copy and open ChatGPT', (event) => {
+    const copy = chatGptLink('📋 Copy and open ChatGPT', urlOf, (event) => {
       const text = wordsBox.value;
       copyRequest(event, wordsBox, text, state.mode, historyWhat(), status);
     });
@@ -1579,6 +1675,10 @@ function openDialog(editor) {
       render();
     }));
     frag.append(actions);
+    // The comic's own chat, right where the child just copied: between the
+    // buttons they pressed and the line that says what happened (plan a).
+    const chat = chatCard();
+    if (chat) frag.append(chat);
     paintStatus(status);
     frag.append(status);
     frag.append(tipsBlock());
@@ -1632,7 +1732,7 @@ function openDialog(editor) {
    */
   function copySaved(event, entry, status) {
     const text = entry.text || '';
-    copyFirst(event, text, savedBox, () => {
+    copyFirst(event, text, savedBox, urlOf(), () => {
       status.textContent = '';
       status.append(el('p', 'aipic-tip', 'Copied ✔ Paste the words in ChatGPT.'));
       // A saved background or panel request copied again is what the next
@@ -1642,6 +1742,9 @@ function openDialog(editor) {
         notePendingSaved(entry);
         saveArtLook();
       }
+      // The first copy of a comic with no chat of its own offers to keep one
+      // here too; the card lives above the list, so the step is drawn again.
+      if (askAboutChat()) render();
     }, () => {
       status.textContent = '';
       status.append(el('p', 'aipic-message', COPY_AGAIN));
@@ -1659,7 +1762,7 @@ function openDialog(editor) {
     li.append(el('span', 'aipic-row-emoji', MODE_EMOJI[entry.mode] || '✨'));
     li.append(el('span', 'aipic-row-words', entry.what || (entry.text || '').slice(0, 60)));
     li.append(el('span', 'aipic-row-when', whenLabel(entry.at)));
-    li.append(chatGptLink('📋 Copy again', (event) => {
+    li.append(chatGptLink('📋 Copy again', urlOf, (event) => {
       copySaved(event, entry, status);
     }));
     li.append(button('✏️ Change it', () => openFromHistory(entry)));
@@ -1678,6 +1781,9 @@ function openDialog(editor) {
     const status = el('div', 'aipic-status');
     status.setAttribute('role', 'status');
     frag.append(el('h2', 'aipic-question', '🕘 My past requests'));
+    // The comic's own chat above the list: what every "Copy again" goes to.
+    const chat = chatCard();
+    if (chat) frag.append(chat);
 
     if (list.length === 0) {
       frag.append(el('p', 'aipic-tip', 'No requests yet.'));
@@ -1734,11 +1840,15 @@ function openDialog(editor) {
    * A step is built whole, then its action rows (and its status line) are
    * lifted out of the scrolling body into the footer: the row is rebuilt on
    * every render, it simply lives somewhere the child can always press it.
+   * The chat card brings its own row of buttons, which travels with the card
+   * (a paste box in the body and its buttons in the footer would be two
+   * halves of one question), so a row inside the card stays where it is.
    * @param {DocumentFragment} frag
    */
   function pinActions(frag) {
     const statuses = [...frag.querySelectorAll('.aipic-status')];
-    const rows = [...frag.querySelectorAll('.aipic-actions')];
+    const rows = [...frag.querySelectorAll('.aipic-actions')]
+      .filter((node) => !(node.closest && node.closest('[data-chat]')));
     for (const node of statuses) foot.append(node);
     for (const node of rows) foot.append(node);
   }
@@ -1765,6 +1875,11 @@ function openDialog(editor) {
     state.step = 'pick';
     state.copied = false;
     state.message = '';
+    // Another comic may have a chat of its own, or none: ask afresh.
+    state.chatAsked = false;
+    state.chatAsking = false;
+    state.chatMessage = null;
+    state.chatDraft = '';
     render();
   }
 
