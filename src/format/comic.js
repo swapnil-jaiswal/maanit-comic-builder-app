@@ -28,6 +28,7 @@ import {
 } from './shapes.js';
 import { validateLook, validateJoins, validateFill } from './look.js';
 import { validateScene, validateArtLook } from './continuity.js';
+import { validateChatgpt } from './chatgpt.js';
 
 export { SHAPES, PAGE_SIZES, shapeOf, isKnownPageSize, pageSizeChoices };
 
@@ -326,6 +327,7 @@ export function validateComic(doc) {
 
   // The comic's saved look for ChatGPT scenes (optional, version 6).
   if (doc.artLook !== undefined) validateArtLook(doc.artLook, err);
+  if (doc.chatgpt !== undefined) validateChatgpt(doc.chatgpt, err);
   if (!isObj(doc.assets)) err('assets', 'must be an object keyed by hash');
   else if (Object.keys(doc.assets).length > LIMITS.maxAssets) err('assets', `more than ${LIMITS.maxAssets}`);
   else {
