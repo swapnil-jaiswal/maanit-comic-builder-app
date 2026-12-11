@@ -1,11 +1,12 @@
 /**
  * Two small turn rules from the PR 46 review (fix1b, findings 3 and 4).
  *
- * 3. ↕️ belongs to stickers only, as the owner approved: `flipVPatch` answers
- *    null for every other type, which is exactly what the object bar asks
+ * 3. ↕️ belongs to stickers and characters, and to nothing else. F1 extended
+ *    the button to characters ("↕️ Flip upside-down"), so `flipVPatch` answers
+ *    null for every other type - which is exactly what the object bar asks
  *    before it shows the button (`flipUpButton.hidden = !chosen.some((o) =>
  *    flipVPatch(o))`, src/packages/objects/index.js), so the bar hides it.
- * 4. The format used to accept `turnY: 0` and keep it, while the app takes the
+ * 4. The format used to accept `turnY: 0` and keep it, while the app took the
  *    field off at 0. migrateComic now drops the 0, so a file that kept it saves
  *    exactly the bytes a fresh sticker saves.
  */
@@ -18,12 +19,12 @@ import { flipVPatch, turnPatch } from '../../src/packages/objects/ops.js';
 /** Every object type the object bar can be shown for. */
 const TYPES = ['bubble', 'caption', 'sfx', 'image', 'character', 'sticker', 'drawing', 'flipbook'];
 
-describe('↕️ is offered for stickers only', () => {
-  it('gives a patch for a sticker, and null for everything else', () => {
+describe('↕️ is offered for stickers and characters only', () => {
+  it('gives a patch for a sticker or a character, and null for everything else', () => {
     for (const type of TYPES) {
       const object = createObject(type, type === 'image' ? { assetHash: 'a'.repeat(64) } : {});
       const patch = flipVPatch(object);
-      if (type === 'sticker') expect(patch).toEqual({ flipY: true });
+      if (type === 'sticker' || type === 'character') expect(patch).toEqual({ flipY: true });
       else expect(patch).toBeNull();
     }
   });
@@ -34,11 +35,12 @@ describe('↕️ is offered for stickers only', () => {
   });
 
   it('is the rule the object bar hides the button by', () => {
-    // The bar shows ↕️ when `chosen.some(flipVPatch)` is true, so a chosen
-    // figure or picture no longer offers it.
-    const chosen = ['character', 'image', 'drawing', 'flipbook']
+    // F1 keeps ↕️ off pictures, drawings and flipbooks; a character now has it.
+    const chosen = ['image', 'drawing', 'flipbook']
       .map((type) => createObject(type, type === 'image' ? { assetHash: 'a'.repeat(64) } : {}));
     expect(chosen.some((object) => flipVPatch(object))).toBe(false);
+    chosen.push(createObject('character', { characterId: 'c1' }));
+    expect(chosen.some((object) => flipVPatch(object))).toBe(true);
     chosen.push(createObject('sticker', { assetRef: 'blocky-basic/star' }));
     expect(chosen.some((object) => flipVPatch(object))).toBe(true);
   });
