@@ -16,6 +16,10 @@ import { DEFAULT_FONT } from '../../format/comic.js';
 import { SHAPES, shapeOf } from '../../format/shapes.js';
 import { pageLayers } from '../../core/renderers.js';
 import { registry } from '../../core/registry.js';
+// The line a panel is drawn with comes from the canvas module, so the frame
+// drawn under the objects and the one a background picture paints on itself
+// can never be two different lines.
+import { PANEL_LINE } from '../../canvas/page.js';
 // The page's shape is part of the layout, but changing it belongs to the
 // 📐 Change shape dialog: the shapes package hands one function over for that,
 // through a module that registers no tool and loads no stylesheet, so asking
@@ -113,8 +117,8 @@ function buildPanelFrames(page, ctx) {
     width: r.w,
     height: r.h,
     fill: null,
-    stroke: '#000000',
-    strokeWidth: 8,
+    stroke: PANEL_LINE.colour,
+    strokeWidth: PANEL_LINE.width,
   }));
 }
 

@@ -6,6 +6,7 @@ import * as fabric from 'fabric';
 import { renderers, pageLayers } from '../core/renderers.js';
 import { fontFamily } from '../core/fonts.js';
 import { isPanelColour } from '../packages/panels/isColour.js';
+import { effectivePanels } from '../packages/panels/effective.js';
 import { fixedGroup, replaceGroupParts } from './fixedGroup.js';
 import { isTouchScreen } from './gestures.js';
 
@@ -31,6 +32,14 @@ export const HANDLE_GAP = 4;
 export const SMALL_ON_SCREEN = 3 * HANDLE.touch;
 /** The padding an object has had all along, and keeps when it is big enough. */
 export const PADDING = 6;
+/**
+ * The line every panel is drawn with, in page units. The panels page layer
+ * (packages/panels) draws it under the objects, which leaves its inner half
+ * hidden behind a background picture; a background picture therefore paints
+ * the very same line on its own edge. One set of numbers, so the two can
+ * never drift apart.
+ */
+export const PANEL_LINE = Object.freeze({ colour: '#000000', width: 8 });
 
 Object.assign(fabric.InteractiveFabricObject.ownDefaults, {
   cornerSize: TOUCH ? HANDLE.corner : HANDLE.mouseCorner,
@@ -221,7 +230,107 @@ export async function buildObject(object, ctx) {
   fo.comicId = object.id;
   keepHandlesClear(fo);
   applyGeometry(fo, object);
+  keepPanelLine(fo, object, ctx);
   return fo;
+}
+
+/** Where a comic's objects live, so one object's page can be found by its id. */
+const pageIndex = new WeakMap();
+
+/**
+ * The page of this comic that holds the object with this id, or null. Built
+ * once per comic and rebuilt when an object is new to it, so a render of many
+ * objects costs one look-up each.
+ * @param {object} comic
+ * @param {string} id
+ * @returns {object | null}
+ */
+function pageOfObject(comic, id) {
+  if (!comic || !Array.isArray(comic.pages) || typeof id !== 'string') return null;
+  let index = pageIndex.get(comic);
+  let page = index && index.get(id);
+  if (!page) {
+    index = new Map();
+    for (const each of comic.pages) {
+      for (const object of each.objects || []) {
+        if (typeof object.id === 'string') index.set(object.id, each);
+      }
+    }
+    pageIndex.set(comic, index);
+    page = index.get(id) || null;
+  }
+  return page;
+}
+
+/**
+ * The panel frame a picture covers exactly, when it is a panel's background:
+ * the panel's own box, not turned. Anything else — a picture moved a little,
+ * a picture over two panels — is an ordinary object and gets no line of its
+ * own.
+ * @param {object} object
+ * @param {import('../core/renderers.js').RenderContext} ctx
+ * @returns {{ id: string | null, x: number, y: number, w: number, h: number } | null}
+ */
+export function backgroundFrame(object, ctx) {
+  if (!object || object.type !== 'image') return null;
+  if (Number(object.rotation) % 360 !== 0) return null;
+  const page = pageOfObject(ctx.comic, object.id);
+  if (!page) return null;
+  const same = (a, b) => Number.isFinite(a) && Math.abs(a - b) <= 0.5;
+  const frame = effectivePanels(ctx.comic, page).find((f) =>
+    same(f.x, object.x) && same(f.y, object.y) && same(f.w, object.w) && same(f.h, object.h));
+  if (!frame) return null;
+  if (typeof object.panelId === 'string' && frame.id && frame.id !== object.panelId) return null;
+  return frame;
+}
+
+/** The object's own paint, for objects that also draw their panel's line. */
+const savedPaint = new WeakMap();
+
+/**
+ * Paint the panel's line on the edge of a background picture, after the
+ * picture and inside the object's own render. That puts it above the picture
+ * and below every object drawn later, as the panel line should be, without a
+ * second object taking clicks, being saved, or being exported on its own.
+ * @param {CanvasRenderingContext2D} context
+ * @param {number} width
+ * @param {number} height
+ */
+function paintPanelLine(context, width, height) {
+  context.save();
+  context.strokeStyle = PANEL_LINE.colour;
+  context.lineWidth = PANEL_LINE.width;
+  context.strokeRect(-width / 2, -height / 2, width, height);
+  context.restore();
+}
+
+/**
+ * Give this Fabric object the panel line when the model says it is a panel's
+ * background, and take it away when it no longer is (the child moved it, or
+ * another page's render reused the object).
+ * @param {import('fabric').FabricObject} fo
+ * @param {object} object
+ * @param {import('../core/renderers.js').RenderContext} ctx
+ */
+export function keepPanelLine(fo, object, ctx) {
+  const wanted = Boolean(backgroundFrame(object, ctx));
+  const paint = savedPaint.get(fo);
+  if (wanted === Boolean(paint)) return;
+  if (!wanted) {
+    fo.drawObject = paint;
+    savedPaint.delete(fo);
+    return;
+  }
+  // An object does not always paint itself with _render(): a picture is a
+  // group of one image, and a group paints its children instead. drawObject()
+  // is the step every object goes through, so the line goes there, after the
+  // object's own paint and before the next object's.
+  const own = fo.drawObject.bind(fo);
+  savedPaint.set(fo, own);
+  fo.drawObject = function drawWithPanelLine(context, forClipping, cache) {
+    own(context, forClipping, cache);
+    if (!forClipping) paintPanelLine(context, this.width, this.height);
+  };
 }
 
 /**
@@ -240,6 +349,7 @@ export function updateObject(fo, object, ctx) {
     return false;
   }
   applyGeometry(fo, object);
+  keepPanelLine(fo, object, ctx);
   return true;
 }
 
