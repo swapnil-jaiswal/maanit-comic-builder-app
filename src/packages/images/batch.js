@@ -11,6 +11,7 @@ import { assetInUse } from '../../core/assetEdits.js';
 import { discardHashes } from '../../core/castGuard.js';
 import { picturesStillUsed } from '../../save/comicFile.js';
 import { checkPictureFile } from './files.js';
+import { placeInFrame } from '../../core/placeInPanel.js';
 import { readingOrder } from '../publish/panelOrder.js';
 import { coversFrame } from '../storyboard/kit.js';
 
@@ -314,4 +315,85 @@ export function batchPlan(items, frames, where = {}) {
     plan.push({ item, kind, frame, leftOut });
   }
   return plan;
+}
+
+/** Share of the character's height a thing beside him gets. */
+const THING_SHARE = 0.5;
+/** Where the character stands in the room beside him: 0 hugs the panel's left edge. */
+const CHARACTER_LEFT = 0.25;
+/** The gap between pictures, as a share of the panel's width. */
+const SIDE_GAP = 0.015;
+
+/**
+ * The boxes for a character and the things beside him, in one panel.
+ *
+ * A character and an object brought in by one press of "✅ Use these" used to
+ * be centred in the same panel, so the object stood on the character's legs.
+ * Here the character keeps the size he has alone and steps left of the panel's
+ * centre; each thing is about half his height (THING_SHARE), keeps its shape,
+ * stands on the same ground line, and the row shrinks rather than leave the
+ * panel when the panel is narrow.
+ * @param {{ id?: string | null, x: number, y: number, w: number, h: number }} frame
+ * @param {{ width: number, height: number }} character  picture size in px
+ * @param {{ width: number, height: number }[]} things  each picture's size in px
+ * @returns {{ character: { x: number, y: number, w: number, h: number, panelId: string | null },
+ *             things: { x: number, y: number, w: number, h: number, panelId: string | null }[] }}
+ * @throws {Error} an unknown frame or a size that is not positive (placeInFrame's words)
+ */
+export function sideBySide(frame, character, things) {
+  const hero = character && typeof character === 'object' ? character : {};
+  // placeInFrame holds the rules (and the words) for the panel and the sizes.
+  const alone = placeInFrame('character', hero.width, hero.height, frame);
+  const panelId = alone.panelId;
+  const bottom = alone.y + alone.h;
+  const f = frame && typeof frame === 'object' ? frame : {};
+  const fx = Number(f.x) || 0;
+  const fw = Number(f.w);
+  const side = Number.isFinite(fw) && fw > 0 ? fw : alone.w;
+
+  // The character keeps his size and stands left of the middle of the panel.
+  const heroBox = {
+    x: Math.round(fx + (side - alone.w) * CHARACTER_LEFT),
+    y: alone.y,
+    w: alone.w,
+    h: alone.h,
+    panelId,
+  };
+  const gap = Math.max(2, Math.round(side * SIDE_GAP));
+  const height = Math.max(1, Math.round(alone.h * THING_SHARE));
+
+  // Each thing's shape comes from the placement rules; only the height changes.
+  const sizes = [];
+  for (const thing of Array.isArray(things) ? things : []) {
+    if (!thing || typeof thing !== 'object') continue;
+    const box = placeInFrame('object', thing.width, thing.height, frame);
+    const ratio = box.w / box.h;
+    sizes.push({ w: Math.max(1, Math.round(height * ratio)), h: height });
+  }
+
+  // Whole pixels, rounded down beside him: rounding never pushes the row out.
+  const lay = (scale) => {
+    let x = heroBox.x + heroBox.w + gap;
+    const boxes = [];
+    for (let i = 0; i < sizes.length; i += 1) {
+      const w = Math.max(1, Math.floor(sizes[i].w * scale));
+      const h = Math.max(1, Math.floor(sizes[i].h * scale));
+      boxes.push({ x, y: bottom - h, w, h, panelId });
+      x += w + gap;
+    }
+    return boxes;
+  };
+  const used = (boxes) => boxes.reduce((sum, box) => sum + box.w, 0) + gap * Math.max(0, boxes.length - 1);
+  const room = fx + side - (heroBox.x + heroBox.w) - gap;
+
+  let scale = 1;
+  let boxes = lay(scale);
+  for (let guard = 0; guard < 12 && sizes.length && used(boxes) > room; guard += 1) {
+    const spare = room - gap * Math.max(0, sizes.length - 1);
+    const widths = boxes.reduce((sum, box) => sum + box.w, 0);
+    // The row shrinks together: every thing keeps its share and its ground line.
+    scale = widths > 0 && spare > 0 ? Math.min(scale * 0.99, (scale * spare) / widths) : scale * 0.9;
+    boxes = lay(scale);
+  }
+  return { character: heroBox, things: boxes };
 }

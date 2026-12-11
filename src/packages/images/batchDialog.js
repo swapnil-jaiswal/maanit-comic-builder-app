@@ -45,6 +45,7 @@ import {
   noEmptyPanelMessage,
   pressLedger,
   refusalLines,
+  sideBySide,
   storePicture,
 } from './batch.js';
 import { cropToCover } from './cropCover.js';
@@ -807,6 +808,99 @@ async function prepareOne(editor, line, frame, page, ledger) {
 }
 
 /**
+ * The boxes of a panel's objects once the character has his place there.
+ *
+ * sideBySide (./batch.js) says how big each thing is, how far it stands from the
+ * character and that it stands on his ground line. The character himself is put
+ * on the page by addPictureCharacter (mychars/save.js), which stands him in the
+ * middle of the panel, so the row is laid beside his real right edge — and it
+ * shrinks rather than leave the panel, as sideBySide's own rule does.
+ * @param {object} frame  the panel both are in
+ * @param {{ x: number, y: number, w: number, h: number, panelId: string | null }} alone
+ *   the character's box as placeInFrame gives it (the one he is put in)
+ * @param {{ character: object, things: object[] }} layout  sideBySide's answer
+ * @returns {{ x: number, y: number, w: number, h: number }[]}
+ */
+function besideTheCharacter(frame, alone, layout) {
+  const sizes = layout.things.map((box) => ({ w: box.w, h: box.h }));
+  if (!sizes.length) return [];
+  const first = layout.things[0];
+  const gap = Math.max(1, first.x - (layout.character.x + layout.character.w));
+  const start = alone.x + alone.w + gap;
+  const bottom = alone.y + alone.h;
+  const right = frame.x + frame.w;
+  const lay = (scale) => {
+    let x = start;
+    return sizes.map((size, index) => {
+      const w = Math.max(1, Math.floor(size.w * scale));
+      const h = Math.max(1, Math.floor(size.h * scale));
+      const box = { x, y: bottom - h, w, h };
+      x += w + (index < sizes.length - 1 ? gap : 0);
+      return box;
+    });
+  };
+  const endOf = (boxes) => boxes[boxes.length - 1].x + boxes[boxes.length - 1].w;
+  let scale = 1;
+  let boxes = lay(scale);
+  for (let guard = 0; guard < 12 && endOf(boxes) > right; guard += 1) {
+    const widths = boxes.reduce((sum, box) => sum + box.w, 0);
+    const spare = right - start - gap * (sizes.length - 1);
+    scale = widths > 0 && spare > 0 ? Math.min(scale * 0.99, (scale * spare) / widths) : scale * 0.9;
+    boxes = lay(scale);
+  }
+  return boxes;
+}
+
+/**
+ * Stand each panel's objects beside the character that lands in that panel.
+ *
+ * A panel that gets several characters keeps the first one as the one the row
+ * stands beside; the others keep the place they would have alone.
+ * @param {{ line?: object, character?: object, object?: object,
+ *           entry: { width: number, height: number } }[]} prepared
+ */
+function standBesideTheCharacter(prepared) {
+  /** @type {Map<string, { frame: object, hero: object | null, things: object[] }>} */
+  const panels = new Map();
+  const keyOf = (frame) => `${frame.id || ''}|${frame.x}|${frame.y}|${frame.w}|${frame.h}`;
+  for (const one of prepared) {
+    const frame = one.line ? one.line.frame : null;
+    if (!frame || typeof frame !== 'object') continue;
+    // The plan's frames and targetFrame's are two answers to the same question,
+    // so a panel is the same panel when it is in the same place.
+    const key = keyOf(frame);
+    if (!panels.has(key)) panels.set(key, { frame, hero: null, things: [] });
+    const panel = panels.get(key);
+    if (one.character) {
+      if (!panel.hero) panel.hero = one;
+    } else if (one.object) {
+      panel.things.push(one);
+    }
+  }
+  for (const panel of panels.values()) {
+    const { frame } = panel;
+    if (!panel.hero || !panel.things.length) continue;
+    const hero = panel.hero.entry;
+    const alone = placeInFrame('character', hero.width, hero.height, frame);
+    const layout = sideBySide(
+      frame,
+      { width: hero.width, height: hero.height },
+      panel.things.map((one) => ({ width: one.entry.width, height: one.entry.height })),
+    );
+    const boxes = besideTheCharacter(frame, alone, layout);
+    panel.things.forEach((one, index) => {
+      const box = boxes[index];
+      if (!box) return;
+      one.object.x = box.x;
+      one.object.y = box.y;
+      one.object.w = box.w;
+      one.object.h = box.h;
+      one.object.panelId = alone.panelId;
+    });
+  }
+}
+
+/**
  * Put every row on the page in ONE undo step 'add pictures'.
  *
  * The slow part (reading, the wand, storing the bytes) happens first, outside
@@ -899,7 +993,8 @@ async function useBatch(editor, rows, ctx) {
     const name = nameOf(line.item.file);
     const mark = ledger.mark();
     try {
-      prepared.push(await prepareOne(editor, line, line.frame || whole, page, ledger));
+      const made = await prepareOne(editor, line, line.frame || whole, page, ledger);
+      prepared.push({ ...made, line });
     } catch (e) {
       // This row's own pictures, if any, go back out of the store — through the
       // guards, and only the bytes this row itself wrote.
@@ -915,6 +1010,10 @@ async function useBatch(editor, rows, ctx) {
     await free(ledger.list());
     return { addedRows: [], leftOutRows, leftOut, cancelled: false };
   }
+  // A panel that gets a character AND objects from this press stands them side
+  // by side: the objects move beside him, on his ground line, at about half his
+  // height. A panel with only one of them is placed exactly as before.
+  standBesideTheCharacter(prepared);
 
   editor.stack.sealLast();
   editor.stack.transaction(BATCH_STEP, () => {
