@@ -122,24 +122,33 @@ describe('one ChatGPT chat per comic, in the dialog', () => {
     expect(card()).toBeNull();
   });
 
-  it('after the first copy: asks once per dialog opening', () => {
+  it('after a copy: no card then; the ask comes the next time the dialog opens', () => {
     open();
     copyLink().click();
+    // Main's behaviour at the copy: the dialog just steps aside.
+    expect(card()).toBeNull();
+    close();
+    // Reopened: the ask is at the top of the dialog at once, on the pick step.
+    registry.get('ai-picture').activate(editor);
     expect(card()).not.toBeNull();
     expect(card().dataset.chat).toBe('asking');
     buttonWith(/^Not now$/).click();
     expect(card()).toBeNull();
+    // The same opening: choosing a request and copying again asks nothing.
+    buttonWith(/A scene/).click();
+    buttonWith(/A place/).click();
     copyLink().click();
     expect(card()).toBeNull();
     close();
     open();
-    copyLink().click();
     expect(card() && card().dataset.chat).toBe('asking');
   });
 
   it('a wrong paste: the clear sentence; a right one: saved, one undo, links follow', () => {
     open();
     copyLink().click();
+    close();
+    open();
     card().querySelector('input').value = 'https://evil.example/c/x';
     buttonWith(/Keep this chat/).click();
     expect(card().querySelector('.aipic-message').textContent).toBe(WRONG);

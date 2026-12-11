@@ -2,8 +2,10 @@
  * One ChatGPT chat per comic, joined (runs only after K1..K4 are all in).
  *
  *   (a) a comic with no chat: "Copy and open ChatGPT" opens https://chatgpt.com/
- *       and the words are on the clipboard (polled);
- *   (b) the keep card asks once; a wrong paste gets the one clear sentence;
+ *       and the words are on the clipboard (polled); the dialog then steps
+ *       aside by itself as it always did, with no card;
+ *   (b) reopening ✨ offers the keep card (the chat has its link by then, after
+ *       the first message); a wrong paste gets the one clear sentence;
  *   (c) a right paste (query stripped) is saved in the comic (IndexedDB, polled)
  *       and the next tab opens THAT chat; history "Copy again" too;
  *   (d) one Ctrl+Z forgets it again; Ctrl+Y brings it back; 🆕 New chat forgets;
@@ -70,11 +72,21 @@ const clipboardText = (page) => page.evaluate(async () => {
   try { return await navigator.clipboard.readText(); } catch { return ''; }
 });
 
-async function openPlace(page) {
-  await page.getByRole('button', { name: /Make with ChatGPT/ }).first().click();
+async function pickPlace(page) {
   const place = page.getByRole('button', { name: /A place/ });
   if (!(await place.isVisible())) await page.getByRole('button', { name: /A scene/ }).click();
   await place.click();
+}
+
+async function openPlace(page) {
+  await page.getByRole('button', { name: /Make with ChatGPT/ }).first().click();
+  await pickPlace(page);
+}
+
+/** Open ✨ again from the toolbar (the dialog has stepped aside). */
+async function reopenDialog(page) {
+  await expect(page.locator('dialog.aipic-dialog')).toBeHidden({ timeout: 6000 });
+  await page.getByRole('button', { name: /Make with ChatGPT/ }).first().click();
 }
 
 /** Press the copy link; return the URL of the tab it opened (closed at once), or null. */
@@ -101,7 +113,10 @@ test('one chat per comic: ask, refuse, keep, follow, undo, forget, nothing sent'
   expect(first).toBe('https://chatgpt.com/');
   await expect.poll(() => clipboardText(page), { timeout: 5000 }).toMatch(/children's comic/);
 
-  // (b) the card asks; a wrong paste gets the sentence
+  // (b) the dialog steps aside by itself (no card at the copy: main's
+  //     behaviour); it asks the NEXT time it opens, when the chat has a link
+  //     the child can paste because the first message has been sent.
+  await reopenDialog(page);
   await expect(chat).toHaveAttribute('data-chat', 'asking');
   await expect(chat).toContainText('Keep using this ChatGPT chat for this comic?');
   await chat.locator('input[name=aipic-chat-link]').fill('https://example.com/c/nope');
@@ -114,7 +129,10 @@ test('one chat per comic: ask, refuse, keep, follow, undo, forget, nothing sent'
   await expect(chat).toHaveAttribute('data-chat', 'saved');
   await expect(chat).toContainText('💬 This comic has its own ChatGPT chat ✓');
   await expect.poll(() => savedChatUrl(page), { timeout: 10000 }).toBe(CHAT);
+  // The request step's copy button goes to the comic's own chat now.
+  await pickPlace(page);
   expect(await copyAndOpen(page)).toBe(CHAT);
+  await reopenDialog(page);
   await page.getByRole('button', { name: /My past requests/ }).click();
   expect(await copyAndOpen(page, '📋 Copy again')).toBe(CHAT);
   await page.keyboard.press('Escape');

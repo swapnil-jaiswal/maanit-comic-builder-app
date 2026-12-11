@@ -453,6 +453,25 @@ function castStoreFor(editor) {
 /** The one open dialog, or null. */
 let current = null;
 
+/**
+ * The comics in which a request has already been copied in this session, by
+ * comic id. The ✨ dialog offers to keep the chat the NEXT time it opens for
+ * such a comic: by then ChatGPT has given the new chat its own address, and
+ * the saved link is worth pasting. Kept in memory only, so the comic file is
+ * untouched and a reload asks nothing.
+ * @type {Set<string>}
+ */
+const copiedComics = new Set();
+
+/**
+ * Note that a request was copied in this comic, so the next opening of the
+ * dialog can offer to keep the ChatGPT chat that copy opened.
+ * @param {{ id?: string } | null | undefined} comic
+ */
+function noteCopied(comic) {
+  if (comic && typeof comic.id === 'string' && comic.id) copiedComics.add(comic.id);
+}
+
 function closeDialog() {
   if (!current) return;
   const { dialog, offs } = current;
@@ -610,13 +629,18 @@ function openDialog(editor) {
   }
 
   /**
-   * The first copy in a comic with no chat of its own offers to keep one:
-   * at most once per opening of the dialog, never again after "Not now"
-   * (decision 3). Nothing to ask while the comic already has its chat.
+   * The dialog offers to keep the comic's chat the next time it opens, in a
+   * comic whose request was copied earlier and which still has no chat of its
+   * own: the copy's tab is a brand-new chat then, and only after the child has
+   * sent the first message does ChatGPT give it an address to paste. Asked at
+   * most once per opening, and nothing at all while the comic has its chat
+   * (decision 3, lead's timing).
    * @returns {boolean} true when the asking card is now on the screen
    */
   function askAboutChat() {
-    if (hasChat(editor.comic) || state.chatAsked) return false;
+    const comic = editor.comic;
+    if (!comic || hasChat(comic) || state.chatAsked) return false;
+    if (!copiedComics.has(comic.id)) return false;
     state.chatAsked = true;
     state.chatAsking = true;
     state.chatMessage = null;
@@ -624,16 +648,17 @@ function openDialog(editor) {
   }
 
   /**
-   * The card ./chat/card.js draws: the saved line once the comic has its own
-   * chat, the paste card while it is being asked, nothing otherwise. The
-   * dialog keeps the answers, the card keeps the words.
+   * The one chat card of the dialog, at its top: the paste card while it is
+   * being asked, else the saved line once the comic has its own chat, else
+   * nothing. The dialog keeps the answers, the card keeps the words.
    * @returns {HTMLElement | null}
    */
   function chatCard() {
     const saved = hasChat(editor.comic);
+    if (!saved && !state.chatAsking) return null;
     return renderChatCard({
       saved,
-      asking: !saved && state.chatAsking,
+      asking: !saved,
       message: state.chatMessage,
       draft: state.chatDraft,
     }, {
@@ -1544,19 +1569,15 @@ function openDialog(editor) {
       }
       state.copied = true;
       state.message = '';
-      // The first copy in a comic with no chat of its own offers to keep one.
-      const asking = askAboutChat();
+      // The chat this copy opened gets its link only after the first message,
+      // so the dialog offers to keep it the NEXT time it opens (no card now,
+      // and the dialog steps aside below exactly as it always did).
+      noteCopied(editor.comic);
       if (mode === 'sticker') {
         // The sticker step does not step out of the way: it stays with its
         // next move highlighted, because the child comes back to this very
         // dialog with the picture. The whole step is drawn again so the 1-2-3
         // and the highlighted button move on together.
-        render();
-        return;
-      }
-      if (asking) {
-        // The card asks a question, so the dialog must not step out of the
-        // way; the copy's own steps are drawn again underneath it.
         render();
         return;
       }
@@ -1675,10 +1696,6 @@ function openDialog(editor) {
       render();
     }));
     frag.append(actions);
-    // The comic's own chat, right where the child just copied: between the
-    // buttons they pressed and the line that says what happened (plan a).
-    const chat = chatCard();
-    if (chat) frag.append(chat);
     paintStatus(status);
     frag.append(status);
     frag.append(tipsBlock());
@@ -1742,9 +1759,9 @@ function openDialog(editor) {
         notePendingSaved(entry);
         saveArtLook();
       }
-      // The first copy of a comic with no chat of its own offers to keep one
-      // here too; the card lives above the list, so the step is drawn again.
-      if (askAboutChat()) render();
+      // The next opening of the dialog offers to keep this chat, when the
+      // comic has none yet: the chat has its link by then.
+      noteCopied(editor.comic);
     }, () => {
       status.textContent = '';
       status.append(el('p', 'aipic-message', COPY_AGAIN));
@@ -1781,9 +1798,6 @@ function openDialog(editor) {
     const status = el('div', 'aipic-status');
     status.setAttribute('role', 'status');
     frag.append(el('h2', 'aipic-question', '🕘 My past requests'));
-    // The comic's own chat above the list: what every "Copy again" goes to.
-    const chat = chatCard();
-    if (chat) frag.append(chat);
 
     if (list.length === 0) {
       frag.append(el('p', 'aipic-tip', 'No requests yet.'));
@@ -1863,6 +1877,10 @@ function openDialog(editor) {
     if (state.step === 'history') frag.append(historyStep());
     else if (state.step === 'request') frag.append(requestStep());
     else frag.append(pickStep());
+    // The comic's own chat, at the top of the dialog whatever the step: the
+    // ask when it is due (the next opening after a copy), else the saved line.
+    const chat = chatCard();
+    if (chat) frag.insertBefore(chat, frag.firstChild);
     pinActions(frag);
     body.append(frag);
     foot.hidden = foot.childElementCount === 0;
@@ -1880,6 +1898,7 @@ function openDialog(editor) {
     state.chatAsking = false;
     state.chatMessage = null;
     state.chatDraft = '';
+    askAboutChat();
     render();
   }
 
@@ -1890,6 +1909,9 @@ function openDialog(editor) {
     editor.on('page', onChanged),
     () => clearTimeout(autoCloseTimer),
   );
+  // A comic whose request was copied earlier, reopened with no chat of its
+  // own yet: ask now, while the dialog opens, at the top of it.
+  askAboutChat();
   render();
   document.body.append(dialog);
   if (typeof dialog.showModal === 'function') dialog.showModal();
