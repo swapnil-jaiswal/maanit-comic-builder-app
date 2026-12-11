@@ -159,7 +159,7 @@ export function stickerPixels(data, width, height) {
   // A picture whose background is already see-through needs no cutting: its own
   // holes are the background, and keying white on top of them would eat white
   // eyes, teeth and highlights instead.
-  if (!hasSeeThrough(work, w, h)) removeBackground(work, w, h);
+  if (!hasSeeThrough(work, w, h)) removeBackground(work, w, h, { trimEdge: false });
   const box = trimTransparent(work, w, h);
   if (!box) throw new Error(NOTHING_LEFT);
 
