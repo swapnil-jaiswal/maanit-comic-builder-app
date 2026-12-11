@@ -18,10 +18,16 @@ import { openViewer } from '../flipbook/viewer.js';
 import { objectCentre } from '../flipbook/place.js';
 import { offerFile, isPhoneView } from '../../core/shareFile.js';
 import { mountMotion, pageHasMotion } from './motion/layer.js';
-import { createReveal } from './motion/reveal.js';
+import { createReveal, motionGroups } from './motion/reveal.js';
 import { prefersReducedMotion, watchHidden } from './motion/presets.js';
 
 const STYLE_ID = 'export-style';
+
+/**
+ * A picture with nothing in it: the layers above the bottom one carry this and
+ * their own moving things, so they never paint over the layer below.
+ */
+const CLEAR_PICTURE = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
 
 const CSS = `
 .export-popover {
@@ -391,8 +397,13 @@ function openReader(editor) {
   revealHost.style.cssText = 'position:absolute;left:0;top:0;width:0;height:0;pointer-events:none;';
   stage.append(motionHost, revealHost);
 
-  /** @type {null | { pause(): void, play(): void, replay(): void, destroy(): void }} */
-  let motion = null;
+  /**
+   * The moving layers on screen: one per reading stop that has something
+   * moving, so a covered panel's moves wait for it. `live` says whether that
+   * layer is running now (a covered panel's is not).
+   * @type {{ stop: number, layer: object, live: boolean }[]}
+   */
+  let motions = [];
   /** @type {null | { next(): boolean, showAll(): void, shown(): number, total(): number, destroy(): void }} */
   let reveal = null;
   /** Stop a half-made layer landing after its page has gone. */
@@ -416,18 +427,18 @@ function openReader(editor) {
     }
   }
 
-  /** Take the moving layer away: nothing left running, no nodes left behind. */
+  /** Take the moving layers away: nothing left running, no nodes left behind. */
   function stopMotion() {
     motionToken += 1;
     if (hiddenWatch) {
       hiddenWatch();
       hiddenWatch = null;
     }
-    if (motion) {
-      const gone = motion;
-      motion = null;
+    const gone = motions;
+    motions = [];
+    for (const entry of gone) {
       try {
-        gone.destroy();
+        entry.layer.destroy();
       } catch (e) {
         console.error(e);
       }
@@ -496,28 +507,108 @@ function openReader(editor) {
     }
   }
 
-  /** The layer itself, or null when it could not be made. */
-  async function makeLayer(page) {
-    try {
-      return await mountMotion({
-        host: motionHost,
-        comic: editor.comic,
-        page,
-        assets: editor.assets,
-        scale: motionHost.clientWidth / editor.comic.page.width,
-        reducedMotion: false,
-        once: false,
-        renderPageImage: renderForLayer,
-      });
-    } catch (e) {
-      console.error(e);
-      return null;
+  /**
+   * One layer per reading stop, bottom first. Only the bottom layer paints the
+   * still page, because each layer's own still would otherwise sit on top of
+   * the layer below and hide its moving things; the layers above carry a clear
+   * picture and only their own movers.
+   * @param {object} page
+   * @returns {Promise<{ stop: number, layer: object }[]>}
+   */
+  async function makeLayers(page) {
+    const comic = editor.comic;
+    const scale = motionHost.clientWidth / comic.page.width;
+    const { groups, still } = motionGroups(comic, page, { whole });
+    if (!groups.length) return [];
+    let stillUrl = null;
+    if (still) {
+      try {
+        stillUrl = await renderForLayer(comic, still, {
+          width: Math.max(1, Math.round(comic.page.width * scale)),
+          quality: 0.85,
+        });
+      } catch (e) {
+        console.error(e);
+        return [];
+      }
+    }
+    const out = [];
+    for (let i = 0; i < groups.length; i++) {
+      const group = groups[i];
+      const picture = i === 0
+        ? (stillUrl ? async () => stillUrl : renderForLayer)
+        : async () => CLEAR_PICTURE;
+      let layer = null;
+      try {
+        layer = await mountMotion({
+          host: motionHost,
+          comic,
+          page: group.page,
+          assets: editor.assets,
+          scale,
+          reducedMotion: false,
+          once: false,
+          renderPageImage: picture,
+        });
+      } catch (e) {
+        console.error(e);
+      }
+      if (layer) out.push({ stop: group.stop, layer });
+    }
+    return out;
+  }
+
+  /** The last stop the reader can see; every stop when the page is read whole. */
+  function shownStops() {
+    if (whole || !reveal) return Infinity;
+    return reveal.shown();
+  }
+
+  /** Run the layers of the stops on screen; hold the covered ones still. */
+  function syncMotions() {
+    const shown = shownStops();
+    for (const entry of motions) {
+      // Pause is the child's own switch: until Replay, nothing starts again.
+      const awake = !userPaused && entry.stop < shown;
+      if (awake === entry.live) continue;
+      entry.live = awake;
+      try {
+        if (awake) entry.layer.play();
+        else entry.layer.pause();
+      } catch (e) {
+        console.error(e);
+      }
+    }
+  }
+
+  /** Stop every layer, whether or not it is on screen. */
+  function pauseMotions() {
+    for (const entry of motions) {
+      try {
+        entry.layer.pause();
+      } catch (e) {
+        console.error(e);
+      }
+    }
+  }
+
+  /** Start again every layer that is on screen. */
+  function playMotions() {
+    for (const entry of motions) {
+      if (!entry.live) continue;
+      try {
+        entry.layer.play();
+      } catch (e) {
+        console.error(e);
+      }
     }
   }
 
   /**
-   * Draw the finished still page, then put the moving things over it. A page
-   * with nothing moving, and reduced motion, keep the still page they have.
+   * Draw the finished still page, then the moving things over it, one layer per
+   * reading stop. A page with nothing moving, and reduced motion, keep the
+   * still page they have. Nothing runs on a panel that is still covered: its
+   * layer is made, then held, and started when the reader uncovers it.
    * @param {object} page
    * @param {number} at
    */
@@ -526,21 +617,31 @@ function openReader(editor) {
     placeLayers();
     if (prefersReducedMotion(window)) return;
     if (!hasMotion(page)) return;
-    const layer = await makeLayer(page);
-    // The page was turned, resized or closed while the layer was being made.
-    if (!layer || closed || mine !== motionToken || at !== index) {
-      if (layer) layer.destroy();
+    const made = await makeLayers(page);
+    // The page was turned, resized or closed while the layers were being made.
+    if (!made.length || closed || mine !== motionToken || at !== index) {
+      for (const entry of made) {
+        try {
+          entry.layer.destroy();
+        } catch (e) {
+          console.error(e);
+        }
+      }
       return;
     }
-    motion = layer;
+    motions = made.map((entry) => ({ ...entry, live: false }));
+    // Every layer starts playing as it is made; hold them all until the reader
+    // has actually uncovered the panel they belong to.
+    pauseMotions();
     pauseBtn.hidden = false;
     replayBtn.hidden = false;
     // Nothing runs while the tab is hidden; coming back does not overrule Pause.
     hiddenWatch = watchHidden(document, (hidden) => {
-      if (!motion) return;
-      if (hidden) motion.pause();
-      else if (!userPaused) motion.play();
+      if (!motions.length) return;
+      if (hidden) pauseMotions();
+      else if (!userPaused) playMotions();
     });
+    if (!userPaused) syncMotions();
     placeLayers();
   }
 
@@ -667,6 +768,9 @@ function openReader(editor) {
     if (!whole && reveal) {
       // `next()` uncovers one panel and says whether there was one to uncover.
       if (reveal.next()) {
+        // The panel that has just appeared starts its moves now; the ones still
+        // covered stay still.
+        syncMotions();
         updateNext();
         return;
       }
@@ -849,19 +953,30 @@ function openReader(editor) {
   backBtn.addEventListener('click', () => showPage(index - 1));
   nextBtn.addEventListener('click', goNext);
   pauseBtn.addEventListener('click', () => {
-    if (!motion) return;
+    if (!motions.length) return;
     userPaused = true;
-    motion.pause();
+    pauseMotions();
   });
   replayBtn.addEventListener('click', () => {
-    if (!motion) return;
+    if (!motions.length) return;
     userPaused = false;
-    motion.replay();
+    // Replay what the reader can see; a covered panel waits for its own turn.
+    syncMotions();
+    for (const entry of motions) {
+      if (!entry.live) continue;
+      try {
+        entry.layer.replay();
+      } catch (e) {
+        console.error(e);
+      }
+    }
   });
   wholeBtn.addEventListener('click', () => {
     whole = !whole;
     wholeBtn.setAttribute('aria-pressed', String(whole));
     buildReveal(editor.comic.pages[index]);
+    // Whole page: everything moves. Panel by panel: only the panels on screen.
+    syncMotions();
   });
   printBtn.addEventListener('click', printAll);
   episodeBtn.addEventListener('click', makeEpisode);

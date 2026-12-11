@@ -13,7 +13,9 @@
  * with one CSS transition — no timer anywhere: only next() moves the story on.
  */
 import { PAGE_SIZES } from '../../../format/shapes.js';
-import { readingStops } from '../../publish/panelOrder.js';
+import { readingStops, readingOrder } from '../../publish/panelOrder.js';
+import { effectivePanels, frameOf } from '../../panels/effective.js';
+import { movingIds, MAX_MOVERS } from './layer.js';
 
 /** How long one cover takes to fade out. A transition, never a timer. */
 const FADE_MS = 260;
@@ -42,9 +44,13 @@ function pageSizeOf(comic) {
  * nothing safe to hide. The page is copied before it is asked, because
  * readingStops() writes its coverage flag on the page it is given and the comic
  * itself is never changed by reading it.
+ *
+ * Each rectangle keeps the stop's `kind` ('title', 'panel' or 'story'), so a
+ * caller can tell a picture's stop from the title bar and the narration block.
  * @param {object} comic
  * @param {object} page
- * @returns {{ whole: boolean, rects: { x: number, y: number, w: number, h: number }[] }}
+ * @returns {{ whole: boolean, rects: { x: number, y: number, w: number, h: number,
+ *   kind: 'title'|'panel'|'story' }[] }}
  */
 export function revealPlan(comic, page) {
   if (!page || typeof page !== 'object') return { whole: true, rects: [] };
@@ -56,8 +62,118 @@ export function revealPlan(comic, page) {
     y: stop.y * height,
     w: stop.w * width,
     h: stop.h * height,
+    kind: stop.kind,
   }));
   return { whole: copy.uncovered === true, rects };
+}
+
+/**
+ * Which reading stop a thing on the page belongs to: the index of the rectangle
+ * in `plan.rects` that holds it, or 0 for a thing that has no panel of its own
+ * (a picture across two panels, or a page with no panels to read).
+ *
+ * The picture stops are matched the way the reader itself pairs a stop with a
+ * panel (publish/panelOrder.js: a panel's stop is that panel grown to hold what
+ * is drawn in it), so a moving thing waits for the panel it is drawn in.
+ *
+ * @param {object} comic
+ * @param {object} page
+ * @param {{ id?: string } } object
+ * @param {{ whole: boolean, rects: { x: number, y: number, w: number, h: number,
+ *   kind: 'title'|'panel'|'story' }[] }} plan
+ * @returns {number}
+ */
+export function stopOf(comic, page, object, plan) {
+  const rects = plan && Array.isArray(plan.rects) ? plan.rects : [];
+  if (!object || !rects.length) return 0;
+  const frames = effectivePanels(comic, page) || [];
+  // A thing's own panel, when that panel still exists; otherwise the frame that holds it.
+  let frame = -1;
+  if (frames.length) {
+    const panelId = object.panelId;
+    if (typeof panelId === 'string' && panelId) frame = frames.findIndex((f) => f.id === panelId);
+    if (frame < 0) frame = frameOf(object, frames);
+  }
+  const place = frame >= 0 ? readingOrder(frames).indexOf(frame) : -1;
+  if (place >= 0) {
+    // The picture stops appear in reading order, after any title stop.
+    let seen = 0;
+    for (let i = 0; i < rects.length; i++) {
+      if (rects[i].kind !== 'panel') continue;
+      if (seen === place) return i;
+      seen += 1;
+    }
+  }
+  // No panel of its own: it sits in the title bar or the narration block, or it
+  // is a picture across the page, which is read whole (stop 0).
+  const x = Number(object.x) || 0;
+  const y = Number(object.y) || 0;
+  const cx = x + (Number(object.w) || 0) / 2;
+  const cy = y + (Number(object.h) || 0) / 2;
+  for (let i = rects.length - 1; i >= 0; i--) {
+    const rect = rects[i];
+    if (rect.kind === 'panel') continue;
+    if (cx >= rect.x && cx <= rect.x + rect.w && cy >= rect.y && cy <= rect.y + rect.h) return i;
+  }
+  return 0;
+}
+
+/**
+ * The moving things of a page, split into the reading stops they belong to,
+ * plus the one still picture every layer shows.
+ *
+ * A page read whole is a single group holding the page itself, drawn the way it
+ * always was. A page read panel by panel gives one group per picture with
+ * something moving in it, so a covered picture's moves can wait for it and only
+ * start when the reader uncovers that panel.
+ *
+ * The bubbles that pop in after a slide travel with the slide's own group, and
+ * are left out of the still picture, so they arrive when the slide ends and not
+ * before.
+ *
+ * @param {object} comic
+ * @param {object} page
+ * @param {{ whole?: boolean }} [opts]
+ * @returns {{ whole: boolean, groups: { stop: number, page: object }[], still: object | null }}
+ */
+export function motionGroups(comic, page, opts = {}) {
+  const objects = page && Array.isArray(page.objects) ? page.objects : [];
+  const moving = new Set(movingIds(page).slice(0, MAX_MOVERS));
+  if (!moving.size) return { whole: true, groups: [], still: null };
+  const plan = revealPlan(comic, page);
+  const whole = opts.whole === true || plan.whole || plan.rects.length < 2;
+  /** @param {object} object @returns {number} */
+  const stopOfThing = (object) => (whole ? 0 : stopOf(comic, page, object, plan));
+  /** @type {Map<number, object[]>} */
+  const groups = new Map();
+  /** The stops that hold a slide: their bubbles arrive when it ends. */
+  const slideStops = new Set();
+  for (const object of objects) {
+    if (!object || !moving.has(object.id)) continue;
+    const stop = stopOfThing(object);
+    if (!groups.has(stop)) groups.set(stop, []);
+    groups.get(stop).push(object);
+    if (typeof object.slideFrom === 'string' && object.slideFrom !== '') slideStops.add(stop);
+  }
+  if (!groups.size) return { whole, groups: [], still: null };
+  if (whole) return { whole, groups: [{ stop: 0, page }], still: null };
+  for (const object of objects) {
+    if (!object || object.type !== 'bubble' || moving.has(object.id)) continue;
+    const stop = stopOfThing(object);
+    if (!slideStops.has(stop) || !groups.has(stop)) continue;
+    if (!groups.get(stop).some((thing) => thing.id === object.id)) groups.get(stop).push(object);
+  }
+  // The still picture has nothing moving in it and none of those bubbles: each
+  // layer above it draws its own, at the moment its panel is read.
+  const hidden = new Set();
+  for (const list of groups.values()) for (const object of list) hidden.add(object.id);
+  return {
+    whole,
+    groups: [...groups.entries()]
+      .sort((a, b) => a[0] - b[0])
+      .map(([stop, list]) => ({ stop, page: { ...page, objects: list } })),
+    still: { ...page, objects: objects.filter((object) => object && !hidden.has(object.id)) },
+  };
 }
 
 /**
@@ -70,6 +186,10 @@ export function revealPlan(comic, page) {
  * the caller can count what is still hidden. The first stop is shown before
  * anything is covered, so a page always opens on its title or first picture.
  * With `whole` (or an uncovered page) nothing is covered at all.
+ *
+ * A child who asked for less motion is shown the finished whole page: reduced
+ * motion puts the page in the same state as `whole`, so not one cover is made
+ * and no panel is ever hidden.
  *
  * @param {{
  *   host: HTMLElement,
@@ -90,7 +210,8 @@ export function createReveal(opts = {}) {
   const plan = revealPlan(opts.comic, opts.page);
   const rects = plan.rects;
   const total = rects.length;
-  const whole = opts.whole === true || plan.whole;
+  // Reduced motion: the whole page, finished, with nothing covered and no fade.
+  const whole = opts.whole === true || plan.whole || reduced;
   const { width, height } = pageSizeOf(opts.comic);
 
   /** The covers, one per stop that is not the first: covers[i] covers rects[i + 1]. */
