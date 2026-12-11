@@ -109,14 +109,21 @@ describe('format 7: a fancy title', () => {
   it('needs a look, and belongs to a caption only', () => {
     expect(errs([cap({ colours: 'red' })])).toMatch(/fancy\.look/);
     expect(errs([cap('huge')])).toMatch(/fancy/);
-    // A stray fancy on a bubble is ignored by the file checker, exactly the way
-    // a stray box on a bubble is: a change of type must never damage a comic.
-    // A writer asking first still gets told no.
+    // A stray fancy on a bubble is refused by the file checker, like a stray
+    // box 'none' on a bubble; a writer asking first is told no as well.
     const bubble = createObject('bubble', { text: 'hi', style: 'speech', tail: { x: 0, y: 0 }, fancy: { look: 'hero' } });
-    expect(errs([bubble])).toBe('[]');
+    expect(errs([bubble])).toMatch(/fancy/);
     const got = [];
     validateFancy(bubble, 'o', (p, m) => got.push([p, m]));
     expect(JSON.stringify(got)).toMatch(/fancy/);
+  });
+
+  it('refuses a fancy part it does not know', () => {
+    expect(errs([cap({ look: 'hero', size: 9 })])).toMatch(/fancy\.size/);
+    expect(errs([cap({ look: 'hero', colours: 'gold', curve: 2, pop: true })])).not.toMatch(/fancy/);
+    const got = [];
+    validateFancy(cap({ look: 'hero', extra: 1 }), 'o', (p) => got.push(p));
+    expect(got).toEqual(['o.fancy.extra']);
   });
 
   it('is absent on an ordinary caption, so an old comic keeps every byte', () => {

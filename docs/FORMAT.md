@@ -436,6 +436,5 @@ format 4 fields, so the file needs nothing new for them, and the child may chang
   same names, so the two cannot drift.
 - A caption with `fancy` is drawn as a title by the captions package; a caption without it is an
   ordinary caption. The rest of the caption object (its box, its `text`, its font) still applies.
-- A `fancy` on anything but a caption is ignored by the file checker, the way a stray `box` on a
-  bubble is: a change of type must never make a saved comic unopenable. `validateFancy` alone
-  refuses it, so a writer that asks first is told no.
+- A `fancy` on anything but a caption is refused by the file checker, the way a stray `box: "none"` on a
+  bubble is, and so is a `fancy` part other than `look`, `colours`, `curve` and `pop`.

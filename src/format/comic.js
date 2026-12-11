@@ -533,6 +533,9 @@ export function checkObjectFields(o, q, err, ctx) {
   // Version 7: the read-only motion names. Never a moving position, never an
   // unknown name (see motion.js), and only on the kinds that can move.
   validateMotion(o, q, err);
+  // Version 7: a caption's `fancy` title. Checked here for every type, so a
+  // stray one on a bubble or sticker is refused the way a stray box 'none' is.
+  validateFancy(o, q, err);
 }
 
 /**
@@ -564,7 +567,6 @@ export function checkObjectBody(o, q, err, ctx) {
       // and handed to look.js without it.
       if (o.box === NO_BOX) validateLook({ ...o, box: undefined }, q, err);
       else validateLook(o, q, err);
-      validateFancy(o, q, err);
       break;
     case 'sfx':
       checkText(o, q, err);
@@ -711,6 +713,9 @@ export function validateFancy(o, q, err) {
   if (o.type !== 'caption') return err(`${q}.fancy`, 'only a caption has a fancy title');
   const f = o.fancy;
   if (!isObj(f)) return err(`${q}.fancy`, 'must be an object');
+  for (const key of Object.keys(f)) {
+    if (!FANCY_KEYS.includes(key)) err(`${q}.fancy.${key}`, `unknown part; use ${FANCY_KEYS.join(', ')}`);
+  }
   if (!FANCY_LOOK_IDS.includes(f.look)) {
     err(`${q}.fancy.look`, f.look === undefined ? 'needs a look' : `must be ${FANCY_LOOK_IDS.join(', ')}`);
   }

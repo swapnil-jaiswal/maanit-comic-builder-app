@@ -53,7 +53,11 @@ export function mountFancyPanel(container, { object, onChange, onCover }) {
   };
 
   const change = (part) => {
-    const next = { ...fancyOf(current), ...part };
+    // A plain caption has no fancy yet: its first look pick starts from that
+    // look's own colours and curve, not from Hero's.
+    const plain = !(current && current.fancy && typeof current.fancy === 'object');
+    const base = plain && part.look ? defaultFancy(part.look) : fancyOf(current);
+    const next = { ...base, ...part };
     onChange({ fancy: next });
   };
 
