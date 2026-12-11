@@ -502,6 +502,23 @@ async function runSync({
     typeof api.getMeta === 'function' ? (await api.getMeta(fileId)) || null : fallback
   );
 
+  /**
+   * Has the "(from Drive)" copy of a paused pair been edited here since the run
+   * that made it? The stamp the pair's own run recorded for that row is in
+   * `last`; a row whose time differs was changed after the copy was saved, so
+   * the change is the child's and is never written over by the version from
+   * Drive. A row `last` says nothing about (a record written before the stamp
+   * was kept) is left to the old behaviour.
+   * @param {string} castId
+   * @param {object} row the row as it is here now
+   * @returns {boolean}
+   */
+  const editedSince = (castId, row) => {
+    const seen = castId ? last[castId] : null;
+    if (!seen || !seen.updatedAt || !row) return false;
+    return String(seen.updatedAt) !== String(row.updatedAt || '');
+  };
+
   /** What to call the item of an action: its own name if this run has read it,
    *  the row's name, or the file's own name. */
   const nameIn = (action) => String(
@@ -723,8 +740,8 @@ async function runSync({
       throw new Error('The Drive copy changed again while it was being read.');
     }
     // The newest version takes the copy's place. `expectUpdatedAt` keeps a copy
-    // the child edited in the meantime: that write is refused, and the pair is
-    // tried again next time.
+    // the child edits while this runs: that write is refused, and the edit is
+    // kept as the child's own work instead (keepEditedCopy).
     const fresh = { ...keepBothCopy(theirs, 'from Drive', now), castId: record.copyId };
     let saved;
     try {
@@ -737,7 +754,11 @@ async function runSync({
       }
       throw e;
     }
-    if (!saved) throw new Error('The newest copy from Drive could not be saved.');
+    if (!saved) {
+      // The copy was edited here while this run was under way: the version just
+      // read is kept beside the edit instead of over it.
+      return keepEditedCopy(action, record, mine, copy, meta, theirs);
+    }
     releaseCastPictures(theirs);
     written.add(saved.castId);
     const renamed = await renameLocal(action.castId, mine);
@@ -773,6 +794,45 @@ async function runSync({
     counts.received += 1;
     step(`Both copies of ${nameOf(mine)} are kept`);
     return true;
+  };
+
+  /**
+   * Keep the newest version from Drive beside a "(from Drive)" copy the child
+   * edited while the pair was paused.
+   *
+   * The edit is the child's own work, so that row is left exactly as it is and
+   * goes up as a file of its own — never written over by the version from Drive.
+   * The newest version comes down in a copy with an id of its own (the recorded
+   * id holds the edit), this laptop's version goes up as its own file, the file
+   * read is relabelled to stand for the new copy, and the record is closed. A
+   * write refused here used to leave the pair failing on every sync for ever;
+   * now nothing is overwritten and nothing is lost.
+   * @param {object} action the plan's action for this item
+   * @param {{ copyId: string, fileId: string }} record what the earlier run kept
+   * @param {object} mine the item as this laptop holds it now
+   * @param {object} copy the copy-from-Drive row as the record was read
+   * @param {object} meta the file's meta as this run read it
+   * @param {object} [alreadyRead] the file's item, when the caller has read it
+   * @returns {Promise<boolean>} whether the record was dealt with here
+   */
+  const keepEditedCopy = async (action, record, mine, copy, meta, alreadyRead) => {
+    const theirs = alreadyRead || await readItem(record.fileId);
+    const kept = await saveRead(keepBothCopy(theirs, 'from Drive', now));
+    if (!kept) throw new Error('The newest copy from Drive could not be saved.');
+    // The edit goes up as a file of its own, as the row is here now.
+    const edit = (typeof castStore.get === 'function' ? await castStore.get(copy.castId) : null) || copy;
+    const ownFile = (last[copy.castId] && last[copy.castId].fileId && last[copy.castId].fileId !== record.fileId)
+      ? last[copy.castId].fileId : undefined;
+    const made = await sendItem(edit, ownFile);
+    last[copy.castId] = { updatedAt: String(edit.updatedAt || ''), fileId: made.id };
+    written.add(copy.castId);
+    counts.sent += 1;
+    // The record names the new copy from here on, so a run that ends before the
+    // pair is finished cannot put the newest version over the edit.
+    const record2 = { ...record, copyId: kept.castId };
+    pending[action.castId] = record2;
+    remember();
+    return finishPair(action, record2, mine, kept, meta);
   };
 
   /**
@@ -871,6 +931,9 @@ async function runSync({
     // Gone from Drive, or in its bin: never a write, and the pair is finished
     // with both copies as files of their own.
     if (!meta || meta.trashed) return finishPair(action, record, mine, copy, null);
+    // The copy was edited here since the record was made: the edit is the
+    // child's own work and is never written over.
+    if (editedSince(record.copyId, copy)) return keepEditedCopy(action, record, mine, copy, meta);
     if (movedSince(record, meta)) return keepNewestRemote(action, record, mine, copy, meta);
     return finishPair(action, record, mine, copy, meta);
   };
