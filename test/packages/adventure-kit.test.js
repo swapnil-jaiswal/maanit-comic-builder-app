@@ -8,12 +8,16 @@
  * plain objects per page, backgrounds first, then the hero.
  */
 import { describe, it, expect } from 'vitest';
+import 'fake-indexeddb/auto';
+import { IDBFactory } from 'fake-indexeddb';
+import { AssetStore } from '../../src/core/assets.js';
+import { ComicStore } from '../../src/save/projects.js';
 import { createComic, createObject, createPage } from '../../src/format/comic.js';
 import { pictureCharacter } from '../../src/packages/mychars/poses.js';
 import { effectivePanels } from '../../src/packages/panels/effective.js';
 import { readingOrder } from '../../src/packages/publish/panelOrder.js';
 import {
-  adventureBoard, kitArt, kitHeroOf, kitHeroes, kitPlaces, readableCastHero,
+  adventureBoard, freeKitCrops, kitArt, kitHeroOf, kitHeroes, kitPlaces, readableCastHero,
 } from '../../src/packages/storyboard/kit.js';
 
 const H = (c) => c.repeat(64);
@@ -203,5 +207,95 @@ describe('the places the kit offers (review C2-4)', () => {
     const comic = createComic('test');
     comic.pages = [createPage('story', '1')];
     expect(kitPlaces(comic)).toEqual([]);
+  });
+});
+
+/**
+ * The cut pictures a stopped press leaves behind (review B2): pictures are
+ * stored once per hash and shared by every comic and by 🧺 My cast, and a kit
+ * cut is the same bytes every time the same place is put on the same panel
+ * shape — so freeing a cut is only ever safe through the shared-picture guards.
+ */
+describe('freeKitCrops', () => {
+  /** A picture of some bytes that are this test's own. */
+  function picture(n) {
+    return new Blob([new Uint8Array([n, 21, 21, 21, n])], { type: 'image/png' });
+  }
+
+  /** A picture store and My comics on a database of their own, per test. */
+  async function stores() {
+    const idb = new IDBFactory();
+    const assets = await AssetStore.open(idb);
+    const db = await new Promise((resolve, reject) => {
+      const req = idb.open('comic-studio', 5);
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+    return { assets, comicStore: new ComicStore(db, { requests: null }) };
+  }
+
+  it('keeps a cut another comic shows, and frees the one this press stored on its own', async () => {
+    const { assets, comicStore } = await stores();
+    const shared = await assets.put(picture(1), { width: 40, height: 30 });
+    const mine = await assets.put(picture(2), { width: 50, height: 30 });
+    // Comic A was saved with the very same cut: same place, same panel shape.
+    const other = createComic('Comic A');
+    other.id = 'comic-a';
+    other.assets[shared.hash] = { hash: shared.hash, mime: 'image/png', width: 40, height: 30 };
+    await comicStore.save(other);
+    const stopping = createComic('Comic B');
+    stopping.id = 'comic-b';
+    // Both hashes are in the press's ledger: the guards, not the ledger alone,
+    // are what keeps Comic A's picture.
+    const gone = await freeKitCrops(assets, new Set([shared.hash, mine.hash]), {
+      comic: stopping, store: comicStore, openComic: stopping,
+    });
+    expect(await assets.has(shared.hash)).toBe(true);
+    expect(await assets.has(mine.hash)).toBe(false);
+    expect(gone).toEqual([mine.hash]);
+  });
+
+  it('keeps a cut the comic that is open still shows', async () => {
+    const { assets, comicStore } = await stores();
+    const held = await assets.put(picture(3), { width: 40, height: 30 });
+    const open = createComic('Open');
+    open.assets[held.hash] = { hash: held.hash, mime: 'image/png', width: 40, height: 30 };
+    // The cut is on a page of the comic that is open: an object shows it.
+    open.pages[0].objects.push(createObject('image', {
+      assetHash: held.hash, x: 10, y: 10, w: 40, h: 30, panelId: null,
+    }));
+    const gone = await freeKitCrops(assets, [held.hash], { comic: null, store: comicStore, openComic: open });
+    expect(await assets.has(held.hash)).toBe(true);
+    expect(gone).toEqual([]);
+  });
+
+  it('frees every cut of a press that was stopped, when no comic shows them', async () => {
+    const { assets, comicStore } = await stores();
+    const one = await assets.put(picture(4), { width: 40, height: 30 });
+    const two = await assets.put(picture(5), { width: 30, height: 30 });
+    const stopping = createComic('Comic B');
+    stopping.id = 'comic-b';
+    const gone = await freeKitCrops(assets, [one.hash, two.hash], {
+      comic: stopping, store: comicStore, openComic: stopping,
+    });
+    expect(gone).toHaveLength(2);
+    expect(await assets.has(one.hash)).toBe(false);
+    expect(await assets.has(two.hash)).toBe(false);
+  });
+
+  it('frees nothing when the press stored nothing of its own', async () => {
+    const { assets, comicStore } = await stores();
+    const kept = await assets.put(picture(6), { width: 40, height: 30 });
+    const gone = await freeKitCrops(assets, new Set(), { comic: null, store: comicStore });
+    expect(gone).toEqual([]);
+    expect(await assets.has(kept.hash)).toBe(true);
+  });
+
+  it('keeps the cuts when the saved comics cannot be asked', async () => {
+    const { assets } = await stores();
+    const kept = await assets.put(picture(7), { width: 40, height: 30 });
+    const gone = await freeKitCrops(assets, [kept.hash], { comic: null, store: null });
+    expect(gone).toEqual([]);
+    expect(await assets.has(kept.hash)).toBe(true);
   });
 });

@@ -13,8 +13,9 @@ import { registry } from '../../core/registry.js';
 import { LIMITS, createObject, createPage, newId } from '../../format/comic.js';
 import { shapeOf } from '../../format/shapes.js';
 import { CastStore } from '../../core/castStore.js';
+import { ComicStore } from '../../save/projects.js';
 import { addAssetCommand } from '../../core/assetEdits.js';
-import { discardIfUnused } from '../../core/castGuard.js';
+import { hashBlob } from '../../core/assets.js';
 import { addObject, addPage, putCharacter } from '../../core/edits.js';
 import { applyLayout } from '../panels/apply.js';
 import { effectivePanels } from '../panels/effective.js';
@@ -23,7 +24,9 @@ import { cropToCover } from '../images/cropCover.js';
 import { ensureMycharsStyles } from '../mychars/index.js';
 import { MAX_NAME, PICTURE_STYLE, cleanLabel } from '../mychars/poses.js';
 import { makeStoryboardPages } from './build.js';
-import { adventureBoard, kitArt, kitHeroOf, kitHeroes, kitPlaces, readableCastHero } from './kit.js';
+import {
+  adventureBoard, freeKitCrops, kitArt, kitHeroOf, kitHeroes, kitPlaces, readableCastHero,
+} from './kit.js';
 import {
   DEFAULT_PANELS_PER_PAGE,
   MAX_BEATS,
@@ -270,7 +273,72 @@ function copyCastCharacter(editor, item) {
 }
 
 /**
- * The setting's pixels cut to each panel shape, one picture per shape: the
+ * Are these bytes already in the store? Asked BEFORE every put, so a picture
+ * that was there before this run — one another comic shows, or one an earlier
+ * press of this tray stored — is never named as this run's to free.
+ * A store that cannot answer counts as "was there": an extra picture costs a
+ * little room, a picture taken away cannot be got back.
+ * @param {{ has?: Function, get?: Function }} assets
+ * @param {Blob} blob
+ * @returns {Promise<boolean>}
+ */
+async function storedBefore(assets, blob) {
+  try {
+    const hash = await hashBlob(blob);
+    if (typeof assets.has === 'function') return await assets.has(hash);
+    if (typeof assets.get === 'function') return Boolean(await assets.get(hash));
+    return true;
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * Are the bytes of this picture still in the store, ready to be drawn? A record
+ * in `comic.assets` or in a My cast item says only that the picture was once
+ * there; a picture whose bytes are gone paints nothing, so the kit asks the
+ * store itself before it makes anything (review S4).
+ * @param {{ get?: Function, has?: Function } | null} assets
+ * @param {string} hash
+ * @returns {Promise<boolean>}
+ */
+async function storedPicture(assets, hash) {
+  if (!assets || typeof hash !== 'string' || !hash) return false;
+  try {
+    if (typeof assets.get === 'function') return Boolean(await assets.get(hash));
+    if (typeof assets.has === 'function') return await assets.has(hash);
+    return true;
+  } catch {
+    // The store could not be read: nothing is made with a picture it cannot draw.
+    return false;
+  }
+}
+
+/** My comics and their bin, read off the database the pictures live in. */
+let savedComics = null;
+
+/**
+ * The comics saved on this device, for the shared-picture guards: a picture is
+ * only let go when no other comic shows it, and that question is asked of the
+ * same store the save path asks (src/save/comicFile.js). A store that cannot be
+ * opened is null, which every caller reads as "the saved comics cannot be
+ * asked": nothing goes.
+ * @param {import('../../core/editor.js').Editor} editor
+ * @returns {Promise<object | null>}
+ */
+async function savedComicsFor(editor) {
+  if (savedComics) return savedComics;
+  try {
+    const castStore = await CastStore.open(undefined, { assets: editor.assets });
+    savedComics = castStore && castStore.db ? new ComicStore(castStore.db) : null;
+  } catch (error) {
+    console.warn('Could not read My comics for the kit:', error);
+    savedComics = null;
+  }
+  return savedComics;
+}
+
+/** The setting's pixels cut to each panel shape, one picture per shape: the
  * format has no crop, so a background that fills a panel without squashing is
  * the centred part of the picture that has the panel's shape (A2's cropToCover,
  * src/packages/images/cropCover.js). The picture's own type goes in, as
@@ -278,16 +346,28 @@ function copyCastCharacter(editor, item) {
  * instead of a PNG several times its size.
  * A shape the picture already has, and a picture that cannot be read, keep the
  * setting itself (the same rule save.js applies: no copy to store).
+ *
+ * The cuts are stored into `crops` and `ledger`, both owned by the caller, so a
+ * cut already put when this throws is freed with the rest (review D2-4). Only a
+ * hash THIS run itself put into the store goes into `ledger`: a cut is the same
+ * bytes as any other cut of the same place at the same panel size, so the store
+ * is asked about the hash BEFORE the put, and a picture that was already there
+ * belongs to another comic or to an earlier press and is never this run's to
+ * free (review: the shared-picture rule).
+ *
+ * `stopped` is asked after every await, so a closed or reopened dialog stops
+ * the cutting before the next picture is stored (review S5).
  * @param {import('../../core/editor.js').Editor} editor
  * @param {object} comic
  * @param {object[]} pages the 4 pages, before they join the comic
  * @param {{ hash: string, width: number, height: number, mime?: string } | null} setting
- * @returns {Promise<Map<string, { hash: string, mime: string, width: number, height: number } | null>>}
+ * @param {Map<string, { hash: string } | null>} crops one entry per panel shape
+ * @param {Set<string>} ledger the hashes this run stored that were not there before
+ * @param {() => boolean} stopped true once this run may not go on
+ * @returns {Promise<void>}
  */
-async function kitCropEntries(editor, comic, pages, setting) {
-  /** @type {Map<string, object | null>} */
-  const found = new Map();
-  if (!setting || !editor.assets) return found;
+async function kitCropEntries(editor, comic, pages, setting, crops, ledger, stopped) {
+  if (!setting || !editor.assets) return;
   const type = typeof setting.mime === 'string' && setting.mime ? setting.mime : 'image/png';
   let blob = null;
   try {
@@ -296,48 +376,47 @@ async function kitCropEntries(editor, comic, pages, setting) {
     // A picture read from the store did not come: the kit still paints with it.
     console.warn('A background could not be read for the kit:', error);
   }
-  if (!blob) return found;
+  if (!blob || stopped()) return;
   for (const page of pages) {
     for (const frame of effectivePanels(comic, page)) {
+      if (stopped()) return;
       const key = `${Math.round(frame.w)}x${Math.round(frame.h)}`;
-      if (found.has(key)) continue;
-      found.set(key, null);
+      if (crops.has(key)) continue;
+      crops.set(key, null);
       try {
         const cut = await cropToCover(blob, setting.width, setting.height, frame, type);
+        if (stopped()) return;
         const whole = cut && cut.width === setting.width && cut.height === setting.height;
-        found.set(key, whole ? null : await editor.assets.put(cut.blob, { width: cut.width, height: cut.height }));
+        if (whole) continue;
+        const known = await storedBefore(editor.assets, cut.blob);
+        if (stopped()) return;
+        const entry = await editor.assets.put(cut.blob, { width: cut.width, height: cut.height });
+        crops.set(key, entry);
+        if (!known && entry && typeof entry.hash === 'string' && entry.hash) ledger.add(entry.hash);
       } catch (error) {
         console.warn('A background could not be cropped for the kit:', error);
       }
     }
   }
-  return found;
 }
 
 /**
- * Take the kit's cropped pictures out of the store again, for a run that stops
- * before it puts them on a page: no comic and no cast refers to them, so the
- * bytes would only take room (review C2-3). A picture another comic already
- * shows is left alone by the check inside discardIfUnused.
+ * Take the kit's cut pictures out of the store again, for a run that stops
+ * before it puts them on a page (review C2-3). Only the hashes this press
+ * itself stored are offered, and they go through the shared-picture guards in
+ * kit.js freeKitCrops — another comic, My cast or a saved comic that shows the
+ * same bytes keeps them.
  * @param {import('../../core/editor.js').Editor} editor
- * @param {Map<string, { hash: string } | null>} crops
- * @param {object} comic the comic the crops were made for
+ * @param {Set<string>} ledger the hashes this press stored itself
+ * @param {object} comic the comic the cuts were made for
  * @returns {Promise<void>}
  */
-async function freeCrops(editor, crops, comic) {
-  if (!crops || !editor.assets) return;
-  const hashes = new Set();
-  for (const entry of crops.values()) {
-    if (entry && typeof entry.hash === 'string' && entry.hash) hashes.add(entry.hash);
-  }
-  for (const hash of hashes) {
-    try {
-      await discardIfUnused(editor.assets, hash, comic, editor.comic);
-    } catch (error) {
-      // A picture that cannot be deleted is a few bytes, never a broken comic.
-      console.warn('A background cut for the kit could not be removed:', error);
-    }
-  }
+async function freeCrops(editor, ledger, comic) {
+  if (!ledger || !ledger.size || !editor.assets) return;
+  const store = await savedComicsFor(editor);
+  await freeKitCrops(editor.assets, ledger, { comic, store, openComic: editor.comic });
+  // The run is over: what is left is someone else's to keep, not this run's.
+  ledger.clear();
 }
 
 /**
@@ -402,6 +481,12 @@ function createUI(editor) {
   let kitPlace = '';
   /** True from the press until the pages are made: one press is one undo step. */
   let kitBusy = false;
+  /**
+   * The opening this dialog is, counted up on every open and every close. A
+   * press remembers the number it began under, so a run that is closed, or
+   * closed and opened again, can never go on to make pages (review S5).
+   */
+  let kitGen = 0;
   /** My cast's picture characters, read once per dialog. */
   let kitCast = [];
   let kitCastAsked = false;
@@ -457,6 +542,10 @@ function createUI(editor) {
     button.className = 'storyboard-toggle';
     button.textContent = label;
     button.setAttribute('aria-pressed', String(Boolean(pressed)));
+    // A press reads and cuts the place for a moment; the two picks cannot be
+    // moved under it, so the pages that are made are the ones on the screen
+    // when the button went down (review S6).
+    if (kitBusy) button.disabled = true;
     if (key) button.dataset.key = key;
     button.addEventListener('click', onPick);
     return button;
@@ -527,29 +616,58 @@ function createUI(editor) {
       .catch((error) => console.warn('Could not read My cast for the kit:', error));
   }
 
+  /**
+   * The hash of the picture the hero's first pose points at, for both kinds of
+   * hero: a picture character of this comic, or a My cast character that will be
+   * copied in. '' when there is no such picture.
+   * @param {object} comic
+   * @param {string} pick
+   * @param {string} castId
+   * @returns {string}
+   */
+  function heroPictureHash(comic, pick, castId) {
+    if (castId) {
+      const item = kitCast.find((one) => one && one.castId === castId);
+      const pictures = item && item.assets && typeof item.assets === 'object' ? item.assets : {};
+      const poses = item && Array.isArray(item.poses) ? item.poses : [];
+      for (const pose of poses) {
+        const hash = pose && pose.hash;
+        if (typeof hash === 'string' && hash && pictures[hash]) return hash;
+      }
+      return '';
+    }
+    const hero = kitHeroOf(comic, pick);
+    return hero ? hero.picture.hash : '';
+  }
+
   /** Is the picked hero still one the panel offers, with a picture to draw? */
-  function heroStillThere() {
-    if (!kitHero) return false;
-    if (kitHero.startsWith('cast:')) {
-      const castId = kitHero.slice(5);
+  function heroStillThere(pick = kitHero) {
+    if (!pick) return false;
+    if (pick.startsWith('cast:')) {
+      const castId = pick.slice(5);
       return kitCast.some((one) => one && one.castId === castId && readableCastHero(one));
     }
-    return Boolean(kitHeroOf(editor.comic, kitHero));
+    return Boolean(kitHeroOf(editor.comic, pick));
   }
 
   /** Is the picked place still a picture this comic holds? */
-  function placeStillThere() {
-    return kitPlaces(editor.comic).some((one) => one.hash === kitPlace);
+  function placeStillThere(pick = kitPlace) {
+    return kitPlaces(editor.comic).some((one) => one.hash === pick);
   }
 
   /**
    * A pick that went away under the child's fingers: it is cleared, the row is
-   * drawn again without it, and nothing is made.
+   * drawn again without it, and nothing is made. `pick` is the pick the press
+   * froze: a different pick the child made since is their own to keep.
    * @param {'hero' | 'place'} which
+   * @param {string} [pick]
    */
-  function clearPick(which) {
-    if (which === 'hero') kitHero = '';
-    else kitPlace = '';
+  function clearPick(which, pick = '') {
+    if (which === 'hero') {
+      if (!pick || kitHero === pick) kitHero = '';
+    } else if (!pick || kitPlace === pick) {
+      kitPlace = '';
+    }
     renderKit();
     message.textContent = which === 'hero'
       ? 'That hero is gone. Pick your hero again.'
@@ -579,28 +697,33 @@ function createUI(editor) {
     // double click, a fast key) from starting a second run (review C2-1).
     if (kitBusy) return;
     const comic = editor.comic;
-    if (!kitHero || !kitPlace) return;
+    // The two picks are FROZEN here, at the press, and only these are used
+    // below: a chip pressed while the place is being read and cut must not
+    // change the pages that are already on their way (review S6, S4).
+    const heroPick = kitHero;
+    const placePick = kitPlace;
+    if (!heroPick || !placePick) return;
     message.textContent = '';
     // Both picks are checked again before anything is read or stored: a picture
     // can be taken away while the panel is open (review C2-2).
-    if (!heroStillThere()) {
-      clearPick('hero');
+    if (!heroStillThere(heroPick)) {
+      clearPick('hero', heroPick);
       return;
     }
-    if (!placeStillThere()) {
-      clearPick('place');
+    if (!placeStillThere(placePick)) {
+      clearPick('place', placePick);
       return;
     }
-    const castId = kitHero.startsWith('cast:') ? kitHero.slice(5) : '';
-    const entry = comic.assets && comic.assets[kitPlace] ? comic.assets[kitPlace] : null;
+    const castId = heroPick.startsWith('cast:') ? heroPick.slice(5) : '';
+    const entry = comic.assets && comic.assets[placePick] ? comic.assets[placePick] : null;
     // The hash is the key it was found under, whatever the entry itself says.
-    const setting = entry && typeof entry === 'object' ? { ...entry, hash: kitPlace } : null;
+    const setting = entry && typeof entry === 'object' ? { ...entry, hash: placePick } : null;
     if (!setting || !(Number(setting.width) > 0) || !(Number(setting.height) > 0)) {
-      clearPick('place');
+      clearPick('place', placePick);
       return;
     }
     const shape = shapeOf(comic.page);
-    const board = adventureBoard({ settingHash: kitPlace });
+    const board = adventureBoard({ settingHash: placePick });
     const planned = board.layouts.map((layout, i) => createPage(board.kinds[i] || 'story', layoutFor(layout, shape)));
     const total = comic.pages.length + planned.length;
     if (total > LIMITS.maxPages) {
@@ -609,34 +732,56 @@ function createUI(editor) {
     }
     kitBusy = true;
     makeKit.disabled = true;
+    // The two picks are chips on the screen: they go quiet with the button.
+    renderKit();
     /**
-     * The comic and the dialog this press began in. Reading and cutting the
-     * place takes a moment, and a page turn, another comic or a closed dialog
-     * must leave the comic exactly as it was (review C2-3).
+     * The comic, the dialog and the opening this press began in. Reading and
+     * cutting the place takes a moment, and a page turn, another comic, a
+     * closed dialog or a dialog closed and opened again must leave the comic
+     * exactly as it was (review C2-3, S5).
      */
-    const stillWanted = () => editor.comic === comic && dialog.open;
-    let crops = new Map();
+    const gen = kitGen;
+    const stillWanted = () => gen === kitGen && dialog.open && editor.comic === comic;
+    /** The hashes THIS press stored itself; cleared once the comic keeps them. */
+    const ledger = new Set();
+    /** One cut per panel shape; the press owns it, so a throw is still cleaned. */
+    const crops = new Map();
     try {
-      crops = await kitCropEntries(editor, comic, planned, setting);
+      // The BYTES, not only the records: a picture taken out of the store
+      // behind this dialog's back would paint nothing at all (review S4).
+      const heroHash = heroPictureHash(comic, heroPick, castId);
+      if (!(await storedPicture(editor.assets, heroHash))) {
+        if (!stillWanted()) return;
+        clearPick('hero', heroPick);
+        return;
+      }
+      if (!stillWanted()) return;
+      if (!(await storedPicture(editor.assets, setting.hash))) {
+        if (!stillWanted()) return;
+        clearPick('place', placePick);
+        return;
+      }
+      if (!stillWanted()) return;
+      await kitCropEntries(editor, comic, planned, setting, crops, ledger, () => !stillWanted());
       if (!stillWanted()) {
-        await freeCrops(editor, crops, comic);
+        await freeCrops(editor, ledger, comic);
         return;
       }
       // The picks are asked a second time, now that the slow part is done.
-      if (!heroStillThere()) {
-        await freeCrops(editor, crops, comic);
-        clearPick('hero');
+      if (!heroStillThere(heroPick)) {
+        await freeCrops(editor, ledger, comic);
+        clearPick('hero', heroPick);
         return;
       }
-      if (!placeStillThere()) {
-        await freeCrops(editor, crops, comic);
-        clearPick('place');
+      if (!placeStillThere(placePick)) {
+        await freeCrops(editor, ledger, comic);
+        clearPick('place', placePick);
         return;
       }
       const current = comic.pages.findIndex((page) => page.id === editor.currentPageId);
       let index = current < 0 ? comic.pages.length : current + 1;
       const created = [];
-      let heroId = castId ? '' : kitHero;
+      let heroId = castId ? '' : heroPick;
       try {
         editor.stack.transaction('4-page adventure', () => {
           if (castId) {
@@ -654,7 +799,7 @@ function createUI(editor) {
             applyLayout(editor, page.id, page.layout, null);
           }
           const pages = created.map((id) => comic.pages.find((page) => page.id === id));
-          const art = kitArt(comic, pages, { heroId, settingHash: kitPlace });
+          const art = kitArt(comic, pages, { heroId, settingHash: placePick });
           pages.forEach((page, i) => {
             const panels = effectivePanels(comic, page).length;
             if (!artComplete(art[i], heroId, setting.hash, panels)) {
@@ -676,18 +821,24 @@ function createUI(editor) {
           });
         });
       } catch (error) {
+        // The pages were rolled back, so nothing points at the cuts this press
+        // stored: they go before the child is told why (review S3, D2-4).
+        await freeCrops(editor, ledger, comic);
         message.textContent = error && error.message ? error.message : 'The pages could not be made.';
         return;
       }
+      // The comic keeps the cuts now: they are the comic's pictures, not this
+      // press's leftovers, and nothing may free them from here on.
+      ledger.clear();
       if (created.length > 0) editor.setCurrentPage(created[0]);
       close();
       const made = created.length;
       document.dispatchEvent(new CustomEvent('app-message', { detail: `Pages made! ✔ ${made} new ${made === 1 ? 'page' : 'pages'}. Press ↩️ Undo to take them away.` }));
     } finally {
       kitBusy = false;
-      // The dialog closes itself when the pages are made; when it is still
-      // open the button goes back to what the two picks allow.
-      if (dialog.open) makeKit.disabled = !kitHero || !kitPlace;
+      // The rows are drawn again from what the two picks really are, so a chip
+      // cleared on the way out never stays pressed (review N9).
+      if (dialog.open) renderKit();
     }
   }
 
@@ -873,6 +1024,9 @@ function createUI(editor) {
     // toggles, the panels its grid), so its stylesheet goes on the page before
     // the dialog opens — even when 🧺 My stuff was never opened.
     ensureMycharsStyles();
+    // This is a new opening: any run that began in an earlier one is done with,
+    // closed or not (review S5).
+    kitGen += 1;
     // When storage failed, the board still in memory is the newest copy.
     const keep = !saved && boardComicId === editor.comic.id;
     const draft = keep ? board : load();
@@ -899,6 +1053,9 @@ function createUI(editor) {
   }
 
   function close() {
+    // A press that is still reading or cutting the place stops at its next
+    // await, and can never make pages after this (review S5).
+    kitGen += 1;
     if (dialog.open && typeof dialog.close === 'function') dialog.close();
     else dialog.removeAttribute('open');
   }

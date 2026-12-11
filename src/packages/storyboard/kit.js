@@ -19,6 +19,9 @@ import { readingOrder } from '../publish/panelOrder.js';
 import { PICTURE_STYLE, cleanLabel } from '../mychars/poses.js';
 import { shelfItems } from '../mychars/shelf.js';
 import { backIndex, coverCrop, placeInFrame } from '../../core/placeInPanel.js';
+import { assetInUse } from '../../core/assetEdits.js';
+import { discardHashes } from '../../core/castGuard.js';
+import { picturesStillUsed } from '../../save/comicFile.js';
 
 /**
  * The panels of the 4 pages: a cover, then three story pages (1 + 3 + 3 + 2).
@@ -318,4 +321,57 @@ export function kitArt(comic, pages, options = {}) {
     }
     return objects;
   });
+}
+
+/**
+ * Take the crop bytes one press stored out of the store again, for a run that
+ * stopped before the comic kept them: no page shows them, so the bytes would
+ * only take room (review C2-3).
+ *
+ * Pictures are stored once per hash and shared by every comic, by 🧺 My cast
+ * and by saved comics, and a kit crop is deterministic — the same place at the
+ * same panel size gives the same hash — so a raw delete could break a comic
+ * that is not even open. Two things keep that from happening:
+ * - `ledger` holds only the hashes THIS press itself stored, and only those
+ *   that were not in the store before its own put (the caller checks `has`
+ *   before every put and records nothing else; a hash that was already there
+ *   belongs to someone else, or to an earlier press that committed);
+ * - the bytes go through the shared-picture guards save/comicFile.js uses:
+ *   every other saved comic (and the bin) is read, then My cast, then the
+ *   comics the caller already holds.
+ *
+ * @param {{ has?: Function, delete?: Function } | null} assets
+ * @param {Iterable<string>} ledger the hashes this press stored itself
+ * @param {{ comic?: object | null, store?: object | null, openComic?: object | null }} [where]
+ *   `comic` is the comic the crops were made for, `store` its saved comics
+ *   (read for the hashes they show), `openComic` the comic open right now
+ * @returns {Promise<string[]>} the hashes whose bytes were taken away
+ */
+export async function freeKitCrops(assets, ledger, where = {}) {
+  const { comic = null, store = null, openComic = null } = where && typeof where === 'object' ? where : {};
+  const hashes = [...new Set(ledger || [])].filter((hash) => typeof hash === 'string' && hash);
+  if (!assets || typeof assets.delete !== 'function' || !hashes.length) return [];
+  // The saved comics are what answers "does another comic show this picture?".
+  // A store that could not be opened might hold any of these pictures, so the
+  // answer is no and the bytes stay: an extra picture costs a little room, a
+  // lost one cannot be got back (the rule castGuard itself keeps).
+  if (!store) {
+    console.warn('The saved comics could not be asked, so a background cut for the kit is kept.');
+    return [];
+  }
+  try {
+    return await discardHashes(assets, hashes, {
+      // Every other comic is read first and My cast last, so the cast answer
+      // is the freshest one there is when the bytes go.
+      used: () => picturesStillUsed(store, comic ? comic.id : null),
+      // The comic the crops were cut for, and the one open now, may show a
+      // picture the saved comics do not know about yet.
+      holds: (hash) => Boolean((comic && assetInUse(comic, hash))
+        || (openComic && assetInUse(openComic, hash))),
+    });
+  } catch (error) {
+    // A picture that cannot be removed is a few bytes, never a broken comic.
+    console.warn('A background cut for the kit could not be removed:', error);
+    return [];
+  }
 }
