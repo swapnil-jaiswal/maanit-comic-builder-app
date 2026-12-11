@@ -5,6 +5,15 @@
  * a double image). Until mountMotion resolves the caller keeps showing the
  * finished still page. Never touches the editor, undo or autosave.
  *
+ * The page's own stacking order is kept: the still page holds everything drawn
+ * UNDER the lowest moving thing, and every object the page draws above it is
+ * drawn on its own, in its own place, after the movers it sits on top of (see
+ * paintOrder). A zooming background therefore never hides a character or a word.
+ *
+ * Shake and spin play once when the page appears, and again on a tap on that
+ * thing (a target that takes the pointer only over the thing itself; the layer
+ * as a whole stays pointer-events:none, so Next, Pause and ▶ are never blocked).
+ *
  * Every element is placed with inline `style` (no new stylesheet, no new
  * colours), the way export/index.js already places the ▶ buttons. Animations
  * are Web Animations made from the presets in ./presets.js; a browser without
@@ -98,10 +107,41 @@ export function movingIds(page) {
 }
 
 /**
+ * Split the page's own painting order (page.objects, first drawn first) at the
+ * lowest thing that is not drawn into the still page.
+ *
+ * `below` keeps everything under that point, in order, for the one still
+ * picture: it is drawn with the page's paper, so nothing may be re-drawn on top
+ * of it. `above` is everything from that point on, still in page order, each
+ * entry `{ object, kind }` with kind 'mover' (a moving thing), 'waiting' (a
+ * bubble held back until a slide ends) or 'still' (an ordinary object the page
+ * draws on top of the movers). Drawn in that order, the picture is the same
+ * picture the page shows when nothing moves.
+ * @param {object[]} objects page.objects
+ * @param {Set<string>} [moving] ids of the things that move
+ * @param {Set<string>} [hidden] ids of the bubbles waiting for a slide
+ * @returns {{ below: object[], above: Array<{ object: object, kind: 'mover' | 'waiting' | 'still' }> }}
+ */
+export function paintOrder(objects, moving = new Set(), hidden = new Set()) {
+  const list = Array.isArray(objects) ? objects : [];
+  const items = list.map((object) => ({
+    object,
+    kind: moving.has(object.id) ? 'mover' : (hidden.has(object.id) ? 'waiting' : 'still'),
+  }));
+  const split = items.findIndex((item) => item.kind !== 'still');
+  if (split < 0) return { below: list.slice(), above: [] };
+  return { below: list.slice(0, split), above: items.slice(split) };
+}
+
+/**
  * Mount the layer into `host` (an element sized like the page picture).
  * No motion on the page, or reducedMotion -> mounts nothing, resolves null.
+ * The page's own stacking order is kept (paintOrder), so a moving background
+ * never hides a character or a word.
  * After a slide ends, the bubbles in that panel pop in (hidden until then).
- * Hidden tab -> everything pauses; destroy() leaves no timers, animations or nodes.
+ * Hidden tab -> everything pauses; a Try-it run (once) resumes when the tab
+ * comes back, so its finished promise settles. destroy() leaves no timers,
+ * animations, nodes or listeners.
  * once = Try it (loops play one round, then finished resolves).
  * @param {object} opts
  * @param {HTMLElement} opts.host an element sized like the page picture
@@ -153,12 +193,12 @@ export async function mountMotion(opts = {}) {
   }
 
   // The still page: the same page with every moving thing (and every waiting
-  // bubble) left out. The page the caller passed in is never changed.
+  // bubble) left out, and nothing above them either — those are drawn on their
+  // own, over the movers, in the page's own order. The page the caller passed
+  // in is never changed.
   const hidden = new Set(waiting.map((entry) => entry.object.id));
-  const stillPage = {
-    ...page,
-    objects: objectsOf(page).filter((object) => !moving.has(object.id) && !hidden.has(object.id)),
-  };
+  const order = paintOrder(objectsOf(page), moving, hidden);
+  const stillPage = { ...page, objects: order.below };
   const stillUrl = await renderPageImage(comic, stillPage, {
     width: Math.max(1, Math.round(pageW * s)),
     assets,
@@ -174,14 +214,18 @@ export async function mountMotion(opts = {}) {
   layer.append(still);
   host.append(layer);
 
-  /** One clipped element per panel, so nothing ever spills out of its panel. */
-  const clips = new Map();
-  /** @param {number} at @returns {{ node: HTMLElement, frame: object }} */
-  function clipFor(at) {
-    const key = at >= 0 && frames[at] ? `panel-${at}` : 'page';
-    const frame = at >= 0 && frames[at] ? frames[at] : { x: 0, y: 0, w: pageW, h: pageH };
-    const known = clips.get(key);
-    if (known) return { node: known, frame };
+  /** The page itself, for anything that is not clipped to a panel. */
+  const pageFrame = { x: 0, y: 0, w: pageW, h: pageH };
+
+  /**
+   * A new clip element for one moving thing, added to the layer at the moment
+   * that thing is drawn: the browser paints the layer's children in the order
+   * they were added, so the page's own stacking order is kept and a moving
+   * background can never land over the things put on top of it.
+   * @param {{ x: number, y: number, w: number, h: number }} frame
+   * @returns {HTMLElement}
+   */
+  function clipFor(frame) {
     const node = document.createElement('div');
     node.style.cssText = [
       'position:absolute',
@@ -191,15 +235,16 @@ export async function mountMotion(opts = {}) {
       `height:${num(frame.h) * s}px`,
       'overflow:hidden',
     ].join(';');
-    clips.set(key, node);
     layer.append(node);
-    return { node, frame };
+    return node;
   }
 
   /** @type {Animation[]} */
   let animations = [];
-  /** @type {Array<{ node: HTMLElement, plan: object }>} */
+  /** @type {Array<{ node: HTMLElement, plan: object, animation?: Animation }>} */
   const shots = [];
+  /** How to take each tap listener off again (destroy leaves nothing behind). */
+  const unlisten = [];
   let destroyed = false;
   /** @type {null | (() => void)} */
   let finish = null;
@@ -215,9 +260,13 @@ export async function mountMotion(opts = {}) {
    * Put one drawn thing on the layer and hand back the two elements: the
    * holder (a slide moves this) and the picture inside it (a move or a camera
    * zoom turns this), so two animations never fight over one transform.
+   * A moving thing is clipped to its panel; anything else is placed as it is,
+   * the way the still page places it.
+   * @param {{ url: string, box: object }} picture
+   * @param {{ x: number, y: number, w: number, h: number }} frame
+   * @param {boolean} [clipped]
    */
-  function addPicture(picture, at) {
-    const { node, frame } = clipFor(at);
+  function addPicture(picture, frame, clipped = true) {
     const holder = document.createElement('div');
     holder.style.cssText = [
       'position:absolute',
@@ -231,8 +280,35 @@ export async function mountMotion(opts = {}) {
     img.alt = '';
     img.style.cssText = 'position:absolute;left:0;top:0;width:100%;height:100%;';
     holder.append(img);
-    node.append(holder);
+    if (clipped) clipFor(frame).append(holder);
+    else layer.append(holder);
     return { holder, img };
+  }
+
+  /**
+   * A tap target over one once-only thing (shake, spin), so a tap on it plays
+   * that one again. It takes the pointer only over the thing's own box, inside
+   * the layer, which itself never takes one: Next, Pause, Replay and ▶ stay
+   * reachable.
+   * @param {HTMLElement} holder @param {() => void} onTap
+   */
+  function addTapTarget(holder, onTap) {
+    const hit = document.createElement('div');
+    hit.setAttribute('aria-hidden', 'true');
+    hit.style.cssText = [
+      'position:absolute',
+      `left:${holder.style.left}`,
+      `top:${holder.style.top}`,
+      `width:${holder.style.width}`,
+      `height:${holder.style.height}`,
+      'pointer-events:auto',
+      'cursor:pointer',
+      'background:transparent',
+    ].join(';');
+    hit.addEventListener('click', onTap);
+    unlisten.push(() => hit.removeEventListener('click', onTap));
+    (holder.parentElement || layer).append(hit);
+    return hit;
   }
 
   /** An animation plan, or null when the preset is unknown or not ready. */
@@ -268,20 +344,36 @@ export async function mountMotion(opts = {}) {
     }
   }
 
-  for (const object of movers) {
+  // Everything above the lowest moving thing, drawn in the page's own order so
+  // that what the page puts on top stays on top.
+  for (const item of order.above) {
+    const object = item.object;
     const at = frames.length ? frameIndexOf(object, frames) : -1;
+    const frame = at >= 0 && frames[at] ? frames[at] : pageFrame;
     let picture;
     try {
       picture = await renderObjectImage(comic, object, { assets, scale: s });
     } catch (e) {
-      console.error('Could not draw a moving thing:', e);
+      console.error('Could not draw a thing over the moving page:', e);
       continue;
     }
     if (!picture) continue;
-    const { holder, img } = addPicture(picture, at);
-    const box = picture.box;
-    const frame = at >= 0 && frames[at] ? frames[at] : { x: 0, y: 0, w: pageW, h: pageH };
 
+    if (item.kind === 'still') {
+      // An ordinary object the page draws above a moving thing: drawn on its
+      // own, in its own place, so the mover under it can never hide it.
+      addPicture(picture, pageFrame, false);
+      continue;
+    }
+
+    const { holder, img } = addPicture(picture, frame);
+    if (item.kind === 'waiting') {
+      img.style.opacity = '0';
+      bubblesByFrame.get(at).push(img);
+      continue;
+    }
+
+    const box = picture.box;
     const slide = planOf(() => {
       const from = object.slideFrom;
       if (from !== 'left' && from !== 'right' && from !== 'top' && from !== 'bottom') return null;
@@ -318,25 +410,18 @@ export async function mountMotion(opts = {}) {
           iterations: move.iterations === undefined ? (move.loop ? Infinity : 1) : move.iterations,
           fill: move.loop ? 'none' : (move.fill || 'both'),
           easing: move.easing,
+          // Shake and spin play once; a tap on them plays them again.
+          replayOnTap: move.loop === false,
         };
       }
       return null;
     });
-    if (preset) shots.push({ node: img, plan: preset });
-  }
-
-  for (const entry of waiting) {
-    let picture;
-    try {
-      picture = await renderObjectImage(comic, entry.object, { assets, scale: s });
-    } catch (e) {
-      console.error('Could not draw a bubble that waits for a slide:', e);
-      continue;
+    if (preset) {
+      const shot = { node: img, plan: preset };
+      shots.push(shot);
+      // A Try-it preview plays its one round and goes away: it takes no taps.
+      if (!once && preset.replayOnTap) addTapTarget(holder, () => replayOne(shot));
     }
-    if (!picture) continue;
-    const { img } = addPicture(picture, entry.at);
-    img.style.opacity = '0';
-    bubblesByFrame.get(entry.at).push(img);
   }
 
   function cancelAll() {
@@ -350,6 +435,48 @@ export async function mountMotion(opts = {}) {
     animations = [];
   }
 
+  /** The timing a plan is played with: a Try-it run puts everything back, Read holds its end. */
+  function timingFor(plan) {
+    const timing = { duration: plan.duration, iterations: once && plan.iterations === Infinity ? 1 : plan.iterations };
+    if (plan.easing) timing.easing = plan.easing;
+    if (once) timing.fill = 'none';
+    else if (plan.fill) timing.fill = plan.fill;
+    return timing;
+  }
+
+  /** Play one plan, once, on its own element. @returns {Animation | null} */
+  function runShot(shot) {
+    const { node, plan } = shot;
+    if (destroyed || typeof node.animate !== 'function') return null;
+    try {
+      const animation = node.animate(plan.keyframes, timingFor(plan));
+      animations.push(animation);
+      shot.animation = animation;
+      if (plan.after) {
+        animation.finished.then(() => {
+          if (!destroyed) plan.after();
+        }).catch(() => {});
+      }
+      return animation;
+    } catch (e) {
+      console.error('A move did not play:', e);
+      return null;
+    }
+  }
+
+  /** A tap on a once-only thing: play that one again from the beginning. */
+  function replayOne(shot) {
+    if (destroyed || !shot) return;
+    if (shot.animation) {
+      try {
+        shot.animation.cancel();
+      } catch {
+        // already gone
+      }
+    }
+    runShot(shot);
+  }
+
   /** Start every plan again from the beginning. */
   function start() {
     cancelAll();
@@ -357,25 +484,7 @@ export async function mountMotion(opts = {}) {
       if (once) done();
       return;
     }
-    for (const { node, plan } of shots) {
-      if (typeof node.animate !== 'function') continue;
-      const timing = { duration: plan.duration, iterations: once && plan.iterations === Infinity ? 1 : plan.iterations };
-      if (plan.easing) timing.easing = plan.easing;
-      // A Try-it run puts everything back exactly; a Read run holds its end.
-      if (once) timing.fill = 'none';
-      else if (plan.fill) timing.fill = plan.fill;
-      try {
-        const animation = node.animate(plan.keyframes, timing);
-        animations.push(animation);
-        if (plan.after) {
-          animation.finished.then(() => {
-            if (!destroyed) plan.after();
-          }).catch(() => {});
-        }
-      } catch (e) {
-        console.error('A move did not play:', e);
-      }
-    }
+    for (const shot of shots) runShot(shot);
     if (once) {
       if (!animations.length) done();
       else Promise.all(animations.map((animation) => animation.finished.catch(() => {}))).then(done);
@@ -407,7 +516,14 @@ export async function mountMotion(opts = {}) {
   try {
     // A hidden tab stops everything; nothing is left running behind it.
     stopWatching = watchHidden(document, (hiddenTab) => {
-      if (hiddenTab) pause();
+      if (hiddenTab) {
+        pause();
+        return;
+      }
+      // A Try-it run has no other way back: its awaited finished promise must
+      // settle, or the preview overlay stays over the editor for ever. Read's
+      // own caller decides when to resume (and its Pause wins there).
+      if (once) play();
     });
   } catch (e) {
     console.warn('Could not watch for a hidden tab:', e);
@@ -421,9 +537,15 @@ export async function mountMotion(opts = {}) {
     } catch {
       // already off
     }
+    for (const off of unlisten.splice(0)) {
+      try {
+        off();
+      } catch {
+        // already gone
+      }
+    }
     cancelAll();
     layer.remove();
-    clips.clear();
     bubblesByFrame.clear();
     done();
   }
