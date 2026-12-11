@@ -57,18 +57,51 @@ async function savedObjects(page) {
   return comic ? comic.pages.flatMap((p) => p.objects || []) : [];
 }
 
-/** Start a fresh comic and put one stick figure on the page (the same route speed-kit / mob-polish-cast use). */
+/**
+ * Put one more character on the page with the app's own route — the 🧍
+ * Character tile, then the first card the picker offers (the sample comic's
+ * own figure) — and answer the id of the object it added, so every press below
+ * is read off the figure this test placed and not one the comic opened with.
+ * @returns {Promise<string>} the placed object's id
+ */
 async function placeStickFigure(page) {
   await page.goto('/');
-  // Use the app's own start: the first figure in the Characters picker.
-  await page.getByRole('button', { name: /Characters|People/ }).first().click();
-  await page.locator('[data-character-preset], .char-preset, .picker-item').first().click();
-  await expect.poll(async () => (await savedObjects(page)).filter((o) => o.type === 'character').length, { timeout: 15000 }).toBeGreaterThan(0);
+  const tile = page.locator('#tools button[data-tool="character"]');
+  await expect(tile).toBeVisible({ timeout: 20000 });
+  await tile.click();
+  // A Ready-made figure (the cards after the comic's own two friends), so the
+  // figure placed below is the only one of that character on the comic.
+  const card = page.locator('.characters-card-pick').last();
+  await expect(card).toBeVisible();
+  const name = ((await card.getAttribute('aria-label')) || '').replace(/^\s*🧍\s*/, '');
+  await card.click();
+  let placed = '';
+  await expect.poll(async () => {
+    const comic = await savedComic(page);
+    const character = comic ? (comic.characters || []).find((c) => c.name === name) : null;
+    const all = comic ? comic.pages.flatMap((p) => p.objects || []) : [];
+    const object = character
+      ? all.filter((o) => o.type === 'character' && o.characterId === character.id).at(-1)
+      : null;
+    placed = object ? object.id : '';
+    return Boolean(object);
+  }, { timeout: 15000 }).toBe(true);
+  return placed;
+}
+
+/** Open the bar's 🔄 Turn pad: it starts closed, and every arrow lives in it. */
+async function openTurnPad(page) {
+  const pad = page.locator('#objects-turn');
+  if (!(await pad.isVisible())) {
+    await page.locator('.objects-bar > .objects-button', { hasText: '🔄 Turn' }).click();
+  }
+  await expect(pad).toBeVisible();
 }
 
 test('a placed character turns, tips, flips and lies down; one undo per press', async ({ page }) => {
-  await placeStickFigure(page);
-  const ch = async () => (await savedObjects(page)).find((o) => o.type === 'character') || {};
+  const placedId = await placeStickFigure(page);
+  await openTurnPad(page);
+  const ch = async () => (await savedObjects(page)).find((o) => o.id === placedId) || {};
   await page.getByRole('button', { name: /Turn Right|Turn ▶|Turn right/ }).click();
   await expect.poll(async () => (await ch()).turnY, { timeout: 10000 }).toBe(15);
   for (let i = 0; i < 4; i += 1) {
@@ -96,6 +129,7 @@ test('a placed character turns, tips, flips and lies down; one undo per press', 
 
 test('"Add a pose" opens the character request with the side pose', async ({ page }) => {
   await placeStickFigure(page);
+  await openTurnPad(page);
   await page.getByRole('button', { name: /Turn Right|Turn ▶|Turn right/ }).click();
   await page.getByText('Want his side or back? ➕ Add a pose').click();
   const pose = page.getByRole('combobox', { name: /pose/i });

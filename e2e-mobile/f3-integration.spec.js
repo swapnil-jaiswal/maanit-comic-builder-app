@@ -56,21 +56,45 @@ async function savedObjects(page) {
   return comic ? comic.pages.flatMap((p) => p.objects || []) : [];
 }
 
-/** Start a fresh comic and put one stick figure on the page (the same route speed-kit / mob-polish-cast use). */
+/**
+ * Put one more character on the page with the app's own route — the 🧍
+ * Character tile, then the first card the picker offers (the sample comic's
+ * own figure) — and answer the id of the object it added, so the move read
+ * below is the one this test chose and not one the comic opened with.
+ * @returns {Promise<string>} the placed object's id
+ */
 async function placeStickFigure(page) {
   await page.goto('/');
-  // Use the app's own start: the first figure in the Characters picker.
-  await page.getByRole('button', { name: /Characters|People/ }).first().click();
-  await page.locator('[data-character-preset], .char-preset, .picker-item').first().click();
-  await expect.poll(async () => (await savedObjects(page)).filter((o) => o.type === 'character').length, { timeout: 15000 }).toBeGreaterThan(0);
+  const tile = page.locator('#tools button[data-tool="character"]');
+  await expect(tile).toBeVisible({ timeout: 20000 });
+  await tile.click();
+  // A Ready-made figure (the cards after the comic's own two friends), so the
+  // figure placed below is the only one of that character on the comic.
+  const card = page.locator('.characters-card-pick').last();
+  await expect(card).toBeVisible();
+  const name = ((await card.getAttribute('aria-label')) || '').replace(/^\s*🧍\s*/, '');
+  await card.click();
+  let placed = '';
+  await expect.poll(async () => {
+    const comic = await savedComic(page);
+    const character = comic ? (comic.characters || []).find((c) => c.name === name) : null;
+    const all = comic ? comic.pages.flatMap((p) => p.objects || []) : [];
+    const object = character
+      ? all.filter((o) => o.type === 'character' && o.characterId === character.id).at(-1)
+      : null;
+    placed = object ? object.id : '';
+    return Boolean(object);
+  }, { timeout: 15000 }).toBe(true);
+  return placed;
 }
 
 test('a move is saved as a name and plays only in Read', async ({ page }) => {
-  await placeStickFigure(page);
+  const placedId = await placeStickFigure(page);
+  const chosen = async () => (await savedObjects(page)).find((o) => o.id === placedId) || {};
   await page.getByRole('button', { name: '🎬 Move' }).click();
   await expect(page.getByRole('button', { name: /No move/ })).toBeVisible();
   await page.getByRole('button', { name: /Bob/ }).click();
-  await expect.poll(async () => ((await savedObjects(page)).find((o) => o.type === 'character') || {}).move, { timeout: 10000 }).toBe('bob');
+  await expect.poll(async () => (await chosen()).move, { timeout: 10000 }).toBe('bob');
   // nothing moves on the editing canvas
   expect(await page.evaluate(() => document.getAnimations().length)).toBe(0);
   await page.getByRole('button', { name: /Read my comic/ }).click();
@@ -80,7 +104,7 @@ test('a move is saved as a name and plays only in Read', async ({ page }) => {
   await page.getByRole('button', { name: /Replay/ }).click();
   await expect.poll(() => page.evaluate(() => document.getAnimations().some((a) => a.playState === 'running')), { timeout: 5000 }).toBe(true);
   // the saved object holds only the name, never a position
-  const saved = (await savedObjects(page)).find((o) => o.type === 'character');
+  const saved = await chosen();
   expect(Object.keys(saved).filter((k) => /anim|offset|frame/i.test(k))).toEqual([]);
   await page.keyboard.press('Escape');
   await expect.poll(() => page.evaluate(() => document.getAnimations().length), { timeout: 5000 }).toBe(0);
@@ -89,10 +113,10 @@ test('a move is saved as a name and plays only in Read', async ({ page }) => {
 
 test('reduced motion shows the still page with nothing moving', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' });
-  await placeStickFigure(page);
+  const placedId = await placeStickFigure(page);
   await page.getByRole('button', { name: '🎬 Move' }).click();
   await page.getByRole('button', { name: /Shake/ }).click();
-  await expect.poll(async () => ((await savedObjects(page)).find((o) => o.type === 'character') || {}).move, { timeout: 10000 }).toBe('shake');
+  await expect.poll(async () => ((await savedObjects(page)).find((o) => o.id === placedId) || {}).move, { timeout: 10000 }).toBe('shake');
   await page.getByRole('button', { name: /Read my comic/ }).click();
   await page.waitForTimeout(800);
   expect(await page.evaluate(() => document.getAnimations().length)).toBe(0);

@@ -65,7 +65,7 @@ test('empty until ⭐, then the last request of this comic', async ({ page }) =>
   await page.getByRole('button', { name: '⭐ Keep as my start' }).click();
   await expect.poll(() => page.evaluate(() => localStorage.getItem('comic-studio:ai-character-star') || ''), { timeout: 5000 }).toContain('a robot');
   await who(page).fill('a dragon');
-  await page.getByRole('button', { name: /Copy the words/ }).first().click();
+  await page.getByRole('link', { name: /Copy and open ChatGPT/ }).click();
   await page.keyboard.press('Escape');
   await openCharacterForm(page);
   await expect(who(page)).toHaveValue('a dragon');
