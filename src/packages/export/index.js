@@ -508,17 +508,22 @@ function openReader(editor) {
   }
 
   /**
-   * One layer per reading stop, bottom first. Only the bottom layer paints the
-   * still page, because each layer's own still would otherwise sit on top of
-   * the layer below and hide its moving things; the layers above carry a clear
-   * picture and only their own movers.
+   * One layer per reading stop, bottom first, each born held still. Only the
+   * bottom layer paints the still page, because each layer's own still would
+   * otherwise sit on top of the layer below and hide its moving things; the
+   * layers above carry a clear picture and only their own movers.
+   *
+   * The layers are always split by reading stop, whatever the reader is looking
+   * at now: a page read whole simply plays them all, and switching to panel by
+   * panel then holds the covered ones without building anything again. A page
+   * with no stops to read is one group holding the whole page.
    * @param {object} page
-   * @returns {Promise<{ stop: number, layer: object }[]>}
+   * @returns {Promise<{ stop: number, layer: object, live: boolean }[]>}
    */
   async function makeLayers(page) {
     const comic = editor.comic;
     const scale = motionHost.clientWidth / comic.page.width;
-    const { groups, still } = motionGroups(comic, page, { whole });
+    const { groups, still } = motionGroups(comic, page, { whole: false });
     if (!groups.length) return [];
     let stillUrl = null;
     if (still) {
@@ -553,7 +558,16 @@ function openReader(editor) {
       } catch (e) {
         console.error(e);
       }
-      if (layer) out.push({ stop: group.stop, layer });
+      if (!layer) continue;
+      // A layer starts playing the moment it is mounted; hold it here, so a
+      // panel that is still covered never shows a finished move when its turn
+      // comes. play() starts it again from the beginning.
+      try {
+        layer.pause();
+      } catch (e) {
+        console.error(e);
+      }
+      out.push({ stop: group.stop, layer, live: false });
     }
     return out;
   }
@@ -629,10 +643,7 @@ function openReader(editor) {
       }
       return;
     }
-    motions = made.map((entry) => ({ ...entry, live: false }));
-    // Every layer starts playing as it is made; hold them all until the reader
-    // has actually uncovered the panel they belong to.
-    pauseMotions();
+    motions = made;
     pauseBtn.hidden = false;
     replayBtn.hidden = false;
     // Nothing runs while the tab is hidden; coming back does not overrule Pause.

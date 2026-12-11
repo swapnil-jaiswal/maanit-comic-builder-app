@@ -18,4 +18,12 @@ describe('reader wiring', () => {
   it('never uses a timer to advance panels', () => {
     expect(src).not.toMatch(/setInterval\(/);
   });
+  it('holds a panel\'s moves until that panel is uncovered', () => {
+    // One layer per reading stop, born paused, started from what has been shown.
+    expect(src).toMatch(/motionGroups\(comic, page/);
+    expect(src).toMatch(/entry\.stop < shown/);
+    expect(src).toMatch(/reveal\.shown\(\)/);
+    // The layer is held the moment it is mounted, not a beat later.
+    expect(src).toMatch(/await mountMotion\([\s\S]{0,900}?layer\.pause\(\)/);
+  });
 });
