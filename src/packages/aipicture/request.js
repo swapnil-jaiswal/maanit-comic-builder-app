@@ -24,6 +24,7 @@
  */
 
 import { MADE_UP_NAMES, buildPrompt } from '../mychars/prompt.js';
+import { continuationLines, lookLine } from './continuity/words.js';
 
 /** The longest "what to draw" a child may type. */
 export const MAX_WHAT = 200;
@@ -718,6 +719,33 @@ function lookWords(mode, light, camera) {
 }
 
 /**
+ * The style key a saved comic look names, or '' when it names no style we know.
+ * @param {object | null | undefined} artLook
+ * @returns {string}
+ */
+function lookStyle(artLook) {
+  if (!artLook || typeof artLook !== 'object') return '';
+  return tableWord(STYLE_WORDS, artLook.style) ? artLook.style : '';
+}
+
+/**
+ * The sentence that carries the last scene on, then the comic's look, for a
+ * scene or a whole panel. '' when there is nothing to carry, so a request
+ * without continuity is byte-identical to one from before this existed.
+ * @param {object | null | undefined} continuity { choice, previousWords, hasPicture }
+ * @param {object | null | undefined} artLook { style, light }
+ * @returns {string} one piece, ready to follow the safety line
+ */
+function carryWords(continuity, artLook) {
+  const asked = continuity && typeof continuity === 'object' ? continuity : null;
+  const scene = asked ? continuationLines(asked) : '';
+  // A new time keeps the place, the things and the style, and asks for a new
+  // light, so the saved one would only argue with it.
+  const look = lookLine(artLook, { skipLight: Boolean(asked) && asked.choice === 'newTime' });
+  return [scene, look].filter(Boolean).join(' ');
+}
+
+/**
  * The words to paste into ChatGPT for one request.
  * @param {object} [options]
  * @param {string} [options.mode] one of MODES; anything else is 'scene'
@@ -730,14 +758,20 @@ function lookWords(mode, light, camera) {
  * @param {object} [options.character] the My characters picker values
  * @param {string} [options.light] a key of LIGHTS; scenes and panels only
  * @param {string} [options.camera] a key of CAMERAS; scenes and panels only
+ * @param {{ choice?: string, previousWords?: string | null, hasPicture?: boolean } | null} [options.continuity]
+ *   the last scene to carry on from; scenes and panels only
+ * @param {{ style?: string, light?: string } | null} [options.artLook]
+ *   the look saved once for this comic; scenes and panels only
  * @returns {string}
  */
-export function buildRequest({ mode, what, shape, style, story, characters, kind, character, light, camera } = {}) {
+export function buildRequest({ mode, what, shape, style, story, characters, kind, character, light, camera, continuity, artLook } = {}) {
   const chosen = MODES.indexOf(mode) === -1 ? 'scene' : mode;
   const words = cleanField(what, MAX_WHAT);
   const shapeText = shape && typeof shape.text === 'string' ? shape.text : '';
   const shapePart = `Shape: ${shapeText}${shapeText ? ', ' : ''}${CLOSEST}`;
-  const styleKey = STYLE_WORDS[style] ? style : DEFAULT_STYLE;
+  // The comic's own look stands in for a style the caller did not pick, so even
+  // "New place" keeps it.
+  const styleKey = tableWord(STYLE_WORDS, style) ? style : (lookStyle(artLook) || DEFAULT_STYLE);
 
   // The My characters words, unchanged, but wrapped like every other request:
   // the safety line first (a child's picture words never take it away) and the
@@ -772,10 +806,14 @@ export function buildRequest({ mode, what, shape, style, story, characters, kind
   const storyText = story ? storyLine(story) : '';
   const storyUnit = storyText ? `. The story here: ${storyText}` : '';
   const styleWords = STYLE_WORDS[styleKey];
+  // The last scene and the comic's look go straight after the safety line, so
+  // ChatGPT reads them before it reads what to draw next.
+  const carry = carryWords(continuity, artLook);
+  const carryPart = carry ? ` ${carry}` : '';
 
   if (chosen === 'panel') {
     const list = characterList(characters);
-    const head = `${SAFETY_LINE} Please draw one panel of a kids' comic with made-up characters (not real people): `;
+    const head = `${SAFETY_LINE}${carryPart} Please draw one panel of a kids' comic with made-up characters (not real people): `;
     const tail = `. Style: ${styleWords}. ${lookWords('panel', light, camera)} ${shapePart}, filling the whole picture edge to edge. `
       + 'Leave some empty sky or wall at the top for speech bubbles. '
       + `${NO_WORDS_LINE} I will add them. ${FRIENDLY_LINE}`;
@@ -785,7 +823,7 @@ export function buildRequest({ mode, what, shape, style, story, characters, kind
     return fitted(head, words || 'the characters having an adventure', segments, tail);
   }
 
-  const head = `${SAFETY_LINE} Please draw a background for a kids' comic: `;
+  const head = `${SAFETY_LINE}${carryPart} Please draw a background for a kids' comic: `;
   const tail = `. Style: ${styleWords}. ${lookWords('scene', light, camera)} ${shapePart}, filling the whole picture edge to edge. `
     + `No people, no characters, no frame. ${NO_WORDS_LINE} `
     + FRIENDLY_LINE;
